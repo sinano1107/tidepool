@@ -15,12 +15,14 @@ import {
   mcpClient,
   NOTHING_TO_REPAIR,
   questions,
+  runNow,
   sessionId,
   type Tidepool,
   WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
 import { type Arrange, answered, audit, breached, decomposedChild, integrationReview, interview, metaReview, POSE, rca, spec, working } from "./releasing-verb-arrangements.js";
+import { conflictedResolver } from "./resolver-fixture.js";
 
 // ADR 0452 決定1・2・3: 成果を記録する verb は、容器の中で作業の process(Harness の sandbox の下)か走っている subagent が残る間は拒まれる。
 
@@ -62,7 +64,12 @@ function ledgerHas(taskId: string, ...events: Record<string, unknown>[]): void {
   appendFileSync(ledger, events.map((event) => `${JSON.stringify({ session_id: "s", turn_id: "t", ...event })}\n`).join(""));
 }
 const spawnedChild = { hook_event_name: "PostToolUse", tool_name: "collaborationspawn_agent", tool_input: { task_name: "a" }, tool_response: '{"task_name":"/root/a"}' };
-const childStopped = { hook_event_name: "SubagentStop", agent_id: "agent-1", agent_type: "default" };
+/** 親が引数なしで呼んだ `list_agents` の Pre と Post。 */
+function listed(childStatus: unknown) {
+  const call = { tool_name: "collaborationlist_agents", tool_input: {}, tool_use_id: "call_1" };
+  const agents = [{ agent_name: "/root", agent_status: "running" }, { agent_name: "/root/a", agent_status: childStatus }];
+  return [{ hook_event_name: "PreToolUse", ...call }, { hook_event_name: "PostToolUse", ...call, tool_response: JSON.stringify({ agents }) }];
+}
 
 /** session の Claude の台帳に、hook が書くのと同じ形(hook の stdin を1行)の event を置く。台帳は盤面の worker-logs の下。 */
 function claudeLedgerHas(taskId: string, event: Record<string, unknown>): void {
@@ -272,7 +279,7 @@ it("作業の process が見えても session の Harness の記録が無けれ�
   await expectCompletionReclaimed(t, id, session, res, "no worker_spawned record", ws.name);
 });
 
-it("容器が空でも、Codex の台帳に走っている子が居れば complete_task は拒まれ、拒否文は子の数と escalate を名指し、何も書かない", async () => {
+it("容器が空でも、Codex の子が止まっていると確かめられなければ complete_task は拒まれ、拒否文は盤面の verb でない list_agents と escalate を名指し、何も書かない", async () => {
   t = await bootTidepool({ workspace: await makeWorkspace("running-work") });
   const { id } = await working(t);
   spawnedAs(id, "codex");
@@ -282,17 +289,39 @@ it("容器が空でも、Codex の台帳に走っている子が居れば comple
   const res = await callThroughWait(id, "complete_task", WORK_COMPLETION);
 
   expect(res.isError).toBe(true);
-  expect(res.content[0].text).toContain("If you cannot, call escalate.");
-  expect(res.content[0].text).toContain("Subagents still running in this session: 1.");
+  const [{ text }] = res.content;
+  expect(text).toContain("The board cannot confirm that this session's subagents have stopped.");
+  expect(text).toContain("Call `list_agents` from your own `collaboration` tools, without arguments");
+  expect(text).toContain("not the Tidepool verb of the same name");
+  expect(text).toContain("then call complete_task again. If you cannot, call escalate.");
+  // 止まっているかもしれない子を「走っている」と言わない
+  expect(text).not.toContain("work is still running");
   expect(await eventsOf(id)).toEqual(before);
   expect(await statusOf(id)).toBe("in_progress");
 });
 
-it("走っていた子が終わった台帳なら complete_task は通る", async () => {
+it("Codex の最後の list_agents の応答に走っている子が居れば complete_task は拒まれ、拒否文はその名前と、止まった後に呼び直すことを名指す", async () => {
   t = await bootTidepool({ workspace: await makeWorkspace("running-work") });
   const { id } = await working(t);
   spawnedAs(id, "codex");
-  ledgerHas(id, spawnedChild, childStopped);
+  ledgerHas(id, spawnedChild, ...listed("running"));
+
+  const res = await callThroughWait(id, "complete_task", WORK_COMPLETION);
+
+  expect(res.isError).toBe(true);
+  const [{ text }] = res.content;
+  expect(text).toContain("work is still running");
+  expect(text).toContain("Subagents still running in this session: /root/a.");
+  expect(text).toMatch(/Wait for them to finish or interrupt them, then call `list_agents` from your own `collaboration` tools/);
+  expect(text).toContain("If you cannot, call escalate.");
+  expect(await statusOf(id)).toBe("in_progress");
+});
+
+it("Codex の最後の list_agents の応答で子が止まっていれば complete_task は通る", async () => {
+  t = await bootTidepool({ workspace: await makeWorkspace("running-work") });
+  const { id } = await working(t);
+  spawnedAs(id, "codex");
+  ledgerHas(id, spawnedChild, ...listed({ completed: "done" }));
 
   const res = await callAsTask(t, id, "complete_task", WORK_COMPLETION);
 
@@ -300,18 +329,19 @@ it("走っていた子が終わった台帳なら complete_task は通る", asyn
   expect(await statusOf(id)).toBe("done");
 });
 
-it("盤面の知らない子の操作を見た Codex の session では complete_task が拒まれ、拒否文はそれと escalate を名指す", async () => {
-  t = await bootTidepool({ workspace: await makeWorkspace("running-work") });
-  const { id } = await working(t);
+it("escalate を持たない解き手には、Codex の子が止まっていると確かめられない拒否文が escalate を案内しない", async () => {
+  const ws = await makeWorkspace("running-work");
+  t = await bootTidepool({ workspace: ws });
+  const { id } = conflictedResolver(t.db, ws, t.clock.now(), {});
+  await runNow(t, id);
   spawnedAs(id, "codex");
-  ledgerHas(id, { hook_event_name: "PreToolUse", tool_name: "collaborationresume_agent" });
+  ledgerHas(id, spawnedChild);
 
   const res = await callThroughWait(id, "complete_task", WORK_COMPLETION);
 
   expect(res.isError).toBe(true);
-  expect(res.content[0].text).toContain("it saw an unknown subagent operation collaborationresume_agent");
-  expect(res.content[0].text).toContain("call escalate");
-  expect(await statusOf(id)).toBe("in_progress");
+  expect(res.content[0].text).toContain("Call `list_agents`");
+  expect(res.content[0].text).not.toContain("escalate");
 });
 
 it("Codex の台帳が読めなければ worker に直せないので、failure question を登録して session を回収する(ADR 0424 決定2)", async () => {
@@ -340,6 +370,22 @@ it("容器が空でも、Claude の台帳に走っている子が居れば compl
   expect(res.isError).toBe(true);
   expect(res.content[0].text).toContain("If you cannot, call escalate.");
   expect(res.content[0].text).toContain("Subagents still running in this session: 1.");
+  expect(await eventsOf(id)).toEqual(before);
+  expect(await statusOf(id)).toBe("in_progress");
+});
+
+it("Claude の台帳を数えられなければ complete_task は拒まれ、拒否文は盤面が見たものと escalate を名指し、何も書かない", async () => {
+  t = await bootTidepool({ workspace: await makeWorkspace("running-work") });
+  const { id } = await working(t);
+  spawnedAs(id, "claude-code");
+  claudeLedgerHas(id, { hook_event_name: "SubagentResume", agent_id: "a1" });
+  const before = await eventsOf(id);
+
+  const res = await callThroughWait(id, "complete_task", WORK_COMPLETION);
+
+  expect(res.isError).toBe(true);
+  expect(res.content[0].text).toContain("it saw an unknown hook event SubagentResume");
+  expect(res.content[0].text).toContain("Call escalate");
   expect(await eventsOf(id)).toEqual(before);
   expect(await statusOf(id)).toBe("in_progress");
 });

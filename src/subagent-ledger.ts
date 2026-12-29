@@ -1,10 +1,11 @@
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { readRecordFile } from "./transcript-store.js";
 
-/** 台帳から数えた走っている subagent(ADR 0452 決定3)。`closed` は数えられなかったときで、盤面が見たものを名指す —— 門は閉じたまま。 */
-export type SubagentCount = { running: number } | { closed: string };
+/** 台帳から読んだ走っている subagent(ADR 0452 決定3)。`running` が 0 のときだけ門が開く。`closed` は Claude の台帳を数えられなかったときで、
+ *  盤面が見たものを名指す —— 門は閉じたまま。残りの2つは Codex のもので、`list_agents` を呼び直せば変わる(ADR 0547): `listedRunning` は
+ *  最後の応答で止まっていない子の名前、`unconfirmed` は証拠になる応答が無いこと。 */
+export type SubagentCount = { running: number } | { closed: string } | { listedRunning: string[] } | { unconfirmed: true };
 
 /** Codex の台帳の dir。盤面の Codex home の下で、worker の sandbox からは書けない(ADR 0452 決定5、#4119 の実測)。
  *  worker-logs の stream と同じく盤面は消さない。 */
@@ -21,10 +22,8 @@ export function codexLedgerPath(codexHome: string, taskId: string, sessionId: nu
 /** 台帳の中身。無い台帳は子の操作が無かったので空。ほかの読みの失敗はそのまま投げる。 */
 const readLedger = (path: string): string => readRecordFile(path) ?? "";
 
-const unreadableLine = (line: number): SubagentCount => ({ closed: `an unreadable line ${line} in the ledger` });
-
 /** 台帳の行(hook の入力を1行1つ)を JSON の object として読む。読めない行(JSON でない・object でない)は undefined —— 読み手は
- *  飛ばさず、その行番号で閉じる(`unreadableLine`)。 */
+ *  飛ばさず閉じる側に読む。 */
 function ledgerEvents(ledger: string): Array<Record<string, unknown> | undefined> {
   const lines = ledger.split("\n");
   if (lines.at(-1) === "") lines.pop();
@@ -38,91 +37,56 @@ function ledgerEvents(ledger: string): Array<Record<string, unknown> | undefined
   });
 }
 
-/** 式に入る子の操作の Post(v2 の道具名、#4119 の実測)。`wait_agent` は知っているが数に効かない。`list_agents` は測っていないが、
- *  rust-v0.174.0 の `core/src/tools/handlers/multi_agents_v2/list_agents.rs` で子の名前と状態を並べるだけなので数に効かない。
- *  `send_message` は宛先で決まるので表に載せない(`codexChildOperation`)。v1 の名前(`spawn_agent`・`multi_agent_v1…`)は測っていないので
- *  知らない —— 閉じる。 */
-const CODEX_CHILD_OPERATIONS = new Map<unknown, "start" | "neutral" | "interrupt">([
-  ["collaborationspawn_agent", "start"],
-  ["collaborationfollowup_task", "start"],
-  ["collaborationwait_agent", "neutral"],
-  ["collaborationlist_agents", "neutral"],
-  ["collaborationinterrupt_agent", "interrupt"],
-]);
-
-/** `/root` は子ではないので版を問わず中立。ほかの宛先は v2 なら queue に積むだけだが、同じ道具名の v3 では止まった子を起こす。 */
-function codexChildOperation(event: Record<string, unknown>) {
-  if (event.tool_name === "collaborationsend_message") {
-    return (event.tool_input as { target?: unknown } | null | undefined)?.target === "/root" ? "neutral" : "send";
-  }
-  return CODEX_CHILD_OPERATIONS.get(event.tool_name);
+/** 引数なしの `list_agents` の Post。`path_prefix` を渡した応答は一部の子しか並べないので、読み飛ばす(`null` は渡していないのと同じ)。 */
+function isListAgentsAnswer(event: Record<string, unknown> | undefined): boolean {
+  if (event?.hook_event_name !== "PostToolUse" || event.tool_name !== "collaborationlist_agents") return false;
+  return ((event.tool_input as { path_prefix?: unknown } | null | undefined)?.path_prefix ?? null) === null;
 }
 
-const modelsCache = z.object({ models: z.array(z.object({ slug: z.string(), multi_agent_version: z.string().nullish() })) });
+const listAgentsAnswer = z.object({ tool_use_id: z.string(), tool_input: z.object({}), tool_response: z.string() });
+const listAgentsResponse = z.object({ agents: z.array(z.object({ agent_name: z.string(), agent_status: z.unknown() })) });
 
-/** 子は親の版を引き継ぐので、送り手だけでなく台帳全体で v2 を確かめる(ADR 0134 決定2、ADR 0452 決定3)。 */
-function usesMultiAgentV2(codexHome: string, events: ReturnType<typeof ledgerEvents>): boolean {
+/** `list_agents` の Post の応答が並べた agent。形の読めない Post は undefined。 */
+function listedAgents(event: Record<string, unknown> | undefined) {
   try {
-    const { models } = modelsCache.parse(JSON.parse(readFileSync(join(codexHome, "models_cache.json"), "utf8")));
-    const versions = new Map<string, string | null | undefined>();
-    for (const model of models) {
-      if (versions.has(model.slug)) return false;
-      versions.set(model.slug, model.multi_agent_version);
-    }
-    return events.every((event) => typeof event?.model === "string" && versions.get(event.model) === "v2");
+    const { tool_use_id, tool_response } = listAgentsAnswer.parse(event);
+    return { toolUseId: tool_use_id, agents: listAgentsResponse.parse(JSON.parse(tool_response)).agents };
   } catch {
-    // CLI が上書き中でも、例外で session を回収せず門を閉じる。
-    return false;
+    return undefined;
   }
 }
 
-/** Codex の走っている子の数 = spawn の Post + followup の Post − SubagentStop − 走っていた子への interrupt の Post(ADR 0452 決定3)。
- *  session の全 event を数える —— 孫の event は `agent_id` 付きで同じ台帳に来る。途中で 0 未満になれば、その時点で閉じる: 測った
- *  入れ替わりは Post が Pre の 40ms 前に並ぶものだけで(Pre は数えない)、spawn の Post は `SubagentStart` の 0.8 秒以上前に出るので
- *  (#4119)、0 未満の途中は数え違いである。知らない子の操作・読めない行も飛ばさず閉じる。 */
-function runningCodexSubagents(ledger: string, codexHome: string): SubagentCount {
-  let running = 0;
-  let checkVersion = false;
+/** 終わった子の状態は、最終回答を運ぶ object になる(0.174.0 の実測、#5221)。ほかは rust-v0.174.0 の `protocol/src/protocol.rs` の
+ *  `AgentStatus`。知らない状態は走っているものとして扱う。 */
+function hasStopped(status: unknown): boolean {
+  if (typeof status === "object" && status !== null) return "completed" in status || "errored" in status;
+  return status === "interrupted" || status === "shutdown";
+}
+
+/** 子を起こさないと分かっている親の操作だけが false。知らない操作・読めない行は、子が動いたかもしれない側に倒す(ADR 0547 決定2)。 */
+function mayMoveSubagent(event: Record<string, unknown> | undefined): boolean {
+  if (event === undefined || "agent_id" in event) return true;
+  if (event.hook_event_name !== "PreToolUse" && event.hook_event_name !== "PostToolUse") return true;
+  return event.tool_name !== "collaborationwait_agent" && event.tool_name !== "collaborationlist_agents";
+}
+
+/** Codex の走っている子は、最後の引数なしの `list_agents` の応答だけから読む(ADR 0547 決定1)—— それが読めなくても前の応答には戻らない。
+ *  無効にする行は応答の Post でなく Pre の後ろから探す: 間に起きた子は、応答に載っていないことがある。子が呼んだ応答は、自分の行が無効にする。 */
+function runningCodexSubagents(ledger: string): SubagentCount {
   const events = ledgerEvents(ledger);
-  const belowZero = () => ({ closed: `a subagent count below zero (${running})` });
-  for (const [index, event] of events.entries()) {
-    const unreadable = unreadableLine(index + 1);
-    if (event === undefined) return unreadable;
-    if (event.hook_event_name === "SubagentStart") continue;
-    if (event.hook_event_name === "SubagentStop") {
-      if (--running < 0) return belowZero();
-      continue;
-    }
-    if (event.hook_event_name !== "PreToolUse" && event.hook_event_name !== "PostToolUse") return unreadable;
-    const operation = codexChildOperation(event);
-    if (operation === "send") {
-      checkVersion = true;
-      continue;
-    }
-    if (operation === undefined) return { closed: `an unknown subagent operation ${String(event.tool_name).slice(0, 100)}` };
-    if (event.hook_event_name === "PreToolUse" || operation === "neutral") continue;
-    if (operation === "start") {
-      running += 1;
-      continue;
-    }
-    // interrupt の応答は JSON の文字列(`"{\"previous_status\":\"running\"}"`)
-    let response: { previous_status?: unknown };
-    try {
-      response = JSON.parse(event.tool_response as string);
-    } catch {
-      return unreadable;
-    }
-    if (response?.previous_status === "running" && --running < 0) return belowZero();
-  }
-  if (checkVersion && !usesMultiAgentV2(codexHome, events)) {
-    return { closed: "a send_message without confirmation of queue-only multi-agent v2" };
-  }
-  return { running };
+  if (events.length === 0) return { running: 0 };
+  const post = events.map(isListAgentsAnswer).lastIndexOf(true);
+  const listed = listedAgents(events[post]);
+  if (!listed) return { unconfirmed: true };
+  const pre = events.slice(0, post).findIndex((event) => event?.hook_event_name === "PreToolUse" && event.tool_use_id === listed.toolUseId);
+  if (pre === -1 || events.slice(pre + 1).some(mayMoveSubagent)) return { unconfirmed: true };
+  const running = listed.agents.filter((agent) => agent.agent_name !== "/root" && !hasStopped(agent.agent_status));
+  return running.length > 0 ? { listedRunning: running.map((agent) => agent.agent_name) } : { running: 0 };
 }
 
-/** 盤面の Codex home の下の台帳から、session の走っている子を数える口(`McpDeps.subagentLedgers` の Codex の行)。 */
+/** 盤面の Codex home の下の台帳から、session の走っている子を読む口(`McpDeps.subagentLedgers` の Codex の行)。 */
 export const codexSubagents = (codexHome: string) => (taskId: string, sessionId: number): SubagentCount =>
-  runningCodexSubagents(readLedger(codexLedgerPath(codexHome, taskId, sessionId)), codexHome);
+  runningCodexSubagents(readLedger(codexLedgerPath(codexHome, taskId, sessionId)));
 
 /** Claude の session の台帳。盤面の worker-logs の下で、worker の sandbox からは書けない(ADR 0452 決定5 —— allowWrite は workspace と
  *  task temp だけ)。stream と同じく残し、同じ dir の transcript(`<task>.<event id>.stream.jsonl`)と名前を分ける。 */
@@ -137,7 +101,7 @@ export function claudeLedgerPath(logDir: string, taskId: string, sessionId: numb
 function runningClaudeSubagents(ledger: string): SubagentCount {
   const last = new Map<string, unknown>();
   for (const [index, event] of ledgerEvents(ledger).entries()) {
-    if (event === undefined) return unreadableLine(index + 1);
+    if (event === undefined) return { closed: `an unreadable line ${index + 1} in the ledger` };
     if (event.hook_event_name !== "SubagentStart" && event.hook_event_name !== "SubagentStop") {
       return { closed: `an unknown hook event ${String(event.hook_event_name).slice(0, 100)} in the ledger` };
     }
