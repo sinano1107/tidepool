@@ -894,10 +894,11 @@ it("prepareMerge が返った後に宛先が変われば、返した関数は gh
 });
 
 // ADR 0545 決定4
-it.each<[string, string, string, { timeoutMs?: number }, RegExp]>([
-  ["非零の終了", "echo 'not mergeable' >&2; exit 1", "abc123", {}, /^Command failed: gh pr merge 7 [\s\S]*not mergeable/],
-  ["時間切れ", "exec sleep 5", "abc123", { timeoutMs: 200 }, /^`gh pr merge` timed out after 200 ms/],
-  ["OS が断った起動", "exit 0", "a".repeat(200_000), {}, /^spawn E2BIG$/],
+it.each<[string, string, string, { timeoutMs?: number }, unknown]>([
+  ["非零の終了", "echo 'not mergeable' >&2; exit 1", "abc123", {}, expect.stringMatching(/^Command failed: gh pr merge 7 [\s\S]*not mergeable/)],
+  // the timeout's message is stated by the `unansweredCalls` test below
+  ["時間切れ", "exec sleep 5", "abc123", { timeoutMs: 200 }, expect.any(String)],
+  ["OS が断った起動", "exit 0", "a".repeat(200_000), {}, "spawn E2BIG"],
 ])("prepareMerge が返した関数は、gh の%sを、gh の子プロセスの失敗として返す", async (_, script, head, options, message) => {
   const dir = await tempDir("tidepool-fakebin-");
   writeFileSync(join(dir, "gh"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
@@ -908,7 +909,7 @@ it.each<[string, string, string, { timeoutMs?: number }, RegExp]>([
   const failure = await Promise.resolve().then(() => merge(head)).catch((error: unknown) => error);
 
   expect(failure).toBeInstanceOf(GhProcessError);
-  expect((failure as Error).message).toMatch(message);
+  expect((failure as Error).message).toEqual(message);
 });
 
 it("prepareMerge が返した関数は、gh を起動する前の宛先の確認の失敗を、gh の子プロセスの失敗にしない", async () => {
@@ -1165,7 +1166,7 @@ it("本文を読まずに終わった gh の結末は、書き込みの失敗で
   // longer than a pipe holds, so the write is still going when gh ends
   const posted = ghClient(await makeAuth()).addIssueComment({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" }, "x".repeat(4 * 1024 * 1024));
 
-  await expect(posted).rejects.toMatchObject({ code: 1, stderr: "HTTP 502: Bad Gateway\n" });
+  await expect(posted).rejects.toMatchObject({ cause: { code: 1 }, stderr: "HTTP 502: Bad Gateway\n" });
 });
 
 it("addIssueComment は gh が comment id を刷らなければ、投稿の失敗でなく id を読めなかった失敗で投げる", async () => {
@@ -1502,7 +1503,7 @@ it("forkPrCredentialSettings は public なら設定を読まず、private な�
   ]);
 });
 
-// ADR 0330 決定2: 上限超過は到達不能 = 一時的失敗(untyped)。not_found に誤判定しない
+// ADR 0330 決定2: 上限超過は到達不能 = 一時的失敗(族を持たない `GhProcessError`)。not_found に誤判定しない
 it.each(unansweredCalls)("%s は gh が返らなくても上限で、どの呼び出しが何 ms で切れたかを書いた一時的失敗として返る(ADR 0330)", async (_, call) => {
   await withSleepingGh();
   const client = ghClient(await makeAuth(), { timeoutMs: 200 });

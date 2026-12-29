@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, type ExecFileException } from "node:child_process";
 import { promisify } from "node:util";
 import { assertGhVersion, GH_CLI_VERSION } from "./gh-cli-version.js";
 import { authedPush, comparedRepo, GIT_NETWORK_TIMEOUT_MS, type GitHubAuth, githubKey, HEAD_REPO_REMOTE, landingHeadRepo, recordMatches, workspaceNetworkDestination } from "./github-auth.js";
@@ -296,7 +296,6 @@ function prCheck({ name, context, conclusion, state, detailsUrl }: RollupEntry):
 /** A `gh` child that failed: it exited non-zero, could not be started, or ran out of time. The landing alone tells it from what failed before the
  *  start (ADR 0545 決定4), and it has no family on purpose (ADR 0522 決定8): the reads that count failures of no family count it. */
 export class GhProcessError extends Error {
-  code?: number | string | null;
   stderr?: Buffer | string;
   stdout?: Buffer | string;
   constructor(message: string, cause?: unknown) {
@@ -806,7 +805,7 @@ export class GhCliClient implements GitHubClient {
   /** ADR 0330 決定1・4 / ADR 0399 決定3: recheck the destination in the same synchronous section as spawning `gh` — nothing
    *  here awaits before the spawn. `gh` を非同期の子として撃つ —— 待つ間も盤面の実行の糸は止まらない(決定1)。上限はこの1箇所で効く
    *  (決定4)。上限超過は一時的失敗で、どの呼び出しが何 ms で切れたかを人間が読める文で持つ(決定2)。それ以外の失敗は元の文と
-   *  `code`・`stderr`・`stdout` を持つ(not-found の判定が読む)。どちらも `GhProcessError` で、撃つ前の失敗はこの型にしない。 */
+   *  `stderr`・`stdout` を持つ(not-found の判定が読む)。どちらも `GhProcessError` で、撃つ前の失敗はこの型にしない。 */
   private spawn(args: string[], repo: string, workspace?: WorkspaceConfig, issue?: IssueReadRef, { stdin, maxBuffer }: GhIo = {}): Promise<string> {
     const destination = workspace && workspaceNetworkDestination(workspace);
     // ADR 0430 決定2: the recorded repo is compared with the live destination first, so a re-registration before or during the
@@ -817,8 +816,8 @@ export class GhCliClient implements GitHubClient {
     const cwd = workspace?.path;
     const env = this.auth.env(repo);
     const failed = (err: unknown) => {
-      const { message, code, stderr, stdout } = err as GhProcessError;
-      return Object.assign(new GhProcessError(message, err), { code, stderr, stdout });
+      const { message, stderr, stdout } = err as ExecFileException;
+      return Object.assign(new GhProcessError(message, err), { stderr, stdout });
     };
     const start = () => execFileAsync("gh", args, { cwd, env, timeout: this.timeoutMs, ...(maxBuffer && { maxBuffer }) });
     let running: ReturnType<typeof start>;

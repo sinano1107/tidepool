@@ -464,8 +464,8 @@ const BOARD_CALL = {
   loggedHand: allButUnclassified(unreached("logged"), copied("logged", 5129)),
 } satisfies Record<string, Column>;
 
-/** What stops the place, or was stopped already, wherever the refs are compared: the cells that `landingRefCheck` and `rootlessRefCheck` share. */
-const REF_CHECK_STOPS = {
+/** The cells that the two ref-check stages, `landingRefCheck` and `rootlessRefCheck`, share. */
+const REF_CHECK_SHARED = {
   gitTool: decided("unverifiedQuarantine", "0403 決定4"),
   stopRaised: decided("rootFailure", "0444 決定1"),
   refsMoved: decided("placeQuarantine", "0370 決定1"),
@@ -492,7 +492,7 @@ const REF_BASELINE = {
    *  convergence turns it into the root's promotion failure question, the auto-merge tick only logs it and keeps the PR queued (ADR 0229 決定1;
    *  #5077 asks again), and a human door refuses. */
   landingRefCheck: {
-    ...REF_CHECK_STOPS,
+    ...REF_CHECK_SHARED,
     host: decided("rootFailure", "0545 決定2"),
     unclassified: decided("rootFailure", "0433 決定2"),
     ...cells(
@@ -503,9 +503,11 @@ const REF_BASELINE = {
     ),
   },
   /** The same check before it is known which root it is for: before the write-target pass, and before the lineage of a landing candidate is read.
-   *  A `rootFailure` there would reach no human, or would ask on a child that is no root (ADR 0545 決定5). */
+   *  Where it differs from `landingRefCheck` it keeps the Quarantine: a `rootFailure` there would reach no human, or would ask on a child that is
+   *  no root (ADR 0545 決定5). The cells are today's behaviour, the shared `rootFailure` ones too; #5458 decides them, `firstCaptureUnresolved`
+   *  included. */
   rootlessRefCheck: {
-    ...REF_CHECK_STOPS,
+    ...REF_CHECK_SHARED,
     ...cells(copied("unverifiedQuarantine", 5458), "host", "unclassified"),
     ...cells(
       unreached("unverifiedQuarantine"),

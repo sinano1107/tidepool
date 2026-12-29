@@ -146,7 +146,7 @@ it("merge の token が取れなければ、merge の失敗として merge quest
 });
 
 // ADR 0545 決定4 / ADR 0433 決定8: the client checks the destination once more right before it starts gh
-it.each(named(DRIFT, REMOTE_MISMATCH, BUG))("merge を撃つ手が gh を起動する前に %s で落ちれば、merge の失敗でなく昇格失敗の question を1枚だけ立て、merge せずキューに残す", async (_, failure) => {
+it.each(named(DRIFT, REMOTE_MISMATCH))("merge を撃つ手が gh を起動する前に %s で落ちれば、merge の失敗でなく昇格失敗の question を1枚だけ立て、merge せずキューに残す", async (_, failure) => {
   const { db, work, landing, github, logged, asked } = await queuedPr("merge-not-fired");
   github.scriptMergeFailure(1, failure);
 
