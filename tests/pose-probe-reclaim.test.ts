@@ -6,17 +6,19 @@ import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { appendEvent } from "../src/events.js";
 import { getTask } from "../src/tasks.js";
-import { commitRoomCopy, recordedInterviewRoom, taskRunPlaceForBoard } from "../src/workspace.js";
+import { commitRoomCopy, compareAcceptanceRefs, holdsBaseline, recordedInterviewRoom, taskRunPlaceForBoard } from "../src/workspace.js";
 import {
   api,
   bootTidepool,
   callAsTask,
   checkoutOf,
   expectPoseReclaimed,
+  fixGitDates,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   makeWorkspace,
   questions,
+  runNow,
   servedQuarantineQuestion,
   sessionId,
   shimGit,
@@ -185,4 +187,76 @@ it.each([
   await expectPoseReclaimed(board, root.id, session, res, "");
   const stopped = (await servedQuarantineQuestion(board, "workspace", root.id)) !== undefined;
   expect(stopped || readsWhole(room, id)).toBe(true);
+});
+
+const keptRefs = (room: string) => git(room, "for-each-ref", "--format=%(refname)", "refs/keep-around/").split("\n").filter(Boolean).sort();
+
+/** 面接室の Quarantine は立っておらず、面接室の全 ref(残った keep-around を含む)が基準と一致する。 */
+async function expectRoomAtBaseline(board: Tidepool, rootId: string) {
+  await vi.waitFor(async () => expect((await api(board.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined(), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+  expect(await servedQuarantineQuestion(board, "workspace", rootId)).toBeUndefined();
+  // 基準の行が無い名前は比べずに通るので、行があることも言う
+  expect(holdsBaseline(board.db, rootId)).toBe(true);
+  expect(() => compareAcceptanceRefs(board.db, recordedInterviewRoom(board.db, rootId)!, board.clock.now())).not.toThrow();
+}
+
+// #3932: 記録に無い keep-around は食い違いに見えるが、基準への予告と畳みは record transaction より前に commit されていて巻き戻らず、
+// 出題の head を読む手はどれも ref でなく決定記録から引く。写しの commit の日付は秒の粒度なので、同じ秒の出し直しは同じ sha を予告し直す
+it.each([
+  ["次の秒", false],
+  ["同じ秒", true],
+] as const)("記録に失敗した出題の keep-around が面接室に残っても、%sの retry の出題は記録され、監査と受験者は記録された head を読み、面接室は quarantine されない", async (_, sameSecond) => {
+  if (sameSecond) await fixGitDates();
+  const { board, root, session, room, checkout } = await pickedRoot("pose-reclaim-leftover-ref");
+  writeFileSync(join(checkout, "probe.txt"), "the environment\n");
+  hook.record = new Database.SqliteError("database is locked", "SQLITE_BUSY");
+
+  const failed = await callAsTask(board, root.id, "pose_probe", POSE);
+  Object.assign(hook, UNHOOKED);
+
+  const leftover = keptRefs(room);
+  expect(leftover).toHaveLength(1);
+  const lost = git(room, "rev-parse", leftover[0]!);
+  expect(leftover).toEqual([`refs/keep-around/${lost}`]);
+  expect(git(room, "show", `${lost}:probe.txt`)).toBe("the environment");
+  await expectPoseReclaimed(board, root.id, session, failed, "database is locked");
+  await expectRoomAtBaseline(board, root.id);
+  expect(keptRefs(room)).toEqual(leftover);
+
+  if (!sameSecond) await new Promise((resolve) => setTimeout(resolve, 1050 - (Date.now() % 1000)));
+  const failure = (await questions(board)).find((question) => question.parent_id === root.id && question.status === "todo");
+  expect((await api(board.baseUrl, "POST", `/api/tasks/${failure.id}/answer`, { answers: ["retry"] })).status).toBe(200);
+  await runNow(board, root.id);
+  expect(String(sessionId(board.db, root.id))).not.toBe(session);
+  expect(board.worker.started.at(-1)!.id).toBe(root.id);
+  const retried = checkoutOf(board.db, root.id);
+  expect(retried).not.toBe(checkout);
+  writeFileSync(join(retried, "probe.txt"), "the environment\n");
+
+  const posed = await callAsTask(board, root.id, "pose_probe", POSE);
+
+  expect(posed.isError, posed.content[0].text).toBeFalsy();
+  const records = (await api(board.baseUrl, "GET", `/api/tasks/${root.id}/events`)).json.filter((event: any) => event.payload.interview_probe);
+  expect(records).toHaveLength(1);
+  const { head } = records[0].payload;
+  expect(head === lost).toBe(sameSecond);
+  expect(keptRefs(room)).toEqual([...new Set([...leftover, `refs/keep-around/${head}`])].sort());
+  await expectRoomAtBaseline(board, root.id);
+
+  const { audit_id: auditId } = JSON.parse(posed.content[0].text);
+  await runNow(board, auditId);
+  const envelope = JSON.parse((await callAsTask(board, auditId, "get_current_task", {})).content[0].text);
+  expect(envelope.interview_audit.head).toBe(head);
+  expect(git(envelope.interview_audit.interview_room, "rev-parse", "HEAD")).toBe(head);
+  const accepted = await callAsTask(board, auditId, "complete_audit", { verdict: "accepted", findings: "the probe asks for the measured tier's work" });
+  expect(accepted.isError, accepted.content[0].text).toBeFalsy();
+  board.worker.exit(auditId);
+  await expectRoomAtBaseline(board, root.id);
+
+  const examinees = (await api(board.baseUrl, "GET", "/api/tasks")).json.filter((task: any) => task.interview_root_id === root.id);
+  expect(examinees).toHaveLength(1);
+  await runNow(board, examinees[0].id);
+  expect(board.worker.started.at(-1)!.id).toBe(examinees[0].id);
+  expect(git(checkoutOf(board.db, examinees[0].id), "rev-parse", `task/${examinees[0].id}`)).toBe(head);
+  await expectRoomAtBaseline(board, root.id);
 });
