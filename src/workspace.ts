@@ -7344,10 +7344,13 @@ function resolutionForHumanText(db: Db, workspace: WorkspaceConfig, base: string
   );
 }
 
+/** 託した作業台の question と、作業台を開き直した拒否の文。盤面は託された merge が解き終わっているかを知らないので、どちらでも成り立つ文にする。review を
+ *  判じるのは解き手の完了だけなので、受けていないと言う(ADR 0482 の Status 追記、#5541)。 */
 function handoffWorkbenchText(named: WorkspaceConfig, base: string, target: string, carried: string, tip: string): string {
   const { path } = openWorkbench(named, base, target, `refs/heads/${carried}`, tip);
-  return `The conflict resolver handed off its partial merge (${tip}) at ${path}. ` +
-    `Finish resolving the conflict and commit on ${target}, keeping ${tip} in its history. Then answer \`${MERGE_BACK_WORKBENCH_OPTIONS[0]}\`.`;
+  return `The conflict resolver handed off its merge (${tip}) at ${path}. This resolution has not been reviewed, so check it before you take it in. ` +
+    `If anything needs fixing, such as remaining conflict markers, fix it and commit on ${target}, keeping ${tip} in its history. ` +
+    `If nothing does, you do not need to commit. Then answer \`${MERGE_BACK_WORKBENCH_OPTIONS[0]}\`.`;
 }
 
 /** ADR 0482 決定11: open at the resolver's tip before recording the handoff and cancellation together. */
@@ -7404,7 +7407,6 @@ function takeInConflictWorkbench(db: Db, named: WorkspaceConfig, { target, carri
     if (taskRefAsRecorded(db, named, ref, "before workbench intake") !== tip) throw new DomainError(`The handoff no longer has its recorded tip ${tip} on ${carried}.`);
     const otherTasks = taskWriteOtherTasks(db, named, { target, carried, again: "answer again" });
     const beforeWrite = (read: VerifiedTip) => {
-      if (read.tip === tip) throw new IntakeRefusedError(`Finish resolving the conflict and commit on ${target} before answering \`take in\`.`);
       const values = resolverValuesOf(db, taskId);
       if (values === undefined) throw new Error(`Missing recorded merge inputs for handoff from ${carried}.`);
       const literalGit = (repo: string, ...args: string[]) => workerRepoGit(repo, "--literal-pathspecs", ...args);

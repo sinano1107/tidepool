@@ -77,11 +77,14 @@ const OPEN = `<<<<<<< ${RESOLVER_OURS_LABEL}`;
 const CLOSE = `>>>>>>> ${RESOLVER_COUNTERPART_REF}`;
 const isBase = (marker: string) => marker === "|||||||" || marker.startsWith("||||||| ");
 
-/** Match the board's labels even when conflict-marker-size varies by path. */
+/** Match the board's labels even when conflict-marker-size varies by path. Git appends `:<path>` to a label when a side renamed the file, and
+ *  writes `ours` / `theirs` when `git checkout --conflict` or `-m` makes the markers again. */
 export function hasResolverConflictMarkers(text: string): boolean {
   return text.split(/\r?\n/).some((line) => {
     const marker = /^(<+|>+) (.*)$/.exec(line);
-    return marker !== null && (marker[1]![0] === "<" ? marker[2] === RESOLVER_OURS_LABEL : marker[2] === RESOLVER_COUNTERPART_REF);
+    if (marker === null) return false;
+    const labels = marker[1]![0] === "<" ? [RESOLVER_OURS_LABEL, "ours"] : [RESOLVER_COUNTERPART_REF, "theirs"];
+    return labels.some((label) => marker[2] === label || marker[2]!.startsWith(`${label}:`));
   });
 }
 

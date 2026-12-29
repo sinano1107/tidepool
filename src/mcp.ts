@@ -619,7 +619,7 @@ const COMMAND_LINES_LIMIT = 20;
 
 /** 盤面が見た、まだ走っている作業と、止まっていると確かめられない subagent(ADR 0452 決定2・3 / ADR 0547 決定1)。拒否文の節ごとに1つで、
  *  空なら何も走っていない。材料は容器の作業の process と session の subagent の台帳。容器が無い・一覧が読めない・session の Harness の記録が無い・台帳が読めないのは worker に直せず、拒んでも
- *  escalate を指すだけなので、拒まずに投げる(runner が回収する、ADR 0424 決定2)。 */
+ *  門を通らない出口を指すだけなので、拒まずに投げる(runner が回収する、ADR 0424 決定2)。 */
 function runningWork(deps: McpDeps, task: Task): string[] {
   const sessionId = deps.slot.currentSessionId!;
   // ADR 0477 決定3: 上限に届いた台帳は以後の subagent を数えない —— 当たった session はもう回収されていて、成果を記録しない
@@ -650,16 +650,16 @@ const UNCONFIRMED_SUBAGENTS = `The board cannot confirm that this session's suba
 
 /** 走っている subagent の節(ADR 0452 決定3)。台帳はどの Harness の session も持つ。`worker_spawned` の
  *  記録の無い session は worker を起こしていないので数えない。台帳の読み口の無い盤面は数えられないので回収する(容器の無い盤面と同じ)。
- *  数えられなかった Claude の台帳は、待っても開かないので使える場合は escalate を名指す。Codex の子は、`list_agents` を呼び直せば確かめられる
- *  (ADR 0547 決定4)。 */
+ *  数えられなかった Claude の台帳は、待っても開かないので門を通らない出口(escalate、解き手は hand_conflict_to_human)を名指す(ADR 0452 決定4
+ *  とその Status 追記、#5541)。Codex の子は、`list_agents` を呼び直せば確かめられる(ADR 0547 決定4)。 */
 function runningSubagents(deps: McpDeps, task: Task, sessionId: number, harness: Harness | undefined): string[] {
   if (!harness) return [];
   const count = deps.subagentLedgers?.[harness];
   if (!count) throw new Error(`the board has no ${harness} subagent ledger reader, so it cannot check that no subagent is still running`);
   const counted = count(task.id, sessionId);
   if ("closed" in counted) {
-    const exit = resolverMarkOf(deps.db, task.id) ? "" : " Call escalate.";
-    return [`The board cannot count this session's subagents: it saw ${counted.closed}, so this check stays closed for the rest of the session.${exit}`];
+    const exit = resolverMarkOf(deps.db, task.id) ? "hand_conflict_to_human" : "escalate";
+    return [`The board cannot count this session's subagents: it saw ${counted.closed}, so this check stays closed for the rest of the session. Call ${exit}.`];
   }
   if ("unconfirmed" in counted) return [UNCONFIRMED_SUBAGENTS];
   if ("listedRunning" in counted) {
@@ -668,7 +668,12 @@ function runningSubagents(deps: McpDeps, task: Task, sessionId: number, harness:
   return counted.running > 0 ? [`Subagents still running in this session: ${counted.running}. Wait for them to finish or interrupt them.`] : [];
 }
 
-/** ADR 0452 決定2・4: 走っている作業の拒否。直し方を先に言い、盤面が見たものを後に名指す。解き手には escalate が無い(ADR 0482 決定11)。
+const RESOLVER_EXIT =
+  "If you cannot, or the board still cannot confirm that the work has stopped, commit the merge on your task branch and call hand_conflict_to_human. " +
+  "In the analysis, say that the board could not confirm that the work had stopped, and if you finished resolving the merge, say that too.";
+
+/** ADR 0452 決定2・4: 走っている作業の拒否。直し方を先に言い、盤面が見たものを後に名指す。解き手には escalate が無い(ADR 0482 決定11)ので、
+ *  代わりの出口と、託した解決を受け取る人間に分析で伝えることを名指す(ADR 0452 の Status 追記、#5541)。
  *  subagent を確かめられないだけなら、もう止まっているかもしれないので「走っている」とも「待て」とも言わない。 */
 const stillRunningRefusal = (verb: string, running: string[], resolver: boolean) => {
   const [seen, fix] = running.every((section) => section === UNCONFIRMED_SUBAGENTS)
@@ -676,7 +681,7 @@ const stillRunningRefusal = (verb: string, running: string[], resolver: boolean)
     : ["work is still running", "Wait for it to finish or stop it"];
   return new DomainError(
     `${seen} in this session, so the board does not record it as finished. ` +
-      `${fix}, then call ${verb} again.${resolver ? "" : " If you cannot, call escalate."}\n${running.join("\n")}`,
+      `${fix}, then call ${verb} again. ${resolver ? RESOLVER_EXIT : "If you cannot, call escalate."}\n${running.join("\n")}`,
   );
 };
 
@@ -1456,7 +1461,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       },
       ({ analysis }) => {
         let record: ReturnType<typeof prepareConflictHandoff>;
-        return [true, (task) => (actorId, now) => {
+        // ADR 0452 の Status 追記(#5541): escalate を伏せた解き手の、門を通らない出口
+        return [false, (task) => (actorId, now) => {
           const question = record(actorId, now);
           return { id: task.id, status: "cancelled", question_id: question.id };
         }, (task) => {
