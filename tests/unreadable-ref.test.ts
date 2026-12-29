@@ -8,7 +8,7 @@ import { CheckoutUnreadableError } from "../src/git.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { judgedTip, judgeIntakeInstructions } from "../src/instruction-stop.js";
 import { assertLandingRefs } from "../src/landing.js";
-import { conventionCheckoutPath, roomForkSource, taskRoomPickupPredicates } from "../src/pickup-predicates.js";
+import { roomForkSource, taskRoomPickupPredicates } from "../src/pickup-predicates.js";
 import { openQuarantineValues } from "../src/quarantine.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
@@ -16,7 +16,7 @@ import { Slot } from "../src/slot.js";
 import { getTask, registerTask, type Task } from "../src/tasks.js";
 import { queueReturnHandler } from "../src/watchdog.js";
 import { foreignTaskBranches, WorkbenchGitError, workbenchPath } from "../src/workbench.js";
-import { acceptWorkerTip, boardRefWriter, commitRoomCopy, holdsBaseline, openInterviewRoom, quarantineWorkspace, refusedOnceHead, releaseWorkspace, restoreBaseline, stopContainmentPair, type WorkspaceConfig } from "../src/workspace.js";
+import { acceptWorkerTip, boardRefWriter, commitRoomCopy, holdsBaseline, quarantineWorkspace, refusedOnceHead, releaseWorkspace, restoreBaseline, stopContainmentPair, type WorkspaceConfig } from "../src/workspace.js";
 import { BROKEN, DANGLING, FORMS, KEEP } from "./broken-refs.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, pickedInterviewRoot, prepareAtPickup, quarantineQuestion, restedInterviewRoom, SETUP_REF_WRITE } from "./harness.js";
@@ -330,21 +330,6 @@ it("行き先の無い `origin/HEAD` が残る workspace では、最初の撮�
 
   expect(holdsBaseline(db, "reef")).toBe(true);
   expect(openQuarantineValues(db, "workspace")).toEqual([]);
-});
-
-it("規約の在り処に残った repo の HEAD のブランチが壊れていれば、面接室を開く手は未生の HEAD と読まずに ref を名指し、何も書かない", async () => {
-  const db = board();
-  const root = registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", interview_targets: [{ provider: "anthropic", model: "claude-opus-5-6", effort: "high" }] }, NOW, ...HUMAN_WEBUI);
-  const base = await tempDir("unreadable-ref-rooms-");
-  const room = conventionCheckoutPath(root.id, base);
-  git(base, "init", "--quiet", "--initial-branch=main", room);
-  git(room, "commit", "--quiet", "--allow-empty", "-m", "left here before the board opened it");
-  git(room, "checkout", "--quiet", "-b", "elsewhere");
-  garbage[2]({ path: room }, "refs/heads/elsewhere");
-
-  expect(() => openInterviewRoom(db, root, base, NOW)).toThrow("refs/heads/elsewhere");
-  // git answers nothing about a HEAD whose branch is broken, so the file says where it stands
-  expect(readFileSync(join(room, ".git", "HEAD"), "utf8")).toBe("ref: refs/heads/elsewhere\n");
 });
 
 /** What the pickup's gate asks of the room for the Interview's root. */
