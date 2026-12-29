@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { issueRepoOf, registerTask, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
-import { updateWorkspace } from "../src/workspace-create.js";
+import { listWorkspaceViews, updateWorkspace } from "../src/workspace-create.js";
 import {
   api,
   bootTidepool,
@@ -17,6 +17,7 @@ import {
   HUMAN_WEBUI,
   makeLandingWorkspace,
   managementMcpClient,
+  markPickedUp,
   type Tidepool,
 } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
@@ -63,10 +64,10 @@ async function boot(options: Parameters<typeof bootTidepool>[0] = {}): Promise<v
 }
 
 /** 宣言した repo の issue `number` を委任する。issue には人間の label が1枚付いている。 */
-function delegate(number = 7): Task {
+function delegate(number = 7, under: { parent_id?: string; decompose_reason?: string } = {}): Task {
   t.github.scriptIssue(number, { title: "fix login", body: "Fix it.", comments: [] });
   t.github.scriptLabelChange(number, "labeled", "ready-for-agent");
-  return registerTask(t.db, { type: "work", workspace: "reef", github_issue_number: number, issue_repo: issueRepo }, t.clock.now(), ...HUMAN_WEBUI);
+  return registerTask(t.db, { type: "work", workspace: "reef", github_issue_number: number, issue_repo: issueRepo, ...under }, t.clock.now(), ...HUMAN_WEBUI);
 }
 
 /** 次の pickup まで時計を進める。label の回もその間に回る。 */
@@ -161,6 +162,64 @@ it("GitHub に書けなければ task の event に1回だけ残して task も 
   expect(await labelEvents(root.id)).toEqual([failed, { kind: "issue_labels_recovered", issue_number: 7 }]);
 });
 
+it("拾われる前の子の issue に書けなければ、その子の event に1回だけ残す", async () => {
+  await boot();
+  const root = registerTask(t.db, { type: "work", title: "plan", purpose: "p", completion_criteria: "c", workspace: "reef" }, t.clock.now(), ...HUMAN_WEBUI);
+  markPickedUp(t.db, root.id, t.clock.now());
+  const child = delegate(8, { parent_id: root.id, decompose_reason: "split" });
+  expect(child).toMatchObject({ parent_id: root.id, workspace: null });
+  t.github.scriptLabelFailure(new Error("HTTP 502"));
+  await expectLabels([], 8);
+  await expectLabels([], 8);
+  expect(await labelEvents(child.id)).toEqual([{ kind: "issue_labels_failed", issue_number: 8, reason: "HTTP 502" }]);
+});
+
+it("外せなかった label がまた要るようになれば、GitHub を呼ばずに戻ったと1回だけ残し、次の失敗をまた残す", async () => {
+  await boot();
+  const root = delegate();
+  await expectLabels([POOL]);
+  const on = declared;
+  const off = { ...on, issue_state_labels: undefined };
+  const failed = { kind: "issue_labels_failed", issue_number: 7, reason: "HTTP 502" };
+  const recovered = { kind: "issue_labels_recovered", issue_number: 7 };
+  t.github.scriptLabelFailure(new Error("HTTP 502"));
+  declared = off;
+  await expectLabels([POOL]);
+  expect(await labelEvents(root.id)).toEqual([failed]);
+
+  const written = [...t.github.labelCalls];
+  declared = on;
+  await expectLabels([POOL]);
+  await expectLabels([POOL]);
+  expect(t.github.labelCalls).toEqual(written);
+  expect(await labelEvents(root.id)).toEqual([failed, recovered]);
+
+  declared = off;
+  await expectLabels([POOL]);
+  expect(await labelEvents(root.id)).toEqual([failed, recovered, failed]);
+});
+
+it("戻ったと残せなければ最後の label の記録も残り、task が決着していても次の回が戻ったと残す", async () => {
+  await boot();
+  const root = delegate();
+  await expectLabels([POOL]);
+  t.github.scriptLabelFailure(new Error("HTTP 502"));
+  await api(t.baseUrl, "POST", `/api/tasks/${root.id}/cancel`, {});
+  await expectLabels([POOL]);
+  const failed = { kind: "issue_labels_failed", issue_number: 7, reason: "HTTP 502" };
+  expect(await labelEvents(root.id)).toEqual([failed]);
+
+  // setup のみ: 最後の label を外した後、戻ったと残す前に盤面が落ちた姿
+  t.db.exec("CREATE TEMP TRIGGER recovery_fails BEFORE INSERT ON events WHEN NEW.kind = 'issue_labels_recovered' BEGIN SELECT RAISE(ABORT, 'the board fell'); END");
+  t.github.scriptLabelFailure(null);
+  await expectLabels([]);
+  expect(await labelEvents(root.id)).toEqual([failed]);
+  t.db.exec("DROP TRIGGER recovery_fails");
+
+  await expectLabels([]);
+  expect(await labelEvents(root.id)).toEqual([failed, { kind: "issue_labels_recovered", issue_number: 7 }]);
+});
+
 it("label を付けた直後に盤面が落ちて、その間に要らなくなっても、起動し直した盤面が外す", async () => {
   const dir = await tempDir("tidepool-state-labels-");
   await boot({ dir });
@@ -219,17 +278,21 @@ it("同じ issue を持つ未着地の task が2つあっても、回のたび�
 it("issue_state_labels は HTTP でも管理MCP でも確認なしに宣言へ書かれ、false で消え、一覧に出る", async () => {
   const registryDir = await makeRegistry({ "workspaces.yaml": "lagoon:\n  path: /tmp/lagoon\n  repo: https://github.com/acme/lagoon.git\n" });
   const registry = { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME };
-  await boot({ workspaceAdmin: { update: (input) => updateWorkspace(input, { db: t.db, clock: t.clock, registry, workspacesBaseDir: t.dir }) } });
+  const deps = () => ({ db: t.db, clock: t.clock, registry, workspacesBaseDir: t.dir });
+  await boot({ workspaceAdmin: { update: (input) => updateWorkspace(input, deps()), list: () => listWorkspaceViews(deps(), "configured") } });
   const yaml = () => readFileSync(join(registryDir, "workspaces.yaml"), "utf8");
 
   expect(await api(t.baseUrl, "PATCH", "/api/workspaces/lagoon", { issue_state_labels: true })).toMatchObject({ status: 200 });
   expect(yaml()).toContain("issue_state_labels: true");
+  const listed = async () => (await api(t.baseUrl, "GET", "/api/workspaces")).json.workspaces.find(({ name }: any) => name === "lagoon").issue_state_labels;
+  expect(await listed()).toBe(true);
 
   const client = await managementMcpClient(t.baseUrl);
   onTestFinished(() => client.close());
   const update = (issue_state_labels: boolean) => client.callTool({ name: "update_workspace", arguments: { name: "lagoon", issue_state_labels } });
   expect((await update(false)).isError ?? false).toBe(false);
   expect(yaml()).not.toContain("issue_state_labels");
+  expect(await listed()).toBeUndefined();
   expect((await update(true)).isError ?? false).toBe(false);
   expect(yaml()).toContain("issue_state_labels: true");
 

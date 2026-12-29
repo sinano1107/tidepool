@@ -5,10 +5,11 @@ import { appendEvent } from "../src/events.js";
 import { issueStateLabels } from "../src/issue-state-labels.js";
 import { writePrOutcome } from "../src/landing.js";
 import { registerQuarantine } from "../src/quarantine.js";
+import type { QuestionKind } from "../src/question-kind.js";
 import { cancelTaskDirectly, getTask, listChildren, pickupTask, recordPrOpened, registerCiRepair, registerFailureQuestion, registerResolver, registerTask, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { type FakeClock, fakeHead } from "./fakes.js";
-import { completeOnTaskBranch, decomposedChild, fileRepair, HUMAN_WEBUI, settleReview } from "./harness.js";
+import { completeOnTaskBranch, decomposedChild, fileRepair, HUMAN_WEBUI, markPickedUp, settleReview } from "./harness.js";
 import { openBoard } from "./landing-fixture.js";
 
 // ADR 0546: あるべき状態の label を盤面の記録から導く。domain 層の釘(ADR 0107): 記録の状態を作り、issue ごとの label の名前を読む。
@@ -28,9 +29,9 @@ const reviewOf = (db: Db, task: Task) => listChildren(db, task.id).find(({ type 
 const openPr = (db: Db, clock: FakeClock, task: Task, merge: "auto_if_ci_green" | "escalate" | "external") =>
   recordPrOpened(db, getTask(db, task.id)!, 11, fakeHead(11), clock.now(), { merge }, undefined);
 
-/** 盤面全体の導出。宣言は `workspaces`、読めない名前は無いものとして渡す。 */
+/** 盤面全体の導出。宣言は `workspaces`、読めない名前は無いものとして渡す。盤面の既定は lagoon。 */
 const derive = (db: Db, workspaces: WorkspaceConfig[] = [REEF]) =>
-  issueStateLabels(db, { placeOf: (name) => workspaces.find((workspace) => workspace.name === name), iconOf: (agent) => ICONS[agent] });
+  issueStateLabels(db, { placeOf: (name) => workspaces.find((workspace) => workspace.name === (name ?? "lagoon")), iconOf: (agent) => ICONS[agent] });
 
 /** issue `number` のあるべき label の名前。対象でなければ空、宣言が読めなければ null。 */
 const labelsOf = (db: Db, number = 7, workspaces?: WorkspaceConfig[]) => {
@@ -121,6 +122,40 @@ it("task を名指さない Quarantine の question は、どの issue にも出
   expect(labelsOf(db)).toEqual([POOL]);
 });
 
+it.each<{ kind: QuestionKind["kind"]; ask: (root: Task) => QuestionKind; labels: string[] }>([
+  { kind: "local_merge", ask: ({ id }) => ({ kind: "local_merge", task_id: id, tip: null }), labels: ["🐚 human · merge"] },
+  { kind: "pr_promotion_retry", ask: ({ id }) => ({ kind: "pr_promotion_retry", task_id: id, tip: null }), labels: ["🐚 human · answer"] },
+  { kind: "intake", ask: () => ({ kind: "intake", workspace: "reef" }), labels: [POOL] },
+  { kind: "cli_auth_expiry_warning", ask: () => ({ kind: "cli_auth_expiry_warning", expiry: 1_800_000_000_000 }), labels: [POOL] },
+])("木の外に立つ $kind の question で、完了した根の issue は $labels になり、ほかの issue は変わらない", async ({ ask, labels }) => {
+  const { db, clock } = await openBoard();
+  const root = issueTask(db, clock);
+  issueTask(db, clock, { number: 8 });
+  finish(db, clock, root);
+  settleReview(db, reviewOf(db, root), "same", clock.now());
+  registerTask(
+    db,
+    { type: "question", title: "q", purpose: "p", completion_criteria: "c", question: [{ title: "q", options: ["a", "b"], recommendation: "a" }], question_kind: ask(root) },
+    clock.now(), BOARD_ACTOR_ID, "board",
+  );
+  expect(labelsOf(db)).toEqual(labels);
+  expect(labelsOf(db, 8)).toEqual([POOL]);
+});
+
+it("拾われる前の子の issue は、盤面の既定でなく木の workspace の宣言で出す", async () => {
+  const { db, clock } = await openBoard();
+  const lagoon: WorkspaceConfig = { ...REEF, name: "lagoon", repo: "https://github.com/acme/lagoon.git", issue_state_labels: undefined };
+  const root = issueTask(db, clock);
+  markPickedUp(db, root.id, clock.now());
+  const child = registerTask(
+    db, { type: "work", workspace: "reef", github_issue_number: 8, issue_repo: "acme/reef", parent_id: root.id, decompose_reason: "split" }, clock.now(), ...HUMAN_WEBUI,
+  );
+  expect(child).toMatchObject({ parent_id: root.id, workspace: null });
+  expect(labelsOf(db, 8, [REEF, lagoon])).toEqual([POOL]);
+  registerFailureQuestion(db, child, "stuck", "it stopped", clock.now());
+  expect(labelsOf(db, 8, [REEF, lagoon])).toEqual(["🐚 human · answer"]);
+});
+
 it("CI の修理子と解き手は repairing、親が分解した子と、子の成果を受け取って再開した親は building", async () => {
   const { db, clock } = await openBoard();
   const root = issueTask(db, clock);
@@ -159,11 +194,11 @@ it("無人 merge のキューにあっても、未決着の子があれば CI �
 
 it("取り消し、merge されずに閉じた PR、着地の無い完了では label が無くなり、着地した後の修理でも付き直さない", async () => {
   const { db, clock } = await openBoard();
-  const [cancelled, closed, empty] = [1, 2, 3].map((number) => issueTask(db, clock, { number })) as [Task, Task, Task];
+  const [cancelled, closed, empty, landed] = [1, 2, 3, 4].map((number) => issueTask(db, clock, { number })) as [Task, Task, Task, Task];
   cancelTaskDirectly(db, cancelled, null, clock.now(), {}, "webui");
   expect(labelsOf(db, 1)).toEqual([]);
 
-  for (const root of [closed, empty]) {
+  for (const root of [closed, empty, landed]) {
     finish(db, clock, root);
     settleReview(db, reviewOf(db, root), "same", clock.now());
   }
@@ -173,9 +208,11 @@ it("取り消し、merge されずに閉じた PR、着地の無い完了では 
   appendEvent(db, { taskId: empty.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "nothing_to_land", base: fakeHead(2), landed_tip: fakeHead(3) }, at: clock.now() });
   expect(labelsOf(db, 3)).toEqual([]);
 
-  const repair = registerTask(db, { type: "work", title: "fix", purpose: "p", completion_criteria: "c", parent_id: closed.id }, clock.now(), BOARD_ACTOR_ID, "board");
+  openPr(db, clock, landed, "auto_if_ci_green");
+  writePrOutcome(db, landed.id, { kind: "pr_merged", pr_number: 11, head: fakeHead(11) }, clock.now());
+  const repair = registerTask(db, { type: "work", title: "fix", purpose: "p", completion_criteria: "c", parent_id: landed.id }, clock.now(), BOARD_ACTOR_ID, "board");
   start(db, clock, repair);
-  expect(labelsOf(db, 2)).toEqual([]);
+  expect(labelsOf(db, 4)).toEqual([]);
 });
 
 it("同じ issue を持つ未着地の task が2つあれば、動きは合わせて出し、待ちはどちらも動いていないときだけ1枚出す", async () => {

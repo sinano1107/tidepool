@@ -7,7 +7,7 @@ import { landingState, rootPrOutcome } from "./landing.js";
 import { type QuestionKind, questionKindOf } from "./question-kind.js";
 import type { RegistryCandidates } from "./registry.js";
 import { isSettled, unsettledSql } from "./task-status.js";
-import { getTask, isRepairType, issueRepoOf, landingUnendedSql, subtreeSql, type Task, type TierRef, taskIdsOfIssue, taskIssueRef } from "./tasks.js";
+import { derivedWorkspace, derivedWorkspaceSql, getTask, isRepairType, issueRepoOf, landingUnendedSql, subtreeSql, type Task, type TierRef, taskIdsOfIssue, taskIssueRef } from "./tasks.js";
 import { loggedAs, settleFailure, tryRead } from "./unattended-failure.js";
 import type { WorkspaceConfig, WorkspaceResolver } from "./workspace.js";
 
@@ -126,7 +126,7 @@ export function issueStateLabels(
   // shortcut: a settled child's issue has no label, until #5490 gives it its root's
   const holders = db
     .prepare(
-      `SELECT t.id, t.workspace, t.issue_repo, t.github_issue_number AS number FROM tasks t
+      `SELECT t.id, ${derivedWorkspaceSql("t")} AS workspace, t.issue_repo, t.github_issue_number AS number FROM tasks t
         WHERE t.github_issue_number IS NOT NULL AND t.issue_repo IS NOT NULL
           AND (${unsettledSql("t.status")} OR (t.parent_id IS NULL AND ${landingUnendedSql("t")})) ORDER BY t.rowid`,
     )
@@ -200,11 +200,12 @@ export function createIssueStateLabelSync({ db, clock, github, resolveWorkspace,
 
   /** The row is written before the label goes on and deleted after it is off, so a board that falls in between still knows the label. The new
    *  labels go on before the old ones come off, so the issue never looks untouched. */
-  const write = async (ref: IssueReadRef, labels: NewLabel[], rows: LabelRow[]) => {
+  const write = async (ref: IssueReadRef, labels: NewLabel[], rows: LabelRow[], defaultWorkspace: () => string | undefined) => {
     const key = [ref.issueRepo, ref.number] as const;
     const missing = labels.filter(({ name }) => !rows.some((row) => row.label === name && row.applied));
     const stale = rows.filter(({ label }) => !labels.some(({ name }) => name === label));
-    if (missing.length + stale.length === 0) return;
+    const recordRecovered = () => failing(ref).forEach((id) => void record(id, { kind: "issue_labels_recovered", issue_number: ref.number }));
+    if (missing.length + stale.length === 0) return db.transaction(recordRecovered)();
     try {
       if (missing.length > 0) {
         const upsert = db.prepare(
@@ -213,17 +214,23 @@ export function createIssueStateLabelSync({ db, clock, github, resolveWorkspace,
         db.transaction(() => missing.forEach(({ name }) => void upsert.run(...key, name, ref.workspace.name)))();
         await add(ref, missing);
         const applied = db.prepare("UPDATE issue_state_labels SET applied = 1 WHERE issue_repo = ? AND issue_number = ? AND label = ?");
-        db.transaction(() => missing.forEach(({ name }) => void applied.run(...key, name)))();
+        db.transaction(() => {
+          missing.forEach(({ name }) => void applied.run(...key, name));
+          if (stale.length === 0) recordRecovered();
+        })();
       }
-      for (const { label } of stale) {
+      for (const [i, { label }] of stale.entries()) {
         await remove(ref, label);
-        db.prepare("DELETE FROM issue_state_labels WHERE issue_repo = ? AND issue_number = ? AND label = ?").run(...key, label);
+        // ADR 0405: with its last row gone the issue may never be looked at again, so the recovery commits with the row change
+        db.transaction(() => {
+          db.prepare("DELETE FROM issue_state_labels WHERE issue_repo = ? AND issue_number = ? AND label = ?").run(...key, label);
+          if (i === stale.length - 1) recordRecovered();
+        })();
       }
-      for (const id of failing(ref)) record(id, { kind: "issue_labels_recovered", issue_number: ref.number });
     } catch (error) {
       settleFailure("issueStateLabels", error, {
         failureRecorded: () => {
-          const holder = taskIdsOfIssue(db, ref.issueRepo, ref.number).find((id) => getTask(db, id)!.workspace === ref.workspace.name);
+          const holder = taskIdsOfIssue(db, ref.issueRepo, ref.number).find((id) => (derivedWorkspace(db, getTask(db, id)!) ?? defaultWorkspace()) === ref.workspace.name);
           if (holder === undefined || failing(ref).length > 0) return;
           record(holder, { kind: "issue_labels_failed", issue_number: ref.number, reason: error instanceof Error ? error.message : String(error) });
         },
@@ -258,7 +265,7 @@ export function createIssueStateLabelSync({ db, clock, github, resolveWorkspace,
       // An unread declaration does not say "off", and one that names another repo cannot reach the issue
       if (labels === null || writers.some((place) => !place || issueRepoRefusal(number, issueRepo, issueRepoOf(place) ?? null, place.name))) continue;
       const place = workspace ?? writers[0];
-      if (place) await write({ workspace: place, number, issueRepo }, labels, rows);
+      if (place) await write({ workspace: place, number, issueRepo }, labels, rows, () => placeOf(null)?.name);
     }
   };
 
