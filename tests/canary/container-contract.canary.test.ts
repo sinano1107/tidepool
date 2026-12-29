@@ -105,7 +105,7 @@ const probes: Record<string, CanaryProbe> = {
   /** Linux: cgroup v2(`src/cgroup-container.ts`、#464 で Pi 実測済み)。 */
   cgroup: {
     platform: "linux",
-    runtime: containerRuntimeFor("linux"),
+    runtime: containerRuntimeFor("linux", "canary"),
     escapedSession: (pid) => sessionOf(pid) !== sessionOf(process.pid),
     daemonScript: `setsid /bin/sh -c 'echo $$ >> "$CANARY_PIDS"; exec sleep 300' </dev/null >/dev/null 2>&1 &`,
     residue: cgroupsOfBoard,

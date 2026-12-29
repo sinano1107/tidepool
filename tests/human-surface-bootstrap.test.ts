@@ -1,5 +1,5 @@
-import { afterEach, expect, it } from "vitest";
-import { AUTH_COOKIE } from "../src/auth.js";
+import { afterEach, expect, it, onTestFinished } from "vitest";
+import { bootstrapUrl as authBootstrapUrl, hashToken } from "../src/auth.js";
 import { AUTH_HEADERS, bootstrapUrl, bootTidepool, TEST_TOKEN, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
@@ -15,7 +15,7 @@ it("bootstrap URL は cookie を張って `/` へ 302(issue #153 / ADR 0036)", a
   expect(res.headers.get("location")).toBe("/");
 
   const setCookie = res.headers.get("set-cookie") ?? "";
-  expect(setCookie).toContain(`${AUTH_COOKIE}=${TEST_TOKEN}`);
+  expect(setCookie).toContain(`=${TEST_TOKEN};`);
   expect(setCookie).toContain("HttpOnly");
   // Lax であること。Strict はスマホのメッセージアプリ起点のトップレベル遷移で
   // cookie が送られず導線が壊れる(ADR 0036)ので、ここは「より安全に」しない
@@ -35,6 +35,25 @@ it("bootstrap で得た cookie で人間面が通る(issue #153)", async () => {
 
   const board = await fetch(`${t.baseUrl}/api/tasks`, { headers: { cookie } });
   expect(board.status).toBe(200);
+});
+
+it("家の違う2つの盤面を同じブラウザで開いても、片方の bootstrap はもう片方の認証を落とさない(ADR 0436 決定6)", async () => {
+  t = await bootTidepool();
+  const otherToken = "other-board-token";
+  const other = await bootTidepool({ credential: { tokenHash: () => hashToken(otherToken) } });
+  onTestFinished(() => other.stop());
+  // ブラウザの cookie は host で分かれ port では分かれない —— 同じ名は後の値で上書きされる
+  const jar = new Map<string, string>();
+  for (const url of [bootstrapUrl(t.baseUrl), authBootstrapUrl(other.baseUrl, otherToken)]) {
+    const res = await fetch(url, noRedirect);
+    const [name = "", value = ""] = (res.headers.get("set-cookie") ?? "").split(";")[0]?.split("=") ?? [];
+    jar.set(name, value);
+  }
+  const cookie = [...jar].map((pair) => pair.join("=")).join("; ");
+
+  for (const board of [t, other]) {
+    expect((await fetch(`${board.baseUrl}/api/tasks`, { headers: { cookie } })).status).toBe(200);
+  }
 });
 
 it("誤った token の bootstrap は cookie を張らない(issue #153)", async () => {
@@ -73,7 +92,7 @@ it("401 ページのフォーム POST で cookie が張られる(issue #153)", a
     body: new URLSearchParams({ token: TEST_TOKEN }).toString(),
   });
   expect(res.status).toBe(302);
-  expect(res.headers.get("set-cookie") ?? "").toContain(`${AUTH_COOKIE}=${TEST_TOKEN}`);
+  expect(res.headers.get("set-cookie") ?? "").toContain(`=${TEST_TOKEN};`);
 });
 
 it("`/api` の 401 は素の JSON(issue #153)", async () => {

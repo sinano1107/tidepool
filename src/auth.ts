@@ -13,8 +13,9 @@ import { sendJson } from "./send-json.js";
  *  **Worker MCP(`mcpApp`、別ポート)はここで守らない。** 掛けると全 worker が
  *  死ぬ。あちらのアクセス制御は `?task=` + slot + サーバー側 authority のまま。 */
 
-/** ブラウザが持ち回る cookie の名前。道具は Authorization: Bearer で提示する。 */
-export const AUTH_COOKIE = "tidepool_auth";
+/** ブラウザが持ち回る cookie の名前。道具は Authorization: Bearer で提示する。cookie は port で分かれないので、
+ *  同じ host の盤面どうしが上書きし合わないよう家の識別子で分ける(ADR 0436 決定6)。Absent → 家を通らないテスト盤面。 */
+const authCookieName = (homeId: string | undefined): string => (homeId === undefined ? "tidepool_auth" : `tidepool_auth_${homeId}`);
 
 /** bootstrap(cookie を張ってボードへ送り出す)エンドポイント。無認証で通る
  *  唯一のパス — ここが閉じていると新しい端末が永久に入れない。 */
@@ -204,16 +205,16 @@ function parseCookies(header: string | undefined): Record<string, string> {
 /** 提示された credential の候補。ブラウザ(cookie)と道具(bearer)の両方を
  *  受ける — 静的資産まで守る以上、ヘッダ一本は選べない(ブラウザのトップレベル
  *  遷移にヘッダは付けられない)。 */
-function presentedTokens(headers: {
-  authorization?: string;
-  cookie?: string;
-}): string[] {
+function presentedTokens(
+  headers: { authorization?: string; cookie?: string },
+  cookieName: string,
+): string[] {
   const tokens: string[] = [];
   const authorization = headers.authorization;
   if (authorization?.toLowerCase().startsWith("bearer ")) {
     tokens.push(authorization.slice("bearer ".length).trim());
   }
-  const fromCookie = parseCookies(headers.cookie)[AUTH_COOKIE];
+  const fromCookie = parseCookies(headers.cookie)[cookieName];
   if (fromCookie !== undefined) tokens.push(fromCookie);
   return tokens;
 }
@@ -229,6 +230,7 @@ function matches(token: string, expectedHash: string): boolean {
 function isAuthorized(
   headers: { authorization?: string; cookie?: string },
   credential: HumanCredential,
+  cookieName: string,
 ): boolean {
   const expected = credential.tokenHash();
   // ADR 0036 の fail-open(issue #154 でゲートと対になって初めて成立した): 使える
@@ -239,7 +241,7 @@ function isAuthorized(
   // 対する敵が存在せず、開いていること自体が「question を読んで直す」という人間の
   // 復旧経路になる。Pi で起動ごと拒むと ssh するしか手が無くなる。
   if (expected === undefined) return true;
-  return presentedTokens(headers).some((token) => matches(token, expected));
+  return presentedTokens(headers, cookieName).some((token) => matches(token, expected));
 }
 
 /** インストール済み PWA にはアドレスバーが無く、「この URL を開いてください」
@@ -331,8 +333,8 @@ function denyUnauthenticated(req: Request, res: Response, message?: string): voi
   sendJson(res.status(401), { error: message ?? "this board requires a credential" });
 }
 
-function setAuthCookie(res: Response, token: string): void {
-  res.cookie(AUTH_COOKIE, token, {
+function setAuthCookie(res: Response, cookieName: string, token: string): void {
+  res.cookie(cookieName, token, {
     httpOnly: true,
     // Strict は不可: スマホでメッセージアプリから bootstrap URL を開くという
     // クロスサイト起点のトップレベル遷移で cookie が送られず導線が壊れる。
@@ -364,7 +366,8 @@ export interface HumanSurfaceAuth {
   requireJsonContentType: RequestHandler;
 }
 
-export function createHumanSurfaceAuth(credential: HumanCredential): HumanSurfaceAuth {
+export function createHumanSurfaceAuth(credential: HumanCredential, homeId: string | undefined): HumanSurfaceAuth {
+  const cookieName = authCookieName(homeId);
   /** 提示された token が通れば cookie を張って `/` へ 302 し、true を返す。
    *  GET(URL を開く)と POST(401 ページのフォーム)で違うのは token の
    *  取り出し方と拒否時の見せ方だけなので、受理側はここ1つ。 */
@@ -378,7 +381,7 @@ export function createHumanSurfaceAuth(credential: HumanCredential): HumanSurfac
       return true;
     }
     if (token === "" || !matches(token, expected)) return false;
-    setAuthCookie(res, token);
+    setAuthCookie(res, cookieName, token);
     res.redirect(302, "/");
     return true;
   };
@@ -399,7 +402,7 @@ export function createHumanSurfaceAuth(credential: HumanCredential): HumanSurfac
   });
 
   const require: RequestHandler = (req, res, next) => {
-    if (isAuthorized(req.headers, credential)) {
+    if (isAuthorized(req.headers, credential, cookieName)) {
       next();
       return;
     }

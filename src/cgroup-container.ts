@@ -33,9 +33,10 @@ const DEFAULT_PATHS: HostPaths = { mount: "/sys/fs/cgroup", proc: "/proc" };
  *  platform は黙って弱い回収へ落ちず、preflight が不成立を返して pickup を止める。 */
 export function containerRuntimeFor(
   platform: NodeJS.Platform,
+  homeId: string,
   paths: HostPaths = DEFAULT_PATHS,
 ): ContainerRuntime {
-  if (platform === "linux") return cgroupContainerRuntime(paths);
+  if (platform === "linux") return cgroupContainerRuntime(homeId, paths);
   return unmeasuredContainerRuntime(platform);
 }
 
@@ -46,9 +47,10 @@ export function containerRuntimeFor(
  *  `containerRuntimeFor` を `--scope` で使うので、この検査はここでだけ掛ける。 */
 export function boardContainerRuntimeFor(
   platform: NodeJS.Platform,
+  homeId: string,
   paths: HostPaths = DEFAULT_PATHS,
 ): ContainerRuntime {
-  const runtime = containerRuntimeFor(platform, paths);
+  const runtime = containerRuntimeFor(platform, homeId, paths);
   if (platform !== "linux") return runtime;
   return {
     ...runtime,
@@ -99,10 +101,10 @@ function unmeasuredContainerRuntime(platform: NodeJS.Platform): ContainerRuntime
   };
 }
 
-/** 容器の cgroup ディレクトリ名の頭。前提検査の残骸掃除がこの頭で自分の作った
- *  ものだけを見分けるので、盤面の cgroup を他と共有していても掃除は自分の分に
- *  留まる。 */
-const CONTAINER_PREFIX = "container-";
+/** 容器の cgroup ディレクトリ名の頭。前提検査の残骸掃除がこの頭で自分の家の
+ *  ものだけを見分けるので、別の家の盤面と cgroup を共有していても掃除は自分の分に
+ *  留まる(ADR 0436 決定6)。 */
+const containerPrefix = (homeId: string): string => `container-${homeId}-`;
 
 /** 盤面自身の process が居る葉と、全容器の親。どちらも盤面の cgroup の直下にある
  *  兄弟で、容器の親に worker の取り分を書く(ADR 0477 決定2)。 */
@@ -167,7 +169,8 @@ function writeLimits(dir: string, { memory, pids }: Allotments["worker"]): void 
 /** Linux の容器機構: 単位1つごとの cgroup v2。取り分を縛るので memory と pids の controller を有効にする
  *  (ADR 0477 決定3)。cgroup v2 の "no internal processes" 規則は process の居る cgroup での有効化を拒むので、
  *  前提検査が盤面自身の process を先に葉へ移す。 */
-function cgroupContainerRuntime(paths: HostPaths): ContainerRuntime {
+function cgroupContainerRuntime(homeId: string, paths: HostPaths): ContainerRuntime {
+  const prefix = containerPrefix(homeId);
   // 盤面の cgroup は process の生存中に変わらないので、読めた答えは持ち回す
   let own: string | undefined;
   const boardCgroup = (): string | undefined => (own ??= readBoardCgroup(paths));
@@ -198,7 +201,7 @@ function cgroupContainerRuntime(paths: HostPaths): ContainerRuntime {
       // 残骸は掃除して進み、populated な残骸は pickup を止める(fail-closed)。稼働中に
       // 読み直されるときは、帳簿にある id の容器は残骸ではない。
       const parent = join(own, CONTAINERS);
-      for (const dir of leftoverContainers(parent, live)) {
+      for (const dir of leftoverContainers(parent, prefix, live)) {
         if (!isEmpty(dir)) {
           return unavailable(
             `a container from a previous run of the board is still populated: ${dir} — ` +
@@ -212,7 +215,7 @@ function cgroupContainerRuntime(paths: HostPaths): ContainerRuntime {
           settleFailure("quietHand", err, QUIETLY); // 空の容器が消せないのは掃除の失敗であって封じ込めの失敗ではない
         }
       }
-      const probe = join(parent, `${CONTAINER_PREFIX}preflight`);
+      const probe = join(parent, `${prefix}preflight`);
       const created = tryRead("containerCreation", () => {
         for (const dir of [join(own, BOARD_LEAF), parent]) if (!existsSync(dir)) mkdirSync(dir);
         mkdirSync(probe);
@@ -264,7 +267,7 @@ function cgroupContainerRuntime(paths: HostPaths): ContainerRuntime {
     },
     create: (id, unit) => {
       const limits = derived()[unit];
-      const dir = join(boardCgroup()!, CONTAINERS, CONTAINER_PREFIX + id);
+      const dir = join(boardCgroup()!, CONTAINERS, prefix + id);
       mkdirSync(dir, { recursive: true });
       // 中へ spawn する口を渡す前に書く。書けずに投げた後の空の容器は、次の前提検査が残骸として掃く
       writeLimits(dir, limits);
@@ -480,14 +483,14 @@ function listProcesses(procsFile: string): ContainerProcess[] {
     });
 }
 
-function leftoverContainers(parent: string, live: ReadonlySet<string>): string[] {
+function leftoverContainers(parent: string, prefix: string, live: ReadonlySet<string>): string[] {
   const left = tryRead("leftoverContainers", () =>
     readdirSync(parent, { withFileTypes: true })
       .filter(
         (e) =>
           e.isDirectory() &&
-          e.name.startsWith(CONTAINER_PREFIX) &&
-          !live.has(e.name.slice(CONTAINER_PREFIX.length)),
+          e.name.startsWith(prefix) &&
+          !live.has(e.name.slice(prefix.length)),
       )
       .map((e) => join(parent, e.name)));
   return left.ok ? left.value : []; // 容器の親がまだ無いか読めない —— 読めないことは、下の mkdir も落ちるときだけ不成立になる(#5128)

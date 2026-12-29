@@ -974,7 +974,7 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
     // 無い platform は fail-closed な機構を受け取り、boot 時の前提検査が pickup を
     // 止める(macOS の実測は #465)。盤面が死んだとき容器を殺す platform supervisor の
     // 検査はここでだけ足す(ADR 0318 決定1)。
-    containerRuntime: boardContainerRuntimeFor(platform),
+    containerRuntime: boardContainerRuntimeFor(platform, board.boardHomeId),
     // ADR 0477 決定4: worker の形の process の置き場。盤面のどの置き場とも別の filesystem であることを前提検査が確かめる
     workerArea: workerArea([...board.boardState, { label: "workspaces base directory (TIDEPOOL_WORKSPACES_DIR)", path: board.workspacesDir }]),
     // ADR 0149: worker session の transcript の器。置き場は worker ログの dir

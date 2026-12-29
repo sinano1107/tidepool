@@ -349,7 +349,7 @@ step 3, register a work task whose purpose tells the worker to run `sleep 30` in
 `complete_task`. While the sleep runs, list the container:
 
 ```bash
-limactl shell tidepool -- bash -lc 'D=$(find /sys/fs/cgroup -maxdepth 9 -type d -name "container-[0-9]*" | tail -1); ps -o pid,ppid,args -p "$(paste -sd, "$D/cgroup.procs")"'
+limactl shell tidepool -- bash -lc 'D=$(find /sys/fs/cgroup -maxdepth 9 -type d -regextype posix-extended -regex ".*/container-[0-9a-f-]{36}-[0-9]+" | tail -1); ps -o pid,ppid,args -p "$(paste -sd, "$D/cgroup.procs")"'
 ```
 
 - The `sleep 30` must have a `bwrap` among its ancestors, and `claude` must not be its direct parent.
