@@ -1856,13 +1856,25 @@ const PROPOSAL_FIELDS = {
   move: ["move"],
 } as const;
 
-/** 提案 question の detail の Exemplar の本文(issue #954): 注釈と、worker の read_memory と同じ case 描画。 */
-function exemplarDetail(db: Db, row: EntryRow): string[] {
-  const { annotations, source } = rowToEntry(row);
-  const rendered = renderCase(db, source)!;
+/** 提案 question の detail の出所の行(ADR 0449 決定8): 値と種別と、commit なら解いた記録。 */
+const sourceLines = (row: EntryRow): string[] => [
+  `Source: ${row.source_type} ${row.source_ref} (${row.source_kind})`,
+  ...(row.source_declared_repo === null ? [] : [`Source repository: ${row.source_declared_repo}`]),
+  ...(row.source_declared_commit === null ? [] : [`Source workspace record: ${row.source_declared_commit}`]),
+];
+
+/** 提案 question の detail の Exemplar の注釈(issue #954)。 */
+const annotationLines = (row: EntryRow): string[] => [
+  "Annotations:",
+  ...rowToEntry(row).annotations!.map(({ anchor, polarity, text }) => `- ${polarity} (${anchor === "whole" ? "whole" : `${anchor.field}: ${JSON.stringify(anchor.quote)}`}): ${text}`),
+];
+
+/** 提案 question の detail の Behavior と Exemplar の case(issue #954 / ADR 0449 決定8): worker の read_memory と同じ case 描画。
+ *  出所が事例に辿れない Behavior は、読み手も case を受け取らないので行を持たない。 */
+function caseLines(db: Db, row: EntryRow): string[] {
+  const rendered = row.kind === "behavior" || row.kind === "exemplar" ? renderCase(db, rowToEntry(row).source) : null;
+  if (!rendered) return [];
   return [
-    "Annotations:",
-    ...annotations!.map(({ anchor, polarity, text }) => `- ${polarity} (${anchor === "whole" ? "whole" : `${anchor.field}: ${JSON.stringify(anchor.quote)}`}): ${text}`),
     "Case:",
     ...("decisions" in rendered
       ? ["Decisions:", ...rendered.decisions.map((decision) => `- ${decision}`)]
@@ -1905,10 +1917,14 @@ function wideningOf(db: Db, declarations: Declarations, writer: string, input: W
   const pins = moves.map(({ old, path }) => ({ id: old.id, version: old.version, path, ...(into.has(old.id) && { onto: into.get(old.id)!.id }) }));
   const proposal: MemoryProposal = { kind: "memory", op: "move", moves: pins, ...(flag !== undefined && { merge: flag }), replaces: [] };
   if (entry) return { proposal, heading: [`Widen ${entry.state} ${entry.kind} #${entry.id} from ${scopeText(from)} to the whole board, at ${to_path}. Its text and state stay the same.`], shown: entry };
-  const lines = moves.map(({ old, path }) => {
+  const lines = moves.flatMap(({ old, path }) => {
     const kept = into.get(old.id);
     const wording = old.kind === "definition" ? old.text : `${old.title}: ${old.text}`;
-    return `#${old.id} (${old.state} ${old.kind}, addressee: ${old.addressee ?? "every agent"}) ${kept ? `at ${old.path} is replaced by whole-board definition #${kept.id} (${kept.text})` : `${old.path} → ${path}`}: ${wording}`;
+    return [
+      `#${old.id} (${old.state} ${old.kind}, addressee: ${old.addressee ?? "every agent"}) ${kept ? `at ${old.path} is replaced by whole-board definition #${kept.id} (${kept.text})` : `${old.path} → ${path}`}: ${wording}`,
+      // 畳まれる定義は承認後に届かない。Exemplar の candidate の case は、それ自身の承認の提案が見せる
+      ...(kept || old.kind === "exemplar" ? [] : [...sourceLines(old), ...caseLines(db, old)]),
+    ];
   });
   return { proposal, heading: [`Widen branch ${path} from ${scopeText(from)} to the whole board, at ${to_path}. Texts and states stay the same:`, ...lines], shown: null, subject: path };
 }
@@ -1953,18 +1969,13 @@ function raiseProposal(db: Db, metaReviewId: string, draft: ProposalDraft, ratio
   for (const id of pinnedIds(proposal, false)) {
     if (openProposalsPinning(db, id, false).length > 0) throw new DomainError(`memory entry ${id} is already in an open proposal question`);
   }
-  const source = shown?.source_type === "commit" ? [
-    `Source: commit ${shown.source_ref} (${shown.source_kind})`,
-    ...(shown.source_declared_repo === null ? [] : [`Source repository: ${shown.source_declared_repo}`]),
-    ...(shown.source_declared_commit === null ? [] : [`Source workspace record: ${shown.source_declared_commit}`]),
-  ] : [];
   const body = shown === null ? [] : [
     `Scope: ${shown.scope ?? "whole board"}`,
     `Path: ${shown.path}`,
     `Addressee: ${shown.addressee ?? "every agent"}`,
     `Title: ${shown.title}`,
-    ...source,
-    ...(shown.kind === "exemplar" ? exemplarDetail(db, shown) : ["candidate_id" in proposal ? "New text:" : "Text:", shown.text]),
+    ...(shown.kind === "exemplar" ? annotationLines(shown) : [...sourceLines(shown), "candidate_id" in proposal ? "New text:" : "Text:", shown.text]),
+    ...caseLines(db, shown),
   ];
   const detail = [
     ...heading,
