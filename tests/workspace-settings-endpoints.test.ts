@@ -3,11 +3,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { GH_CLI_VERSION } from "../src/gh-cli-version.js";
 import { loadRegistry } from "../src/registry.js";
+import { stampTaskRecord } from "../src/workspace.js";
 import {
   type UpdateWorkspaceInput,
   updateWorkspace,
 } from "../src/workspace-create.js";
-import { stampTaskRecord } from "../src/workspace.js";
 import { FakeGitHubClient } from "./fakes.js";
 import { api, bootTidepool, git, makeWorkspace, shimGit, type Tidepool } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
