@@ -21,7 +21,7 @@ import { type BoardCall, NO_PLACE_IN_AREA, readOutput } from "./board-call.js";
 import { TOOLCHAIN_NODE, TOOLCHAIN_NODE_DIR } from "./board-node.js";
 import { boardDoctrine, boardProse, taskPrompt } from "./board-prose.js";
 import { type BoardStatePath, boardStateOverlap, resolveForComparison } from "./board-state.js";
-import { readLines, readStderrTail, sendWorkerPrompt, settleOnOutputClose } from "./child-stream.js";
+import { readLines, readStderrTail } from "./child-stream.js";
 import type { Clock } from "./clock.js";
 import {
   CODEX_APP_SERVER_VERSION,
@@ -52,31 +52,31 @@ import {
 } from "./memory.js";
 import { META_REVIEW_SUBJECTS, WORKER_MEMORY_VERBS } from "./meta-review.js";
 import { roomForkSource } from "./pickup-predicates.js";
-import { markProjectionPending, projectWhenTranscriptCloses } from "./precedent.js";
+import { markProjectionPending } from "./precedent.js";
 import type { ContainerSpawn, ProcessContainers } from "./process-container.js";
 import { type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface, proxiedMcpUrl, READ_NEXT_TOOL, upstreamToolLists } from "./proxied-mcp.js";
-import { registerResourceStop, stopInvalidDeclaration, stopMissingSkillPickup } from "./quarantine.js";
+import { stopInvalidDeclaration, stopMissingSkillPickup } from "./quarantine.js";
 import { prBodyFormFor, type RegistrySource, WORKER_MCP_SERVER } from "./registry.js";
 import { loadRegistryOrStop } from "./registry-unreadable.js";
 import type { RegistryUnreadableError } from "./registry-unreadable-error.js";
 import { removeTree } from "./remove-tree.js";
 import { CODEX_OUTPUT_TOKEN_LIMIT } from "./response-budget.js";
 import { routingRepairVerbs } from "./routing-review.js";
-import { closeSessionActions, removeSessionDir, taskTempPrefix } from "./session-close.js";
+import { removeSessionDir, taskTempPrefix } from "./session-close.js";
 import { boardNodeCommand } from "./shell-command.js";
 import { resolveSkillAllowlist } from "./skill-allowlist.js";
 import { passes, skillFileVerdict, type WithheldSkill } from "./skill-frontmatter.js";
 import { codexLedgerDir, codexLedgerPath } from "./subagent-ledger.js";
 
 import { carriesReadOnly, isSubjectReaderRca, metaReviewSubjectOf, type PickupStopped, resolveTaskAgent, type Task, type TaskVerbSwap, taskVerbSwap } from "./tasks.js";
-import { liveSession, type TeardownAction } from "./teardown.js";
+import { liveSession } from "./teardown.js";
 
 
-import { promptInput, type RecordContainerError, recordSession, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
+import { promptInput, type RecordContainerError, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
 import { settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import { NoAnswerError, versionAnswer } from "./unobserved.js";
-import { RECLAIM_TIMEOUT } from "./watchdog.js";
 import { commandHome, makeCommandHome, type SpawnFailure, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
+import { WorkerSessions } from "./worker-session.js";
 import {
   conflictedWriteTarget,
   protectedBranch,
@@ -1929,11 +1929,12 @@ export class CodexWorker implements WorkerAdapter {
   readonly id: string;
   private readonly containers: ProcessContainers;
   private readonly workspacesDir: string;
-  private readonly running = new Map<string, { stop(): void }>();
+  private readonly sessions: WorkerSessions;
 
   constructor(private readonly options: CodexWorkerOptions) {
     this.id = options.agent;
     this.containers = options.containers;
+    this.sessions = new WorkerSessions(options);
     this.workspacesDir = resolveWorkspacesBaseDir(options.workspacesDir);
     mkdirSync(options.codexHome, { recursive: true });
   }
@@ -2073,26 +2074,8 @@ export class CodexWorker implements WorkerAdapter {
     }
     // 写しを置いた `<HOME>/.agents/skills` —— 翻訳の写しの root で、worker には読みだけを開ける(実体の綴り、issue #864)
     const copies = injection.skillCallNames.size > 0 ? { root: join(home, ".agents/skills"), names: new Set(injection.skillCallNames.keys()) } : undefined;
-    // ADR 0118: worker が1度も走らなかった pickup の観測点(skill の列挙・観測、spawn までの同期 throw、spawn の error)は同じ形で記録する
-    let recorded = false;
-    const spawnFailed = (failure: { error_code: string | null; message: string }, kind?: SpawnFailure["kind"]) => {
-      // 配線の途中で投げたあとに spawn の error が来ても、記録は1度だけ
-      if (recorded) return;
-      removeSessionDirs();
-      // ADR 0342 決定6: 書く行為は盤面の一撃に渡し、失敗の記録と同じ tx で書く —— 盤面のバグなら落ちた後始末が書き直す(中身は観測点のもの、ADR 0338 決定4)
-      const record = () =>
-        appendEvent(this.options.db, {
-          taskId: task.id,
-          actorId: agent.name,
-          origin: "board",
-          payload: { kind: "spawn_failed", ...failure },
-          at: this.options.clock.now(),
-        });
-      // kind は一撃にだけ運ぶ —— `spawn_failed` の event の型には無い
-      this.options.onSpawnFailed(task.id, sessionId, kind ? { ...failure, kind } : failure, record);
-      // ADR 0342 決定5: 印は一撃が返った後 —— 失敗した書き込みを記録済みと読まない
-      recorded = true;
-    };
+    const session = { taskId: task.id, sessionId, agent: agent.name, removeDirs: removeSessionDirs };
+    const spawnFailed = this.sessions.spawnFailureRecorder(session);
     const env = workerEnv(this.options.executable, { codexHome: this.options.codexHome, home }, taskTemp, gitConfig);
     // ADR 0259 決定2・3・6: spawn の前に Codex 自身の列挙で skill を閉じ、閉じた設定の下で観測する。ここから先は
     // scheduler の catch の外なので、失敗は自分で spawn_failed に落とす(Claude adapter の skill 列挙と同じ形)。
@@ -2198,7 +2181,8 @@ export class CodexWorker implements WorkerAdapter {
             ? `${taskBranch(task.id)} carries skills the board cannot hide from Codex (${paths}), while ${protectedBranch(place.namedPlace)} does not. ` +
               "The branch forked before the workspace was repaired, was cut from one that did, or the task added them. Recommended: abandon."
             : `the checkout of this Interview task carries skills the board cannot hide from Codex (${paths}). An Interview never stops the pair. Recommended: abandon.`,
-        }, "unhideable-task-skills");
+          kind: "unhideable-task-skills",
+        });
         return;
       }
       const fromWriteTarget = [...injection.fromWriteTarget, ...(kept ? [{ path: kept.path }] : [])];
@@ -2274,122 +2258,46 @@ export class CodexWorker implements WorkerAdapter {
       // issue #2570: 停止の帰責の門はこの session の Episode の投影が決着するまで開かない
       markProjectionPending(this.options.db, spawned);
       const hookLedger = this.options.transcripts.hookLedgerPath(task.id, spawned);
-      const child = this.containers.open(String(sessionId), "worker_session").spawn(
-        this.options.executable,
-        workerExecArgs(workspacePath, workerConfig(checked.translation, sessionHooks(hookLedger, transcript.limit)), setting.model),
-        { cwd: workspacePath, env, stdin: "pipe" },
-      );
-      // ADR 0477 決定3: どの記録も session の上限までで、届けば回収する
-      this.containers.watchIngest(String(sessionId), transcript.limit, (onLimit) => recordSession(child, transcript, { subagent_ledger: subagentLedger, hook_ledger: hookLedger }, onLimit));
       // ADR 0316 決定1: 1つの読み手に1行ずつ食わせる(起動時の復旧は transcript から同じ読み手へ)
       const streamObserved = codexStreamObservation();
-      const flushStdout = readLines(child.stdout, (line) => observeCodexLine(streamObserved, parseJsonl(line)));
-      const finishStderrTail = readStderrTail(child.stderr);
       // ADR 0261 決定2 の Status 追記: 盤面の停止が作り出しうる失敗を上限到達と読まないよう、停止を届けた時点で読んでいたかを控える
       let turnFailedBeforeStop: boolean | undefined;
-      const root = {
-        stop: () => {
-          if (child.kill("SIGINT")) turnFailedBeforeStop ??= streamObserved.turnFailed;
+      this.sessions.run({ ...session, spawnFailed, spawnedEventId: spawned, transcript }, {
+        command: this.options.executable,
+        args: workerExecArgs(workspacePath, workerConfig(checked.translation, sessionHooks(hookLedger, transcript.limit)), setting.model),
+        env,
+        cwd: workspacePath,
+        prompt: submitted.user,
+        ledgers: { subagent_ledger: subagentLedger, hook_ledger: hookLedger },
+      }, {
+        readLine: (line) => {
+          observeCodexLine(streamObserved, parseJsonl(line));
+          return undefined;
         },
-      };
-      this.running.set(task.id, root);
-      child.on("error", (error) =>
-        settleFailure("codexSpawnError", error, {
-          spawnFailed: () => {
-            const errno = error as NodeJS.ErrnoException;
-            // "error" は spawn 専用ではない(kill の失敗も撃つ)—— 走っている session を落とさず、
-            // worker が1度も走らなかった事実も書かない(Claude adapter と同じ、ADR 0118)
-            if (!errno.syscall?.startsWith("spawn")) {
-              console.error(`[codex-worker] error on task ${task.id}:`, error);
-              return;
-            }
-            this.running.delete(task.id);
-            spawnFailed({ error_code: errno.code ?? null, message: error.message });
-          },
-        }));
-      // ADR 0201: 確定点は exit でなく root の出力の読み切り(see settleOnOutputClose)。
-      const settle = (code: number | null, signal: NodeJS.Signals | null, outputClosed: boolean) => {
-        if (this.running.get(task.id) === root) this.running.delete(task.id);
-        flushStdout();
-        const fields = codexExitFields(streamObserved);
-        const exit: WorkerExit = { exit_code: code, signal, stderr_tail: finishStderrTail(), reported_error: fields.reported_error, last_message: fields.last_message };
-        // ADR 0331 決定3・7: #2701 の実測した署名だけを資源に帰属させ、観測値を理由に残す。登録は `writes` が worker_exited の前に置く
-        const mcpStop: ResourceStop | undefined =
-          exit.exit_code === 1 && exit.stderr_tail?.includes("Failed to initialize session: required MCP servers failed to initialize: tidepool:")
-            ? { quarantine: "workerMcpReachability", value: "codex", reason: `this Codex worker session exited with code 1: ${exit.stderr_tail}` }
-            : undefined;
-        // ADR 0083 追記10: Claude adapter と同じ閉じる1本で、worker_exited を書いたあとに Precedent を投影する(ADR 0315 決定1)。
-        // ADR 0315 決定2: 所要時間はこの時刻から導く —— 受理の撃ち直しが受理の時刻を書かないよう、撃つ時には読まない
-        let exitedAt = this.options.clock.now();
-        const probe = streamObserved.turnFailed ? this.options.usageProbe : undefined;
-        let probeStop: ResourceStop | undefined;
-        // ADR 0342 決定6: 中身と順序は adapter が持ち(ADR 0338 決定4)、盤面の runner が撃つ。exit は撃つ時に読む —— `usage_recheck` は分類の解決で入る
-        const writes: TeardownAction[] = [
-          // ADR 0544 決定3: 資源の停止は worker_exited より先 —— 間で盤面が落ちても停止は残り、exit は起動時の復旧が書く。probe の停止も撃つ時に読む
-          ...(mcpStop || probe
-            ? [() => {
-                const stop = mcpStop ?? probeStop;
-                if (stop) registerResourceStop(this.options.db, stop.quarantine, stop.value, stop.reason, this.options.clock.now());
-              }]
-            : []),
-          ...closeSessionActions(
-            this.options.db,
-            () => ({
-              taskId: task.id,
-              actorId: agent.name,
-              payload: {
-                kind: "worker_exited",
-                ...exit,
-                worker_spawned_event_id: spawned,
-                output_closed: outputClosed,
-                ...fields,
-              },
-              at: exitedAt,
-            }),
-            removeSessionDirs,
-            () => projectWhenTranscriptCloses(this.options.db, transcript.stream, { workerSpawnedEventId: spawned, transcriptPath: transcript.streamPath, taskId: task.id },
-              (step) => this.options.onSessionCloseStep(task.id, spawned, step)),
-          ),
-        ];
-        // ADR 0338 決定1: 読み手(ターン)・process の事実(MCP の起動時 exit)・probe(cap)の3出所を同じ束にする。
-        // 停止の登録は `writes` の中で、盤面は分類を待って撃ってから決める(決定2)
-        const facts = (classification: WorkerExitClassification["classification"]): WorkerExitClassification => ({
-          sessionId,
-          workerSpawnedEventId: spawned,
-          turnRan: streamObserved.turnRan,
-          ...(mcpStop && { stop: { registered: { kind: "session_stopped_by_resource", ...mcpStop, worker_spawned_event_id: spawned } } }),
-          classification,
-          writes,
-        });
-        const { onWorkerExited } = this.options;
-        if (!probe) {
-          onWorkerExited(task.id, exit, facts({ capInterrupted: false }));
-          return;
-        }
-        // ADR 0309: exit の逐語は即時に渡す。分類は値だけを運び、書き込みは運ばない(決定4 / ADR 0342 決定6)
-        const classification = recheckUsage(probe, () => this.options.clock.now()).then(({ usage_recheck, stop }) => {
-          exit.usage_recheck = usage_recheck;
-          exitedAt = this.options.clock.now();
-          // shortcut: MCP と probe の停止が同じ session に重なる形は未実測で、MCP を残す。観測されたら束に2つ載せる(ADR 0348 決定4)
-          probeStop = mcpStop ? undefined : stop;
+        exit: ({ exit_code, stderr_tail }) => {
+          const probe = streamObserved.turnFailed ? this.options.usageProbe : undefined;
           return {
-            capInterrupted: usage_recheck.result === "full" && turnFailedBeforeStop !== false,
-            ...(probeStop && { stop: { registered: { kind: "session_stopped_by_resource" as const, ...probeStop, worker_spawned_event_id: spawned } } }),
+            fields: codexExitFields(streamObserved),
+            // ADR 0331 決定3・7: #2701 の実測した署名だけを資源に帰属させ、観測値を理由に残す
+            ...(exit_code === 1 && stderr_tail?.includes("Failed to initialize session: required MCP servers failed to initialize: tidepool:") && {
+              stop: { quarantine: "workerMcpReachability", value: "codex", reason: `this Codex worker session exited with code 1: ${stderr_tail}` },
+            }),
+            cap: probe
+              ? recheckUsage(probe, () => this.options.clock.now()).then(({ usage_recheck, stop }) => ({
+                  capInterrupted: usage_recheck.result === "full" && turnFailedBeforeStop !== false,
+                  ...(stop && { stop }),
+                  usage_recheck,
+                }))
+              : { capInterrupted: false },
           };
-        });
-        onWorkerExited(task.id, exit, facts(classification));
-      };
-      // ADR 0109 決定4: root の exit は容器に残るものが孤児である証拠 —— 読み切りを待たずに
-      // 強制回収を撃つ(ADR 0201 決定1)。Harness 非依存に、盤面 supervisor 経由。
-      settleOnOutputClose(child, this.options.clock, this.options.reclaimTimeout ?? RECLAIM_TIMEOUT, () => this.containers.forceReclaim(String(sessionId)), settle);
-      sendWorkerPrompt(child, submitted.user, `[codex-worker] could not send prompt for task ${task.id}:`, () => this.containers.forceReclaim(String(sessionId)));
+        },
+        foldUp: { signal: "SIGINT", delivered: () => { turnFailedBeforeStop ??= streamObserved.turnFailed; } },
+      });
     })().catch((error) => {
-      // shortcut: spawn が同期で投げると開いた transcript の2本の fd は閉じない(Claude adapter と同じ
-      // 稀な経路)。積み上がりが観測されたらここで destroy する。
       // ADR 0433 決定2: scheduler の catch の外なので、検査のあとの同期 throw(quarantine の登録、spawn まで、
       // spawn のあとの配線)は、下の2つの例外を除いて spawn_failed に落とす —— 未処理の reject にしない。
       // 例外は、盤面全体の停止へ渡す transcript が開けない器の失敗(ADR 0266 決定4)と、registry の止まり
-      this.running.delete(task.id);
+      this.sessions.forget(task.id);
       settleFailure("codexNeverRan", error, {
         recordContainerHalt: ({ cause }) => {
           removeSessionDirs();
@@ -2411,9 +2319,8 @@ export class CodexWorker implements WorkerAdapter {
     });
   }
 
-  /** Codex folds up on SIGINT; force/reclaimed belong to ProcessContainers. */
   gracefulStop(taskId: string): void {
-    this.running.get(taskId)?.stop();
+    this.sessions.gracefulStop(taskId);
   }
 
   async checkUsage(): Promise<string | null> {

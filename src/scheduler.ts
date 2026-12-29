@@ -759,7 +759,7 @@ export function startScheduler(deps: {
       onPicked(sessionId);
       const started = { ...picked, ...content };
       slot.occupy(picked.id, sessionId, { title: started.title, purpose: started.purpose, completion_criteria: started.completion_criteria }, parentBriefing);
-      // ADR 0099 決定2: 容器は盤面が**先に**作る。adapter が spawn に辿り着けな
+      // ADR 0099 決定2: 容器は盤面が**先に**作る。spawn に辿り着けな
       // かった pickup でも、force / reclaimed の相手はもう存在している。
       containers.open(String(sessionId), "worker_session");
       // branch discipline is the board's own, not the worker's: by the time
@@ -874,7 +874,7 @@ export function startScheduler(deps: {
       if (!live()) return;
       const failure = { error_code: null, message: err instanceof Error ? err.message : String(err) };
       // ADR 0118 / ADR 0294 決定3: worker が1度も走らなかった pickup。観測点がこの event を書き、
-      // 記録と後始末は adapter の非同期 spawn 失敗と同じ一撃に落とす。event の書き込みも一撃の step(#2036)
+      // 記録と後始末は `WorkerSessions` が捕まえる非同期の spawn 失敗と同じ一撃に落とす。event の書き込みも一撃の step(#2036)
       const spawnFailed = (kind?: SpawnFailure["kind"]) => {
         console.error(`[scheduler] worker failed to start ${picked.id}:`, err);
         // ADR 0477 決定6: 置き場を区画に作れなかった pickup は失敗にしない —— `onSpawnFailed` が取り分の停止で `todo` へ戻す

@@ -474,7 +474,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     // 認証なし」の口は作らない)。既定で提示するのは TEST_TOKEN。
     credential: options.credential ?? TEST_CREDENTIAL,
     // 本番の adapter と同じく、盤面側 supervisor を factory から受け取る —— root の
-    // exit で強制回収を撃つのは adapter の仕事である(ADR 0109 決定4)
+    // exit で強制回収を撃つのは `WorkerSessions` の仕事である(ADR 0109 決定4)
     worker: options.workerAdapter ?? ((deps) => {
       worker.useContainers(deps.containers);
       worker.onSpawnFailed = deps.onSpawnFailed;
@@ -691,7 +691,7 @@ export const claudeSpawnOf = (proc: ReturnType<typeof recordingSpawn>, taskId: s
 const boards = new Map<string, ScriptedWorker>();
 
 /** 最終 verb を着地させた session は、そこで終わる(GLOSSARY.md「後始末」)。行儀のよい
- *  worker の root process は締めのターンの直後に exit し、adapter が盤面 supervisor 経由で
+ *  worker の root process は締めのターンの直後に exit し、`WorkerSessions` が盤面 supervisor 経由で
  *  強制回収を撃つ(ADR 0109 決定4)—— 既定の容器はそれで空になり、後始末が走って枠が空く。
  *
  *  `ScriptedWorker` は process を持たないので、その exit をここで演じる: 締めのターンの
@@ -2567,7 +2567,7 @@ export function fireWrites({ classification, writes }: WorkerExitClassification)
   else fire();
 }
 
-/** setup のみ: 時限の無い watchdog へ root の exit を束付きで渡す —— adapter と同じく、exit で強制回収を撃ってから渡す
+/** setup のみ: 時限の無い watchdog へ root の exit を束付きで渡す —— `WorkerSessions` と同じく、exit で強制回収を撃ってから渡す
  *  (ADR 0109 決定4 / ADR 0201 決定1)。 */
 export function exitToWatchdog(
   deps: { db: Db; clock: Clock; slot: Slot; containers: ProcessContainers; resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig; pollNow?: () => void },
