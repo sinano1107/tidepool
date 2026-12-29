@@ -376,7 +376,7 @@ it.each<[Stage, string, string, Record<string, string>]>([
     "止まりを立て済みの失敗": "logged(写し #3840)",
     "drift": "logged(写し #5112)",
     "repo の食い違い": "stopRoot(決定 0399 決定5)",
-    "宣言が覚えた repo と違う失敗": "logged(決定 0378 決定8)",
+    "宣言が覚えた repo と違う失敗": "nextTick(決定 0378 決定8)",
     "gh の版の不一致": "logged(決定 0402 決定3)",
     "宣言と実態のずれ": "logged(写し #5112)",
     "どの族にも属さない失敗": "logged(決定 0229 決定1)",
@@ -920,6 +920,7 @@ it.each<[Declared, string, Record<string, string[]>]>([
   ["mergeDial", "根の merge の dial の読み", { "写し #5034": ["止まりを立て済みの失敗"], "写し #5112": ["解決できない agent"], "写し #5078": [UNCLASSIFIED] }],
   ["outsideCommits", "盤面の知らない commit の列挙", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["writeTargetRefs", "書く先の pass の前の ref の比較", { "決定 0378 決定8": ["宣言が覚えた repo と違う失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["heldRootRefs", "hold した根の食い違いを問う前の ref の比較", { "決定 0378 決定8": ["宣言が覚えた repo と違う失敗"], "決定 0419 決定1": [UNCLASSIFIED] }],
   ["landingCandidates", "着地の根の候補の読み", { "写し #5078": [UNCLASSIFIED] }],
   ["workbenchOpening", "作業台を開く手", {
     "写し #5112": [

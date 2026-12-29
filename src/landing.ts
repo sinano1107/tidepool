@@ -2171,7 +2171,7 @@ export function createLanding(deps: LandingDeps): Landing {
     const elsewhere = receiving === undefined || receiving === ctx.question ? "" : ` The catch-up workbench question ${receiving} takes that \`retry\`.`;
     return { kind: "failed", reason, error: `${message}${elsewhere}` };
   };
-  // 呼び手は、処理中の印がある根と、読む面(キュー・question)を離れた根の食い違いを log なしに落とす(ADR 0419 決定2)—— 印の持ち主の操作は行き先を読むたびに自分で
+  // 呼び手は、処理中の印がある根と、読む面(キュー・question)を離れた根の食い違いを log なしに落とす —— 印の持ち主の操作は行き先を読むたびに自分で
   // 比べて自分の止まりを書き、面を離れた根は決着したか、次の面の読みが入口で比べる
   // ADR 0399 決定5: 食い違った根だけに問う。ADR 0456 決定3: 食い違いの question が開いている間は、中身が変わっても tick は問い直さない
   const stopForRepoMismatch = (root: string, error: DeclaredRepoMismatchError, now: Date) => {
@@ -2192,6 +2192,7 @@ export function createLanding(deps: LandingDeps): Landing {
     stopRoot: ({ cause }: Failure) => {
       if (!isMarked(root) && open()) stopForRepoMismatch(root, cause as DeclaredRepoMismatchError, deps.clock.now());
     },
+    nextTick: () => {},
     logged: ({ error }: Failure) => console.error(`[landing] ${scan}:`, error),
   });
   /** ADR 0229 決定3: a PR whose state cannot be read is left to the next tick without a word —— no log line for every blip of the network. */
@@ -2723,12 +2724,13 @@ export function createLanding(deps: LandingDeps): Landing {
         : undefined;
     }
     /** ADR 0419 決定6: repo の食い違いで止める —— PR の hold が効き、盤面の持つ内容が hold した時のままなら、運ぶものが無いので問わない。PR の外の部分は
-     *  今の宣言の repo からは読めないので比べない。 */
+     *  今の宣言の repo からは読めないので比べない。ref を比べられなければ、hold した時のままとは言えないので、元の食い違いで止める。 */
     const stopUnlessHeld = (error: unknown): LandingVerdict | undefined => {
       const held = ctx.intake ? undefined : declineInForce(deps.db, task.id, "pr_merge")?.payload;
       if (held) {
-        compareBeforeChangedSince(held.tip);
-        if (!changedSince(task, held, held)) return undefined;
+        const compared = tryRead("heldRootRefs", () => compareBeforeChangedSince(held.tip));
+        if (!compared.ok && compared.reason instanceof RootStopped) throw compared.reason;
+        if (compared.ok && !changedSince(task, held, held)) return undefined;
       }
       return failed(task, "promotion_failed", error, ctx, true);
     };
@@ -2746,7 +2748,7 @@ export function createLanding(deps: LandingDeps): Landing {
         if (stopped) return stopped;
         compareBeforeChangedSince(abandoned.payload.tip);
         if (!changedSince(task, abandoned.payload)) return undefined;
-        // ADR 0419 決定6: 運ぶ内容のある根になったので、問い直す前に入口を読む —— 食い違っていれば断念の無い question になる
+        // ADR 0419 決定6: 運ぶ内容のある根になったので、問い直す前に入口を読む —— 食い違っていれば、その食い違いを問う(PR のある根にだけ断念を出さない、ADR 0399 決定5)
         const place = quietlyResolved(task);
         if (place) enterRoot(place, task.id);
         return stopOrAsk(task.id, name, ctx.intake !== undefined, () =>

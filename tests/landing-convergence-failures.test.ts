@@ -403,9 +403,8 @@ it.each(NETWORK_GIT_FAILURES)("push の前に PR の head の fetch が%sで落�
   c.expectNothingCarried();
 });
 
-// ADR 0243 決定2. landing-outside-head.test.ts has the head that can be read.
-// ADR 0419 決定2: 根の記録の食い違いだけは、push の失敗に代わって根を止める
-it.each(FETCH_FAILURES)("落ちた push の後に出元 repo の head を %s で読めなければ、push を記録せず、根の食い違いならそれを、ほかは push の失敗のほうを昇格の失敗にする", async (_, failure) => {
+/** A root with a PR whose push is rejected, and whose head repo cannot be read after that: the token lookup throws `failure`. */
+async function failedPushUnread(failure: Error) {
   const c = await pushedRoot("failed-push-unread", { pr: "recorded" });
   const token = failingToken(failure, false);
   const landing = createLanding({ defaultAgentName: "tako", db: c.db, clock: c.clock, workspace: c.workspace, github: c.github, githubAuth: token.githubAuth });
@@ -416,9 +415,23 @@ it.each(FETCH_FAILURES)("落ちた push の後に出元 repo の head を %s で
     token.arm();
     return push;
   });
+  return { c, verdict: await convergeOn(landing, c.work.id) };
+}
 
-  expect(await convergeOn(landing, c.work.id)).toEqual({ kind: "failed", reason: "promotion_failed", error: failure === DECLARED ? DECLARED.message : "push rejected" });
+// ADR 0243 決定2. landing-outside-head.test.ts has the head that can be read.
+it.each(FETCH_FAILURES.filter(([, failure]) => failure !== DECLARED))("落ちた push の後に出元 repo の head を %s で読めなければ、push を記録せず、push の失敗のほうを昇格の失敗にする", async (_, failure) => {
+  const { c, verdict } = await failedPushUnread(failure);
 
+  expect(verdict).toEqual({ kind: "failed", reason: "promotion_failed", error: "push rejected" });
+  expect(listEvents(c.db, c.work.id).filter(({ kind }) => kind === "pr_branch_pushed")).toEqual([]);
+});
+
+// ADR 0419 決定2
+it("落ちた push の後に出元 repo の head を読む手が根の記録の食い違いで止まれば、push を記録せず、push の失敗でなくその食い違いで根を止める", async () => {
+  const { c, verdict } = await failedPushUnread(DECLARED);
+
+  expect(verdict).toEqual({ kind: "failed", reason: "promotion_failed", error: DECLARED.message });
+  expect(promotionFailures(c.db, c.work.id)).toEqual([expect.objectContaining({ question_pr_promotion_repo_mismatch: 1 })]);
   expect(listEvents(c.db, c.work.id).filter(({ kind }) => kind === "pr_branch_pushed")).toEqual([]);
 });
 

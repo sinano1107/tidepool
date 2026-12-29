@@ -5137,7 +5137,7 @@ export async function pickupEntrance(
 
 /** ADR 0419 決定1・3: the landing entrance —— `workspace` with the comparison of root `rootId`, which every operation that carries the root's content or
  *  handles its PR uses, and which compares again at every destination read. When the root's record disagrees with the declaration it throws
- *  `DeclaredRepoMismatchError` before the operation starts, and the caller writes its own stop: the root's promotion failure question, or a refusal. */
+ *  `DeclaredRepoMismatchError` before the operation starts; what is asked, refused or recorded for it is the caller's. */
 export function landingEntrance<T extends WorkspaceConfig>(db: Db, workspace: T, rootId: string, now: () => Date, resolveRegistered: WorkspaceResolver | undefined): T & EnteredPlace {
   const entered = withDeclaredRepoCheck(db, withRememberedRepoCheck(db, workspace, now, resolveRegistered), rootId);
   entered.checkDeclaredRepo({ ...entered.checkRememberedRepo(entered), name: entered.name });
