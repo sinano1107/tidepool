@@ -1,21 +1,12 @@
-import { readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { executionSettingsFor } from "../src/execution-setting.js";
-import type { Provider } from "../src/provider.js";
-import { UNCLOSED_SESSION_QUESTION_TITLE } from "../src/quarantine.js";
-import type { WorkerFactory } from "../src/server.js";
-import { moveTask, registerTask } from "../src/tasks.js";
-import type { WorkerSessions } from "../src/worker-session.js";
 
-import { cliFailureStream, closedCodexSkillsCall, FakeContainerRuntime, healthyOpenai, noSkillPings, recordingSpawn, withHealthyUsage } from "./fakes.js";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { moveTask, registerTask } from "../src/tasks.js";
+
+import { cliFailureStream, FakeContainerRuntime, noSkillPings, recordingSpawn, withHealthyUsage } from "./fakes.js";
 import {
   api,
   bootTidepool,
   claudeWorkerOnBoard,
-  codexWorkerOnBoard,
-  git,
   HOUR,
   HUMAN_WEBUI,
   initWithMcpServers,
@@ -478,138 +469,38 @@ it("retry の回答で task は queue 先頭へ戻り、abandon の回答で can
   expect(await status(later.id)).toBe("todo");
 });
 
-// ── 実 adapter: 両 adapter で同じ結果になる ──────────────────────────────────
-// adapter の exit handler を fake の容器機構の上で走らせる。process の exit はテストが撃つ。
+// ── 実 adapter: Claude の読みが見つけたものの帰結 ──────────────────────────────
+// adapter の exit handler を fake の容器機構の上で走らせる。process の exit はテストが撃つ。どの Harness でも同じ並びは worker-session-exit.test.ts が言う。
 
-type CheckoutAt = { dir: string; workspace: string; workspacesDir?: string };
-
-/** 実 adapter を盤面に載せる。checkUsage だけは健全な固定値にする(pty を起こさない)。 */
-async function bootWithAdapter(
-  build: (deps: Parameters<WorkerFactory>[0]) => WorkerSessions,
-  at: CheckoutAt,
-  provider: Provider = "anthropic",
-) {
+async function bootClaude() {
+  const registryDir = await makeRegistry();
+  const logDir = await tempDir("exit-without-report-logs-");
   const proc = recordingSpawn();
   onTestFinished(proc.removeClaudeTaskTempsAndConfigDirs); // task temp と config dir の後始末(ADR 0257 / ADR 0354 決定1)
   const runtime = new FakeContainerRuntime(proc.spawn);
   t = await bootTidepool({
     watchdog: WATCHDOG,
-    // 盤面が pickup で選ぶ実行設定の provider を adapter に揃える
-    taskExecutionCandidates: (task) =>
-      executionSettingsFor(t.db, { provider: [provider] }, task),
-    openaiUsage: healthyOpenai,
     containerRuntime: runtime,
-    workerAdapter: (deps) => withHealthyUsage(opensCheckoutAtWorkspace(build(deps), deps.db, at), deps.clock),
+    // checkUsage だけは健全な固定値にする(pty を起こさない)
+    workerAdapter: (deps) =>
+      withHealthyUsage(
+        opensCheckoutAtWorkspace(
+          claudeWorkerOnBoard(deps, {
+            registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
+            agent: "deckhand",
+            workspace: "tidepool",
+            mcpUrl: "http://127.0.0.1:1/mcp",
+            logDir,
+            ...noSkillPings,
+          }),
+          deps.db,
+          { dir: registryDir, workspace: "tidepool" },
+        ),
+        deps.clock,
+      ),
   });
   return Object.assign(proc, { forceReclaims: runtime.forceReclaims });
 }
-
-async function bootClaude() {
-  const registryDir = await makeRegistry();
-  const logDir = await tempDir("exit-without-report-logs-");
-  return bootWithAdapter(
-    (deps) =>
-      claudeWorkerOnBoard(deps, {
-        registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
-        agent: "deckhand",
-        workspace: "tidepool",
-        mcpUrl: "http://127.0.0.1:1/mcp",
-        logDir,
-        ...noSkillPings,
-      }),
-    { dir: registryDir, workspace: "tidepool" },
-  );
-}
-
-async function bootCodex() {
-  const workspace = await tempDir("exit-without-report-codex-ws-");
-  git(workspace, "init", "-b", "main");
-  const registryDir = await makeRegistry({
-    "agents/codex-agent.md":
-      "---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\n" +
-      "provider: openai\nskills: []\n---\nYou are the Codex worker.",
-    "workspaces.yaml": `work:\n  path: ${workspace}\n`,
-  });
-  const codexHome = await tempDir("exit-without-report-codex-home-");
-  const codexHomesDir = await tempDir("exit-without-report-codex-homes-");
-  return bootWithAdapter(
-    (deps) =>
-      codexWorkerOnBoard(deps, {
-        registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
-        agent: "codex-agent",
-        workspace: "work",
-        workspacesDir: tmpdir(),
-        mcpUrl: "http://127.0.0.1:1/mcp",
-        codexHome,
-        codexHomesDir,
-        cliVersion: "codex-cli 0.147.0",
-        executable: "/opt/tidepool/bin/codex",
-        boardCall: closedCodexSkillsCall(),
-      }),
-    { dir: registryDir, workspace: "work", workspacesDir: tmpdir() },
-    "openai",
-  );
-}
-
-for (const [harness, boot] of [["Claude", bootClaude], ["Codex", bootCodex]] as const) {
-  it(`${harness} adapter: live projection failures map repair answers to 409 until repaired, then 200`, async () => {
-    const proc = await boot();
-    queueWork(t, "projection fails");
-    await t.clock.advance(HOUR);
-    t.db.exec("CREATE TEMP TRIGGER projection_fails BEFORE INSERT ON episodes BEGIN SELECT RAISE(ABORT, 'projection bug'); END");
-    proc.emitExit(1, null);
-    proc.processes[0]!.stdout.end();
-    proc.processes[0]!.stderr.end();
-    let question: any;
-    await vi.waitFor(async () => {
-      question = (await questions(t)).find((q: any) => q.title === UNCLOSED_SESSION_QUESTION_TITLE);
-      expect(question).toBeDefined();
-    });
-    const answer = () => api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["repaired by hand"] });
-
-    expect((await answer()).status).toBe(409);
-    t.db.exec("DROP TRIGGER projection_fails");
-    expect((await answer()).status).toBe(200);
-  });
-
-  it.each([0, 1])(`${harness} adapter: 資源の署名なしに exit %s した session は failure question を1枚立てて枠を空ける`, async (code) => {
-    const proc = await boot();
-    const task = queueWork(t, "exits quietly");
-    await t.clock.advance(HOUR);
-    expect(proc.calls).toHaveLength(1);
-
-    proc.processes[0]!.stderr.write("last words\n");
-    proc.emitExit(code, null);
-    await settle();
-
-    const [question, ...more] = await exitedWithoutReport();
-    expect(more).toEqual([]);
-    expect(question.title).toBe("worker exited without reporting: exits quietly");
-    expect((await questions(t)).map((item: any) => item.title)).toEqual([question.title]);
-    expect(question.purpose).toContain(`exit code ${code}`);
-    expect(question.purpose).toContain("last words");
-    expect(question.purpose).not.toMatch(/time limit|reclaimed/i);
-    expect(await status(task.id)).toBe("blocked");
-    expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined();
-  });
-}
-
-it("Claude adapter: 上限到達による中断で exit した session には、この question は立たない", async () => {
-  const proc = await bootClaude();
-  const task = queueWork(t, "capped");
-  await t.clock.advance(HOUR);
-
-  // `noSkillPings` の盤面は何も許していないので、記録の init 行の `skills` は空にする —— 残すと skill の面の過剰になる(ADR 0501 決定2)
-  const [init, ...rest] = readFileSync(join(import.meta.dirname, "fixtures", "worker-session-cap-429.stream.jsonl"), "utf8").split("\n");
-  proc.processes[0]!.stdout.write([JSON.stringify({ ...JSON.parse(init!), skills: [] }), ...rest].join("\n"));
-  proc.emitExit(1, null);
-  await settle();
-
-  expect(await questions(t)).toEqual([]);
-  // todo へ戻り、ほかに候補が無いのでそのまま拾い直される
-  expect(await status(task.id)).toBe("in_progress");
-  expect(proc.calls).toHaveLength(2);
-});
 
 it("Claude adapter: tool surface drift で回収された0ターンの session は、Containment quarantine の確認 question 1枚で todo へ戻り、この failure question は立たない(ADR 0331 決定4)", async () => {
   const proc = await bootClaude();
@@ -638,10 +529,9 @@ const ROOT_TURN = `${JSON.stringify({ type: "assistant", message: { model: "clau
 const timeline = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json as any[];
 const stoppedByResource = async (id: string) => (await timeline(id)).find((e) => e.kind === "session_stopped_by_resource");
 
-it("Claude adapter: CLI が API を呼ぶ前に認証を諦めた0ターンの session は、Provider 認証の確認 question 1枚で位置を変えず todo へ戻り、枠を空ける —— failure question は立たない(ADR 0331 決定2・4・9 / ADR 0542 決定1)", async () => {
+it("Claude adapter: CLI が API を呼ぶ前に認証を諦めた0ターンの session は、Provider 認証の確認 question 1枚で todo へ戻る —— failure question は立たない(ADR 0331 決定2 / ADR 0542 決定1)", async () => {
   const proc = await bootClaude();
   const task = queueWork(t, "login expired");
-  const next = queueWork(t, "next in the queue");
   await t.clock.advance(HOUR);
 
   proc.processes[0]!.stdout.write(cliFailureStream("authentication_failed", null));
@@ -650,15 +540,7 @@ it("Claude adapter: CLI が API を呼ぶ前に認証を諦めた0ターンの s
 
   expect((await questions(t)).map((q: any) => q.title)).toEqual([AUTH_TITLE]);
   expect(await status(task.id)).toBe("todo");
-  const spawned = (await timeline(task.id)).find((e) => e.kind === "worker_spawned");
-  expect(await stoppedByResource(task.id)).toMatchObject({
-    actor_id: "tidepool",
-    origin: "board",
-    payload: { quarantine: "providerAuth", value: "anthropic", reason: expect.any(String), worker_spawned_event_id: spawned.id },
-  });
-  const queue = (await api(t.baseUrl, "GET", "/api/queue")).json;
-  expect(queue.tasks.map((row: any) => row.id)).toEqual([task.id, next.id]);
-  expect(queue.teardown).toBeUndefined();
+  expect((await stoppedByResource(task.id))?.payload).toMatchObject({ quarantine: "providerAuth", value: "anthropic" });
 });
 
 it("Claude adapter: ターンが走った後の 401 は、Provider 認証の確認 question とこの failure question の2枚のまま(ADR 0331 決定2 / ADR 0145 決定5)", async () => {

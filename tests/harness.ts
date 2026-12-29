@@ -51,6 +51,7 @@ import { EXTRACTOR_VERSION, type FollowedSkill } from "../src/precedent.js";
 import type { ContainerRuntime, ProcessContainers } from "../src/process-container.js";
 import type { ProfileAdmin } from "../src/profile-create.js";
 import type { Provider } from "../src/provider.js";
+import type { ProxiedEndpoint } from "../src/proxied-mcp.js";
 import { openQuarantineQuestion, type QuarantineKind, type QuarantineResolvers, quarantineAgent } from "../src/quarantine.js";
 import {
   type AuthorityProfile,
@@ -58,6 +59,7 @@ import {
   type RegistryAvailabilityCheck,
   type RegistryCandidates,
   type RegistryMode,
+  type RegistrySource,
   type RosterAgent,
 } from "../src/registry.js";
 import { removeTree } from "../src/remove-tree.js";
@@ -142,16 +144,18 @@ import {
   FakePushClient,
   FakeWorkerArea,
   fakeHead,
+  healthyOpenai,
   noRetrospectiveCalls,
   noSkillPings,
   pinnedCliVersions,
   recordingSpawn,
+  ScriptedHarness,
   ScriptedWorker,
   SettlingTranscripts,
   unusedLanding,
   withHealthyUsage,
 } from "./fakes.js";
-import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
+import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 export { HOURLY as HOUR } from "../src/scheduler.js";
@@ -696,6 +700,99 @@ export async function bootClaudeOn(
     },
   });
   return { t, proc, registryDir };
+}
+
+/** 盤面に現れるまで待つ。並んで走るテストの負荷で git の手が延びても落ちないよう、既定の1秒でなく git の fixture と同じ上限まで待つ。 */
+export const until = <T>(check: () => T | Promise<T>): Promise<T> => vi.waitFor(check, { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+
+/** `bootScriptedHarnesses` の盤面の時間制限。 */
+export const SCRIPTED_WATCHDOG = { timeLimits: { work: 90 * 60 * 1000 }, grace: 30 * 60 * 1000, reclaimTimeout: 5 * 60 * 1000 };
+
+/** 偽の Harness 2つ(ADR 0544)を差した worker session の module で、workspace `sandbox` を追跡する盤面を起こす。既定の agent は `deckhand`、時間制限は
+ *  `SCRIPTED_WATCHDOG`。process は `proc` が記録するだけ。盤面はテストの終わりに止まる。 */
+export async function bootScriptedHarnesses(
+  options: Omit<BootOptions, "workerAdapter" | "proxiedEndpoints"> &
+    Partial<Pick<WorkerSessionOptions, "githubIdentity">> & {
+      registryFiles?: Record<string, string>;
+      /** module が読む registry を、盤面の workspace を宣言する `workspaces.yaml` から作る。既定は `registryFiles` を持つ純ローカルの clone。 */
+      registry?: (workspacesYaml: string) => Promise<RegistrySource>;
+      registryBroken?: boolean;
+      defaultWorkspace?: string;
+      /** `sandbox` のほかに登録しておく workspace。 */
+      others?: WorkspaceConfig[];
+      /** 代理 MCP の上流 `blender`。渡すと既定の agent がその道具 `render` を頼む。 */
+      blender?: ProxiedEndpoint;
+      /** 盤面自身の状態の在り処を、worker の区画の path から決める。既定は守る状態を持たない。 */
+      statePath?: (areaPath: string) => string;
+    } = {},
+) {
+  const { registryFiles, registry, registryBroken, defaultWorkspace, others = [], blender, statePath, githubIdentity, ...board } = options;
+  const workspace = options.workspace ?? (await makeWorkspace("sandbox"));
+  const workspacesYaml = [workspace, ...others].map(({ name, path }) => `${name}:\n  path: ${JSON.stringify(path)}\n`).join("");
+  const source: RegistrySource = (await registry?.(workspacesYaml)) ?? { dir: await makeRegistry({
+    "workspaces.yaml": workspacesYaml,
+    ...(blender && {
+      "proxied-servers/blender.yaml": "operator: self\ntools:\n  render: read\n",
+      "agents/deckhand.md": "---\nversion: 1\nauthority: standard\nprovider: anthropic\nskills: []\ndescription: d\nmcp:\n  blender:\n    - render\n---\np\n",
+    }),
+    ...registryFiles,
+  }), mode: "purely-local", homeId: TEST_BOARD_HOME };
+  if (registryBroken) breakRegistry(source.dir);
+  const proc = recordingSpawn();
+  const harnesses = {} as Record<"claude" | "codex", ScriptedHarness>;
+  let sessions!: WorkerSessions;
+  const t = await bootTidepool({
+    watchdog: SCRIPTED_WATCHDOG,
+    openaiUsage: healthyOpenai,
+    containerRuntime: new FakeContainerRuntime(proc.spawn),
+    ...(others.length > 0 && { resolveWorkspace: defaultingTo(workspace, ...others) }),
+    ...board,
+    workspace,
+    workerAdapter: (deps) => {
+      harnesses.claude = new ScriptedHarness("claude-code", deps.clock);
+      harnesses.codex = new ScriptedHarness("codex", deps.clock);
+      sessions = workerSessions(
+        {
+          ...deps,
+          registry: source,
+          agent: "deckhand",
+          workspace: defaultWorkspace ?? "sandbox",
+          auditorName: board.auditorName,
+          githubIdentity,
+          boardState: statePath && [{ label: "state file", path: statePath(deps.containers.areaPath) }],
+          workspacesDir: join(workspace.path, "..", "workspaces"),
+          proxiedEndpoints: (): Record<string, ProxiedEndpoint> => (blender ? { blender } : {}),
+        },
+        { "claude-code": harnesses.claude, codex: harnesses.codex },
+      );
+      return sessions;
+    },
+  });
+  onTestFinished(t.stop);
+  const events = async (id: string): Promise<any[]> => (await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json;
+  return {
+    t,
+    proc,
+    workspace,
+    registryDir: source.dir,
+    ...harnesses,
+    /** 盤面に差した worker の口。畳み込み停止を、watchdog を待たずに撃つテストが使う。 */
+    sessions,
+    events,
+    kinds: async (id: string) => (await events(id)).map((event) => event.kind),
+    event: async (id: string, kind: string) => (await events(id)).filter((event) => event.kind === kind),
+    status: async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}`)).json.status,
+    /** pickup から、枠が空くまで。 */
+    released: () => until(async () => expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined()),
+    /** 積んだ task(題名だけなら work を積む)を拾わせ、その process が立つまで待つ。 */
+    running: async (queued: string | Task) => {
+      const before = proc.calls.length;
+      const task = typeof queued === "string" ? queueWork(t, queued) : queued;
+      await t.clock.advance(HOURLY);
+      await until(() => expect(proc.calls).toHaveLength(before + 1));
+      return task;
+    },
+  };
 }
 
 /** `bootClaudeOn` の `proc` が記録した、その task の worker session の spawn(無ければ undefined)。 */

@@ -379,6 +379,15 @@ export class ScriptedWorker implements WorkerAdapter {
   }
 }
 
+type SessionExit = ReturnType<HarnessSession["exit"]>;
+
+/** 偽の Harness の exit の答え。既定はターンが走って何も見つけなかった exit で、違うところだけを渡す。 */
+export const scriptedExit = ({ fields, ...answer }: { fields?: Partial<SessionExit["fields"]> } & Partial<Omit<SessionExit, "fields">> = {}): SessionExit => ({
+  fields: { usage: null, reported_error: null, last_message: null, model_swaps: [], refusals: [], turn_ran: true, allowlist_refusals: {}, ...fields },
+  cap: { capInterrupted: false },
+  ...answer,
+});
+
 /** 台本どおりに答える偽の Harness(ADR 0544)。`WorkerSessions` に差すと、記録・容器・片付けは本物のまま走る。既定の検査は本物と同じく一時 dir を
  *  1つ作ってから「走らせてよい」と答える。process は `FakeContainerRuntime` に渡した口が作る。 */
 export class ScriptedHarness implements HarnessAdapter {
@@ -387,7 +396,15 @@ export class ScriptedHarness implements HarnessAdapter {
   /** 検査の答え。dir はもう載っている。同期で投げるか答えれば、検査の同期の部分になる。 */
   answer: (pickup: SessionPickup) => ReturnType<HarnessAdapter["check"]> = async (pickup) => ({ run: this.session(pickup) });
 
+  /** `launchForm` に渡されたものを、呼ばれた順に。 */
+  readonly launched: Parameters<HarnessSession["launchForm"]>[0][] = [];
+
   constructor(private readonly harness: Harness, private readonly clock: Clock) {}
+
+  /** 検査は「走らせてよい」と答え、session の答えのうち渡したものだけを差し替える。 */
+  runsWith(overrides: Partial<HarnessSession>): void {
+    this.answer = async (pickup) => ({ run: { ...this.session(pickup), ...overrides } });
+  }
 
   check(pickup: SessionPickup): ReturnType<HarnessAdapter["check"]> {
     this.checked.push(pickup);
@@ -407,19 +424,19 @@ export class ScriptedHarness implements HarnessAdapter {
       },
       injection: { injected: [], prBodyForm: undefined, missing: undefined, carried: new Set(), fromWriteTarget: [], skillCallNames: new Map(), unlockMissing: [], unlockDroppedKeys: [], copyDir: undefined },
       doctrine: "scripted doctrine",
-      launchForm: ({ spawnedEventId, prompt }) => ({
-        command: "/opt/scripted",
-        args: [String(spawnedEventId)],
-        env: { TMPDIR: pickup.sessionDirs[0] },
-        cwd: pickup.place.path,
-        prompt: prompt.user,
-        ledgers: {},
-      }),
+      launchForm: (opened) => {
+        this.launched.push(opened);
+        return {
+          command: "/opt/scripted",
+          args: [String(opened.spawnedEventId)],
+          env: { TMPDIR: pickup.sessionDirs[0] },
+          cwd: pickup.place.path,
+          prompt: opened.prompt.user,
+          ledgers: {},
+        };
+      },
       readLine: () => undefined,
-      exit: () => ({
-        fields: { usage: null, reported_error: null, last_message: null, model_swaps: [], refusals: [], turn_ran: true, allowlist_refusals: {} },
-        cap: { capInterrupted: false },
-      }),
+      exit: () => scriptedExit(),
       foldUp: { signal: "SIGINT" },
     };
   }
@@ -1953,14 +1970,6 @@ export function containerHarness(
  *  process を起こす(実 CLI は起こさない — ADR 0027)。 */
 export function passthroughContainers(spawn: ContainerSpawn = defaultSpawn, area: WorkerArea = new FakeWorkerArea()): ProcessContainers {
   return new ProcessContainers(passthroughContainerRuntime(spawn), area);
-}
-
-/** Containers whose spawn throws because the worker area ran out of space. */
-export function areaFullAtSpawn(): ProcessContainers {
-  const containers = passthroughContainers(() => {
-    throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC", path: join(containers.areaPath, "a-session-dir") });
-  });
-  return containers;
 }
 
 /** registry が assignee を解決できない2つの形(agent 名の quarantine の入口が受ける型)。

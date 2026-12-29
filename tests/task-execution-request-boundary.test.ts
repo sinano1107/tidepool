@@ -180,8 +180,7 @@ it("管理MCP の decompose_task は要求2列を受け取り、不正値は too
 
 /* ------------------------------------------------------------------ *
  * 要求のある task が実際にその設定で spawn され、出所が刻まれること。
- * ScriptedWorker は spawn しないので、この1本だけ実 adapter を挿した盤面を建てる
- * (先例: tests/review-pickup-attribution.test.ts)。
+ * ScriptedWorker は spawn しないので、この1本だけ実 adapter を挿した盤面を建てる。
  * ------------------------------------------------------------------ */
 
 let server: TidepoolServer | undefined;

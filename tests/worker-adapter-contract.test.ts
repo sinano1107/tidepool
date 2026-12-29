@@ -1,28 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { basename, dirname, join } from "node:path";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import express from "express";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { createBoardHome, resolveBoardPlaces } from "../src/board-home.js";
 import { CODEX_CLI_VERSION } from "../src/codex-worker.js";
 import { openDb } from "../src/db.js";
-import { pickupSpawn } from "../src/events.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
-import type { PtyFn } from "../src/process-container.js";
-import type { ProxiedEndpoint } from "../src/proxied-mcp.js";
 import { loadRegistry } from "../src/registry.js";
 import { LoggingWorker } from "../src/server-options.js";
-import { createStatelessMcpRouter } from "../src/stateless-mcp.js";
 import { pickupTask, registerTask } from "../src/tasks.js";
 import { TranscriptStore } from "../src/transcript-store.js";
 import type { WorkerAdapter } from "../src/worker.js";
 import { homeWorkerArea, workerArea } from "../src/worker-area.js";
-import { closedCodexSkillsCall, containerHarness, FakeClock, FakeWorkerArea, noSkillPings, passthroughContainers, recordingSpawn, ScriptedWorker } from "./fakes.js";
-import { claudeWorker, codexWorker, codexWritableRoots, recordCheckoutAtWorkspace, sessionId, within } from "./harness.js";
+import { closedCodexSkillsCall, containerHarness, FakeClock, FakeWorkerArea, noSkillPings, passthroughContainers, recordingSpawn, ScriptedHarness, ScriptedWorker } from "./fakes.js";
+import { claudeWorker, codexWorker, codexWritableRoots, recordCheckoutAtWorkspace, sessionId, within, workerSessions } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -48,63 +40,33 @@ function workerAdapterContract(name: string, build: () => Promise<WorkerAdapter>
   });
 }
 
-/** 実 PTY を起こさずに「観測できなかった」を返す(ADR 0028 の fail-closed)。 */
-const deadPty: PtyFn = () => ({
-  onData: () => {},
-  write: () => {},
-  kill: () => {},
-  onExit: (listener) => setTimeout(listener, 0),
-});
-
 workerAdapterContract("ScriptedWorker", async () => new ScriptedWorker(new FakeClock()));
 
 workerAdapterContract("LoggingWorker", async () => new LoggingWorker());
 
-workerAdapterContract("ClaudeCodeWorker", async () => {
-  const registryDir = await makeRegistry();
-  const logDir = await tempDir("tidepool-contract-logs-");
-  return claudeWorker({
-    db: openDb(":memory:"),
-    clock: new FakeClock(),
-    registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
-    agent: "deckhand",
-    workspace: "tidepool",
-    mcpUrl: "http://127.0.0.1:4589/mcp",
-    logDir,
-    transcripts: new TranscriptStore(logDir),
-    pty: deadPty,
-    ...containerHarness(passthroughContainers()),
-  });
+// 実 adapter 2つの worker の口は、どちらもこの module である(ADR 0544 決定1)
+workerAdapterContract("WorkerSessions", async () => {
+  const clock = new FakeClock();
+  return workerSessions(
+    {
+      db: openDb(":memory:"),
+      clock,
+      registry: { dir: await makeRegistry(), mode: "purely-local", homeId: TEST_BOARD_HOME },
+      agent: "deckhand",
+      workspace: "tidepool",
+      transcripts: new TranscriptStore(await tempDir("tidepool-contract-logs-")),
+      containers: passthroughContainers(),
+    },
+    { "claude-code": new ScriptedHarness("claude-code", clock), codex: new ScriptedHarness("codex", clock) },
+  );
 });
 
-workerAdapterContract("CodexWorker", async () => {
-  const registryDir = await makeRegistry();
-  const codexHome = await tempDir("tidepool-contract-codex-home-");
-  const codexHomesDir = await tempDir("tidepool-contract-codex-homes-");
-  const logDir = await tempDir("tidepool-contract-codex-logs-");
-  return codexWorker({
-    db: openDb(":memory:"),
-    clock: new FakeClock(),
-    registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
-    agent: "deckhand",
-    workspace: "tidepool",
-    mcpUrl: "http://127.0.0.1:4589/mcp",
-    transcripts: new TranscriptStore(logDir),
-    codexHome,
-    codexHomesDir,
-    cliVersion: CODEX_CLI_VERSION,
-    executable: "/opt/tidepool/bin/codex",
-    ...containerHarness(passthroughContainers()),
-  });
-});
-
-/** 記録された spawn を持つ、session を1つ起こせる adapter。`mcp` は agent 定義に足す代理サーバの付与の行。 */
-async function spawnable(name: "ClaudeCodeWorker" | "CodexWorker", provider: "anthropic" | "openai", { mcp = "", proxiedEndpoints }: { mcp?: string; proxiedEndpoints?: () => Record<string, ProxiedEndpoint> } = {}) {
+/** 記録された spawn を持つ、session を1つ起こせる adapter。 */
+async function spawnable(name: "ClaudeCodeWorker" | "CodexWorker", provider: "anthropic" | "openai") {
   const checkout = await tempDir("tidepool-contract-checkout-");
   const registry = {
     dir: await makeRegistry({
-      "agents/deckhand.md": `---\ndescription: d\nversion: 1.0.0\nauthority: standard\nprovider: ${provider}\nskills: []\n${mcp}---\nYou are a worker.`,
-      "proxied-servers/blender.yaml": "operator: self\ntools:\n  render: read\n",
+      "agents/deckhand.md": `---\ndescription: d\nversion: 1.0.0\nauthority: standard\nprovider: ${provider}\nskills: []\n---\nYou are a worker.`,
       "workspaces.yaml": `tidepool:\n  path: ${checkout}\n`,
     }),
     mode: "purely-local" as const,
@@ -124,7 +86,7 @@ async function spawnable(name: "ClaudeCodeWorker" | "CodexWorker", provider: "an
   const area = homeWorkerArea(new FakeWorkerArea(), identifier);
   const { containers, boardCall } = containerHarness(passthroughContainers(proc.spawn, area));
   expect(containers.preflight()).toEqual({ available: true }); // 盤面と同じく、家の領域はここで出来る
-  const common = { db, clock: new FakeClock(), registry, agent: "deckhand", workspace: "tidepool", mcpUrl: "http://127.0.0.1:4589/mcp", transcripts: new TranscriptStore(logDir), containers, proxiedEndpoints };
+  const common = { db, clock: new FakeClock(), registry, agent: "deckhand", workspace: "tidepool", mcpUrl: "http://127.0.0.1:4589/mcp", transcripts: new TranscriptStore(logDir), containers };
   const worker =
     name === "ClaudeCodeWorker"
       ? claudeWorker({ ...common, logDir, boardCall, ...noSkillPings })
@@ -177,32 +139,4 @@ it.each([
   for (const place of [places.dbPath, places.logDir, places.apiTokenFile]) {
     expect(writable.filter((root) => within(root, place) || within(place, root))).toEqual([]);
   }
-});
-
-/** 代理サーバの上流の tools/list(ADR 0327 決定5)は、どの Harness でも spawn の記録に残る。列の中身と読めない上流は proxied-mcp-domain.test.ts が言う。 */
-it.each([
-  ["ClaudeCodeWorker", "anthropic"],
-  ["CodexWorker", "openai"],
-] as const)("%s: worker_spawned は代理サーバごとの上流の tools/list を持ち、付与の無い spawn では null", async (name, provider) => {
-  const upstream = createServer(
-    express().use(
-      createStatelessMcpRouter(() => {
-        const server = new McpServer({ name: "blender", version: "1" });
-        server.registerTool("render", {}, () => ({ content: [] }));
-        return server;
-      }),
-    ),
-  );
-  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
-  onTestFinished(() => void (upstream.closeAllConnections(), upstream.close()));
-  const url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/`;
-
-  const spawnedWith = async (mcp: string) => {
-    const { worker, task, db, setting, proc } = await spawnable(name, provider, { mcp, proxiedEndpoints: () => ({ blender: { url } }) });
-    void worker.start(task, sessionId(db, task.id), setting);
-    await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
-    return pickupSpawn(db, task.id)!.payload.proxied_tools;
-  };
-  expect(await spawnedWith("mcp:\n  blender:\n    - render\n")).toEqual({ blender: { tools: expect.stringContaining('"render"') } });
-  expect(await spawnedWith("")).toBeNull();
 });
