@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -44,7 +44,7 @@ import { type GitHubAuth, HEAD_REPO_REMOTE, headRepoRecordRef } from "../src/git
 import type { HarnessContainmentCheck } from "../src/harness-containment.js";
 import { IssueContentCache } from "../src/issue-view.js";
 import { recordShadow, type TrackRecord } from "../src/learner.js";
-import { buildMetaReviewMaterial, completeMemoryReview, currentDeclarations, invalidateMemoryEntry, moveMemoryByMetaReview, recordKnowledge, recordMetaReviewMaterial, routingPrecedents } from "../src/memory.js";
+import { approveMemoryProposal, buildMetaReviewMaterial, completeMemoryReview, currentDeclarations, listMemoryEntries, moveMemoryByMetaReview, recordKnowledge, recordMetaReviewMaterial, routingPrecedents } from "../src/memory.js";
 import { type MetaReviewSubject, registerMetaReview } from "../src/meta-review.js";
 import { EXTRACTOR_VERSION, type FollowedSkill } from "../src/precedent.js";
 import type { ContainerRuntime, ProcessContainers } from "../src/process-container.js";
@@ -106,6 +106,7 @@ import type { TranslationClient } from "../src/translate.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { startWatchdog, type WatchdogConfig } from "../src/watchdog.js";
 import type { WorkerAdapter, WorkerExit, WorkerExitClassification } from "../src/worker.js";
+import { homeWorkerArea } from "../src/worker-area.js";
 import type { WorkerMcpReachabilityProbe } from "../src/worker-mcp-reachability.js";
 import {
   acceptWorkerTip,
@@ -183,6 +184,12 @@ export const TEST_TOKEN = generateToken();
  *  ハッシュの組み立てを各所で書き直さない。 */
 export const TEST_CREDENTIAL = { tokenHash: () => hashToken(TEST_TOKEN) };
 
+/** Codex の `permissionConfig` の filesystem の行が write を与える path。 */
+export const codexWritableRoots = (filesystem: string): string[] => [...filesystem.matchAll(/"(\/[^"]*)"="write"/g)].map(([, path]) => path!);
+
+/** `path` が `ancestor` 自身かその中にある。 */
+export const within = (ancestor: string, path: string) => !relative(ancestor, path).startsWith("..") && !isAbsolute(relative(ancestor, path));
+
 /** 既定値を外した登録者・経路(#1361)を、今までの既定どおり human / webui で渡す。 */
 export const HUMAN_WEBUI = [HUMAN_ACTOR_ID, "webui"] as const;
 
@@ -248,6 +255,8 @@ export interface Tidepool {
   containers: FakeContainerRuntime;
   /** worker の区画の fake(ADR 0477 決定4)。worker の形の process の置き場はこの下に作られる。 */
   area: FakeWorkerArea;
+  /** 区画の中の、この盤面の家の領域(ADR 0436 決定6)。 */
+  areaPath: string;
   /** The default fake, or the explicitly supplied FakeGitHubClient. */
   github: FakeGitHubClient;
   push: FakePushClient;
@@ -568,6 +577,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     worker,
     containers,
     area,
+    areaPath: homeWorkerArea(area, home.identifier).path,
     github,
     push,
     db,
@@ -1858,13 +1868,10 @@ export function markPickedUp(db: Db, taskId: string, at: Date, actorId = "deckha
   return appendEvent(db, { taskId, actorId, origin: "board", at, payload: { kind: "task_picked_up" } });
 }
 
-/** setup のみ: AI の Knowledge / Definition の candidate の承認を模す —— approved にして版を付け、承認を待っていた置き換え(replaces)を
- *  後継つき superseded にする(ADR 0449 決定7)。
- *  shortcut: 本番の承認と違い、版は作成 event の id で memory_entry_approved を書かない(watermark の再生には approved で出ない)。
- *  #4067 が AI の candidate の承認を配線したら、その承認の扉に置き換える */
+/** setup のみ: AI の Knowledge / Definition の candidate を提案の承認の扉で承認する。replaces は承認が置き換えるエントリ(ADR 0449 決定7)。 */
 export function approveCandidateForTest(db: Db, id: number, replaces: number[], at: Date): void {
-  db.prepare("UPDATE memory_entries SET state = 'approved', version = id WHERE id = ?").run(id);
-  for (const entry_id of replaces) invalidateMemoryEntry(db, { entry_id, reason: "superseded", successor_id: id }, "human", "webui", at);
+  const pins = listMemoryEntries(db, {}).flatMap((e) => (replaces.includes(e.id) ? [{ id: e.id, version: e.version }] : []));
+  approveMemoryProposal(db, declared, { kind: "memory", op: "approve", candidate_id: id, replaces: pins }, "question-approve", "webui", at);
 }
 
 /** setup のみ: 対象1つの Interview を登録して probe を出し、その受験者を返す。 */

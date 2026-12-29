@@ -1259,9 +1259,9 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         "with original_title + original_text + original_language together when the English was made from the human's own wording, translated " +
         `or cleaned up (original_language is the language the human wrote it in: ${ORIGINAL_LANGUAGES}); an exemplar candidate takes title, ` +
         "addressee and/or annotations (the whole list, each quote verbatim in its case — see preview_case; an annotation's original needs its " +
-        "own original_language) instead of text and originals. An amended " +
+        "own original_language) instead of text and originals; a knowledge candidate takes no addressee, and a definition candidate only text, with original_text and original_language. An amended " +
         "memory approval is written as your own approved entry and supersedes the candidate. The answers in the question's needs_comment require a " +
-        "non-blank comment: why for a reject on any proposal or approval question, what is still undecided for a defer on a memory proposal. Every other answer takes an optional comment.", "tier", "exemplar", "interview"),
+        "non-blank comment: why for a reject on any proposal or approval question, what is still undecided for a defer on a memory proposal. Every other answer takes an optional comment.", "tier", "exemplar", "interview", "knowledge", "definition"),
       inputSchema: answerInputSchema.extend({ task_id: z.string() }),
     },
     async ({ task_id, answers, comment, amendment }) => {

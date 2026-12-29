@@ -42,11 +42,10 @@ the board's 「優先順位」 (a task's `quality` / `cost` key, ADR 0114) is a 
 The exception is a `/wayfinder` map and its tickets: they carry only `wayfinder:` labels, because they
 hold decisions, not work queued against the gate.
 
-**Current gate: a set of dependent issues run through the board with no human or session beside it, then the code
-consolidation landed and run on the real board — #5098** (ADR 0527; the previous gate, #4463, was ten consecutive
-implementation delegations through the board alone). The issue body says what closes it. When the gate is
-passed, write the next gate on this line first, then relabel the open issues whose label the new meaning changes
-(ADR 0523); until then those labels are not read.
+**Current gate: not named yet.** The last one, #5098 (a set of dependent issues run through the board with no human or
+session beside it, then the code consolidation landed and run on the real board, ADR 0527), was passed on 2026-12-29.
+The candidate for the next is #5097. Until the next gate is written on this line, an issue goes on `high` only by the five
+tests below. Write it here first, then relabel the open issues whose label the new meaning changes (ADR 0523).
 
 | Label             | Meaning                                                                                                   |
 | ----------------- | --------------------------------------------------------------------------------------------------------- |

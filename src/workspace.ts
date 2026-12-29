@@ -674,12 +674,12 @@ export function runPlaceReadPaths(place: RunPlace): string[] {
 }
 
 /** 盤面が作る checkout の番地(ADR 0356 決定2 / ADR 0361 決定1): 番地と、解放が消す空になった親の段数を1か所で持つ。基点は2つ —— worker の形の
- *  process が使うもの(task・read・realEnvironment・containmentCheck)は worker の区画 `area`(ADR 0477 決定4)、人間の作業台は workspaces の
+ *  process が使うもの(task・read・realEnvironment・containmentCheck)は worker の区画の家の領域 `area`(ADR 0477 決定4)、人間の作業台は workspaces の
  *  基点 `base`(ADR 0018)。 */
 const CHECKOUT_LAYOUT = {
-  /** 区画 / 鍵(task id、root は `<id>.checkout`)/ pickup の event id */
+  /** 家の領域 / 鍵(task id、root は `<id>.checkout`)/ pickup の event id */
   task: { at: (area: string, key: string, pickup: number) => join(area, key, String(pickup)), parents: 1 },
-  /** 区画 / `<task id>.reads` / pickup の event id / 読む面接室の名前(root id) */
+  /** 家の領域 / `<task id>.reads` / pickup の event id / 読む面接室の名前(root id) */
   read: { at: (area: string, taskId: string, pickup: number, rootId: string) => join(area, `${taskId}.reads`, String(pickup), rootId), parents: 2 },
   /** ADR 0426 決定2: 実環境の名前は面接室の root id と別の名前空間。 */
   realEnvironment: { at: (area: string, taskId: string, pickup: number) => join(area, `${taskId}.real-environment`, String(pickup)), parents: 1 },
@@ -690,7 +690,7 @@ const CHECKOUT_LAYOUT = {
       workbenchPath(base, target === protectedBranch(named) ? { workspace: named.name } : { task: taskIdOfBranch(target) }, carried),
     parents: 1,
   },
-  /** 区画 / `@containment-check` / 検査ごとの id(ADR 0379 決定2)。`@` は workspace の名前にも task id にも無いので、workspace・面接室・task の
+  /** 家の領域 / `@containment-check` / 検査ごとの id(ADR 0379 決定2)。`@` は workspace の名前にも task id にも無いので、workspace・面接室・task の
    *  checkout・読み専用の checkout・作業台のどの番地にもならず、どの worker の sandbox も開かない。spawn の2段目は in-flight の鍵の外で走るので検査ごとに別の番地 */
   containmentCheck: { at: (area: string) => join(area, "@containment-check", randomUUID()), parents: 1 },
 } as const;
@@ -871,7 +871,7 @@ export function recheckSkillInjection(
   }
 }
 
-/** ADR 0356 決定2: pickup ごとに task の checkout を作る。番地は worker の区画 + task id + pickup の event id(ADR 0353 と同じ鍵)なので、
+/** ADR 0356 決定2: pickup ごとに task の checkout を作る。番地は worker の区画の家の領域 + task id + pickup の event id(ADR 0353 と同じ鍵)なので、
  *  前の session が残した checkout は動かさず再利用もしない。どの type でもタスクブランチとその task の取り置きを引いた複製で、閉包を全部持つ(ADR 0411 決定1 / ADR 0481 決定6)
  *  —— Interview の役は兄弟の答案を見ない。閉包が読めない名前の場所では fetch が落ち、呼び手の quarantine へ(ADR 0411 決定5)。root の番地は面接室
  *  (基点 + root id)の外 —— 面接室の内側に checkout を置かない(ADR 0276 決定1)。開いた event は repo ができた後に書く(ADR 0329)。
@@ -7344,10 +7344,13 @@ function resolutionForHumanText(db: Db, workspace: WorkspaceConfig, base: string
   );
 }
 
+/** 託した作業台の question と、作業台を開き直した拒否の文。盤面は託された merge が解き終わっているかを知らないので、どちらでも成り立つ文にする。review を
+ *  判じるのは解き手の完了だけなので、受けていないと言う(ADR 0482 の Status 追記、#5541)。 */
 function handoffWorkbenchText(named: WorkspaceConfig, base: string, target: string, carried: string, tip: string): string {
   const { path } = openWorkbench(named, base, target, `refs/heads/${carried}`, tip);
-  return `The conflict resolver handed off its partial merge (${tip}) at ${path}. ` +
-    `Finish resolving the conflict and commit on ${target}, keeping ${tip} in its history. Then answer \`${MERGE_BACK_WORKBENCH_OPTIONS[0]}\`.`;
+  return `The conflict resolver handed off its merge (${tip}) at ${path}. This resolution has not been reviewed, so check it before you take it in. ` +
+    `If anything needs fixing, such as remaining conflict markers, fix it and commit on ${target}, keeping ${tip} in its history. ` +
+    `If nothing does, you do not need to commit. Then answer \`${MERGE_BACK_WORKBENCH_OPTIONS[0]}\`.`;
 }
 
 /** ADR 0482 決定11: open at the resolver's tip before recording the handoff and cancellation together. */
@@ -7404,7 +7407,6 @@ function takeInConflictWorkbench(db: Db, named: WorkspaceConfig, { target, carri
     if (taskRefAsRecorded(db, named, ref, "before workbench intake") !== tip) throw new DomainError(`The handoff no longer has its recorded tip ${tip} on ${carried}.`);
     const otherTasks = taskWriteOtherTasks(db, named, { target, carried, again: "answer again" });
     const beforeWrite = (read: VerifiedTip) => {
-      if (read.tip === tip) throw new IntakeRefusedError(`Finish resolving the conflict and commit on ${target} before answering \`take in\`.`);
       const values = resolverValuesOf(db, taskId);
       if (values === undefined) throw new Error(`Missing recorded merge inputs for handoff from ${carried}.`);
       const literalGit = (repo: string, ...args: string[]) => workerRepoGit(repo, "--literal-pathspecs", ...args);

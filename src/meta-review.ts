@@ -111,14 +111,18 @@ export const META_REVIEW_SUBJECTS = {
         PROMOTION_RULE +
         " " +
         TIER_DEFINITION_RULE +
-        " Changes to approved Behaviors and Exemplars go through the proposal verb: consolidate redundant ones into the one you keep (propose_memory_change's successor_id), " +
-        "into a new candidate when they share a source, or into an existing candidate (candidate_id). Apply fixes to Knowledge and Definitions directly, and retire or fold a candidate directly " +
-        "(fold_memory's successor_id folds it into an approved Behavior or Exemplar). " +
+        " Every Knowledge or Definition candidate waits for the human's approval, and until then only the tasks close to its writer see it: when it is true and useful beyond them, propose it " +
+        "(propose_memory_change op approve); otherwise fold, retire or leave it. " +
+        "Changes to approved Behaviors and Exemplars go through the proposal verb: consolidate redundant ones into the one you keep (propose_memory_change's successor_id), " +
+        "into a new candidate when they share a source, or into an existing candidate (candidate_id). Drop wrong Knowledge and Definitions directly, and retire or fold a candidate directly " +
+        "(fold_memory's successor_id folds it into an approved entry). New wording — a Definition from define_memory or a new successor from fold_memory — " +
+        "takes effect only when the human approves the proposal question the board opens for it. " +
         "Fold Knowledge entries that state the same fact into one, across branches too (fold_memory). " +
         "Fix placement by moving, not by rewriting: move an entry that sits under the wrong branch (move_memory), rename a " +
         "branch by moving it whole, and merge two branches that hold the same thing by moving one into the other with " +
-        "merge: true (move_memory_branch), and widen an entry every workspace needs to the whole board — " +
-        "widen a candidate before you propose it, so the question shows the human the scope it will have. You cannot narrow " +
+        "merge: true (move_memory_branch). Propose widening an entry or branch every workspace needs to the whole board (propose_memory_change op move). " +
+        "To widen a candidate that also needs approval, write it whole-board in one step instead: consolidate a Behavior or Exemplar candidate into a new whole-board candidate, " +
+        "or fold a Knowledge candidate into a new whole-board entry, so one question shows the human the scope it will have. You cannot narrow " +
         "an entry to a workspace, move it between workspaces, or change the scope of an approved Behavior or Exemplar: when " +
         "you judge one of those right, leave the entry in place and say so — in its reason in complete_memory_review when the entry " +
         "is an item to judge, otherwise in one log_decision line naming the entry id, or the branch path and scope, and the scope you judged right (complete_memory_review " +
@@ -132,6 +136,7 @@ export const META_REVIEW_SUBJECTS = {
         "When you propose a past proposal again, use the tail_id for each entry its relocated lists: that entry was moved or restored. " +
         "A consolidation that went stale or was deferred keeps its candidate: propose it again with candidate_id and the replaces you now judge right, " +
         "or approve the Behavior or Exemplar candidate alone to leave the entries it would have replaced in place. " +
+        "A Knowledge or Definition candidate whose proposal went stale or was deferred is proposed again with op approve. " +
         withDefinitions(
           "Where a human amended a candidate when approving it (a superseded candidate whose invalidated_by is a question and whose successor a human wrote — not one you folded into an existing entry), draft closer to the human's wording.",
           "objection",

@@ -40,6 +40,7 @@ import {
   submoduleSource,
   WORK_COMPLETION,
 } from "./harness.js";
+import { conflictedResolver, resolveConflict } from "./resolver-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0482 決定6 / ADR 0492 決定3: 解き手(根の書く先 `task/<root>` に保護ブランチを merge する子)の完了の門と差分
@@ -146,7 +147,7 @@ function resolveAndCommit(place: RunPlace) {
   git(place.path, "commit", "--quiet", "--no-edit");
 }
 
-it("託した解き手は cancelled になり、分析つきの question が途中の merge commit から開いた作業台を指す", async () => {
+it("託した解き手は cancelled になり、分析つきの question が途中の merge commit から開いた作業台を指し、review を受けていないことと、直す所が無ければ commit せずに答えてよいことを言う", async () => {
   const { db, ws, root } = await conflictedRoot("resolver-handoff");
   const { resolver, place } = await pickedResolver(db, ws, root);
   const base = await tempDir("tidepool-workbenches-");
@@ -166,7 +167,11 @@ it("託した解き手は cancelled になり、分析つきの question が途�
   expect(liveCatchUpWorkbench(db, root.id, COUNTERPART)).toBe(question.id);
   expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("workbench");
   const workbench = workbenchPath(base, { task: root.id }, `task/${resolver.id}`);
-  expect(question.purpose).toContain(workbench);
+  expect(question.purpose).toContain(
+    `${workbench}. This resolution has not been reviewed, so check it before you take it in. ` +
+      `If anything needs fixing, such as remaining conflict markers, fix it and commit on ${target}, keeping ${partial} in its history. ` +
+      "If nothing does, you do not need to commit. Then answer `take in`.",
+  );
   expect(git(workbench, "rev-parse", target)).toBe(partial);
   expect(git(workbench, "show", "HEAD:conflict.txt")).toContain("<<<<<<<");
   expect(git(ws.path, "rev-parse", target)).toBe(original);
@@ -460,7 +465,7 @@ it.each<[string, (c: Awaited<ReturnType<typeof mergeBackResolver>>) => Promise<u
   expect(raiseRootResolver(c.db, getTask(c.db, c.root.id)!, c.ws, [{ path: "conflict.txt", gitlink: false }], NOW)).toBe(expected);
 });
 
-it("人間の回答は途中の merge だけでは拒まれ、解決を commit するとその祖先ごと取り込んで印が外れる", async () => {
+it("託された途中の merge のままの回答は、印の残る path を名指して拒まれ、解決を commit するとその祖先ごと取り込んで印が外れる", async () => {
   const { db, ws, root } = await conflictedRoot("resolver-handoff-intake");
   const { resolver, place } = await pickedResolver(db, ws, root);
   const base = await tempDir("tidepool-workbenches-");
@@ -471,10 +476,8 @@ it("人間の回答は途中の merge だけでは拒まれ、解決を commit �
   releaseWorkspace(db, place, getTask(db, resolver.id)!, NOW);
   const answer = () => submitAnswer({ db, landing: unusedLanding, workspace: ws, workspacesDir: base, pollNow: () => {} }, question, ["take in"], undefined, () => NOW, "webui");
 
-  await expect(answer()).rejects.toThrow(/finish resolving the conflict and commit/i);
   const target = `task/${root.id}`;
   const workbench = workbenchPath(base, { task: root.id }, `task/${resolver.id}`);
-  git(workbench, "commit", "--quiet", "--allow-empty", "-m", "Acknowledgement without a resolution");
   await expect(answer()).rejects.toThrow(/conflict markers.*conflict\.txt/s);
   commitWork(workbench, "conflict.txt", "the human's decision\n");
   const human = git(workbench, "rev-parse", "HEAD");
@@ -497,6 +500,53 @@ it("人間の回答は途中の merge だけでは拒まれ、解決を commit �
   expect(git(ws.path, "show", `${target}:conflict.txt`)).toBe("the human's decision");
   expect(liveCatchUpWorkbench(db, root.id, COUNTERPART)).toBeUndefined();
   expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("resolver");
+});
+
+it.each<[string, (checkout: string) => void, string]>([
+  ["片側が改名した file の `<ラベル>:<path>` の印", () => {}, "<<<<<<< HEAD:renamed.txt"],
+  ["`git checkout --conflict` で打ち直した ours / theirs の印", (checkout) => git(checkout, "checkout", "--quiet", "--conflict=diff3", "renamed.txt"), "<<<<<<< ours"],
+])("託された merge に%sが残っていれば、そのままの回答は作業台にある path を名指して拒まれる", async (_, remake, marker) => {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const ws = await makeWorkspace("resolver-handoff-marker-labels");
+  const body = (line: string) => `${line}\n1\n2\n3\n4\n5\n6\n7\n8\n9\n`;
+  const raised = conflictedResolver(db, ws, NOW, {
+    base: { "original.txt": body("base") },
+    ours: { "original.txt": undefined, "renamed.txt": body("ours") },
+    theirs: { "original.txt": body("theirs") },
+  });
+  const resolver = pickupTask(db, raised, "deckhand", NOW)!;
+  const place = await prepareAtPickup(db, ws, resolver);
+  remake(place.path);
+  resolveConflict(place);
+  const base = await tempDir("tidepool-workbenches-");
+  const question = prepareConflictHandoff(db, resolver, place, base, "A human chooses the line.", NOW)(EXECUTOR, NOW);
+  const workbench = workbenchPath(base, { task: raised.parent_id! }, `task/${resolver.id}`);
+  expect(readFileSync(join(workbench, "renamed.txt"), "utf8")).toContain(marker);
+
+  await expect(submitAnswer({ db, landing: unusedLanding, workspace: ws, workspacesDir: base, pollNow: () => {} }, question, ["take in"], undefined, () => NOW, "webui")).rejects.toThrow(
+    /conflict markers.*\n- renamed\.txt$/s,
+  );
+  expect(getTask(db, question.id)?.status).toBe("todo");
+});
+
+// ADR 0482 の Status 追記(#5541)
+it("解き終えた merge を託された人間は、作業台に何も commit せずに take in と答えて取り込める", async () => {
+  const { db, ws, root } = await conflictedRoot("resolver-handoff-intake-resolved");
+  const { resolver, place } = await pickedResolver(db, ws, root);
+  const base = await tempDir("tidepool-workbenches-");
+  resolveAndCommit(place);
+  const handed = git(place.path, "rev-parse", "HEAD");
+  const question = prepareConflictHandoff(db, resolver, place, base, "The merge is resolved.", NOW)(EXECUTOR, NOW);
+
+  await submitAnswer({ db, landing: unusedLanding, workspace: ws, workspacesDir: base, pollNow: () => {} }, question, ["take in"], undefined, () => NOW, "webui");
+
+  const target = `task/${root.id}`;
+  expect(getTask(db, question.id)?.status).toBe("done");
+  expect(git(ws.path, "merge-base", "--is-ancestor", handed, target)).toBe("");
+  expect(git(ws.path, "show", `${target}:conflict.txt`)).toBe("root version\nprotected version");
 });
 
 it("取り込みの ref が進んだ後に記録が落ちても、答え直しで作業台の印が外れる", async () => {

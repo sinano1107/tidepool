@@ -80,8 +80,8 @@ import { ProcessContainers } from "../src/process-container.js";
 import { promptInput, workerPromptRecord } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
 import { commandHome, makeCommandHome, writeAgentGitConfig } from "../src/worker.js";
-import { workerArea } from "../src/worker-area.js";
 import {
+  conformanceWorkerArea,
   firedMarkers,
   landedIn,
   listenHostSocket,
@@ -102,7 +102,7 @@ if (!onPath) {
   console.error("codex is not on PATH");
   process.exit(1);
 }
-const containers = new ProcessContainers(containerRuntimeFor(platform, "conformance"), workerArea([]));
+const containers = new ProcessContainers(containerRuntimeFor(platform, "conformance"), conformanceWorkerArea);
 const preflight = containers.preflight();
 if (!preflight.available) {
   console.error(preflight.reason);

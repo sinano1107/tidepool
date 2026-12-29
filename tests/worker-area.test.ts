@@ -1,8 +1,8 @@
-import { mkdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { ProcessContainers } from "../src/process-container.js";
-import { workerArea } from "../src/worker-area.js";
+import { homeWorkerArea, workerArea } from "../src/worker-area.js";
 import { FakeContainerRuntime, FakeWorkerArea } from "./fakes.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -87,6 +87,26 @@ it("inode の数を数えない filesystem では、空きの inode が 0 でも
   const { path } = await host();
 
   expect(workerArea([], { path, usage: () => ({ bsize: 4096, blocks: 10_000, bavail: 5000, files: 0, ffree: 0 }) }).exhausted()).toBeUndefined();
+});
+
+it("家の領域は区画の前提検査が通ってから作られる — 落ちた区画には何も作らず、その理由を返す", () => {
+  const whole = new FakeWorkerArea();
+  const own = homeWorkerArea(whole, "home-a");
+  whole.scriptPreflight("the worker area is not mounted");
+
+  expect(own.preflight()).toEqual({ available: false, reason: "the worker area is not mounted" });
+  expect(existsSync(own.path)).toBe(false);
+
+  whole.scriptPreflight();
+  expect(own.preflight()).toEqual({ available: true });
+  expect(existsSync(own.path)).toBe(true);
+});
+
+it("家の領域を作れなければ不成立 — その在り処を名指す", () => {
+  const own = homeWorkerArea(new FakeWorkerArea(), "home-a");
+  writeFileSync(own.path, "a file where the home's directory goes\n");
+
+  expect(own.preflight()).toEqual({ available: false, reason: expect.stringContaining(own.path) });
 });
 
 /** 区画を埋めて終わった worker session。容器は空で、checkout は後始末までまだ区画に在る。 */

@@ -269,6 +269,8 @@ export type MemoryProposal = {
   /** 既存の approved の Behavior / Exemplar を後継に名指す統合(ADR 0160 決定2)。 */
   | { op: "consolidate"; successor: { id: number; version: number } }
   | { op: "invalidate"; target: { id: number; version: number }; reason: "capability" | "environment" | "requirement_change" }
+  /** workspace から盤面全体へ広げる移動(ADR 0449 決定6): 見せたエントリごとの行き先の path と、移らずに置き換わると見せた定義なら後継の id(onto)。merge は枝ごとの移動だけが持つ(ADR 0177 決定2)。 */
+  | { op: "move"; moves: Array<{ id: number; version: number | null; path: string; onto?: number }>; merge?: boolean }
 );
 
 /** 提案が段を指す値(ADR 0200 決定2 / issue #1436): 盤面に焼くのは段の id(既定の `TierId`)で、改名は提案を崩さない。
