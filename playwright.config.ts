@@ -26,6 +26,9 @@ export default defineConfig({
     // @playwright/test と同じ lockfile で pin された同梱 Chromium を使う。
     // CI もローカルも `npx playwright install chromium` で同じ browser を得る。
     headless: true,
+    // 盤面の既定の時刻帯に揃える。違うと WebUI が起動時に時刻帯を報告し、それが pickup の契機(ADR 0119 決定1)なので、
+    // spec が積んだ行を報告の届く時機しだいで拾ってしまう。
+    timezoneId: "Asia/Tokyo",
     // 失敗した突発確認を目視するための痕跡。
     screenshot: "only-on-failure",
     trace: "retain-on-failure",
