@@ -6,7 +6,7 @@ import { protectedBranch } from "./pickup-predicates.js";
 import { openProtectedBranchCiQuestion, openProtectedBranchCiQuestions, type ProtectedBranchCiStop, parseProtectedBranchCiValue, registerQuarantine, rewriteProtectedBranchCiQuestion } from "./quarantine.js";
 import { getTask, issueRepoOf, settleQuestionAsObserved, workspacesWithLiveTasks } from "./tasks.js";
 import { settleFailure } from "./unattended-failure.js";
-import { resolveUnlessDrifted, type WorkspaceConfig, type WorkspaceResolver, withDeclaredRepoCheck, withRememberedRepoCheck } from "./workspace.js";
+import { landingEntrance, resolveUnlessDrifted, type WorkspaceConfig, type WorkspaceResolver, withRememberedRepoCheck } from "./workspace.js";
 
 /** 保護ブランチの CI の見張り(ADR 0535)。 */
 interface ProtectedBranchCiWatch {
@@ -86,7 +86,7 @@ export function createProtectedBranchCiWatch({ db, clock, github, resolveWorkspa
       const later = (at < 0 ? commits : commits.slice(0, at)).map((commit) => (commit.sha === unconfirmedRed ? "running" : commitCiVerdict(commit.checks)));
       const verdict = commitCiVerdict(checks);
       if (verdict === "success" || later.includes("success")) continue;
-      const pr = await github.getPullRequestState({ workspace: withDeclaredRepoCheck(db, place, wait.root), number: wait.prNumber });
+      const pr = await github.getPullRequestState({ workspace: landingEntrance(db, place, wait.root, now, resolveWorkspace), number: wait.prNumber });
       if (pr.state !== "OPEN" || pr.head !== wait.head) continue;
       const handsSpent = wait.result === "cancelled"
         ? await rerunsSpent(place, idsOf(cancelledChecks(checks), "runId"))

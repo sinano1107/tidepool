@@ -218,6 +218,7 @@ import {
   INTAKE_OPTIONS,
   isLocalRepair,
   keptValueNotice,
+  landingEntrance,
   localLandingCommit,
   lostBranchRefusal,
   MERGE_BACK_FAILURE_OPTIONS,
@@ -256,7 +257,6 @@ import {
   unholdCheckout,
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
-  withDeclaredRepoCheck,
   withProtectedTipCheckout,
   withRememberedRepoCheck,
 } from "./workspace.js";
@@ -2374,7 +2374,7 @@ export async function submitAnswer(
             "GitHub/workspace",
           );
           // ADR 0242 決定1: 読んだ head と同じ head で積み残し・CI・merge を通す —— 内容が落ちた head は寄り道の後にもう一度読む(ADR 0394 決定3)
-          const mergeWorkspace = withDeclaredRepoCheck(deps.db, withRememberedRepoCheck(deps.db, workspace, now, deps.resolveWorkspace), kind.task_id);
+          const mergeWorkspace = landingEntrance(deps.db, workspace, kind.task_id, now, deps.resolveWorkspace);
           const assertMergeRepo = () => {
             workspaceNetworkDestination(mergeWorkspace);
           };
@@ -2410,7 +2410,8 @@ export async function submitAnswer(
                 },
               },
             ).catch((err) => {
-              if (err instanceof WorkspaceRepoMismatchError || err instanceof DeclaredRepoMismatchError || err instanceof LandingRefCheckError || err instanceof QuestionClosedError) throw err;
+              if (err instanceof WorkspaceRepoMismatchError || err instanceof LandingRefCheckError || err instanceof QuestionClosedError) throw err;
+              // ADR 0419 決定2: 待つ間の repo の食い違いは、この読み直しが投げる
               assertMergeRepo();
               throw new DomainError(couldNotCompare(pr.head, err));
             });
@@ -2468,10 +2469,11 @@ export async function submitAnswer(
           mark.release = deps.landing.takeInFlightMark(kind.task_id);
           if (!mark.release) throw new DomainError(beingMerged);
           // External merge precedes the persisted answer. Failure leaves the question open.
-          // 失敗の理由の文。それ自身が止まりである失敗(repo の食い違い、版の門の拒否 —— ADR 0402 決定3、ref の比較、閉じた question)は投げ直す
+          // 失敗の理由の文。それ自身が止まりである失敗(覚えた repo の食い違い、版の門の拒否 —— ADR 0402 決定3、ref の比較、閉じた question)は投げ直し、
+          // 根の記録の食い違いは宣言の読み直しが投げる(ADR 0419 決定2)
           const failureText = (err: unknown): string => {
             if (
-              err instanceof WorkspaceRepoMismatchError || err instanceof DeclaredRepoMismatchError || err instanceof GhVersionError ||
+              err instanceof WorkspaceRepoMismatchError || err instanceof GhVersionError ||
               err instanceof LandingRefCheckError || err instanceof QuestionClosedError
             ) throw err;
             assertMergeRepo();

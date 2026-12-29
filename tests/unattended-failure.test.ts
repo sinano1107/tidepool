@@ -796,6 +796,8 @@ it("族を通す読みは、ここに並ぶものだけである", () => {
     ["questionCommitFetch", ["stopRaised", "declaredRepo", "rememberedRepo", "ghVersion"]],
     ["openedPrState", ["stopRaised", "declaredRepo", "rememberedRepo", "ghVersion"]],
     ["humanMergePathDeclaration", ["stopRaised"]],
+    ["headBeforePush", ["declaredRepo", "rememberedRepo"]],
+    ["failedPushHead", ["declaredRepo"]],
     ["pushedRecord", allBut("gitTool", "host")],
     ["taskCheckoutWrites", allBut("checkoutUnreadable", "copyOverLimit")],
     ["readOnlyResidue", allBut("host", "copyOverLimit")],
@@ -854,6 +856,17 @@ it.each<[Declared, string, Record<string, string[]>, string[]]>([
     "写し #5112": ["remote の側の失敗", "drift", "宣言と実態のずれ"],
     "写し #5078": [UNCLASSIFIED],
   }, ["止まりを立て済みの失敗", "repo の食い違い", "宣言が覚えた repo と違う失敗", "gh の版の不一致"]],
+  ["headBeforePush", "push の前の head の読み", {
+    "決定 0376 決定2": ["git の道具の失敗", "remote の側の失敗", "host の失敗"],
+    "写し #5034": ["止まりを立て済みの失敗"],
+    "写し #5112": ["名前の場所の側の失敗", "drift", "宣言と実態のずれ"],
+    "写し #5078": [UNCLASSIFIED],
+  }, ["repo の食い違い", "宣言が覚えた repo と違う失敗"]],
+  ["failedPushHead", "落ちた push の後の head の読み", {
+    "写し #5112": ["名前の場所の側の失敗", "git の道具の失敗", "remote の側の失敗", "host の失敗", "drift", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
+    "写し #5034": ["止まりを立て済みの失敗"],
+    "写し #5078": [UNCLASSIFIED],
+  }, ["repo の食い違い"]],
   ["refValue", "1つの ref", { "写し #5078": [UNCLASSIFIED] }, ["git の道具の失敗", "host の失敗"]],
   ["humanMergePathDeclaration", "人間が merge する path の今の宣言", { "写し #5112": ["drift"], "写し #5078": [UNCLASSIFIED] }, ["止まりを立て済みの失敗"]],
   ["containmentWorkbench", "組の停止が指す作業台を開く手", {
@@ -906,17 +919,6 @@ it.each<[Declared, string, Record<string, string[]>]>([
   ["questionPathReview", "立て直す question に添える path の答え", { "写し #5034": ["止まりを立て済みの失敗"] }],
   ["mergeDial", "根の merge の dial の読み", { "写し #5034": ["止まりを立て済みの失敗"], "写し #5112": ["解決できない agent"], "写し #5078": [UNCLASSIFIED] }],
   ["outsideCommits", "盤面の知らない commit の列挙", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
-  ["headBeforePush", "push の前の head の読み", {
-    "決定 0376 決定2": ["git の道具の失敗", "remote の側の失敗", "host の失敗"],
-    "写し #5034": ["止まりを立て済みの失敗"],
-    "写し #5112": ["名前の場所の側の失敗", "drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
-    "写し #5078": [UNCLASSIFIED],
-  }],
-  ["failedPushHead", "落ちた push の後の head の読み", {
-    "写し #5112": ["名前の場所の側の失敗", "git の道具の失敗", "remote の側の失敗", "host の失敗", "drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
-    "写し #5034": ["止まりを立て済みの失敗"],
-    "写し #5078": [UNCLASSIFIED],
-  }],
   ["writeTargetRefs", "書く先の pass の前の ref の比較", { "決定 0378 決定8": ["宣言が覚えた repo と違う失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["landingCandidates", "着地の根の候補の読み", { "写し #5078": [UNCLASSIFIED] }],
   ["workbenchOpening", "作業台を開く手", {

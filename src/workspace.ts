@@ -5098,7 +5098,7 @@ export class DeclaredRepoMismatchError extends DomainError {
 }
 
 /** ADR 0399 決定1・3: a prior task branch records that preparation reached the repo. A pickup stopped before then can still try for the first time. */
-export function pickupRepoCheck(db: Db, task: Task, now: () => Date, resolveRegistered: WorkspaceResolver | undefined) {
+function pickupRepoCheck(db: Db, task: Task, now: () => Date, resolveRegistered: WorkspaceResolver | undefined) {
   if (interviewRootIdOf(db, task) !== undefined || !hasTaskBranch(db, task.id)) return undefined;
   return (workspace: WorkspaceConfig) => withDeclaredRepoCheck(db, withRememberedRepoCheck(db, workspace, now, resolveRegistered), task.id);
 }
@@ -5135,6 +5135,15 @@ export async function pickupEntrance(
   return { outcome: "stopped" };
 }
 
+/** ADR 0419 決定1・3: the landing entrance —— `workspace` with the comparison of root `rootId`, which every operation that carries the root's content or
+ *  handles its PR uses, and which compares again at every destination read. When the root's record disagrees with the declaration it throws
+ *  `DeclaredRepoMismatchError` before the operation starts, and the caller writes its own stop: the root's promotion failure question, or a refusal. */
+export function landingEntrance<T extends WorkspaceConfig>(db: Db, workspace: T, rootId: string, now: () => Date, resolveRegistered: WorkspaceResolver | undefined): T & EnteredPlace {
+  const entered = withDeclaredRepoCheck(db, withRememberedRepoCheck(db, workspace, now, resolveRegistered), rootId);
+  entered.checkDeclaredRepo({ ...entered.checkRememberedRepo(entered), name: entered.name });
+  return entered;
+}
+
 /** `place`, looked up where it is used, with the entrance's comparison —— the comparison comes only from the entrance. */
 export function enteredAt(entered: EnteredPlace, place: WorkspaceConfig): WorkspaceConfig {
   return { ...place, checkRememberedRepo: entered.checkRememberedRepo, checkDeclaredRepo: entered.checkDeclaredRepo };
@@ -5143,7 +5152,7 @@ export function enteredAt(entered: EnteredPlace, place: WorkspaceConfig): Worksp
 /** ADR 0399 決定3 / ADR 0378 決定7: every destination read for `taskId` compares its declared repo and head repo records with the
  *  rechecked declaration, in the same synchronous section as the read and before the network. It runs after the remembered-repo
  *  check, so a hand-edited `repo:` stays the workspace's stop (ADR 0378 決定6・8). */
-export function withDeclaredRepoCheck<T extends WorkspaceConfig>(db: Db, workspace: T, taskId: string): T & Required<Pick<WorkspaceConfig, "checkDeclaredRepo">> {
+function withDeclaredRepoCheck<T extends WorkspaceConfig>(db: Db, workspace: T, taskId: string): T & Required<Pick<WorkspaceConfig, "checkDeclaredRepo">> {
   return {
     ...workspace,
     checkDeclaredRepo: (current) => {

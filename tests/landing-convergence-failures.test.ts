@@ -363,8 +363,8 @@ it.each(ABSENT.flatMap((absent) => named(REGISTRY_STOP, REMEMBERED, DECLARED).ma
 
 // ADR 0376 決定2. The remote that cannot be reached is in landing-2.test.ts.
 it.each([
-  ...FETCH_FAILURES.map(([name, failure]) => ["出元 repo のブランチ", name, failure] as const),
-  ...named(REGISTRY_STOP, DECLARED, BUG).map(([name, failure]) => ["PR の head", name, failure] as const),
+  ...named(DRIFT, REGISTRY_STOP, REMOTE_MISMATCH, GIT_TOOL, HOST, BUG).map(([name, failure]) => ["出元 repo のブランチ", name, failure] as const),
+  ...named(REGISTRY_STOP, BUG).map(([name, failure]) => ["PR の head", name, failure] as const),
 ])("push の前に%sを %s で読めなければ、push せず、読めなかったと言う昇格失敗 question を立てる", async (reads, _, failure) => {
   const recorded = reads === "PR の head";
   const c = await pushedRoot("head-before-push-unread", recorded ? { pr: "recorded" } : {});
@@ -375,6 +375,19 @@ it.each([
   expect(await convergeOn(landing, c.work.id)).toEqual({ kind: "failed", reason: "promotion_failed", error });
 
   expect(promotionFailures(c.db, c.work.id)).toEqual([expect.objectContaining({ purpose: `Landing completed task "ship" failed: ${error}`, question_pr_promotion_repo_mismatch: null })]);
+  c.expectNothingCarried();
+});
+
+// ADR 0419 決定2 / ADR 0378 決定8: repo の食い違いは読めない head に畳まず、種類を保って根の出口へ届く
+it.each((["出元 repo のブランチ", "PR の head"] as const).flatMap((reads) => named(DECLARED, REMEMBERED).map(([name, failure]) => [reads, name, failure] as const)))("push の前に%sを読む手が %s で止まれば、push せず、読めなかったと言わずにその食い違いで根を止める", async (reads, _, failure) => {
+  const recorded = reads === "PR の head";
+  const c = await pushedRoot("head-before-push-mismatch", recorded ? { pr: "recorded" } : {});
+  if (recorded) c.github.scriptHead(1, NOWHERE);
+  const landing = createLanding({ defaultAgentName: "tako", db: c.db, clock: c.clock, workspace: c.workspace, github: c.github, githubAuth: failingToken(failure).githubAuth });
+
+  expect(await convergeOn(landing, c.work.id)).toEqual({ kind: "failed", reason: "promotion_failed", error: failure.message });
+
+  expect(promotionFailures(c.db, c.work.id)).toEqual([expect.objectContaining({ question_pr_promotion_repo_mismatch: failure === DECLARED ? 1 : null })]);
   c.expectNothingCarried();
 });
 
@@ -391,7 +404,8 @@ it.each(NETWORK_GIT_FAILURES)("push の前に PR の head の fetch が%sで落�
 });
 
 // ADR 0243 決定2. landing-outside-head.test.ts has the head that can be read.
-it.each(FETCH_FAILURES)("落ちた push の後に出元 repo の head を %s で読めなければ、push を記録せず、push の失敗のほうを昇格の失敗にする", async (_, failure) => {
+// ADR 0419 決定2: 根の記録の食い違いだけは、push の失敗に代わって根を止める
+it.each(FETCH_FAILURES)("落ちた push の後に出元 repo の head を %s で読めなければ、push を記録せず、根の食い違いならそれを、ほかは push の失敗のほうを昇格の失敗にする", async (_, failure) => {
   const c = await pushedRoot("failed-push-unread", { pr: "recorded" });
   const token = failingToken(failure, false);
   const landing = createLanding({ defaultAgentName: "tako", db: c.db, clock: c.clock, workspace: c.workspace, github: c.github, githubAuth: token.githubAuth });
@@ -403,7 +417,7 @@ it.each(FETCH_FAILURES)("落ちた push の後に出元 repo の head を %s で
     return push;
   });
 
-  expect(await convergeOn(landing, c.work.id)).toEqual({ kind: "failed", reason: "promotion_failed", error: "push rejected" });
+  expect(await convergeOn(landing, c.work.id)).toEqual({ kind: "failed", reason: "promotion_failed", error: failure === DECLARED ? DECLARED.message : "push rejected" });
 
   expect(listEvents(c.db, c.work.id).filter(({ kind }) => kind === "pr_branch_pushed")).toEqual([]);
 });

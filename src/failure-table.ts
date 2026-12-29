@@ -1180,17 +1180,29 @@ const CONVERGENCE_READS = {
     ...untypedOnly({ kind: "copied", issue: 5078 }),
     ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host"),
   },
-  /** The head on GitHub before a push: the branch, then its commit. Unreadable fails the root with a text of its own, which leaves the type behind. */
+  /** The head on GitHub before a push: the branch, then its commit. Unreadable fails the root with a text of its own, which leaves the type behind;
+   *  the two disagreements about the repo pass, so that they keep theirs (ADR 0419 決定2, ADR 0378 決定8). */
   headBeforePush: {
-    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "copyOverLimit", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer",
+      "noReturnLineage", "belongingMark", "checkoutUnreadable",
+    ),
     ...counted({ kind: "decided", adr: "0376 決定2" }, "gitTool", "remoteSide", "host"),
-    ...counted({ kind: "copied", issue: 5112 }, "namedPlaceSide", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch"),
+    ...counted({ kind: "copied", issue: 5112 }, "namedPlaceSide", "drift", "remoteMismatch"),
     ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
   },
-  /** The head on GitHub after a push that failed. Unreadable records no push, and the push's own failure goes on. */
+  /** The head on GitHub after a push that failed. Unreadable records no push, and the push's own failure goes on; `declaredRepo` passes and stops
+   *  the root instead (ADR 0419 決定2). */
   failedPushHead: {
-    ...untypedOnly({ kind: "copied", issue: 5078 }),
-    ...counted({ kind: "copied", issue: 5112 }, "namedPlaceSide", "gitTool", "remoteSide", "host", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "copyOverLimit", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer",
+      "noReturnLineage", "belongingMark", "checkoutUnreadable",
+    ),
+    ...counted({ kind: "copied", issue: 5112 }, "namedPlaceSide", "gitTool", "remoteSide", "host", "drift", "rememberedRepo", "remoteMismatch"),
     ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
   },
   /** The record of a push, read back after the push has landed. Unreadable, the root goes on as pushed, to the ref check that stops the place. */

@@ -9,7 +9,7 @@ import { openQuarantineQuestion } from "../src/quarantine.js";
 import type { MergeDial } from "../src/registry.js";
 import { loadRegistry } from "../src/registry.js";
 import { getTask, listBoard, nextSlotTask, recordPrOpened } from "../src/tasks.js";
-import { declaredRepoDisagreement, resolveExecutionWorkspace, withDeclaredRepoCheck } from "../src/workspace.js";
+import { declaredRepoDisagreement, resolveExecutionWorkspace } from "../src/workspace.js";
 import { createWorkspace, deleteWorkspace, HeadRepoTaskBranchesNotSentError, publishWorkspace, updateWorkspace } from "../src/workspace-create.js";
 import { issuedToken, startFakeBroker } from "./fake-broker.js";
 import { awaitWindow, FakeGitHubClient } from "./fakes.js";
@@ -264,6 +264,79 @@ it("収束が出元 repo の食い違いで止めた PR の根の question も�
   expect(promotionFailures(db, root.id)[0]?.question_items?.[0]?.options).toEqual(["retry", "end landing"]);
 });
 
+// ADR 0419 決定6: することの無い根に問わない —— PR の hold が効き、盤面が運ぶ内容が変わっていなければ、食い違っていても収束は黙って通り過ぎる
+it("hold した PR の根は、出元 repo を差し替えても内容が hold の時のままなら収束に問われず、修理が載れば断念を出さずに止まる", async () => {
+  const { db, clock, landing, resolve, root, setHeadRepo, answer } = await lagoonWithDoneRoot("escalate");
+  await setHeadRepo("acme/fork");
+  await expect(convergeOn(landing, root.id)).resolves.toMatchObject({ prNumber: 1 });
+  await answer("hold");
+  await setHeadRepo("another/fork");
+
+  await expect(landing.converge()).resolves.toEqual([]);
+
+  expect(promotionFailures(db, root.id)).toEqual([]);
+
+  await commitThroughTaskCheckout(db, clock, resolve(), root, "repair.txt", "repair\n");
+  await landing.converge();
+
+  expectStoppedNamingBoth(db, root.id);
+  expect(promotionFailures(db, root.id)[0]?.question_items?.[0]?.options).toEqual(["retry", "end landing"]);
+});
+
+it("昇格を断念した PR の根は、出元 repo を差し替えても内容が断念の時のままなら収束に問われず、修理が載れば断念を出さずに止まる", async () => {
+  const { db, clock, github, landing, resolve, root, setHeadRepo } = await lagoonWithDoneRoot("escalate");
+  await setHeadRepo("acme/fork");
+  await expect(convergeOn(landing, root.id)).resolves.toMatchObject({ prNumber: 1 });
+  await commitThroughTaskCheckout(db, clock, resolve(), root, "first.txt", "first\n");
+  vi.spyOn(github, "preparePush").mockRejectedValueOnce(new Error("push refused"));
+  await landing.converge();
+  const [failure] = promotionFailures(db, root.id);
+  await submitAnswer({ db, pollNow: () => {}, landing, resolveWorkspace: resolve, github }, getTask(db, failure!.id)!, ["abandon promotion"], undefined, () => clock.now(), "webui");
+  await setHeadRepo("another/fork");
+
+  await expect(landing.converge()).resolves.toEqual([]);
+
+  expect(promotionFailures(db, root.id).filter(({ status }) => status === "todo")).toEqual([]);
+
+  await commitThroughTaskCheckout(db, clock, resolve(), root, "repair.txt", "repair\n");
+  await landing.converge();
+
+  const [asked, ...rest] = promotionFailures(db, root.id).filter(({ status }) => status === "todo");
+  expect(rest).toEqual([]);
+  expect(asked?.purpose).toContain("now declares head repo another/fork");
+  expect(asked?.question_items?.[0]?.options).toEqual(["retry", "end landing"]);
+});
+
+// ADR 0419 決定2: 出元 repo の head の読みは、途中の食い違いを読めない head に畳まない —— 畳めば PR のある根に断念が出る
+it.each([
+  ["push の前に PR の head を手元へ取る", (github: FakeGitHubClient, swap: () => Promise<void>) => {
+    github.scriptHead(1, "f".repeat(40));
+    const find = github.findPullRequestByHead.bind(github);
+    vi.spyOn(github, "findPullRequestByHead").mockImplementationOnce(async (input) => {
+      const found = await find(input);
+      await swap();
+      return found;
+    });
+  }],
+  ["落ちた push の後に head を読む", (github: FakeGitHubClient, swap: () => Promise<void>) => {
+    vi.spyOn(github, "preparePush").mockImplementationOnce(async () => {
+      await swap();
+      throw new Error("push refused");
+    });
+  }],
+] as const)("%s 所で出元 repo の差し替えが見つかっても、PR のある根は両方を名指して止まり、断念を出さない", async (_, during) => {
+  const { db, clock, github, landing, resolve, root, setHeadRepo } = await lagoonWithDoneRoot();
+  await setHeadRepo("acme/fork");
+  await expect(convergeOn(landing, root.id)).resolves.toMatchObject({ prNumber: 1 });
+  await commitThroughTaskCheckout(db, clock, resolve(), root, "repair.txt", "repair\n");
+  during(github, () => setHeadRepo("another/fork"));
+
+  await landing.converge();
+
+  expectStoppedNamingBoth(db, root.id);
+  expect(promotionFailures(db, root.id)[0]?.question_items?.[0]?.options).toEqual(["retry", "end landing"]);
+});
+
 it("PR の無い根の昇格失敗の question は今どおり retry と断念だけを出し、「end landing」を受けない(ADR 0399 決定5)", async () => {
   const { db, clock, github, landing, resolve, root, setHeadRepo } = await lagoonWithDoneRoot();
   await setHeadRepo("acme/fork");
@@ -325,17 +398,16 @@ it("purely-local で拾われた根は publish では宣言の repo を記録せ
   const purelyLocal = resolve();
   await publishWorkspace({ name: "lagoon", repo: REPO }, doors);
   expect(resolve().repo).toBe(REPO);
-  expect(() => withDeclaredRepoCheck(db, resolve(), root.id).checkDeclaredRepo!(purelyLocal)).not.toThrow();
+  expect(declaredRepoDisagreement(db, root.id, purelyLocal)).toBeUndefined();
   await addFork();
   const preparePush = github.preparePush.bind(github);
   let startedPush = false;
   vi.spyOn(github, "preparePush").mockImplementationOnce(async (input) => {
     const push = await preparePush(input);
-    const checkDeclaredRepo = withDeclaredRepoCheck(db, input.workspace, root.id).checkDeclaredRepo!;
-    expect(() => checkDeclaredRepo(purelyLocal)).not.toThrow();
+    expect(declaredRepoDisagreement(db, root.id, purelyLocal)).toBeUndefined();
     return (sha) => {
       startedPush = true;
-      expect(() => checkDeclaredRepo(purelyLocal)).toThrow(/repo acme\/lagoon/);
+      expect(declaredRepoDisagreement(db, root.id, purelyLocal)).toMatch(/repo acme\/lagoon/);
       push(sha);
     };
   });
