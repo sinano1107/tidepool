@@ -340,7 +340,7 @@ it("the CI tick asks when the diff of the pushed PR head cannot be read", async 
   expect(t.github.merged).toEqual([]);
 });
 
-it.each(["at PR open", "at the CI tick"])("the PR's live base governs %s even if the board's cached base is stale", async (when) => {
+it.each(["at PR open", "at the CI tick"])("the base GitHub returns for the PR governs %s even if the board's cached base is stale", async (when) => {
   const { workspace } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace,
@@ -377,7 +377,7 @@ it.each(["at PR open", "at the CI tick"])("the PR's live base governs %s even if
   expect(t.github.merged).toEqual([]);
 });
 
-it("the CI tick asks when the live base starts importing a guide changed by a queued PR", async () => {
+it("the CI tick asks when the base GitHub returns starts importing a guide changed by a queued PR", async () => {
   const { workspace, publish } = await makeLandingWorkspace("live-instruction-import");
   t = await bootTidepool({
     workspace,

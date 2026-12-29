@@ -3739,7 +3739,7 @@ export function listRegisteredWorkspaces(
 
 /** `merge-tree`'s one answer-shaped failure: undefined means conflict; every
  *  other nonzero exit remains an honest tool failure. */
-function writeMergeTree(
+export function writeMergeTree(
   workspace: WorkspaceConfig,
   left: string,
   right: string,

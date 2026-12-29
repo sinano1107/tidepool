@@ -535,7 +535,7 @@ it("猶予の5分を過ぎても check 未報告の PR は、キューを外れ�
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
   github.scriptCiStatus("unreported");
-  queueAutoMerge(db, clock, 1);
+  queueAutoMerge(db, clock, 1, { workspace, github });
   const landing = createLanding({
     defaultAgentName: "tako",
     db,
@@ -671,7 +671,7 @@ it("猶予を過ぎた check 未報告を読んでいる間にダイヤルが ex
   const workspace = await makeWorkspace("landing-unreported-to-external");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  const work = queueAutoMerge(db, clock, 1);
+  const work = queueAutoMerge(db, clock, 1, { workspace, github });
   let dial: MergeDial = "auto_if_ci_green";
   github.scriptCiStatus("unreported");
   afterCiRead(github, () => {

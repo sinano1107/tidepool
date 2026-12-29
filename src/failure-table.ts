@@ -595,7 +595,8 @@ const LANDING_TICKS = {
     // #5077 asks again whether these reach a human
     unclassified: decided("logged", "0229 決定1"),
     ...cells(unreached("logged"), ...notMetByGitHubCalls),
-    // Fetching the protected branch's tip and asking whether the PR's head holds it: a read that failed is not a stale pair, and the next tick reads again
+    // Fetching the protected branch's tip, asking whether the PR's head holds it and trying their merge: a read that failed is neither a stale pair nor a
+    // conflict, and the next tick reads again
     ...cells(decided("logged", "0529 決定1"), "namedPlaceSide", "gitTool", "host"),
   },
   /** The outside-merge tick's scans, each over one PR: the changes a resolver or a workbench waits on, the open merge questions, the `external` PRs. */
@@ -975,8 +976,7 @@ const LANDING_READS = {
 } satisfies Record<string, ReadDeclaration>;
 
 /** The reads of the landing's ticks, and the GitHub client's own, which the convergence and the human doors share. In each that calls GitHub
- *  (all but `installationToken`, which asks only the broker, and `protectedBranchInHead`, which reads only the local repo), `unclassified` also holds what
- *  GitHub does on a bad day, which has no type. */
+ *  (all but `installationToken`, which asks only the broker), `unclassified` also holds what GitHub does on a bad day, which has no type. */
 const GITHUB_READS = {
   /** An open PR's state, for the outside-merge tick's scans. The next tick reads it again; ADR 0229 決定3 decides that for GitHub's own failures.
    *  `declaredRepo` passes: it stops the root (ADR 0399 決定5). */
@@ -1036,17 +1036,6 @@ const GITHUB_READS = {
       { kind: "unreached" },
       "copyOverLimit", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent",
       "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
-    ),
-  },
-  /** Whether a PR's head holds GitHub's protected branch. Unreadable counts as holding it, and the PR takes the path it had before ADR 0482 決定9:
-   *  a green PR's is read again before the merge, and unread there it waits for the next tick (ADR 0529 決定1); after a failed merge the hold question asks. */
-  protectedBranchInHead: {
-    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host"),
-    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
-    ...counted(
-      { kind: "unreached" },
-      "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
-      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
     ),
   },
 } satisfies Record<string, ReadDeclaration>;

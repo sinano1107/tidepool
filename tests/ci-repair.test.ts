@@ -507,6 +507,22 @@ it("猶予を過ぎても check が未報告の auto の PR は今の未報告�
   expect(mergeQuestions(scene.db).map(({ purpose }) => purpose)).toEqual([expect.stringMatching(/no CI check reported.*Merge anyway, or hold\?$/)]);
 });
 
+it("未報告の question の PR に赤が報告されれば、走査はキューに戻すだけで赤を追わず、次の tick が CI 修理子を立てる", async () => {
+  const scene = await prRoot("ci-repair-requeued-red", "auto_if_ci_green");
+  scene.github.scriptCiStatus("unreported");
+  await scene.clock.advance(5 * 60_000);
+  await scene.landing.tick("auto_merge");
+  scene.github.scriptCiStatus("failure");
+
+  await scene.landing.tick("outside_merge");
+  expect(ciRepairs(scene)).toEqual([]);
+  expect(boardEvents(scene.db, scene.root.id, "ci_red_read")).toEqual([]);
+
+  await scene.landing.tick("auto_merge");
+  expect(ciRepairs(scene)).toHaveLength(1);
+  expect(listBoard(scene.db).filter((q) => q.question_pending_merge_pr === 1 && q.status === "todo")).toEqual([]);
+});
+
 it("hold と答えた PR には CI 修理子を立てない", async () => {
   const scene = await prRoot("ci-repair-held", "escalate");
   await submitAnswer(

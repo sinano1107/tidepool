@@ -850,7 +850,6 @@ it.each<[Declared, string, Record<string, string[]>, string[]]>([
 });
 
 it.each<[Declared, string, Record<string, string[]>]>([
-  ["protectedBranchInHead", "保護ブランチが PR の head に入っているかの読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["prHeadAncestry", "PR の head の祖先関係の読み", { "決定 0387 決定1": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["authProbe", "認証 probe", { "写し #5078": [UNCLASSIFIED] }],
   ["injectionView", "注入の関連 leaf を引く文面の翻訳", { "決定 0175 決定4": [UNCLASSIFIED] }],
