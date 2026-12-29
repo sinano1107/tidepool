@@ -500,6 +500,7 @@ it("版が固定の版と一致すれば、ツール面の probe を撃ち、そ
 
 it("Claude の版の照合は `claude --version` の先頭の語と固定の版の完全一致 — 一致すれば成立", async () => {
   expect(await checkClaudeCliVersion(async () => `${PINNED} (Claude Code)\n`)).toEqual({ available: true });
+  expect(await checkClaudeCliVersion(async () => `\n ${PINNED} (Claude Code)\n`)).toEqual({ available: true });
 });
 
 it("Claude の版が一致しなければ観測不能ではなく不成立 — 理由は期待した版・観測した版・入れるコマンドを言う(ADR 0537 決定2)", async () => {
@@ -511,37 +512,31 @@ it("Claude の版が一致しなければ観測不能ではなく不成立 — �
   expect(reason).toContain(`npm install -g @anthropic-ai/claude-code@${PINNED}`);
 });
 
-it("`claude --version` の読みが知らない例外で落ちれば、文面が timeout に見えても観測不能ではなく不成立 — 理由は読めなかった原因を言う(ADR 0537 決定2)", async () => {
-  const result = await checkClaudeCliVersion(async () => {
-    throw new Error("timed out: SIGTERM");
-  });
-  expect(result).toEqual({ available: false, reason: expect.stringContaining("timed out: SIGTERM") });
-});
-
-// execFile の失敗の形は、同じ node の execFile に実物の process で作らせる(ADR 0537 決定2 —— 文面でなく構造で見分ける)
-const run = async (command: string, args: string[], options = {}) => (await promisify(execFile)(command, args, options)).stdout;
+// どの終わり方がどちらに数えられるかの表は unobserved.test.ts
+const run = async (command: string, args: string[]) => (await promisify(execFile)(command, args)).stdout;
 
 it.each([
-  ["timeout", () => run("sleep", ["5"], { timeout: 20 })],
-  ["signal での終了", () => run(process.execPath, ["-e", "process.kill(process.pid, 'SIGTERM')"])],
-])("`claude --version` の読みが %s なら観測不能(ADR 0537 決定2)", async (_, read) => {
-  expect(await checkClaudeCliVersion(read)).toMatchObject({ available: false, unobservable: true, reason: expect.stringContaining("claude --version") });
+  ["空", async () => "", "exited normally and printed nothing"],
+  ["0 以外の exit", () => run(process.execPath, ["-e", "process.exit(3)"]), "exited 3"],
+])("`claude --version` の読みが %s なら観測不能 — 理由は何が起きたかと入れるコマンドを言う(ADR 0537 追記 #5522)", async (_, read, happened) => {
+  const result = await checkClaudeCliVersion(read);
+  expect(result).toEqual({ available: false, unobservable: true, reason: expect.stringContaining(`\`claude --version\` ${happened}`) });
+  const reason = result.available === false ? result.reason : "";
+  expect(reason).toContain(`claude install ${PINNED}`);
+  expect(reason).toContain(`npm install -g @anthropic-ai/claude-code@${PINNED}`);
 });
 
-it.each([
-  ["起動の失敗(ENOENT)", () => run("tidepool-no-such-binary", ["--version"])],
-  ["0 以外の exit", () => run(process.execPath, ["-e", "process.exit(3)"])],
-])("`claude --version` の読みが %s なら観測不能ではなく不成立(ADR 0537 決定2)", async (_, read) => {
-  expect(await checkClaudeCliVersion(read)).toEqual({ available: false, reason: expect.any(String) });
+it("`claude --version` の CLI が入っていなければ(ENOENT)観測不能ではなく不成立(ADR 0537 追記 #5522)", async () => {
+  expect(await checkClaudeCliVersion(() => run("tidepool-no-such-binary", ["--version"]))).toEqual({ available: false, reason: expect.stringContaining("ENOENT") });
 });
 
 it("`claude --version` を起こす手が同期で投げても、reject と同じく不成立", async () => {
   const result = await checkClaudeCliVersion(() => {
-    throw new Error("spawn claude EMFILE");
+    throw new Error("the read is broken");
   });
-  expect(result.available === false && result.reason).toContain("`claude --version` is unreadable (Error: spawn claude EMFILE)");
+  expect(result.available === false && result.reason).toContain("`claude --version` is unreadable (Error: the read is broken)");
 });
 
-it("`claude --version` の出力が版として読めなければ不成立", async () => {
-  expect((await checkClaudeCliVersion(async () => "")).available).toBe(false);
+it("`claude --version` の空でない出力が版として読めなければ、観測不能ではなく不成立", async () => {
+  expect(await checkClaudeCliVersion(async () => "Welcome to Claude Code!\n")).toEqual({ available: false, reason: expect.stringContaining("Welcome") });
 });

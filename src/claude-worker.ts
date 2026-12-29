@@ -65,7 +65,7 @@ import {
 import { liveSession, type TeardownAction } from "./teardown.js";
 import { promptInput, type RecordContainerError, recordSession, type Transcript, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
 import { settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
-import { endedWithoutAnswer } from "./unobserved.js";
+import { NoAnswerError, versionAnswer } from "./unobserved.js";
 import { composeTerminalScreen } from "./usage.js";
 import { RECLAIM_TIMEOUT } from "./watchdog.js";
 import { boardEnvByName, makeCommandHome, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
@@ -1401,19 +1401,23 @@ export async function probeClaudeHarnessCapability(
  *  完全一致。封じ込めの検査と Board call の口の門が共有する —— 暇な盤面では門が先に
  *  question を登録するので、文面を分けると入れるためのコマンドが運用者に届かない。 */
 export async function checkClaudeCliVersion(readVersion: () => Promise<string>): Promise<ContainmentCapability> {
-  const read = await tryReadAsync("claudeCliVersion", async () => (await readVersion()).split(/\s+/)[0] ?? "");
-  if (!read.ok && endedWithoutAnswer(read.reason)) {
-    return { available: false, unobservable: true, reason: `\`claude --version\` was ended before it answered, so the board could not read this host's Claude CLI version: ${String(read.reason)}` };
-  }
-  const observed = read.ok ? read.value : `unreadable (${String(read.reason)})`;
-  if (observed === CLAUDE_CLI_VERSION) return { available: true };
+  const read = versionAnswer("claude --version", await tryReadAsync("claudeCliVersion", readVersion));
   // 固定の版を入れる手順は ADR 0186
+  const install =
+    `install the pinned version (native install / Lima VM: \`claude install ${CLAUDE_CLI_VERSION}\`; ` +
+    `npm: \`npm install -g @anthropic-ai/claude-code@${CLAUDE_CLI_VERSION}\`)`;
+  if (!read.ok && read.reason instanceof NoAnswerError) {
+    return {
+      available: false,
+      unobservable: true,
+      reason: `the board could not read this host's Claude CLI version: ${read.reason.message} — if the CLI keeps giving no version, ${install}`,
+    };
+  }
+  const observed = read.ok ? read.value.split(/\s+/)[0] : `unreadable (${String(read.reason)})`;
+  if (observed === CLAUDE_CLI_VERSION) return { available: true };
   return {
     available: false,
-    reason:
-      `the board pins Claude CLI ${CLAUDE_CLI_VERSION}, but this host's \`claude --version\` is ${observed || "empty"} — ` +
-      `install the pinned version (native install / Lima VM: \`claude install ${CLAUDE_CLI_VERSION}\`; ` +
-      `npm: \`npm install -g @anthropic-ai/claude-code@${CLAUDE_CLI_VERSION}\`)`,
+    reason: `the board pins Claude CLI ${CLAUDE_CLI_VERSION}, but this host's \`claude --version\` is ${observed} — ${install}`,
   };
 }
 
