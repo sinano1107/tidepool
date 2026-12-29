@@ -1,5 +1,7 @@
 # 名前の場所の事情で済まなかった解放は、その workspace の Quarantine の受理がやり直す —— 済んでいない解放を持つ task は走らせない
 
+**Status 追記: 決定4 の不変条件「済んでいない解放がある場所には Quarantine が開いている」に例外がもう1つある —— 記録が今の宣言と食い違う task の解放は、誰もやり直さず、checkout を残し、Quarantine も立て直さない([ADR 0435](0435-a-record-written-under-a-workspace-name-carries-the-repo-it-was-written-for-and-only-a-human-carries-it-to-another-repo.md) 決定1、2026-12-29、issue #3957)。**
+
 **Status 追記: 決定7 の「後の段の失敗は workspace の Quarantine に落ちるが、checkout を残さない」は、名前の場所の側の失敗に狭まる。host の失敗・registry の止まり・盤面のバグは後始末へ投げられ、checkout は残り、後始末の撃ち直し(落ちた後始末の受理か、registry の Quarantine の受理)が解放をやり直して消す。撃ち直す後始末の無いやり直し(取り分の停止への回答)では、解放の event が書けていればその場で消す([ADR 0433](0433-only-a-typed-resource-failure-stops-a-resource-and-a-board-bug-in-an-unattended-process-goes-where-its-stage-sends-an-unattributable-failure.md) 決定2・5、[ADR 0444](0444-an-unattended-catch-adds-no-question-of-its-own-to-a-failure-that-already-stopped-its-resource-and-teardown-waits-for-that-stop.md) 決定2、2026-12-28、issue #3944)。**
 
 **Status 追記: 決定4 の不変条件「済んでいない解放がある場所には Quarantine が開いている」に例外が1つある —— 写しが session の取り分を超えて済まなかった解放は、取り分の停止が開いている間は Quarantine を立て直さない。名前の場所は壊れておらず、pickup はその停止が止め、解放はその停止への回答がやり直す([ADR 0477](0477-the-floor-bounds-how-much-a-worker-consumes-and-an-allotment-hit-stops-pickup-once.md) の Status 追記、2026-12-20、issue #4478)。**

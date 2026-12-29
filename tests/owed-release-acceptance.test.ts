@@ -445,7 +445,7 @@ it("決着した受験者の解放も、面接室の故障で済まなければ�
   renameSync(object, `${object}.lost`);
   await tearDown(s);
   expect(existsSync(s.checkout)).toBe(true);
-  expect(owedReleases(s.db, undefined).map(({ task, place }) => [task.id, place])).toEqual([[s.task.id, s.root.id]]);
+  expect(owedReleases(s.db, undefined, () => true).map(({ task, place }) => [task.id, place])).toEqual([[s.task.id, s.root.id]]);
   renameSync(`${object}.lost`, object);
 
   await answerQuarantine(s, s.root.id);

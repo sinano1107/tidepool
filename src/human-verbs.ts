@@ -206,6 +206,7 @@ import {
   completeHumanWork,
   containmentRepairRoute,
   containmentWorkbenchNotTakenIn,
+  contentNotCarried,
   DeclaredRepoMismatchError,
   discardHeldCheckout,
   discardMergeBack,
@@ -967,7 +968,8 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     // ADR 0385 決定6: 回答の後に面接室を開く未決着の task が残らず、済まなかった解放も無ければ、面接室そのものの項を撃たない。済まなかった解放
     // (最後の session の作業がまだ面接室のタスクブランチに着いていない task)が残る間は効かない(fail-closed): その解放のやり直しが面接室を要る。回答の transaction の中で、cancel の後にもう一度確かめる
     const stillOpening = () => unsettledOpenersOf(deps.db, value).filter((task) => !cancelledByAnswer.has(task.id));
-    const leftOpen = () => stillOpening().length > 0 || tasksOwingReleaseOn(deps.db, value, deps.workspace?.name).length > 0;
+    // 面接室に着ける解放は宣言の記録と比べない(ADR 0399 決定3)
+    const leftOpen = () => stillOpening().length > 0 || tasksOwingReleaseOn(deps.db, value, deps.workspace?.name, () => true).length > 0;
     const unopened = room && !leftOpen();
     const all = predicates.filter(({ own, rca }) => (own ? !unopened : rca === undefined || !cancelledByAnswer.has(rca)));
     const repoPresent = !room || placeHasRepository(target.path);
@@ -1283,7 +1285,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
         const release = (overLimit: Parameters<typeof redoReleasesOverLimit>[2]) => {
           try {
-            return redoReleasesOverLimit({ db: deps.db, clock, resolve, githubAuth: deps.githubAuth, boardHomeId: deps.boardState?.homeId }, deps.workspace?.name, overLimit);
+            return redoReleasesOverLimit({ db: deps.db, clock, resolve, githubAuth: deps.githubAuth, boardHomeId: deps.boardState?.homeId, declarations: currentDeclarations(deps) }, deps.workspace?.name, overLimit);
           } catch (err) {
             // ADR 0485 決定3: 拒否の文は人間に届く
             throw new DomainError(hideTaskCheckoutLocations(deps.db, null, err instanceof Error ? err.message : String(err)));
@@ -1557,18 +1559,27 @@ function assertLandingAllowed(db: Db, landingTaskId: string): void {
 }
 
 /** 積み残しの拒否(ADR 0240 決定5): 運ぶ面を名指しする —— workspace の quarantine question、PR 昇格失敗 question、
- *  どちらも無ければ盤面が運んでいる途中。PR とローカル着地の merge 回答が共有する(ADR 0289 決定2)。 */
-function leftBehindRefusal(db: Db, workspaceName: string, landingTaskId: string, subject: string): string {
-  const quarantineQuestionId = openQuarantineQuestion(db, "workspace", workspaceName)?.id;
+ *  どちらも無ければ盤面が運んでいる途中。積み残し `left` に、記録が今の宣言と食い違って盤面が運ばない内容があれば、待っても question に答えても
+ *  届かないので、先にそのタスクブランチを名指す(ADR 0435 決定1)。PR とローカル着地の merge 回答が共有する(ADR 0289 決定2)。 */
+function leftBehindRefusal(db: Db, workspace: WorkspaceConfig, landingTaskId: string, subject: string, left: string[]): string {
+  const lacking = `cannot merge yet: ${subject} does not carry all of the task's content yet — `;
+  const notCarried = contentNotCarried(db, workspace, landingTaskId).filter((id) => left.includes(id)).map(taskBranch).join(", ");
+  if (notCarried) {
+    return (
+      `${lacking}the board does not carry ${notCarried}: the record of its task disagrees with the current declaration of workspace "${workspace.name}". ` +
+      `Waiting does not change this; a human has to deal with ${notCarried}`
+    );
+  }
+  const quarantineQuestionId = openQuarantineQuestion(db, "workspace", workspace.name)?.id;
   const promotionQuestionId = openPrPromotionQuestionIds(db, landingTaskId)[0];
   const carrier = quarantineQuestionId
     ? `the open workspace quarantine question (${quarantineQuestionId})`
     : promotionQuestionId && `the open PR promotion failure question (${promotionQuestionId})`;
   return (
-    `cannot merge yet: ${subject} does not carry all of the task's content yet — ` +
-      (carrier
-        ? `${carrier} carries it; answer that question first, then answer again`
-        : "the board is still carrying it; answer again later")
+    lacking +
+    (carrier
+      ? `${carrier} carries it; answer that question first, then answer again`
+      : "the board is still carrying it; answer again later")
   );
 }
 
@@ -2267,7 +2278,7 @@ export async function submitAnswer(
                 (err instanceof Error ? err.message : String(err)),
             );
           }
-          if (left.length > 0) throw new DomainError(leftBehindRefusal(deps.db, mergeWorkspace.name, kind.task_id, `the task branch ${branch}`));
+          if (left.length > 0) throw new DomainError(leftBehindRefusal(deps.db, mergeWorkspace, kind.task_id, `the task branch ${branch}`, left));
           // ADR 0482 決定10: conflict は回答を拒んで解き手を立てる。ADR 0405 決定3(a): 解き手の登録は回答が commit されなくても真の事実で、
           // 回答の transaction の外に置く —— 拒まれた回答の後も生きている受け手
           const raiseResolver = (conflicted: ConflictedPath[]) => {
@@ -2393,7 +2404,7 @@ export async function submitAnswer(
           let pushed = "";
           const refuse = (message: string) => new DomainError(withNotice(`${pushed}${message}`, notice));
           const refuseIfLeftBehind = (carried: string[]) => {
-            if (carried.length > 0) throw refuse(leftBehindRefusal(deps.db, mergeWorkspace.name, kind.task_id, `PR #${mergePr}`));
+            if (carried.length > 0) throw refuse(leftBehindRefusal(deps.db, mergeWorkspace, kind.task_id, `PR #${mergePr}`, carried));
           };
           // ADR 0394 決定3: question が問うていない外の部分は、書き手で立て直して拒む。question が開いていると読んだ同期区間で立て直すので、
           // 同時に走るもう一方の回答は question closed で拒まれる(ADR 0387 Status 追記 (1) を記録を足さずに保つ)

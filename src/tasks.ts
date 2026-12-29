@@ -784,18 +784,19 @@ function releasePlaceName(db: Db, task: Task, defaultWorkspaceName: string | und
   return interviewRootIdOf(db, task) ?? derivedWorkspace(db, task) ?? defaultWorkspaceName;
 }
 
-/** ADR 0369 決定4: 盤面全体の済んでいない解放と、その着け先の名前。poll がこの場所の Quarantine を開いた状態へ戻す。 */
-export function owedReleases(db: Db, defaultWorkspaceName: string | undefined): Array<{ task: Task; place: string }> {
+/** ADR 0369 決定4: 盤面全体の済んでいない解放と、その着け先の名前。poll がこの場所の Quarantine を開いた状態へ戻す。`carriesRelease` は declarations.ts の
+ *  `releaseMayCarry` —— 記録が今の宣言と食い違う task の解放は入らない(ADR 0435 決定1)。 */
+export function owedReleases(db: Db, defaultWorkspaceName: string | undefined, carriesRelease: (task: Task, place: string) => boolean): Array<{ task: Task; place: string }> {
   return tasksThatOpenedACheckout(db).flatMap((task) => {
     if (!owesTaskCheckoutRelease(db, task)) return [];
     const place = releasePlaceName(db, task, defaultWorkspaceName);
-    return place === undefined ? [] : [{ task, place }];
+    return place === undefined || !carriesRelease(task, place) ? [] : [{ task, place }];
   });
 }
 
-/** 解放の着け先が `name` で、解放を負う task。 */
-export function tasksOwingReleaseOn(db: Db, name: string, defaultWorkspaceName: string | undefined): Task[] {
-  return tasksReleasingOn(db, name, defaultWorkspaceName).filter((task) => owesTaskCheckoutRelease(db, task));
+/** 解放の着け先が `name` で、解放を負う task。`owedReleases` と同じ task を外す。 */
+export function tasksOwingReleaseOn(db: Db, name: string, defaultWorkspaceName: string | undefined, carriesRelease: (task: Task, place: string) => boolean): Task[] {
+  return tasksReleasingOn(db, name, defaultWorkspaceName).filter((task) => owesTaskCheckoutRelease(db, task) && carriesRelease(task, name));
 }
 
 /** 解放の着け先が `name` で、解放済みの checkout を持った task(ADR 0369 決定7: 削除はその後に撃つ)。 */
