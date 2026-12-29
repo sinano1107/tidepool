@@ -1,4 +1,4 @@
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -128,7 +128,7 @@ async function bootCodex() {
     "openai",
     { dir: registryDir, workspace: "work", workspacesDir: tmpdir() },
   );
-  return { ...booted, workspace };
+  return { ...booted, workspace, codexHomesDir };
 }
 
 /** 列挙が要る skill の許可リストを持つ agent —— spawn は skill 列挙の `.then` の中から起きる。 */
@@ -157,7 +157,9 @@ const HARNESSES = [
 
 for (const [harness, boot] of HARNESSES) {
   it(`${harness} adapter: transcript を開けない pickup は process を起こさず、盤面全体が記録の器の停止で止まり、踏んだ task は todo へ戻る —— 器が直って回答すれば走り直す`, async () => {
-    const { proc, transcriptDir } = await boot();
+    const booted = await boot();
+    const { proc, transcriptDir } = booted;
+    const { codexHomesDir } = booted as { codexHomesDir?: string };
     await rm(transcriptDir, { recursive: true });
     const task = queueWork(t, "no transcript");
     const behind = queueWork(t, "behind it");
@@ -188,6 +190,8 @@ for (const [harness, boot] of HARNESSES) {
       [behind.id, "todo"],
     ]);
     expect(queue.teardown).toBeUndefined();
+    expect((await readdir(t.areaPath)).filter((name) => name.startsWith(task.id))).toEqual([]);
+    if (codexHomesDir !== undefined) expect(await readdir(codexHomesDir)).toEqual([]);
 
     await mkdir(transcriptDir);
     const answered = await api(t.baseUrl, "POST", `/api/tasks/${halt.id}/answer`, { answers: ["repaired by hand"] });

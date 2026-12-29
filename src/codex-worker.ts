@@ -1983,9 +1983,6 @@ export class CodexWorker implements WorkerAdapter {
     if (setting.provider !== "openai") {
       throw new Error(`CodexWorker refuses provider ${setting.provider}; no Harness fallback`);
     }
-    const memory = buildMemoryInjection(this.options.db, task, workspace, agent.name, query);
-    // ADR 0180 決定2・追記 #1239 / ADR 0279 決定2: meta-review は INDEX の代わりに指針の節を受け、主題の材料の節がその後ろに続く
-    const material = buildMetaReviewMaterial(this.options.db, task.id, registryDeclarations(registry, this.workspacesDir), Object.values(registry.agents));
     // 実体の綴りで filesystem 表・skills/list・-C を書く(issue #864)。無い checkout はここで投げ、pickup が spawn_failed に落とす
     const workspacePath = realpathSync(place.path);
     // ADR 0464 決定1: 盤面の checkout への書き込み(ADR 0448 の置き換えと削除)は scheduler が start の前に終えている。観測と spawn は同じこの行(ADR 0259 決定3)
@@ -2206,6 +2203,10 @@ export class CodexWorker implements WorkerAdapter {
       }
       const fromWriteTarget = [...injection.fromWriteTarget, ...(kept ? [{ path: kept.path }] : [])];
       const unlockMissing = [...injection.unlockMissing, ...[...(copies?.names ?? [])].filter((name) => !checked.translation.permitted.includes(name))];
+      // ADR 0544 決定3: 検査の後に読む —— 検査の間に人間が無効にした記憶を届けない
+      const memory = buildMemoryInjection(this.options.db, task, workspace, agent.name, query);
+      // ADR 0180 決定2・追記 #1239 / ADR 0279 決定2: meta-review は INDEX の代わりに指針の節を受け、主題の材料の節がその後ろに続く
+      const material = buildMetaReviewMaterial(this.options.db, task.id, registryDeclarations(registry, this.workspacesDir), Object.values(registry.agents));
       // ADR 0149 決定2: `worker_spawned` → transcript の同期 open → spawn(Claude adapter と同じ順)
       // ADR 0405 決定2: 注入の記録は `worker_spawned` の id を指すので同じ transaction で書き、id は transaction の戻り値から取る
       const spawned = this.options.db.transaction(() => {
@@ -2312,7 +2313,7 @@ export class CodexWorker implements WorkerAdapter {
         flushStdout();
         const fields = codexExitFields(streamObserved);
         const exit: WorkerExit = { exit_code: code, signal, stderr_tail: finishStderrTail(), reported_error: fields.reported_error, last_message: fields.last_message };
-        // ADR 0331 決定3・7: #2701 の実測した署名だけを資源に帰属させ、観測値を理由に残す。登録は `writes` が worker_exited の後に置く
+        // ADR 0331 決定3・7: #2701 の実測した署名だけを資源に帰属させ、観測値を理由に残す。登録は `writes` が worker_exited の前に置く
         const mcpStop: ResourceStop | undefined =
           exit.exit_code === 1 && exit.stderr_tail?.includes("Failed to initialize session: required MCP servers failed to initialize: tidepool:")
             ? { quarantine: "workerMcpReachability", value: "codex", reason: `this Codex worker session exited with code 1: ${exit.stderr_tail}` }
@@ -2320,8 +2321,17 @@ export class CodexWorker implements WorkerAdapter {
         // ADR 0083 追記10: Claude adapter と同じ閉じる1本で、worker_exited を書いたあとに Precedent を投影する(ADR 0315 決定1)。
         // ADR 0315 決定2: 所要時間はこの時刻から導く —— 受理の撃ち直しが受理の時刻を書かないよう、撃つ時には読まない
         let exitedAt = this.options.clock.now();
+        const probe = streamObserved.turnFailed ? this.options.usageProbe : undefined;
+        let probeStop: ResourceStop | undefined;
         // ADR 0342 決定6: 中身と順序は adapter が持ち(ADR 0338 決定4)、盤面の runner が撃つ。exit は撃つ時に読む —— `usage_recheck` は分類の解決で入る
         const writes: TeardownAction[] = [
+          // ADR 0544 決定3: 資源の停止は worker_exited より先 —— 間で盤面が落ちても停止は残り、exit は起動時の復旧が書く。probe の停止も撃つ時に読む
+          ...(mcpStop || probe
+            ? [() => {
+                const stop = mcpStop ?? probeStop;
+                if (stop) registerResourceStop(this.options.db, stop.quarantine, stop.value, stop.reason, this.options.clock.now());
+              }]
+            : []),
           ...closeSessionActions(
             this.options.db,
             () => ({
@@ -2340,7 +2350,6 @@ export class CodexWorker implements WorkerAdapter {
             () => projectWhenTranscriptCloses(this.options.db, transcript.stream, { workerSpawnedEventId: spawned, transcriptPath: transcript.streamPath, taskId: task.id },
               (step) => this.options.onSessionCloseStep(task.id, spawned, step)),
           ),
-          ...(mcpStop ? [() => registerResourceStop(this.options.db, mcpStop.quarantine, mcpStop.value, mcpStop.reason, this.options.clock.now())] : []),
         ];
         // ADR 0338 決定1: 読み手(ターン)・process の事実(MCP の起動時 exit)・probe(cap)の3出所を同じ束にする。
         // 停止の登録は `writes` の中で、盤面は分類を待って撃ってから決める(決定2)
@@ -2352,16 +2361,12 @@ export class CodexWorker implements WorkerAdapter {
           classification,
           writes,
         });
-        const { onWorkerExited, usageProbe: probe } = this.options;
-        if (!streamObserved.turnFailed || !probe) {
+        const { onWorkerExited } = this.options;
+        if (!probe) {
           onWorkerExited(task.id, exit, facts({ capInterrupted: false }));
           return;
         }
         // ADR 0309: exit の逐語は即時に渡す。分類は値だけを運び、書き込みは運ばない(決定4 / ADR 0342 決定6)
-        let probeStop: ResourceStop | undefined;
-        if (!mcpStop) writes.push(() => {
-          if (probeStop) registerResourceStop(this.options.db, probeStop.quarantine, probeStop.value, probeStop.reason, this.options.clock.now());
-        });
         const classification = recheckUsage(probe, () => this.options.clock.now()).then(({ usage_recheck, stop }) => {
           exit.usage_recheck = usage_recheck;
           exitedAt = this.options.clock.now();

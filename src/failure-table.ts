@@ -373,11 +373,11 @@ const WORKER_PREPARATION = {
     host: decided("passOn", "0433 決定5"),
     unclassified: decided("passOn", "0433 決定2"),
   },
-  /** Claude: `launch`, from its continuation after the enumeration. */
+  /** Claude: everything after `start` returned, up to the wiring of the spawned child. */
   claudeNeverRan: {
     ...cells(
       unreached("spawnFailed"),
-      // `stopRaised`: `launch` is handed the registry `start` loaded and loads none itself (#5074)
+      // `stopRaised`: nothing after `start` returned loads the registry; `launch` is handed the one `start` loaded (#5074)
       "stopRaised",
       "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion",
       "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",

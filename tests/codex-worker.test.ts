@@ -4,7 +4,7 @@ import { mkdir, realpath, rm, symlink, unlink, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { BOARD_ACTOR_ID } from "../src/actor-id.js";
+import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import type { AgentView } from "../src/agent-create.js";
 import { boardDoctrine } from "../src/board-prose.js";
 import { BOARD_TERMS } from "../src/board-terms.js";
@@ -15,11 +15,11 @@ import { appendEvent, type EventPayload, listEvents, listEventsOfKinds, type Tas
 import { executionSettingsFor } from "../src/execution-setting.js";
 import { fenced } from "../src/fence.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
-import { buildMemoryInjection, buildMetaReviewMaterial, humanEntryInput, type InjectionQuery, recordBehavior, recordKnowledge } from "../src/memory.js";
+import { buildMemoryInjection, buildMetaReviewMaterial, humanEntryInput, type InjectionQuery, invalidateMemoryEntry, recordBehavior, recordKnowledge } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
 import { EXTRACTOR_VERSION, listEpisodes, projectionPending } from "../src/precedent.js";
 import { type ContainerSpawn, ProcessContainers } from "../src/process-container.js";
-import { FAILED_TEARDOWN_QUESTION_TITLE, openQuarantineValues, UNCLOSED_SESSION_QUESTION_TITLE } from "../src/quarantine.js";
+import { FAILED_TEARDOWN_QUESTION_TITLE, openQuarantineValues, type QuarantineKind, UNCLOSED_SESSION_QUESTION_TITLE } from "../src/quarantine.js";
 import { loadRegistry } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { Slot } from "../src/slot.js";
@@ -2374,6 +2374,56 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(listEvents(f.db, bare.id).find((e) => e.kind === "memory_injected")?.payload).toMatchObject({ entries: [] });
   });
 
+  /** 起動前の skill の検査が app-server に訊いた時に、1度だけ `during` を撃つ fixture。 */
+  async function duringTheCheck(during: (db: ReturnType<typeof openDb>) => void) {
+    let fire: (() => void) | undefined;
+    const f = await fixture(undefined, undefined, undefined, undefined, {
+      repo: declared("work").repo,
+      appServer: (args, cwds) => {
+        fire?.();
+        fire = undefined;
+        return honestSkillsList(args, cwds);
+      },
+    });
+    fire = () => during(f.db);
+    return f;
+  }
+  const boardKnowledge = (db: ReturnType<typeof openDb>) =>
+    recordKnowledge(
+      db,
+      fixtureMemoryWrites(declared),
+      { scope: "work", path: "board", title: "Board correctness", text: "Tests guard the board.", author: { activity: "human", name: "human" } },
+      "webui",
+      new Date("2026-08-24T00:00:00.000Z"),
+    );
+
+  it("起動前の検査の間に無効にした記憶は、worker の user turn にも memory_injected にも載らない(ADR 0544 決定3)", async () => {
+    let entry!: number;
+    const f = await duringTheCheck((db) => invalidateMemoryEntry(db, { entry_id: entry, reason: "environment" }, HUMAN_ACTOR_ID, "webui", new Date("2026-08-24T00:00:00.000Z")));
+    entry = boardKnowledge(f.db).entry_id;
+    const value = task(f.db, "codex-invalidated-during-check");
+
+    await f.start(value);
+
+    expect(boardText(f.process.calls[0]!.args)).not.toContain("Board correctness");
+    expect(listEvents(f.db, value.id).find((e) => e.kind === "memory_injected")!.payload).toMatchObject({ entries: [] });
+  });
+
+  it("meta-review の材料は起動前の検査の後に読む —— 検査の間に変わった記憶が材料の節に載る(ADR 0544 決定3)", async () => {
+    const f = await duringTheCheck((db) => void boardKnowledge(db));
+    // setup のみ: 窓の上限は登録 event が運ぶので盤面名義で登録し、codex-agent に割り当てる
+    registerMetaReview(f.db, "memory", new Date("2026-08-24T00:00:00.000Z"));
+    f.db.prepare("UPDATE tasks SET assignee = 'codex-agent' WHERE meta_review_subject IS NOT NULL").run();
+    const review = listBoard(f.db).find((value) => value.meta_review_subject === "memory")!;
+    expect(buildMetaReviewMaterial(f.db, review.id, declared)!.section).not.toContain('"board"');
+
+    await f.start(getTask(f.db, review.id)!);
+
+    const { section } = buildMetaReviewMaterial(f.db, review.id, declared)!;
+    expect(section).toContain('"board"');
+    expect(boardText(f.process.calls[0]!.args).endsWith(`\n\n${section}`)).toBe(true);
+  });
+
   // ADR 0405 決定2: 注入の記録は worker_spawned の id を指す —— 書けなければ worker_spawned も残らず、spawn の前の失敗と同じ経路
   it("memory_injected が書けなければ worker_spawned も残らず、process は起きずに spawn_failed へ落ちる", async () => {
     const spawnFailedTaskIds: string[] = [];
@@ -3379,7 +3429,8 @@ describe("上限到達による中断は exit の直後に読み直した使用�
     await expect(bundles[0]!.classification).resolves.toEqual({ capInterrupted: false });
     const exited = () => listEvents(f.db, value.id).filter((event) => event.kind === "worker_exited");
     expect(exited()).toEqual([]);
-    expect(() => bundles[0]!.writes[0]!()).toThrow("worker_exited write failed");
+    // 先頭は probe の停止の登録(ADR 0544 決定3)
+    expect(() => bundles[0]!.writes[1]!()).toThrow("worker_exited write failed");
 
     repair();
     for (const write of bundles[0]!.writes) write();
@@ -3604,7 +3655,10 @@ describe("Codex の分類待ちを停止の梯子が追い越さない(ADR 0309)
 
 describe("Codex の書く step を本物の watchdog の runner が撃つ(ADR 0342 決定6 / #2822)", () => {
   /** 本物の adapter + 本物の watchdog で走る session。`turn.failed` の exit は probe(満杯でない)を待つ。各 step の直後の様子を `after` に残す。 */
-  async function joined(id: string) {
+  async function joined(
+    id: string,
+    usageProbe: CodexAppServerProbe = async () => ({ status: "observed", provider: "openai", cliVersion: CLI_VERSION, plan: "plus", models: new Map(), windows: [] }),
+  ) {
     const process = recordingSpawn();
     const containers = new ProcessContainers(new FakeContainerRuntime(process.spawn), new FakeWorkerArea());
     const after: Array<{ exited: number; temp: boolean; episodes: number }> = [];
@@ -3619,7 +3673,7 @@ describe("Codex の書く step を本物の watchdog の runner が撃つ(ADR 03
             after.push(snapshot());
           }),
         }),
-      usageProbe: async () => ({ status: "observed", provider: "openai", cliVersion: CLI_VERSION, plan: "plus", models: new Map(), windows: [] }),
+      usageProbe,
     });
     const value = task(f.db, id);
     pickupTask(f.db, value, "codex-agent", f.clock.now());
@@ -3658,7 +3712,9 @@ describe("Codex の書く step を本物の watchdog の runner が撃つ(ADR 03
     await j.f.clock.advance(60_000);
     await j.accept();
 
-    expect(j.after.slice(0, 2)).toEqual([
+    // 先頭は probe の停止の登録(ADR 0544 決定3)で、ここでは何も書かない
+    expect(j.after.slice(0, 3)).toEqual([
+      { exited: 0, temp: true, episodes: 0 },
       { exited: 1, temp: true, episodes: 0 },
       { exited: 1, temp: false, episodes: 0 },
     ]);
@@ -3671,23 +3727,27 @@ describe("Codex の書く step を本物の watchdog の runner が撃つ(ADR 03
     await vi.waitFor(() => expect(j.slot.currentTaskId).toBeNull());
   });
 
-  it("後ろの step(資源の停止の登録)が投げても受理は worker_exited を2行書かない —— 登録の後に盤面が停止を読み、位置を変えず todo へ戻す", async () => {
-    const j = await joined("codex-joined-stop");
+  it.each([
+    ["MCP の起動時の停止", "workerMcpReachability", "codex", "Failed to initialize session: required MCP servers failed to initialize: tidepool: failed", undefined],
+    ["probe から分かる Provider 認証の停止", "providerAuth", "openai", "", async () => ({ status: "unauthorized", provider: "openai", cliVersion: CLI_VERSION, reason: "HTTP 401" })],
+  ] satisfies Array<[string, QuarantineKind, string, string, CodexAppServerProbe | undefined]>)("%sは worker_exited より先に登録する —— 登録が投げても受理が両方を1つずつ書き、位置を変えず todo へ戻す(ADR 0544 決定3)", async (_, kind, stopped, stderr, usageProbe) => {
+    const j = await joined(`codex-joined-stop-${kind}`, usageProbe);
     j.f.db.exec(
-      "CREATE TRIGGER fail_stop BEFORE INSERT ON tasks WHEN NEW.question_quarantine_kind = 'workerMcpReachability' " +
+      `CREATE TRIGGER fail_stop BEFORE INSERT ON tasks WHEN NEW.question_quarantine_kind = '${kind}' ` +
         "BEGIN SELECT RAISE(ABORT, 'stop write failed'); END",
     );
 
-    j.failedExit("Failed to initialize session: required MCP servers failed to initialize: tidepool: failed");
+    j.failedExit(stderr);
     await vi.waitFor(() => expect(j.questions()).toEqual([UNCLOSED_SESSION_QUESTION_TITLE]));
-    expect(j.exitedEvents()).toHaveLength(1);
+    expect(j.exitedEvents()).toHaveLength(0);
     expect(getTask(j.f.db, j.value.id)?.status).toBe("in_progress");
 
     j.f.db.exec("DROP TRIGGER fail_stop");
     await j.accept();
 
     expect(j.exitedEvents()).toHaveLength(1);
-    expect(openQuarantineValues(j.f.db, "workerMcpReachability")).toEqual(["codex"]);
+    expect(listBoard(j.f.db).filter((t) => t.question_quarantine_kind === kind).map((t) => t.question_quarantine_value)).toEqual([stopped]);
+    expect(openQuarantineValues(j.f.db, kind)).toEqual([stopped]);
     await vi.waitFor(() => expect(j.slot.currentTaskId).toBeNull());
     expect(getTask(j.f.db, j.value.id)?.status).toBe("todo");
   });
