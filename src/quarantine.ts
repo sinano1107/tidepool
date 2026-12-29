@@ -14,7 +14,7 @@ import type { EventOrigin, ListedRefusal, ResourceStop, RowRefusalCause } from "
 import { GH_CLI_VERSION } from "./gh-cli-version.js";
 import type { ProtectedBranchWaitReason } from "./github.js";
 import type { HaltKind } from "./halt-kind.js";
-import { CANCEL_THE_RCAS, discardUncommitted, IF_REPOSITORY_PRESENT, isRemoteBacked, namePickupPredicates, protectedBranch, REPAIRED_BY_HAND, taskBranch } from "./pickup-predicates.js";
+import { CANCEL_THE_RCAS, discardUncommitted, isRemoteBacked, namePickupPredicates, protectedBranch, REPAIRED_BY_HAND, taskBranch } from "./pickup-predicates.js";
 import type { AllotmentHit } from "./process-container.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { recordedPlace } from "./recorded-place.js";
@@ -485,9 +485,9 @@ export const QUARANTINES = [
       const predicates = namePickupPredicates(db, name!, { name: name!, path: "" }, "");
       const checks = [...(room ? [] : [`a workspace named "${name}" is still configured (the board can resolve it).`]), ...predicates.map((p) => p.describe)];
       // 固定点との交差は pickup の述語として上の一覧に並ぶ(ADR 0377 決定4)。clean は解除の門が撃つ順どおり項の後(ADR 0386 決定4)
-      if (!room || recorded?.hasRepository !== false) checks.push(...[
+      if (!room || recorded?.hasRepository) checks.push(
         `it is a usable git repository whose working tree is clean (\`git status --porcelain\` runs and is empty).${discardUncommitted("uncommitted changes")}`,
-      ].map((check) => room && !recorded ? `${IF_REPOSITORY_PRESENT}${check}` : check));
+      );
       return {
         title: `workspace ${name} needs human attention`,
         purpose:
@@ -506,7 +506,7 @@ export const QUARANTINES = [
           `\`${REPAIRED_BY_HAND}\`: you repaired something other than refs — the board checks and refuses if a ref differs. ` +
           `\`${RESTORE_THE_BASELINE}\`: the board writes every differing ref back to the baseline and keeps each value it removes under \`refs/keep-around/<sha>\`. ` +
           `\`${GIVE_UP_THE_LOST_REFS}\`: the same, and refs whose commits no longer exist — here, and on the remote when the workspace has one — are accepted as they are now, except a lost task branch \`task/<id>\`: the board keeps its current value under \`refs/keep-around/<sha>\` and deletes it, and the next pickup or start_work of an unsettled task makes it again; landing ends for a completed task whose branch was lost: its open landing questions close, it leaves the auto-merge queue, and an open PR is left on GitHub as it is; the reviews and repairs attached to work that was lost with its branch, and to work that returns into it, are cancelled.` +
-          (room ? ` \`${RUN_WITH_AN_EMPTY_ROOM}\`: the board re-creates the room empty.` : "") +
+          (room ? ` \`${RUN_WITH_AN_EMPTY_ROOM}\`: the board re-creates the room empty; a room it has not opened yet is created by the next pickup instead.` : "") +
           "\n\nAny answer text is kept as a repair note.",
         completion_criteria: "the workspace is repaired by hand",
         // 選択肢は常設で、場面ごとに出し分けない(ADR 0373 決定2)—— 回答は自由記述のままで、選択肢と一致しない文は `repaired by hand`

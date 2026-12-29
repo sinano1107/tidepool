@@ -177,6 +177,7 @@ import {
   assertOwnGitDirectory,
   assertRemoteDeclarationMatchesClone,
   checkoutPickupPredicates,
+  claimEmptyRoomDirectory,
   conventionCheckoutPath,
   discardUncommitted,
   exactProtectedBranchRef,
@@ -459,7 +460,7 @@ export function resolveExecutionWorkspace(
   };
 }
 
-/** ADR 0329: repo を作ってから開いた event を残す。記録済みの面接室は作り直さない —— 作り直すのは `run with an empty room` だけ(ADR 0373 決定11)。 */
+/** ADR 0329: repo を作ってから開いた event を残す。event の無い番地に何か在れば採用しない(`claimEmptyRoomDirectory`)。記録済みの面接室は作り直さない —— 作り直すのは `run with an empty room` だけ(ADR 0373 決定11)。 */
 export function openInterviewRoom(db: Db, root: Task, workspacesBaseDir: string, now: Date): void {
   const recorded = recordedPlace(db, root.id);
   if (recorded && !recorded.hasRepository) throw new NamedPlaceSideError(gonePlaceReason(root.id, recorded.path));
@@ -467,34 +468,29 @@ export function openInterviewRoom(db: Db, root: Task, workspacesBaseDir: string,
   if (path === undefined) {
     const at = conventionCheckoutPath(root.id, workspacesBaseDir);
     path = namedPlaceDiskStep(at, () => {
-      mkdirSync(at, { recursive: true });
+      claimEmptyRoomDirectory(root.id, at);
       return realpathSync(at);
     });
-    initRoom(path, root.id);
+    initRoom(path);
     appendEvent(db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "interview_room_opened", path }, at: now });
   }
 }
 
 /** 面接室の repo を作る —— 最初の開きと `run with an empty room` が同じ形で作る。branch は明示する(素の `git init` は VM と Pi で `master`)。 */
-function initRoom(path: string, rootId: string): void {
+function initRoom(path: string): void {
   git(path, "init", "--quiet", "--initial-branch=main");
-  initialRoomCommit(path, rootId);
+  // 受験者の履歴に載るので、盤面の語を持たない件名(ADR 0273 決定1)
+  git(path, "commit", "--quiet", "--allow-empty", "-m", "Initial commit");
 }
 
 /** ADR 0373 決定11: `run with an empty room` —— 面接室の基準の行と sparse の pin を消してから、最初の開きと同じに作り直す。行が無いので
  *  作り直しは口を通らず、次の pickup が最初の撮りをする(ADR 0351 決定2)。開いた event は元のまま在り処を指す。 */
 export function recreateEmptyRoom(db: Db, room: WorkspaceConfig): void {
   dropWorkspaceState(db, room.name);
+  // ADR 0329 決定2 の Status 追記: 開いた event の無い面接室は次の pickup が開く —— ここで作った repo は記録が無く、その pickup が採用せずに止まる
+  if (!recordedPlace(db, room.name)) return;
   mkdirSync(room.path, { recursive: true });
-  initRoom(room.path, room.name);
-}
-
-function initialRoomCommit(path: string, rootId: string): void {
-  if (readRef({ name: rootId, path }, "HEAD") !== "") return;
-  // ADR 0329 決定13: 未生の HEAD だけ main へ向け直す —— 人間の init.defaultBranch に依らない。
-  git(path, "symbolic-ref", "HEAD", "refs/heads/main");
-  // 受験者の履歴に載るので、盤面の語を持たない件名(ADR 0273 決定1)
-  git(path, "commit", "--quiet", "--allow-empty", "-m", "Initial commit");
+  initRoom(room.path);
 }
 
 /** 在り処が残った面接室を走る場所として(ADR 0273 決定1・8)。名前は root の id で、quarantine・封じ込めの組・ref の基準はこの名前で立つ。 */
@@ -700,6 +696,32 @@ const CHECKOUT_LAYOUT = {
 
 export { CheckoutHostError } from "./git.js";
 export { NamedPlaceSideError };
+
+type CreatedCheckout = { at: string; parents: number };
+
+/** pickup が作る checkout の番地を新しく作り、作れた番地だけを後始末の一覧 `created` に積む(ADR 0361 決定1 / ADR 0426 決定2)—— 既に在る番地は
+ *  開かず、消さない。番地の鍵の event id は1つの db の歴史の中でしか一意でなく、db を戻すと残った checkout と重なりうる。基点の symlink は解き、
+ *  盤面が足した `parents` 段は directory であることを確かめる(symlink の先の別の場所を開かない)。返すのは実体の綴り。 */
+function createCheckoutAddress(at: string, parents: number, description: string, created: CreatedCheckout[]): string {
+  try {
+    const steps = at.split("/");
+    const added = steps.splice(-1 - parents);
+    const base = steps.join("/");
+    mkdirSync(base, { recursive: true });
+    let path = realpathSync(base);
+    for (const step of added.slice(0, -1)) {
+      path = join(path, step);
+      mkdirSync(path, { recursive: true });
+      if (!lstatSync(path).isDirectory()) throw new Error(`${path} must be a directory and may not be a symbolic link`);
+    }
+    path = join(path, basename(at));
+    mkdirSync(path);
+    created.push({ at: path, parents });
+    return path;
+  } catch (cause) {
+    throw new CheckoutHostError(`${description} cannot be created: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+  }
+}
 
 /** ADR 0356 決定2: 番地 `at` に自分の git directory を空の template から作り、`from`(既定は名前の場所)の `source`(ref の名前か sha)を
  *  ローカルの `branch` へ fetch して checkout する。ADR 0481 決定6 の取り置きは `refspecs` で一緒に引く。
@@ -917,8 +939,8 @@ function openTaskCheckout(
     role === undefined ? copySourceBeforeFixing(db, named, task, () => now, fixing.defaultWorkspaceName) : roomCopySource(db, named, task));
   const { source, forkSource } = copySource;
   const real = fixing.realEnvironment && restingReadSource(db, fixing.realEnvironment, now);
-  const readCopies = roomsReadBy(db, task).map((room) => ({ room, at: CHECKOUT_LAYOUT.read.at(area, task.id, pickup.id, room.name) }));
-  const copies = [{ at, parents: CHECKOUT_LAYOUT.task.parents }, ...readCopies.map((copy) => ({ at: copy.at, parents: CHECKOUT_LAYOUT.read.parents }))];
+  const readRooms = roomsReadBy(db, task);
+  const created: CreatedCheckout[] = [];
   let path: string;
   let reads: ReadCheckout[];
   let realEnvironment: ReadCheckout | undefined;
@@ -932,7 +954,8 @@ function openTaskCheckout(
       // ADR 0481 決定6: 名前の場所にいまある ref だけを fetch する —— 面接室の作り直しでは ref だけが消える。
       boardRefs = listKeptRefs(named, keptWorkRefPrefix(task.id));
       if (resolverValues) boardRefs.push({ ref: RESOLVER_COUNTERPART_REF, value: resolverValues.counterpart });
-      path = makeCheckout({ at, named, source, branch, description, refspecs: boardRefs.map(({ ref, value }) => `${value}:${ref}`) });
+      const fresh = createCheckoutAddress(at, CHECKOUT_LAYOUT.task.parents, description, created);
+      path = makeCheckout({ at: fresh, named, source, branch, description, refspecs: boardRefs.map(({ ref, value }) => `${value}:${ref}`) });
       // ADR 0462 決定2: `.git` は makeCheckout が init したこの checkout だけの dir —— 人間の clone や作業台には届かない。盤面の git は
       // `localGitEnv`(src/git.ts)の `core.hooksPath=/dev/null` で hooks を切ったままなので、盤面の commit には効かない
       try {
@@ -953,13 +976,14 @@ function openTaskCheckout(
       throw role === undefined ? err : PickupGateError.of(named, err, itemOf(named));
     }
     // 読み手の出題の head も面接室が提供する答え(ADR 0386 決定1)—— 出題前は無い
-    reads = readCopies.map(({ room, at: readAt }) => {
+    reads = readRooms.map((room) => {
       const read = roomProvisionOf(db, task, room.name);
-      return openReadCheckout(readAt, room, read && providedRev(room, read), task.id, { kind: "room" }, itemOf(room));
+      const readAt = CHECKOUT_LAYOUT.read.at(area, task.id, pickup.id, room.name);
+      return openReadCheckout("read", readAt, room, read && providedRev(room, read), task.id, created, itemOf(room));
     });
     if (real) {
       const realAt = CHECKOUT_LAYOUT.realEnvironment.at(area, task.id, pickup.id);
-      realEnvironment = openReadCheckout(realAt, real.place, real.head, task.id, { kind: "workspace", copies }, real.describe);
+      realEnvironment = openReadCheckout("realEnvironment", realAt, real.place, real.head, task.id, created, real.describe);
     }
     // ADR 0448 決定1・7: 先に存在を調べるのは保護ブランチから切るときだけ。祖先の変更は spawn の線が先に判じる。
     if (fixing.checkBeforeFixing && forkSource !== undefined && "branch" in copySource && copySource.branch === protectedBranch(named)) {
@@ -972,8 +996,8 @@ function openTaskCheckout(
     fixing.fix(forkSource);
     if (resolverValues) startResolverMerge(path);
   } catch (err) {
-    // 作りかけも番地で消す(読み専用の checkout は fetch の前に番地を作る)
-    for (const copy of copies) {
+    // 作りかけも番地で消す(どの checkout も fetch の前に番地を作る)
+    for (const copy of created) {
       try {
         removeBoardCheckout(copy.at, copy.parents);
       } catch (left) {
@@ -1275,30 +1299,16 @@ function restingReadSource(db: Db, place: WorkspaceConfig, now: Date): { place: 
 /** 読み専用の checkout —— 面接室の出題の head(ADR 0361 決定1)か、実環境の休止位置の head(ADR 0426 決定1・2)だけを fetch した複製。
  *  番地を作れないのは host 側の失敗。fetch・展開の失敗は fetch 元の性質として項の文 `describe` で包む(ADR 0386 決定3)。 */
 function openReadCheckout(
-  at: string, place: WorkspaceConfig, head: string | undefined, taskId: string,
-  read: { kind: "room" } | { kind: "workspace"; copies: Array<{ at: string; parents: number }> }, describe: string | undefined,
+  kind: "read" | "realEnvironment", at: string, place: WorkspaceConfig, head: string | undefined, taskId: string,
+  created: CreatedCheckout[], describe: string | undefined,
 ): ReadCheckout {
-  const real = read.kind === "workspace";
-  let path: string;
+  const real = kind === "realEnvironment";
+  const description = `the read checkout of the ${real ? "real environment" : "interview room"} ${place.name} for ${taskId}`;
+  const path = createCheckoutAddress(at, CHECKOUT_LAYOUT[kind].parents, description, created);
   try {
-    if (real) {
-      // 基点の symlink は解く。盤面が checkout 用に足した段は、既存の別の場所を開かないようにする。
-      const key = dirname(at);
-      const parent = join(realpathSync(dirname(key)), basename(key));
-      mkdirSync(parent, { recursive: true });
-      if (!lstatSync(parent).isDirectory()) throw new Error(`${parent} must be a directory and may not be a symbolic link`);
-      path = join(parent, basename(at));
-      // ADR 0426 決定2: この pickup が作った空の checkout だけを開き、失敗時に消す。
-      mkdirSync(path);
-      read.copies.push({ at: path, parents: CHECKOUT_LAYOUT.realEnvironment.parents });
-    } else {
-      mkdirSync(at, { recursive: true });
-      path = realpathSync(at);
-    }
     git(path, "init", "--quiet", "--template=", "--initial-branch=main");
   } catch (cause) {
-    const source = real ? "real environment" : "interview room";
-    throw new CheckoutHostError(`the read checkout of the ${source} ${place.name} for ${taskId} cannot be created: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    throw new CheckoutHostError(`${description} cannot be created: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
   }
   if (head !== undefined) {
     try {

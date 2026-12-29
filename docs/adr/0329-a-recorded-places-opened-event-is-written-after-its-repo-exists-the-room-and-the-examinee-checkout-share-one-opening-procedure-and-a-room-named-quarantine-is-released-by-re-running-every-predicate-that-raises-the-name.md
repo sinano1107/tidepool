@@ -1,5 +1,7 @@
 # 記録された場所の開いた event は repo ができた後に書く —— 面接室と受験者の checkout は1つの開く手順で開き、面接室の名前の quarantine は、その名前を立てうる門の述語をすべて撃ち直して解く
 
+**Status 追記: 決定2 の「作る枝は冪等である」と、決定3・13 の開く手順による未生の HEAD の補いは外れた —— 開いた event の無い番地に何か在れば、盤面は採用せず、中身に触れずに番地を名指して止まる。番地は db の外に残るので、db をバックアップから戻すと、残った repo が盤面の作りかけか別の歴史の面接室かを見分けられない([ADR 0361](0361-interview-readers-read-a-checkout-of-the-posed-head-not-the-rooms-git-and-the-answers-stay-in-the-room.md) 決定1)。作った後・event の前に落ちた面接室も、人間が番地を空にしてから次の pickup が開く(2026-12-29、issue #3940)。**
+
 **Status 追記: 決定4 の Status 追記の (task, 面接室) の項は、準備が読む答えと同じ持ち主から組む —— 面接室がその task の準備に提供するもの(ブランチがあれば fetch するもの、無ければ切る元)を1つの持ち主が答え、記録された面接室で root のブランチが無いときは切る元の閉包も項になる。面接室の項の並びも1つの持ち主が組み、pickup の門・解除の門・予告がそれを読む([ADR 0386](0386-what-a-room-provides-to-a-tasks-preparation-and-the-order-of-a-rooms-predicates-each-have-one-owner-read-by-the-gates-and-the-preparation.md)、2026-11-20、issue #3165)。**
 
 **Status 追記: 決定5 の出口「手で `git init` して空のまま走らせる」は、選択肢「空の面接室で走らせる」への回答で盤面が撃つ。決定4 と追記 決定14 の解除の門の順には、先頭と merge-back のやり直しの直前に全 ref と基準の比較が足され、「基準へ戻す」の書き戻しが session・後始末の検査の後、後半の前に入る。「空の面接室で走らせる」は比較を飛ばす([ADR 0373](0373-the-acceptance-of-a-quarantine-only-confirms-that-every-ref-equals-the-baseline-moved-refs-are-restored-by-the-board-and-only-lost-refs-enter-the-baseline-through-a-named-option.md) 決定3・7・11、2026-11-15、issue #3178)。**

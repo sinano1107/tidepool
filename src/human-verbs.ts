@@ -96,7 +96,7 @@ import {
   tableRowEffortTrigger,
 } from "./quarantine.js";
 import { questionKindOf } from "./question-kind.js";
-import { placeHasRepository } from "./recorded-place.js";
+import { placeHasRepository, recordedPlace } from "./recorded-place.js";
 import { type AuthorityProfile, canonicalHarness, type Harness, invalidDeclarationOf, isUnresolvableAgentError, prBodyFormFor, type RegistryAvailabilityCheck } from "./registry.js";
 import { registryStillUnavailable } from "./registry-unreadable-error.js";
 import { repairRepoAccess } from "./repo-access.js";
@@ -934,8 +934,8 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     };
     if (room) target.path = interviewRoomPath(deps.db, value) ?? target.path;
     if (emptyRoom) {
-      // ADR 0373 決定11: 在り処に repo が無く出題前であることを確かめてから、行と pin を消して作り直し、前半の項から続ける。
-      // 走行中の session の検査は書く前に —— 解放の中で立った Quarantine に何も書かない(帰結)
+      // ADR 0373 決定11: 在り処に repo が無く出題前であることを確かめてから、行と pin を消し、開いた event のある面接室は作り直して、前半の項から続ける。
+      // 開いた event の無い面接室は次の pickup が開く(ADR 0329 決定2 の Status 追記)。走行中の session の検査は書く前に —— 解放の中で立った Quarantine に何も書かない(帰結)
       if (placeHasRepository(target.path)) {
         throw new DomainError(`the interview room ${value} at ${target.path} still holds a git repository — \`${RUN_WITH_AN_EMPTY_ROOM}\` re-creates only a room whose repository is gone`);
       }
@@ -974,7 +974,8 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     const leftOpen = () => stillOpening().length > 0 || tasksOwingReleaseOn(deps.db, value, deps.workspace?.name, () => true).length > 0;
     const unopened = room && !leftOpen();
     const all = predicates.filter(({ own, rca }) => (own ? !unopened : rca === undefined || !cancelledByAnswer.has(rca)));
-    const repoPresent = !room || placeHasRepository(target.path);
+    // ADR 0361 決定1: 開いた event の無い番地に残る repo は盤面のものか分からない —— 面接室の repo に数えず、clean も求めない
+    const repoPresent = !room || recordedPlace(deps.db, value)?.hasRepository === true;
     const nothingToCancel = cancelRcas && rcasToCancel.length === 0 ? `no RCA that opens the interview room ${value} needs missing objects, so \`${CANCEL_THE_RCAS}\` cancels nothing` : undefined;
     // ADR 0385 決定4: 倒す RCA には直接 cancel と同じ門
     const assertRcasUngated = () => {
@@ -1000,7 +1001,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         throw new DomainError(message);
       }
     };
-    // 受験者は task の checkout で走り、名前に掛かる checkout を持たない(ADR 0356 決定1)。clean は repo があるときだけ
+    // 受験者は task の checkout で走り、名前に掛かる checkout を持たない(ADR 0356 決定1)。面接室の clean は、開いた event と repo があるときだけ
     await refuseOnError(async () => {
       try {
         await checkAcceptanceFirstHalf(deps.db, target, all, repoPresent);

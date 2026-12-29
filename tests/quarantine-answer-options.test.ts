@@ -8,12 +8,12 @@ import { GitHubAuth, HEAD_REPO_REMOTE, headRepoRecordRef } from "../src/github-a
 import { type QuarantineCheckDeps, quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { discardUncommitted } from "../src/pickup-predicates.js";
 import { repositoryLabel } from "../src/repo-access.js";
-import { getTask, registerTask, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, getTask, registerTask, type Task } from "../src/tasks.js";
 import { markTeardown } from "../src/teardown.js";
-import { assertRememberedHeadRepo, boardRefWriter, quarantineWorkspace, releaseWorkspace, type WorkspaceConfig } from "../src/workspace.js";
+import { assertRememberedHeadRepo, boardRefWriter, openInterviewRoom, quarantineWorkspace, releaseWorkspace, type WorkspaceConfig } from "../src/workspace.js";
 import { issuedToken, startFakeBroker } from "./fake-broker.js";
 import { FakeClock, unusedLanding } from "./fakes.js";
-import { announceAndFoldHeadRepo, commitWork, dropBoardBeforeFold, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, makeLandingWorkspace, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, rememberFixtureHeadRepos, restedInterviewRoom, SETUP_REF_WRITE, shimGit } from "./harness.js";
+import { announceAndFoldHeadRepo, commitWork, dropBoardBeforeFold, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, leaveOldRepo, makeLandingWorkspace, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, rememberFixtureHeadRepos, restedInterviewRoom, SETUP_REF_WRITE, shimGit, treeBytes } from "./harness.js";
 import { fetchHeldAtToken } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -511,7 +511,7 @@ it("面接室の名前の Quarantine は `run with an empty room` の説明と�
   quarantineWorkspace(db, root.id, new Error("the interview room broke"), NOW);
   const question = quarantineQuestion(db, "workspace", root.id)!;
 
-  expect(question.purpose).toContain(`\n${B1(`the interview room ${root.id}`)} \`run with an empty room\`: the board re-creates the room empty.\n`);
+  expect(question.purpose).toContain(`\n${B1(`the interview room ${root.id}`)} \`run with an empty room\`: the board re-creates the room empty; a room it has not opened yet is created by the next pickup instead.\n`);
   expect(question.question_items).toEqual([expect.objectContaining({ options: ["repaired by hand", "restore the baseline", GIVE_UP, "run with an empty room"], recommendation: "repaired by hand" })]);
   db.close();
 });
@@ -616,6 +616,43 @@ it("`.git` が消えても在り処にファイルが残る面接室への `run 
   renameSync(aside, join(room.path, ".git"));
   rmSync(join(room.path, "left-behind.txt"));
   await expectRoomRowKept(db, root, room, ws);
+  db.close();
+});
+
+it.each(["repaired by hand", "run with an empty room"])("開いた event の無い面接室の番地に repo が残る Quarantine は、`%s` を番地が空になるまで拒み、受理の後の最初の開きは通る(ADR 0361 決定1)", async (option) => {
+  const db = openDb(":memory:");
+  const root = registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", interview_targets: [{ provider: "anthropic", model: "claude-opus-5-6", effort: "high" }] }, NOW, ...HUMAN_WEBUI);
+  const base = await tempDir("unrecorded-room-");
+  const path = join(base, root.id);
+  leaveOldRepo(path);
+  const before = treeBytes(path);
+  quarantineWorkspace(db, root.id, new Error("the interview room's address is taken"), NOW);
+
+  await expect(answerRoom(db, root.id, base, option)).rejects.toThrow(path);
+  expect(treeBytes(path)).toEqual(before);
+
+  rmSync(path, { recursive: true });
+  await answerRoom(db, root.id, base, option);
+  openInterviewRoom(db, root, base, NOW);
+  expect(git(path, "log", "--format=%s", "main")).toBe("Initial commit");
+  db.close();
+});
+
+it("開いた event の無い面接室の番地に repo が残っていても、Interview を cancel した後の `repaired by hand` は未コミットの変更で拒まれず、中身は変わらない(ADR 0361 決定1、ADR 0385 決定6)", async () => {
+  const db = openDb(":memory:");
+  const root = registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", interview_targets: [{ provider: "anthropic", model: "claude-opus-5-6", effort: "high" }] }, NOW, ...HUMAN_WEBUI);
+  const base = await tempDir("unrecorded-room-cancelled-");
+  const path = join(base, root.id);
+  leaveOldRepo(path);
+  const before = treeBytes(path);
+  quarantineWorkspace(db, root.id, new Error("the interview room's address is taken"), NOW);
+  const question = quarantineQuestion(db, "workspace", root.id)!;
+  cancelTaskDirectly(db, root, null, NOW, {}, "webui");
+
+  await answerRoom(db, root.id, base, "repaired by hand");
+
+  expect(getTask(db, question.id)!.status).toBe("done");
+  expect(treeBytes(path)).toEqual(before);
   db.close();
 });
 

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
@@ -38,7 +38,7 @@ import {
 import { garbage } from "./broken-ref.js";
 import { FakeAttributionClient, FakeClock, noRetrospectiveCalls, unusedLanding } from "./fakes.js";
 import { humanAskpass, startDenyingHttpRemote } from "./git-http-remote.js";
-import { commitWork, completeAtGate, failEventInsert, failGitCommits, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, interviewExaminee, makeWorkspace, openTestInterviewRoom, pickedInterviewRoot, pickUpInterviewRoot, poseAccepted, prepareAtPickup, readOnlyResidues, restedInterviewRoom, seedZeroPaddedTree, sessionId, WORK_COMPLETION } from "./harness.js";
+import { commitWork, completeAtGate, failEventInsert, failGitCommits, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, interviewExaminee, leaveOldRepo, makeWorkspace, openTestInterviewRoom, pickedInterviewRoot, pickUpInterviewRoot, poseAccepted, prepareAtPickup, readOnlyResidues, restedInterviewRoom, seedZeroPaddedTree, sessionId, treeBytes, WORK_COMPLETION } from "./harness.js";
 import { failureQuestionOf, keptEvents, keptQuestions, loseTaskBranch, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -124,7 +124,8 @@ it("root が自分の .git/config に書いた clean filter は出題の写し�
   db.close();
 });
 
-it("面接室は規約の基点の下の root の id に、盤面名義の空コミット 'Initial commit' だけを持つ repo として開き、在り処を実体の綴りで残す —— 空コミットが落ちれば event は残らず、次に開くと残った repo の続きから作る(ADR 0329 決定1・2)", async () => {
+// 旧: 空コミットが落ちて残った repo は、次に開くと続きから作った(ADR 0329 決定2、Status 追記で外れた)
+it("面接室は規約の基点の下の root の id に、盤面名義の空コミット 'Initial commit' だけを持つ repo として開き、在り処を実体の綴りで残す —— 空コミットが落ちれば event は残らず、残った repo は採用せず、番地を空にすれば次に開ける(ADR 0329 決定1)", async () => {
   const db = openDb(":memory:");
   const root = registerTask(db, { type: "interview", title: "interview", hypothesis: "the targets write the parser", tier: "standard", interview_targets: [opusHigh] as never }, NOW, ...HUMAN_WEBUI);
   const base = await tempDir("tidepool-room-open-");
@@ -133,6 +134,8 @@ it("面接室は規約の基点の下の root の id に、盤面名義の空コ
   vi.unstubAllEnvs();
   const room = realpathSync(join(base, root.id));
   expect(interviewRoomPath(db, root.id)).toBeUndefined();
+  expect(() => openInterviewRoom(db, root, base, NOW)).toThrow("is not empty");
+  rmSync(join(room, ".git"), { recursive: true });
 
   openInterviewRoom(db, root, base, NOW);
   openInterviewRoom(db, root, base, NOW);
@@ -175,23 +178,24 @@ it.each([false, true])("記録済みの master の面接室を開き直しても
   db.close();
 });
 
-it("repo 完成後・event 前に落ちた面接室は、既存の HEAD と作業ツリーを保って event を1度だけ書く(ADR 0329 決定2)", async () => {
+// 旧: repo 完成後・event 前に落ちた面接室として、既存の HEAD と作業ツリーを保って採用した(ADR 0329 決定2、Status 追記で外れた)
+it("在り処の記録が無い面接室の番地に既存の repo があれば、門も開く手も番地を名指して止まり、採用せず中身をそのまま残す(ADR 0361 決定1)", async () => {
   const db = openDb(":memory:");
-  const root = registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", interview_targets: [opusHigh] as never }, NOW, ...HUMAN_WEBUI);
-  const base = await tempDir("tidepool-room-crash-");
+  const workspace = await makeWorkspace("room-collision-real");
+  const root = registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", workspace: workspace.name, interview_targets: [opusHigh] as never }, NOW, ...HUMAN_WEBUI);
+  const base = await tempDir("tidepool-room-collision-");
   const path = join(base, root.id);
-  mkdirSync(path);
-  git(path, "init", "--quiet", "--initial-branch=main");
-  git(path, "commit", "--quiet", "--allow-empty", "-m", "Initial commit");
-  commitWork(path, "kept.txt", "keep the completed repository\n");
-  writeFileSync(join(path, "untracked.txt"), "keep the working tree\n");
-  const before = sessionState({ name: root.id, path });
+  leaveOldRepo(path);
+  const before = treeBytes(path);
 
-  openInterviewRoom(db, root, base, NOW);
-  openInterviewRoom(db, root, base, NOW);
+  const stopped = await pickupGate(db, workspace, root, base, () => NOW).catch((err: unknown) => err);
 
-  expect(sessionState({ name: root.id, path })).toEqual(before);
-  expect(listEvents(db, root.id).filter((e) => e.kind === "interview_room_opened")).toHaveLength(1);
+  expect(stopped).toBeInstanceOf(PickupGateError);
+  expect((stopped as PickupGateError).place.name).toBe(root.id);
+  expect((stopped as PickupGateError).message).toContain(`${path} is not empty`);
+  expect(() => openInterviewRoom(db, root, base, NOW)).toThrow(`${path} is not empty`);
+  expect(treeBytes(path)).toEqual(before);
+  expect(interviewRoomPath(db, root.id)).toBeUndefined();
   db.close();
 });
 
@@ -775,6 +779,52 @@ it("出題する前の root の面接室を読む task の読み専用の checko
   const read = place.reads.find((place) => place.name === evidence.root.id)!.path;
   expect(readdirSync(read)).toEqual([".git"]);
   expect(git(read, "for-each-ref")).toBe("");
+  db.close();
+});
+
+it.each(["repo", "parent symlink"] as const)("面接室の読み専用の checkout の番地に先にある %s は、pickup が番地を名指す host 側の失敗で止まり、中身がそのまま残って、この pickup が作った task の checkout だけが消える(ADR 0361 決定1)", async (entry) => {
+  const db = openDb(":memory:");
+  const { workspace, root, audit, base } = await auditStanding(db);
+  appendEvent(db, { taskId: audit.id, actorId: "deckhand", origin: "board", payload: { kind: "task_picked_up" }, at: NOW });
+  const reads = join(realpathSync(base), `${audit.id}.reads`);
+  const at = join(reads, String(sessionId(db, audit.id)), root.id);
+  const existing = entry === "repo" ? at : join(await tempDir("tidepool-existing-read-"), "old");
+  leaveOldRepo(existing);
+  if (entry === "parent symlink") {
+    mkdirSync(reads);
+    symlinkSync(existing, dirname(at));
+  }
+  const before = [treeBytes(reads), treeBytes(existing)];
+
+  const failed = await prepareAtPickup(db, workspace, audit, { workspacesBaseDir: base }).catch((err: unknown) => err);
+
+  expect(failed).toBeInstanceOf(CheckoutHostError);
+  expect((failed as Error).message).toContain(entry === "repo" ? at : dirname(at));
+  expect([treeBytes(reads), treeBytes(existing)]).toEqual(before);
+  expect(existsSync(join(base, audit.id))).toBe(false);
+  db.close();
+});
+
+it("面接室の fetch が落ちた準備は、この pickup が作った番地を消し、作る前から在った番地を残す(ADR 0361 決定1)", async () => {
+  const db = openDb(":memory:");
+  const evidence = await posedInRoom(db);
+  const { workspace } = evidence;
+  const other = await pickedRoot(db, "second-evidence-real");
+  const reader = registerTask(db, { type: "interview", title: "interview", hypothesis: "the targets write the parser", tier: "standard", workspace: workspace.name, evidence_task_ids: [evidence.root.id, other.root.id], interview_targets: [opusHigh] as never }, NOW, ...HUMAN_WEBUI);
+  openTestInterviewRoom(db, reader);
+  const base = realpathSync(dirname(recordedInterviewRoom(db, reader.id)!.path));
+  appendEvent(db, { taskId: reader.id, actorId: "deckhand", origin: "board", payload: { kind: "task_picked_up" }, at: NOW });
+  const reads = join(base, `${reader.id}.reads`, String(sessionId(db, reader.id)));
+  leaveOldRepo(join(reads, other.root.id));
+  const before = treeBytes(reads);
+  corruptObject(evidence.room, git(evidence.room.path, "rev-parse", `${evidence.head}:probe.txt`));
+
+  const failed = await pickUpInterviewRoot(db, reader, workspace).catch((err: unknown) => err);
+
+  expect(failed).toBeInstanceOf(PickupGateError);
+  expect((failed as PickupGateError).place.name).toBe(evidence.root.id);
+  expect(treeBytes(reads)).toEqual(before);
+  expect(existsSync(join(base, `${reader.id}.checkout`))).toBe(false);
   db.close();
 });
 

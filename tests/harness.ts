@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
@@ -1394,6 +1394,23 @@ export function endLandingByWorkspaceDeletion(db: Db, taskId: string, workspace:
 export function checkoutTaskBranch(db: Db, workspace: WorkspaceConfig, taskId: string, from = "HEAD"): void {
   seedTaskBranch(db, workspace, taskId, from);
   git(workspace.path, "checkout", `task/${taskId}`);
+}
+
+/** `dir` の下の全 entry の path と中身(symlink は辿らず指し先)—— 盤面が 1 byte も触らなかったことを前後で比べる。 */
+export function treeBytes(dir: string): string[] {
+  return readdirSync(dir, { recursive: true, withFileTypes: true }).map((entry) => {
+    const path = join(entry.parentPath, entry.name);
+    return JSON.stringify([path, entry.isSymbolicLink() ? readlinkSync(path) : entry.isFile() ? readFileSync(path, "base64") : null]);
+  }).sort();
+}
+
+/** setup のみ: `at` に、盤面の知らない古い repo を置く —— main でないブランチ・その object・未コミットの tracked な変更・未追跡ファイル。 */
+export function leaveOldRepo(at: string): void {
+  mkdirSync(at, { recursive: true });
+  git(at, "init", "--quiet", "--initial-branch=old");
+  commitWork(at, "old.txt", "the old repository\n");
+  writeFileSync(join(at, "old.txt"), "edited, not committed\n");
+  writeFileSync(join(at, "untracked.txt"), "untracked\n");
 }
 
 /** pickup の準備(ADR 0356 決定2): 名前の場所(Interview の root と受験者は面接室)を準備し、task の checkout を開いて走る場所を返す ——
