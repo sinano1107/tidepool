@@ -498,7 +498,7 @@ export const textA4a = (c: Awaited<ReturnType<typeof pushedRoot>>, head: string,
   `\`git merge -s ours --no-commit board/origin/${c.target}\`, \`git read-tree -u --reset board/origin/${c.target}\`, \`git commit\` ` +
   `(or the same in your own clone, then push ${c.target} to the workbench); then answer \`merge\` again.`;
 
-// landingAnnotation は DB の状態だけで決まる — blocked_by の規則はここ(domain 層)で1度だけ述べる(ADR 0107)。
+// blocked_by は DB の状態だけで決まる — その規則はここ(domain 層)で1度だけ述べる(ADR 0107)。積み残しの欄は landing-content-left-behind.test.ts。
 // サーバ境界のテストは「読み口が注釈を写す」ことだけを述べる。
 export function landingWork(db: Db, clock: FakeClock, workspace?: string, assignee?: string) {
   return registerTask(
