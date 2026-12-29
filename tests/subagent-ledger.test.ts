@@ -1,11 +1,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { describe, expect, it } from "vitest";
 import { claudeLedgerPath, claudeSubagents, codexLedgerPath, codexSubagents } from "../src/subagent-ledger.js";
 import { tempDir } from "./temp-dir.js";
-
-// ADR 0452 決定3: Codex の走っている子の数 = spawn の Post + followup の Post − SubagentStop − 走っていた子への interrupt の Post。
-// 入力は #4119 の実測の台帳(codex 0.173.0、cwd を伏せ message を切り詰めたもの)。
 
 /** 台帳の持ち主の Harness。fixture の接頭辞と、盤面の読み口と台帳の置き場所を選ぶ。 */
 type Ledgers = "codex" | "claude";
@@ -14,169 +11,110 @@ const ledger = (harness: Ledgers, name: string) => readFileSync(new URL(`fixture
 const head = (harness: Ledgers, name: string, n: number) => ledger(harness, name).split("\n").slice(0, n).join("\n") + "\n";
 const line = (event: Record<string, unknown>) => `${JSON.stringify({ session_id: "s", ...event })}\n`;
 
-/** Codex の子の操作の Pre と Post。 */
-const called = (tool: string, input: Record<string, unknown>, response: string) =>
-  line({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: input }) +
-  line({ hook_event_name: "PostToolUse", tool_name: tool, tool_input: input, tool_response: response });
-const spawned = (name: string) =>
-  called("collaborationspawn_agent", { task_name: name }, JSON.stringify({ task_name: `/root/${name}` })) +
-  line({ hook_event_name: "SubagentStart", agent_id: name });
-const stopped = (name: string) => line({ hook_event_name: "SubagentStop", agent_id: name });
-const sent = (target: unknown) => called("collaborationsend_message", { target, message: "m" }, "");
-const withModel = (events: string, model = "sol") => events.replaceAll('{"session_id"', `{"model":"${model}","session_id"`);
-const models = JSON.stringify({
-  models: [
-    { slug: "sol", multi_agent_version: "v2" },
-    { slug: "terra", multi_agent_version: "v2" },
-    { slug: "other", multi_agent_version: "v3" },
-  ],
-});
-
 /** 盤面の台帳の置き場所(Codex は Codex home、Claude は worker-logs)の session の台帳に `text` を置き、盤面の読み口で数える。 */
-async function count(harness: Ledgers, text: string, cache?: string | null) {
+async function count(harness: Ledgers, text: string) {
   const dir = await tempDir(`tidepool-${harness}-ledger-`);
-  const cachePath = join(dir, "models_cache.json");
-  if (cache === null) mkdirSync(cachePath);
-  else if (cache !== undefined) writeFileSync(cachePath, cache);
   const path = harness === "codex" ? codexLedgerPath(dir, "task", 1) : claudeLedgerPath(dir, "task", 1);
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text);
   return (harness === "codex" ? codexSubagents : claudeSubagents)(dir)("task", 1);
 }
 
-describe("Codex の台帳から走っている子を数える(ADR 0452 決定3)", () => {
-  it("待たずに終えた子は走っている", async () => {
-    expect(await count("codex", ledger("codex", "B2"))).toEqual({ running: 1 });
+/** Codex の道具の呼び出しの、台帳に出る Pre と Post。`by` は子が呼んだときの `agent_id`。 */
+let calls = 0;
+function called(tool: string, input: Record<string, unknown>, response: string, by: { agent_id?: string } = {}) {
+  const call = { tool_name: tool, tool_input: input, tool_use_id: `call_${++calls}`, ...by };
+  return {
+    pre: line({ hook_event_name: "PreToolUse", ...call }),
+    post: line({ hook_event_name: "PostToolUse", ...call, tool_response: response }),
+  };
+}
+/** `list_agents` の応答の形は 0.174.0 の実測(#5221)。親の `/root` は、呼んでいる間いつも走っている。 */
+const listResponse = (agents: Record<string, unknown>) =>
+  JSON.stringify({ agents: Object.entries({ "/root": "running", ...agents }).map(([agent_name, agent_status]) => ({ agent_name, agent_status })) });
+const listing = (agents: Record<string, unknown>, input: Record<string, unknown> = {}, by?: { agent_id?: string }) =>
+  called("collaborationlist_agents", input, listResponse(agents), by);
+const both = ({ pre, post }: { pre: string; post: string }) => pre + post;
+const listed = (...args: Parameters<typeof listing>) => both(listing(...args));
+
+const DONE = { completed: "done" };
+const OPEN = { running: 0 };
+const UNCONFIRMED = { unconfirmed: true };
+const childRow = (hook_event_name: string) => line({ hook_event_name, agent_id: "a" });
+const followup = called("collaborationfollowup_task", { target: "/root/a", message: "m" }, "");
+
+// 実測の台帳は #4119 のもの(codex 0.173.0、cwd を伏せ message を切り詰めた)。`list_agents` と `PreModelRequest` の行は持たない。
+describe("Codex の子が止まっていることを、親の最後の list_agents の応答で確かめる(ADR 0547)", () => {
+  it("台帳が無ければ子を使っていないので開く", async () => {
+    expect(await codexSubagents(await tempDir("tidepool-codex-ledger-"))("task", 1)).toEqual(OPEN);
   });
 
-  it("待った子は走っていない", async () => {
-    expect(await count("codex", ledger("codex", "G"))).toEqual({ running: 0 });
-    // spawn して待つまで(Stop の前)は走っている
-    expect(await count("codex", head("codex", "C", 4))).toEqual({ running: 1 });
+  it.each(["B2", "G", "C", "D"])("子を使い list_agents を呼んでいない台帳 %s は確かめられず、呼んで全員が止まっていれば開く", async (name) => {
+    expect(await count("codex", ledger("codex", name))).toEqual(UNCONFIRMED);
+    expect(await count("codex", ledger("codex", name) + listed({ "/root/a": DONE }))).toEqual(OPEN);
   });
 
-  it("再開した子は、再開の Post から次の Stop まで走っている", async () => {
-    expect(await count("codex", head("codex", "C", 8))).toEqual({ running: 1 });
-    expect(await count("codex", head("codex", "C", 9))).toEqual({ running: 0 });
+  it("走っている子への followup_task の後も、エラーで落ちて SubagentStop の無い子の後も、全員が止まっていれば開く", async () => {
+    const oneStop = head("codex", "C", 3) + both(followup) + childRow("SubagentStop");
+    expect(await count("codex", oneStop + listed({ "/root/a": DONE }))).toEqual(OPEN);
+    expect(await count("codex", ledger("codex", "B2") + listed({ "/root/a": { errored: "boom" } }))).toEqual(OPEN);
   });
 
-  it("走っていた子を打ち切れば走っていない —— 打ち切りに Stop は出ない", async () => {
-    expect(await count("codex", head("codex", "C", 14))).toEqual({ running: 1 });
-    expect(await count("codex", head("codex", "C", 16))).toEqual({ running: 0 });
+  it.each<[string, string]>([
+    ["子の PreModelRequest", childRow("PreModelRequest")],
+    ["子の SubagentStart", childRow("SubagentStart")],
+    ["子の SubagentStop", childRow("SubagentStop")],
+    ["子の wait_agent", called("collaborationwait_agent", {}, "{}", { agent_id: "a" }).pre],
+    ["親の spawn の Pre", called("collaborationspawn_agent", { task_name: "b" }, "").pre],
+    ["親の followup の Pre", followup.pre],
+    ["親の followup の Post", followup.post],
+    ["親の send_message の Pre", called("collaborationsend_message", { target: "/root/a" }, "").pre],
+    ["親の interrupt の Pre", called("collaborationinterrupt_agent", { target: "/root/a" }, "").pre],
+    ["知らない操作の Pre", called("collaborationresume_agent", {}, "").pre],
+    ["v1 の操作の Pre", called("spawn_agent", {}, "").pre],
+    ["知らない event", line({ hook_event_name: "SessionStart" })],
+    ["書きかけの行", '{"hook_event_name":"PostToolUse","tool_na\n'],
+    ["hook が読めなかった入力", `${JSON.stringify("not json")}\n`],
+  ])("応答の後の%sは応答を無効にし、呼び直して全員が止まっていれば開く", async (_, row) => {
+    const stale = listed({ "/root/a": DONE }) + row;
+    expect(await count("codex", stale)).toEqual(UNCONFIRMED);
+    expect(await count("codex", stale + listed({ "/root/a": DONE }))).toEqual(OPEN);
   });
 
-  it("起動に失敗した子(Pre だけで Post が無い)は数えない", async () => {
-    expect(await count("codex", head("codex", "C", 17))).toEqual({ running: 0 });
+  it("応答の後の親の wait_agent と、証拠にならない list_agents は応答を無効にしない", async () => {
+    const after = both(called("collaborationwait_agent", {}, '{"timed_out":true}')) + listed({}, { path_prefix: "/root/a" });
+    expect(await count("codex", listed({ "/root/a": DONE }) + after)).toEqual(OPEN);
   });
 
-  it("孫(agent_id 付きの子の中の event)も数える", async () => {
-    expect(await count("codex", head("codex", "C", 24))).toEqual({ running: 2 });
-    expect(await count("codex", ledger("codex", "C"))).toEqual({ running: 0 });
+  it("list_agents の Pre と Post の間に子が動きうる行があれば、応答は古いかもしれないので確かめられない", async () => {
+    const { pre, post } = listing({ "/root/a": DONE });
+    expect(await count("codex", pre + both(followup) + post)).toEqual(UNCONFIRMED);
+    expect(await count("codex", pre + childRow("PreModelRequest") + post)).toEqual(UNCONFIRMED);
   });
 
-  it("frontier の model でも、待つ・再開・打ち切りの後は走っていない", async () => {
-    expect(await count("codex", ledger("codex", "D"))).toEqual({ running: 0 });
+  it.each<[string, string]>([
+    ["子が呼んだ応答", listed({ "/root/a": DONE }, {}, { agent_id: "a" })],
+    ["path_prefix つきの応答", listed({}, { path_prefix: "/root/b" })],
+    ["JSON でない応答", both(called("collaborationlist_agents", {}, "not json"))],
+    ["形の違う応答", both(called("collaborationlist_agents", {}, '{"agents":[{"name":"/root/a","status":"running"}]}'))],
+    ["対になる Pre の無い応答", listing({ "/root/a": DONE }).post],
+  ])("%sは証拠にならない", async (_, rows) => {
+    expect(await count("codex", rows)).toEqual(UNCONFIRMED);
   });
 
-  it("wait_agent と list_agents は数に効かず、門も閉じない", async () => {
-    expect(await count("codex", called("collaborationwait_agent", {}, '{"message":"Wait completed.","timed_out":false}'))).toEqual({ running: 0 });
-    expect(await count("codex", ledger("codex", "B2") + called("collaborationlist_agents", {}, '{"agents":[]}'))).toEqual({ running: 1 });
+  it("path_prefix が null の応答は証拠になる", async () => {
+    expect(await count("codex", listed({ "/root/a": DONE }, { path_prefix: null }))).toEqual(OPEN);
   });
 
-  // #4877 に記録された操作の順番(開発用 VM の same の review と、門の盤面の #3979 の review)から組み直した台帳で、実測の台帳そのものではない。
-  it("子から /root への send_message は数に効かず、門も閉じない", async () => {
-    const oneSendPerChild = spawned("a") + spawned("b") + spawned("c") + sent("/root") + stopped("a") + sent("/root") + stopped("b") + sent("/root") + stopped("c");
-    expect(await count("codex", oneSendPerChild)).toEqual({ running: 0 });
-    const sevenSends =
-      spawned("a") + spawned("b") + spawned("c") + sent("/root").repeat(4) + stopped("a") + sent("/root") + stopped("b") + sent("/root").repeat(2) + stopped("c");
-    expect(await count("codex", sevenSends)).toEqual({ running: 0 });
+  it("interrupted・shutdown・completed・errored だけを止まっていると読み、ほかの状態と知らない状態の子を名指す", async () => {
+    const stopped = { "/root/a": "interrupted", "/root/b": "shutdown", "/root/c": { completed: null }, "/root/c/d": { errored: "boom" } };
+    expect(await count("codex", listed(stopped))).toEqual(OPEN);
+    const running = { "/root/e": "running", "/root/f": "pending_init", "/root/g": "not_found", "/root/h": { paused: "x" }, "/root/i": null };
+    expect(await count("codex", listed({ ...stopped, ...running }))).toEqual({ listedRunning: Object.keys(running) });
   });
 
-  it("台帳が無ければ子の操作が無いので 0", async () => {
-    expect(await codexSubagents(await tempDir("tidepool-codex-ledger-"))("task", 1)).toEqual({ running: 0 });
-  });
-
-  it("盤面の知らない子の操作を見たら、Pre だけでも閉じる", async () => {
-    expect(await count("codex", ledger("codex", "G") + line({ hook_event_name: "PreToolUse", tool_name: "collaborationresume_agent" }))).toEqual({
-      closed: "an unknown subagent operation collaborationresume_agent",
-    });
-  });
-
-  it("/root への send_message の後も、止まっていない子は走っている", async () => {
-    expect(await count("codex", spawned("a") + spawned("b") + sent("/root") + stopped("a"))).toEqual({ running: 1 });
-  });
-
-  it("model の一覧が無く v2 と確かめられなければ、/root 以外への send_message は Pre だけでも Post だけでも閉じる", async () => {
-    for (const input of [{ target: "/root/a" }, { target: "a" }, {}, { target: ["/root"] }, undefined]) {
-      for (const hook_event_name of ["PreToolUse", "PostToolUse"]) {
-        const send = line({ model: "sol", hook_event_name, tool_name: "collaborationsend_message", tool_input: input, tool_response: "" });
-        expect(await count("codex", send), send).toMatchObject({ closed: expect.stringMatching(/send_message.*v2/) });
-      }
-    }
-  });
-
-  it("v2 の親が走っている子に send_message を送っても、その子は走っている", async () => {
-    expect(await count("codex", withModel(spawned("a")) + withModel(sent("a"), "terra"), models)).toEqual({ running: 1 });
-  });
-
-  it("台帳のどの行でも model が v2 と確かめられなければ send_message で閉じる", async () => {
-    const send = withModel(sent("a"));
-    const closed = { closed: expect.stringMatching(/send_message.*v2/) };
-    expect(await count("codex", withModel(spawned("a")) + send + withModel(stopped("a"), "other"), models)).toMatchObject(closed);
-    expect(await count("codex", withModel(spawned("a"), "other") + send, models)).toMatchObject(closed);
-    expect(await count("codex", spawned("a") + send, models)).toMatchObject(closed);
-    expect(await count("codex", withModel(sent("a"), "unknown"), models)).toMatchObject(closed);
-    for (const cache of [
-      null, // 読めない file を directory で再現
-      "{",
-      "{}",
-      '{"models":[{"slug":"sol","multi_agent_version":null}]}',
-      '{"models":[{"slug":"sol","multi_agent_version":"v2"},{"slug":"sol","multi_agent_version":"v3"}]}',
-    ]) {
-      expect(await count("codex", send, cache), cache ?? "directory").toMatchObject(closed);
-    }
-  });
-
-  // #4219 の4つの review の操作順を再現。子からの送信先はどれも /root。
-  it("v2 では走っている子・止まった子への送信を挟んでも、全員が止まれば 0 に戻る", async () => {
-    const wait = called("collaborationwait_agent", { targets: ["spec"] }, '{"timed_out":true}');
-    const followup = called("collaborationfollowup_task", { target: "spec" }, "");
-    const review = spawned("standards") + spawned("spec");
-    const traces = {
-      "697e2289.2981": spawned("quality") + spawned("standards") + spawned("spec") +
-        sent("/root") + stopped("standards") + stopped("quality") + sent("/root") + wait + stopped("spec") + sent("spec"),
-      "697e2289.3009": review + spawned("pony") + stopped("standards") + stopped("spec") +
-        sent("/root") + sent("pony") + sent("/root") + stopped("pony"),
-      "9822299b.582": review + spawned("ponytail") + sent("/root") + stopped("standards") +
-        sent("/root") + stopped("spec") + sent("/root") + sent("ponytail") + stopped("ponytail"),
-      "a0475aa9.2929": review + spawned("quality") + stopped("standards") + sent("/root") +
-        stopped("quality") + sent("/root") + wait + stopped("spec") + sent("spec") + followup + stopped("spec"),
-    };
-    for (const [session, events] of Object.entries(traces)) {
-      expect(await count("codex", withModel(events), models), session).toEqual({ running: 0 });
-    }
-  });
-
-  it("v1 の子の操作は、知らない操作として閉じる", async () => {
-    expect(await count("codex", line({ hook_event_name: "PostToolUse", tool_name: "spawn_agent", tool_response: "{}" }))).toEqual({
-      closed: "an unknown subagent operation spawn_agent",
-    });
-  });
-
-  it("0 未満の数は丸めずに閉じる", async () => {
-    expect(await count("codex", ledger("codex", "G") + line({ hook_event_name: "SubagentStop", agent_id: "a" }))).toEqual({
-      closed: "a subagent count below zero (-1)",
-    });
-  });
-
-  it("途中で 0 未満になった数は、後の spawn で戻っても閉じたまま", async () => {
-    expect(await count("codex", stopped("a") + spawned("a"))).toEqual({ closed: "a subagent count below zero (-1)" });
-  });
-
-  it("読めない行は飛ばさずに閉じる", async () => {
-    expect(await count("codex", ledger("codex", "B2") + '{"hook_event_name":"PostToolUse","tool_na\n')).toEqual({ closed: "an unreadable line 4 in the ledger" });
-    const interrupted = line({ hook_event_name: "PostToolUse", tool_name: "collaborationinterrupt_agent", tool_response: "not json" });
-    expect(await count("codex", ledger("codex", "B2") + interrupted)).toEqual({ closed: "an unreadable line 4 in the ledger" });
+  it("応答が2つあれば後のものだけを読む", async () => {
+    expect(await count("codex", listed({ "/root/a": DONE }) + listed({ "/root/a": "running" }))).toEqual({ listedRunning: ["/root/a"] });
   });
 });
 

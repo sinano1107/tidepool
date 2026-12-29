@@ -198,8 +198,8 @@ export interface McpDeps {
    *  **回収済み観測**の後ろでしか走らない(ADR 0109 決定1)。Absent → 容器を
    *  持たない盤面なので、観測は即座に解決したものとして扱う。 */
   containers?: ProcessContainers;
-  /** ADR 0452 決定3: Harness ごとの、session の台帳から走っている subagent を数える口。台帳を持つ Harness の session は、口が無ければ
-   *  数えられないので回収される。 */
+  /** ADR 0452 決定3: Harness ごとの、session の台帳から走っている subagent を読む口。台帳を持つ Harness の session は、口が無ければ
+   *  確かめられないので回収される。 */
   subagentLedgers?: Partial<Record<Harness, (taskId: string, sessionId: number) => SubagentCount>>;
   pollNow: () => void;
   workspace?: WorkspaceConfig;
@@ -644,9 +644,14 @@ function runningProcesses(deps: McpDeps, sessionId: number, harness: Harness | u
   ];
 }
 
+/** ADR 0547 決定1: 盤面の verb にも同じ名前の `list_agents` があり、そちらを呼んでも門は開かない。 */
+const CODEX_LIST_AGENTS = "`list_agents` from your own `collaboration` tools, without arguments (it lists your subagents; it is not the Tidepool verb of the same name)";
+const UNCONFIRMED_SUBAGENTS = `The board cannot confirm that this session's subagents have stopped. Call ${CODEX_LIST_AGENTS} to show it.`;
+
 /** 走っている subagent の節(ADR 0452 決定3)。台帳はどの Harness の session も持つ。`worker_spawned` の
  *  記録の無い session は worker を起こしていないので数えない。台帳の読み口の無い盤面は数えられないので回収する(容器の無い盤面と同じ)。
- *  数えられなかった台帳は、待っても開かないので使える場合は escalate を名指す。 */
+ *  数えられなかった Claude の台帳は、待っても開かないので使える場合は escalate を名指す。Codex の子は、`list_agents` を呼び直せば確かめられる
+ *  (ADR 0547 決定4)。 */
 function runningSubagents(deps: McpDeps, task: Task, sessionId: number, harness: Harness | undefined): string[] {
   if (!harness) return [];
   const count = deps.subagentLedgers?.[harness];
@@ -656,15 +661,24 @@ function runningSubagents(deps: McpDeps, task: Task, sessionId: number, harness:
     const exit = resolverMarkOf(deps.db, task.id) ? "" : " Call escalate.";
     return [`The board cannot count this session's subagents: it saw ${counted.closed}, so this check stays closed for the rest of the session.${exit}`];
   }
+  if ("unconfirmed" in counted) return [UNCONFIRMED_SUBAGENTS];
+  if ("listedRunning" in counted) {
+    return [`Subagents still running in this session: ${counted.listedRunning.join(", ")}. Wait for them to finish or interrupt them, then call ${CODEX_LIST_AGENTS}.`];
+  }
   return counted.running > 0 ? [`Subagents still running in this session: ${counted.running}. Wait for them to finish or interrupt them.`] : [];
 }
 
-/** ADR 0452 決定2・4: 走っている作業の拒否。直し方を先に言い、盤面が見たものを後に名指す。解き手には escalate が無い(ADR 0482 決定11)。 */
-const stillRunningRefusal = (verb: string, running: string[], resolver: boolean) =>
-  new DomainError(
-    "work is still running in this session, so the board does not record it as finished. " +
-      `Wait for it to finish or stop it, then call ${verb} again.${resolver ? "" : " If you cannot, call escalate."}\n${running.join("\n")}`,
+/** ADR 0452 決定2・4: 走っている作業の拒否。直し方を先に言い、盤面が見たものを後に名指す。解き手には escalate が無い(ADR 0482 決定11)。
+ *  subagent を確かめられないだけなら、もう止まっているかもしれないので「走っている」とも「待て」とも言わない。 */
+const stillRunningRefusal = (verb: string, running: string[], resolver: boolean) => {
+  const [seen, fix] = running.every((section) => section === UNCONFIRMED_SUBAGENTS)
+    ? ["work may still be running", "Do what the next line says"]
+    : ["work is still running", "Wait for it to finish or stop it"];
+  return new DomainError(
+    `${seen} in this session, so the board does not record it as finished. ` +
+      `${fix}, then call ${verb} again.${resolver ? "" : " If you cannot, call escalate."}\n${running.join("\n")}`,
   );
+};
 
 type ReleasingVerbCall = [
   /** ADR 0452 決定1: 成果を記録する verb は true を、成果を主張しない verb は false を渡す。線は性質で引くので、解放系 verb

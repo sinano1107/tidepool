@@ -248,7 +248,7 @@ export interface ServerOptions {
   /** ADR 0473 決定3: Claude の Harness の封じ込めの回答の受理時にだけ撃つ入れ子の探索の probe。起動時と pickup ごとには撃たない。
    *  Absent → claude-code の封じ込めの回答は拒まれる。 */
   nestedDiscoveryProbe?: () => Promise<NestedDiscoveryProbeResult>;
-  /** ADR 0452 決定3: Harness ごとの、session の台帳から走っている subagent を数える口。Absent → 台帳を持つ Harness の session の成果を
+  /** ADR 0452 決定3: Harness ごとの、session の台帳から走っている subagent を読む口。Absent → 台帳を持つ Harness の session の成果を
    *  記録する verb は、数えられないので回収される。 */
   subagentLedgers?: McpDeps["subagentLedgers"];
   /** ADR 0331 決定8: 開いている Worker MCP の probe の id。Worker MCP の router が `?probe=` をここで引く。
