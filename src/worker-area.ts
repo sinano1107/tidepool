@@ -1,5 +1,6 @@
-import { accessSync, constants, existsSync, statfsSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, statfsSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { BoardStatePath } from "./board-state.js";
 import type { ContainerRuntimeCapability } from "./process-container.js";
 import { tryRead } from "./unattended-failure.js";
@@ -27,7 +28,8 @@ export function exhaustedIn({ bsize, bavail, files, ffree }: Usage): keyof AreaA
   return bavail * bsize < EXHAUSTED_BELOW.disk ? "disk" : undefined;
 }
 
-/** worker の区画(GLOSSARY.md「床」): worker の形の process の session の置き場を全部置く、盤面の置き場と別の filesystem。 */
+/** worker の区画(GLOSSARY.md「床」): worker の形の process の session の置き場を全部置く、盤面の置き場と別の filesystem。
+ *  `homeWorkerArea` が返す値では、`path` と `preflight` は家の領域のもの(大きさと空きは区画全体)。 */
 export interface WorkerArea {
   path: string;
   /** 区画の前提検査(ADR 0477 決定7): 区画が在って書けることと、盤面のどの置き場とも別の filesystem であること。 */
@@ -77,5 +79,26 @@ export function workerArea(
       const exhausted = tryRead("workerAreaFree", () => exhaustedIn(usage(path)));
       return exhausted.ok ? exhausted.value : undefined;
     },
+  };
+}
+
+/** `area` の中の、盤面の家1つの領域(ADR 0436 決定6): 区画はホストに1つで、2つの盤面が共有しうる。session の置き場はすべてこの下に作り、
+ *  起動時の復旧もここだけを読む。大きさと空きは区画全体のもの。dir の名前は、`WORKER_AREA_PATH` の socket の上限に収めるため家の識別子の頭6文字。 */
+export function homeWorkerArea(area: WorkerArea, homeId: string): WorkerArea {
+  const path = join(area.path, homeId.slice(0, 6));
+  return {
+    path,
+    preflight: () => {
+      const whole = area.preflight();
+      // 区画の検査が通ってから作る —— mount されていない mount point に dir を作らない
+      if (!whole.available) return whole;
+      const writable = tryRead("workerAreaWritable", () => {
+        mkdirSync(path, { recursive: true });
+        accessSync(path, constants.W_OK);
+      });
+      return writable.ok ? whole : unavailable(`the board cannot make or write to its own directory ${path} in the worker area (${(writable.reason as Error).message})`);
+    },
+    size: () => area.size(),
+    exhausted: () => area.exhausted(),
   };
 }
