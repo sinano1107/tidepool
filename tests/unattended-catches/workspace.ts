@@ -2,6 +2,7 @@ import type { Exception } from "../unattended-catch-guard.js";
 
 export default [
   { fn: "hostFailure", sites: ["read CheckoutHostError"], kind: "typesAtSource", reason: "the wraps at the source ask it whether to let a host failure through as it is (ADR 0433 決定5)" },
+  { fn: "createCheckoutAddress", sites: ["catch rewraps"], kind: "typesAtSource", reason: "puts the host's type on a pickup's checkout address that cannot be created, one already occupied included" },
   { fn: "makeCheckout", sites: ["catch rewraps", "catch rewraps; rethrows", "catch rewraps; rethrows"], kind: "typesAtSource", reason: "puts the host's type on a checkout that cannot be created, and the caller's type on a failed fetch into it and on a tree that cannot be checked out there" },
   { fn: "namedClosureUnreadable", sites: ["read hostFailure", "read ShallowRepositoryError"], kind: "typesAtSource", reason: "builds the named place's failure for a closure that cannot be read; a host failure keeps its type" },
   { fn: "openThrowawayCheckout>fetchFailure", sites: ["read namedClosureUnreadable", "read untyped"], kind: "typesAtSource", reason: "types a failed fetch into the throwaway checkout, through `namedClosureUnreadable`, or `untyped` when the named place does not hold the source" },

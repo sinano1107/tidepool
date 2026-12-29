@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
@@ -880,6 +880,11 @@ export async function callAsTask(t: Tidepool, taskId: string, name: string, args
   }
 }
 
+/** 走っている後始末が終わるまで待つ。 */
+export async function teardownFinished(t: Tidepool): Promise<void> {
+  await vi.waitFor(async () => expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined(), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+}
+
 /** ADR 0424 決定2・3: `verb` の応答が session の終わりで、`verb` を名指し `fragment` を載せた failure question(retry / abandon)が立ち、
  *  `nothingRecorded` が verb の記録の無さを確かめ、`quarantined`(workspace の Quarantine の値)の資源の停止が無い。verb の前に
  *  `t.containers.hold(taskId)` して後始末を回収済み観測の後ろに止めておけば、ここまでの停止の無さは verb が登録しないことを言う。
@@ -899,7 +904,7 @@ export async function expectReclaimed(
   await nothingRecorded();
   expect(await servedQuarantineQuestion(t, "workspace", quarantined)).toBeUndefined();
   t.containers.fireEmpty(session);
-  await vi.waitFor(async () => expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined(), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+  await teardownFinished(t);
 }
 
 /** complete_task の回収(`expectReclaimed`): task は done でない。 */
@@ -1396,6 +1401,23 @@ export function checkoutTaskBranch(db: Db, workspace: WorkspaceConfig, taskId: s
   git(workspace.path, "checkout", `task/${taskId}`);
 }
 
+/** `dir` の下の全 entry の path と中身(symlink は辿らず指し先)—— 盤面が 1 byte も触らなかったことを前後で比べる。 */
+export function treeBytes(dir: string): string[] {
+  return readdirSync(dir, { recursive: true, withFileTypes: true }).map((entry) => {
+    const path = join(entry.parentPath, entry.name);
+    return JSON.stringify([path, entry.isSymbolicLink() ? readlinkSync(path) : entry.isFile() ? readFileSync(path, "base64") : null]);
+  }).sort();
+}
+
+/** setup のみ: `at` に、盤面の知らない古い repo を置く —— main でないブランチ・その object・未コミットの tracked な変更・未追跡ファイル。 */
+export function leaveOldRepo(at: string): void {
+  mkdirSync(at, { recursive: true });
+  git(at, "init", "--quiet", "--initial-branch=old");
+  commitWork(at, "old.txt", "the old repository\n");
+  writeFileSync(join(at, "old.txt"), "edited, not committed\n");
+  writeFileSync(join(at, "untracked.txt"), "untracked\n");
+}
+
 /** pickup の準備(ADR 0356 決定2): 名前の場所(Interview の root と受験者は面接室)を準備し、task の checkout を開いて走る場所を返す ——
  *  worker の書き込みは返った `path` に、解放は返った場所に当てる。この session の pickup の event が無ければ(未 pickup、または前の
  *  session の checkout が既に開いている再開)1つ刻む —— 番地の鍵は pickup の event id。基点は呼び手ごとの使い捨て dir。
@@ -1661,6 +1683,9 @@ export async function fixGitDates(): Promise<void> {
   const date = "@1767225600 +0000";
   await shimGit({ env: { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } });
 }
+
+/** 次の秒まで待つ —— commit の日付は秒の粒度なので、この後の commit は前のものと別の日付を持つ。 */
+export const nextSecond = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 1050 - (Date.now() % 1000)));
 
 /** issue を読む盤面の checkout(ADR 0430 決定2: issue は記録の repo を今も宣言する workspace でだけ読む)—— remote 正本つきの
  *  checkout と、そこで issue を読んだ登録の扉が書く記録(`issue_repo`)。 */

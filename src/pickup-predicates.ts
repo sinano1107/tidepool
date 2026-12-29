@@ -1,5 +1,5 @@
 /** Two-phase place checks shared by pickup, release and prose (ADR 0329 決定10〜14). */
-import { mkdirSync, realpathSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { claimBelongingMark } from "./belonging-mark.js";
 import { type BoardState, BoardStateOverlapError, boardStateOverlap } from "./board-state.js";
@@ -23,9 +23,6 @@ export const CANCEL_THE_RCAS = "cancel the RCAs that need missing objects";
 
 /** ADR 0385 決定1: 項の出口は、項の持ち主を倒せる人間の扉 —— 受験者・review の鎖は Interview の root の cancel で倒れる。 */
 const cancelInterview = (rootId: string) => `cancel the Interview ${rootId}`;
-
-/** 開いた event の無い場所で、repo が既にあるときだけ当たる項の頭。予告の解除だけの上乗せも同じ句で条件を言う。 */
-export const IF_REPOSITORY_PRESENT = "if a repository is already present, ";
 
 /** spec #3273 text A12: ref を動かさない直し方(ADR 0373 決定16)—— 条件を言う文(受理の拒否・pickup の理由・Quarantine の検査の一覧)の後に足す。
  *  どの文も人間に branch を作らせない。休止の2つ(H9・H10)は項の説明に載る —— 説明は検査の一覧と、落ちた項として拒否と理由に1度ずつ出る。
@@ -89,8 +86,8 @@ function declaresWorkspaceRepo(workspace: WorkspaceConfig): boolean {
   return workspace.repo !== undefined;
 }
 
-/** 述語を撃つ checkout の種類: registry の workspace(読む場所を含む)、面接室、開いた event の無い面接室(未生の HEAD を通す)。 */
-export type CheckoutKind = "workspace" | "room" | "unborn room";
+/** 述語を撃つ checkout の種類: registry の workspace(読む場所を含む)、面接室。 */
+export type CheckoutKind = "workspace" | "room";
 
 /** A file system step on a named place: a full disk is the host's failure (ADR 0433 決定5), any other refusal of the file system is fixed at the
  *  place (決定4). What the step throws itself goes on as it is. */
@@ -147,11 +144,10 @@ export function checkoutPickupPredicates(place: WorkspaceConfig, boardState?: Bo
 }
 
 function afterOpenPredicates(place: WorkspaceConfig, scope: string, kind: CheckoutKind): PickupPredicate[] {
-  const unbornRoom = kind === "unborn room";
   // 予告の実環境は設定を持たないので、既定名や remote の有無を答えにしない(ADR 0329 決定10)。
   const branch = place.path ? `protected branch \`${protectedBranch(place)}\`` : "configured protected branch";
   const remoteRef = place.path && declaresWorkspaceRepo(place) ? `\`${declaredProtectedBranchRef(place)}\`` : "its remote-tracking ref";
-  const prefix = `${scope}${IF_REPOSITORY_PRESENT}`;
+  const prefix = `${scope}if a repository is already present, `;
   return [
     {
       phase: "after-open", place,
@@ -161,14 +157,10 @@ function afterOpenPredicates(place: WorkspaceConfig, scope: string, kind: Checko
     {
       phase: "after-open", place,
       describe: `${prefix}the ${branch} can be checked out; when remote-backed, the local branch can fast-forward to ${remoteRef} without ahead or diverged commits.` +
-        (unbornRoom ? " An unborn HEAD passes: the opening step supplies `main` with an empty commit." : "") +
         // ADR 0373 決定16 / spec #3273 text A12(H10・H9): 面接室の保護ブランチは registry に無く、remote も持たない
         (kind !== "workspace" ? "" : ` If the branch is missing:${FIX_BRANCH_IN_REGISTRY} If local commits are ahead of or diverged from origin:${PUSH_LOCAL_COMMITS}`),
       check: (fire) => {
-        if (!placeHasRepository(place.path)) return;
-        // ADR 0427 決定1: HEAD のブランチが読めないことを、最初の commit がまだ無いことと読まない
-        if (unbornRoom && refsOrAbsent(place.path, ["HEAD"]).get("HEAD") === "") return;
-        fire.park(place);
+        if (placeHasRepository(place.path)) fire.park(place);
       },
     },
     // ADR 0493 決定3: 壊れるのはほとんど保護ブランチの宣言 —— task のブランチを固定する前に止め、回答はここで検査し直す
@@ -198,7 +190,7 @@ export function roomPickupPredicates(db: Db, rootId: string, workspacesBaseDir: 
   const goneExits = head ? `restore it there or ${cancelInterview(rootId)}` : `restore it there, ${cancelInterview(rootId)}, or answer \`run with an empty room\` to have the board re-create it empty`;
   const predicates = recordedRoomPredicates(db, rootId, workspacesBaseDir, boardState, {
     recorded: (path) => `a git repository exists at the recorded room ${path} — the board does not recreate it: ${goneExits}.`,
-    create: "the board can create this interview room's directory under its workspaces base directory (`mkdir -p` succeeds and leaves a directory there).",
+    create: "the board can create this interview room's directory under its workspaces base directory (`mkdir -p` succeeds and leaves a directory there), and that directory is empty.",
   });
   const recorded = recordedPlace(db, rootId);
   if (head === undefined || !recorded) return predicates;
@@ -377,8 +369,17 @@ export function namePickupPredicates(db: Db, name: string, place: WorkspaceConfi
   return roomPredicatesInOrder(db, name, unsettledOpenersOf(db, name), workspacesBaseDir, boardState);
 }
 
-/** 記録された場所(面接室)の2分岐(ADR 0329 決定1): event があれば repo がある(作り直さない)、無ければ番地を作れる —— 作る前に repo が
- *  既にあれば、開いた後の checkout と同じ述語が当たる。 */
+/** 開いた event の無い面接室の番地を作り、空であることを確かめる —— 在る中身は誰のものか分からないので、採用せず触らずに止まる(ADR 0361 決定1)。
+ *  門・解除・開く手が同じ1つを撃つ。 */
+export function claimEmptyRoomDirectory(rootId: string, path: string): void {
+  mkdirSync(path, { recursive: true });
+  if (readdirSync(path).length > 0) {
+    throw new NamedPlaceSideError(`the board has no record of opening the interview room ${rootId}, and ${path} is not empty — the board opens a new interview room only in an empty directory. Move away or remove what is in it.`);
+  }
+}
+
+/** 記録された場所(面接室)の2分岐(ADR 0329 決定1): event があれば repo がある(作り直さない)、無ければ空の番地を作れる —— repo は開く手が
+ *  作るので、repo に当たる述語は開いた後のものだけが並ぶ。 */
 function recordedRoomPredicates(
   db: Db,
   rootId: string,
@@ -401,16 +402,8 @@ function recordedRoomPredicates(
     ];
   }
   return [
-    { phase: "before-open", describe: text.create, check: () => namedPlaceDiskStep(place.path, () => void mkdirSync(place.path, { recursive: true })) },
-    // 未生の HEAD を通すのは開いた event の無い場所だけ —— 最初の開きが `main` に空コミットを補う。記録された面接室の未生の HEAD は
-    // 補わない(手の `git init` の出口は `run with an empty room` に替わった、ADR 0373 決定11)
-    ...checkoutPickupPredicates(place, boardState, "unborn room").map((predicate): PickupPredicate => predicate.phase === "after-open" ? predicate : ({
-      ...predicate,
-      describe: `${IF_REPOSITORY_PRESENT}${predicate.describe}`,
-      check: () => {
-        if (placeHasRepository(place.path)) predicate.check();
-      },
-    })),
+    { phase: "before-open", describe: text.create, check: () => namedPlaceDiskStep(place.path, () => claimEmptyRoomDirectory(rootId, place.path)) },
+    ...afterOpenPredicates(place, "", "room"),
   ];
 }
 

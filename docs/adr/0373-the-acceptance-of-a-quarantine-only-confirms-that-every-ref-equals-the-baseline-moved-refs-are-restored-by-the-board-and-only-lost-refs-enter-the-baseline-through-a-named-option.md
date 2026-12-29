@@ -1,5 +1,7 @@
 # Quarantine の受理は全 ref が基準と同じであることだけを確かめる —— 動いた ref は盤面が「基準へ戻す」で戻し、失われた ref だけが名指しの選択肢で基準に入る
 
+**Status 追記: 決定11 の `git init` は、開いた event のある面接室だけに当たる —— 開いた event の無い面接室では、「空の面接室で走らせる」への回答は基準の行と pin を消すだけで repo を作らず、次の pickup が開く([ADR 0329](0329-a-recorded-places-opened-event-is-written-after-its-repo-exists-the-room-and-the-examinee-checkout-share-one-opening-procedure-and-a-room-named-quarantine-is-released-by-re-running-every-predicate-that-raises-the-name.md) 決定2 の Status 追記、2026-12-30、issue #3940)。**
+
 **Status 追記: 決定9 の「merge back の conflict は解放の中でも受理の中でも作業台を開く」は外れる —— merge back の conflict は収束が立てる解き手が受け、作業台は解き手が倒れたときと人間しか書けないものに書く conflict にだけ、question つきで開く([ADR 0492](0492-a-merge-back-conflict-stops-only-its-write-target-and-a-resolver-raised-by-convergence-receives-it-a-write-target-is-held-by-one-hand-at-a-time.md) 決定2・4・7、2026-12-11、issue #4509)。**
 
 **Status 追記: 決定12 の突き合わせは、基準の行の無い名前の場所では比べずに今の値の上に運ぶ —— 決定7 が受理の比較で行の無い名前を比べないのと揃える([ADR 0480](0480-a-redone-release-the-record-cannot-name-a-value-for-skips-the-comparison-or-fails-and-keeps-the-checkout-and-never-refuses-forever.md) 決定2、2026-12-10、issue #3227)。**
