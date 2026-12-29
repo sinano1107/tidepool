@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import xtermHeadless from "@xterm/headless";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { BOARD_ACTOR_ID } from "../src/actor-id.js";
+import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { agentNeedsHuman } from "../src/agent.js";
 import type { BoardCall, BoardCallSpec } from "../src/board-call.js";
 import { boardHalts } from "../src/board-halt.js";
@@ -13,6 +13,7 @@ import { boardDoctrine, type PromptPart } from "../src/board-prose.js";
 import { BOARD_TERMS } from "../src/board-terms.js";
 import { POSTURE_FLAGS } from "../src/claude-board-call-spec.js";
 import { workerTurnSpec } from "../src/claude-cli-conformance.js";
+import { CLAUDE_CLI_VERSION } from "../src/claude-cli-version.js";
 import {
   ClaudeCodeWorker,
   claudeMcpReachabilityThrough,
@@ -34,7 +35,7 @@ import { appendEvent, type EventPayload, latestEventOfTask, listEvents } from ".
 import { applyExecutionSettingsChange, executionSettingsFor } from "../src/execution-setting.js";
 import { fenced } from "../src/fence.js";
 import { BOARD_WRITE_LANGUAGE_RULE } from "../src/mcp.js";
-import { buildMemoryInjection, buildMetaReviewMaterial, humanEntryInput, type InjectionQuery, recordBehavior, recordKnowledge } from "../src/memory.js";
+import { buildMemoryInjection, buildMetaReviewMaterial, humanEntryInput, type InjectionQuery, invalidateMemoryEntry, recordBehavior, recordKnowledge } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
 import { listEpisodes, projectionPending } from "../src/precedent.js";
 import { ProcessContainers, type PtyFn } from "../src/process-container.js";
@@ -53,7 +54,7 @@ import { claudeLedgerPath } from "../src/subagent-ledger.js";
 import { getTask, HUMAN_ROSTER_AGENT, interviewRoomPath, listBoard, nextSlotTask, pickupTask, poseProbe, registerTask, resolveTaskAgent, sessionReadCheckoutOf, sessionRealEnvironmentCheckout, type Task } from "../src/tasks.js";
 import { acceptTeardownQuarantine, markTeardown, sessionInTeardown } from "../src/teardown.js";
 import { getProviderUsage, reportProviderUsage } from "../src/throttle.js";
-import { TranscriptStore } from "../src/transcript-store.js";
+import { RecordContainerError, TranscriptStore } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT, spawnFailureHandler, startWatchdog } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import { type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "../src/worker.js";
@@ -855,6 +856,81 @@ describe("ClaudeCodeWorker", () => {
 
     expect(calls).toEqual([]);
     expect(listEvents(db, task.id).filter((e) => e.kind === "worker_spawned" || e.kind === "spawn_failed").map((e) => e.kind)).toEqual(["spawn_failed"]);
+  });
+
+  it("meta_review_material_injected が書けなければ worker_spawned も memory_injected も残らず、process は起きずに spawn_failed へ落ちる(ADR 0405 決定2)", async () => {
+    const { worker, setting, calls, db } = await makeWorker();
+    // setup のみ: 盤面名義の登録を deckhand に割り当てる
+    registerMetaReview(db, "memory", new FakeClock().now());
+    db.prepare("UPDATE tasks SET assignee = 'deckhand' WHERE meta_review_subject = 'memory'").run();
+    const review = getTask(db, listBoard(db).find((t) => t.meta_review_subject === "memory")!.id)!;
+    failEventInsert(db, "meta_review_material_injected");
+
+    worker.start(review, sessionId(db, review.id), setting(review));
+    await vi.waitFor(() => expect(listEvents(db, review.id).at(-1)?.payload).toMatchObject({ kind: "spawn_failed", message: "meta_review_material_injected write failed" }));
+
+    expect(calls).toEqual([]);
+    expect(listEvents(db, review.id).filter((e) => e.kind === "worker_spawned" || e.kind === "memory_injected")).toEqual([]);
+  });
+
+  it("起動前の検査の間に無効にした記憶は、worker の system prompt にも memory_injected にも載らない(ADR 0544 決定3)", async () => {
+    let during = () => {};
+    const { start, calls, db } = await makeWorker({ "workspaces.yaml": `tidepool:\n  path: ${FIXTURE_WORKSPACE}\n  repo: ${declared("tidepool").repo}\n` }, {
+      enumerateSkills: async () => {
+        during();
+        return { skills: [], agents: [], slashCommands: [] };
+      },
+    });
+    const at = new FakeClock().now();
+    const { entry_id } = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "tidepool", path: "faucet", title: "Faucet valve", text: "The faucet valve is in the attic.", author: { activity: "human", name: "human" } }, "webui", at);
+    during = () => void invalidateMemoryEntry(db, { entry_id, reason: "environment" }, HUMAN_ACTOR_ID, "webui", at);
+    const task = start("task-invalidated-during-check");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    expect(systemText(calls[0]!.args)).not.toContain("Faucet valve");
+    expect(listEvents(db, task.id).find((e) => e.kind === "memory_injected")!.payload).toMatchObject({ entries: [] });
+  });
+
+  it("worker_spawned は、この spawn に当てはまる欄だけを、走る agent の名義と盤面の時刻で持つ", async () => {
+    const { start, calls, db, clock, registryDir } = await makeWorker();
+    const task = start("task-spawned-record");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    const { commit, agents } = loadRegistry(registryDir, "purely-local");
+    expect(listEvents(db, task.id).find((e) => e.kind === "worker_spawned")).toMatchObject({
+      actor_id: "deckhand",
+      origin: "board",
+      created_at: clock.now().toISOString(),
+    });
+    expect(listEvents(db, task.id).find((e) => e.kind === "worker_spawned")!.payload).toEqual({
+      kind: "worker_spawned",
+      registry_commit: commit,
+      definition_version: agents.deckhand!.version,
+      provider: "anthropic",
+      model: "claude-sonnet-5-6",
+      effort: "medium",
+      tier_id: 1,
+      source: { tier: "board", provider: "only" },
+      harness: "claude-code",
+      cli_version: CLAUDE_CLI_VERSION,
+      skills: { workspace: [], host: [], permitted: [], withheld: [] },
+      proxied_tools: null,
+    });
+  });
+
+  it("Transcript が開けなければ盤面全体の停止へ渡し、process も spawn_failed も無く、記録の器に何も書いていない(ADR 0266 決定4)", async () => {
+    const halted = vi.fn();
+    const { start, calls, db, transcripts, logDir, containers } = await makeWorker({}, { onRecordContainerFailed: halted });
+    const unwritable = new RecordContainerError("task-no-transcript", join(logDir, "x"), "ENOSPC");
+    vi.spyOn(transcripts, "open").mockImplementation(() => { throw unwritable; });
+
+    const task = start("task-no-transcript");
+    await vi.waitFor(() => expect(halted.mock.calls).toEqual([[task.id, sessionId(db, task.id), unwritable]]));
+
+    expect(calls).toEqual([]);
+    expect(readdirSync(logDir)).toEqual([]);
+    expect(readdirSync(containers.areaPath)).toEqual([]);
+    expect(listEvents(db, task.id).map((e) => e.kind).filter((kind) => kind === "worker_spawned" || kind === "spawn_failed")).toEqual(["worker_spawned"]);
   });
 
   it("start の入力が英語の view を持てば memory_injected はその文面を持ち、持たなければ query の欄は無い(view で引くことは memory-injection.test.ts —— ADR 0175)", async () => {

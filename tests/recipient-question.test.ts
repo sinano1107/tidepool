@@ -188,7 +188,7 @@ function humanRecipientQuestion() {
   return { mine, question: { db, question: listChildren(db, mine.id).find((child) => child.status === "todo")! } };
 }
 
-/** `task` を deckhand が spawn したときの盤面の文面の全体(adapter と同じく、先に `worker_spawned` を刻む)。 */
+/** `task` を deckhand が spawn したときの盤面の文面の全体(`WorkerSessions` と同じく、先に `worker_spawned` を刻む)。 */
 async function proseAtSpawn(db: Db, task: Task): Promise<string> {
   const spawnedEventId = appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at: NOW, payload: WORKER_SPAWNED });
   const verbs = taskVerbSwap(db, task.id);

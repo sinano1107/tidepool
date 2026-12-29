@@ -655,7 +655,7 @@ export const EXTRACTOR_VERSION = "11";
  *  鍵は盤面(db)ごとの spawn の event id —— 1 process に盤面が複数立つテストで event id が重ならないように。 */
 const pendingProjections = new WeakMap<Db, Set<number>>();
 
-/** adapter が transcript を開いた直後に立てる(db を持つのは adapter)。 */
+/** `WorkerSessions` が transcript を開いた直後に立てる。 */
 export function markProjectionPending(db: Db, workerSpawnedEventId: number): void {
   let pending = pendingProjections.get(db);
   if (!pending) pendingProjections.set(db, (pending = new Set()));

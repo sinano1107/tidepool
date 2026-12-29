@@ -259,7 +259,7 @@ it("openai を quarantine 中でも openai と anthropic の entry を持つ age
   const multi = await registerWork(t, "openai と anthropic の entry を持つ agent の task", undefined, "multi-agent");
 
   // openai は候補にすら残らず anthropic entry で走る。選ばれた設定は adapter へ
-  // そのまま運ばれ、実 adapter はこれを worker_spawned に刻む
+  // そのまま運ばれ、`WorkerSessions` がこれを worker_spawned に刻む
   expect(t.worker.started.map((task) => task.id)).toEqual([multi.id]);
   expect(t.worker.startedSettings[0]).toMatchObject({ provider: "anthropic" });
 

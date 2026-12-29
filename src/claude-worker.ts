@@ -6,7 +6,7 @@ import { parse as parseYaml } from "yaml";
 import { type ResolvedAgent, resolveAgentOrQuarantine, resolveExecutionAgent } from "./agent.js";
 import { type BoardCall, type BoardCallSpec, NO_PLACE_IN_AREA, readOutput } from "./board-call.js";
 import { BOARD_NODE_DIR } from "./board-node.js";
-import { boardDoctrine, boardProse, taskPrompt } from "./board-prose.js";
+import { boardDoctrine } from "./board-prose.js";
 import { type BoardStatePath, boardStateOverlap } from "./board-state.js";
 import { readLines } from "./child-stream.js";
 import { claudeBoardCallSpec, configDirEnv, POSTURE_FLAGS } from "./claude-board-call-spec.js";
@@ -17,14 +17,13 @@ import type { Clock } from "./clock.js";
 import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
-import { appendEvent, type ResourceStop } from "./events.js";
+import type { ResourceStop } from "./events.js";
 import { type ExecutionSetting, MOONSHOT_DEFAULT_MODEL } from "./execution-setting.js";
 import { exactRefSha } from "./git.js";
 import { githubVerbSurface } from "./github-verbs.js";
 import { claudeWorkspaceContainment, pairStopReason, rereadsProtectedTip, UnhideableTaskSettingsError } from "./harness-containment.js";
 import { INSTRUCTION_ROOT_PATHS } from "./instruction-files.js";
-import { buildMemoryInjection, buildMetaReviewMaterial, type InjectionQuery, recordMemoryInjection, recordMetaReviewMaterial, registryDeclarations } from "./memory.js";
-import { markProjectionPending } from "./precedent.js";
+import type { InjectionQuery } from "./memory.js";
 import type { ProcessContainers, PtyFn, PtyProcess } from "./process-container.js";
 import { type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface, proxiedMcpUrl, type UpstreamToolList, upstreamToolLists } from "./proxied-mcp.js";
 import { stopInvalidDeclaration, stopMissingSkillPickup } from "./quarantine.js";
@@ -63,7 +62,7 @@ import {
   taskVerbSwap,
 } from "./tasks.js";
 import { liveSession } from "./teardown.js";
-import { promptInput, type RecordContainerError, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
+import type { RecordContainerError, TranscriptStore } from "./transcript-store.js";
 import { settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import { NoAnswerError, versionAnswer } from "./unobserved.js";
 import { composeTerminalScreen } from "./usage.js";
@@ -2068,8 +2067,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
   }
 
   /** The vendor spawn recipe, run once the skills to close and the agent deny list are resolved (ADR
-   *  0025 / ADR 0354 決定2): records worker_spawned, builds the headless `claude` invocation and hands it to
-   *  `WorkerSessions`, which runs it. `enforcement` carries the skills closed `off` (written into the
+   *  0025 / ADR 0354 決定2): makes the session's dirs and answers `WorkerSessions`, which records the spawn, opens the
+   *  transcript and runs the headless `claude` invocation built here. `enforcement` carries the skills closed `off` (written into the
    *  per-task settings file), the per-subagent denies (folded into --disallowedTools alongside the
    *  always-present Workflow ban) and whether to --disable-slash-commands (the empty-allowlist shape), plus
    *  the three skill sets the spawn record carries (ADR 0335 決定3).
@@ -2118,175 +2117,99 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     const gitConfigDir = realpathSync(mkdtempSync(join(this.containers.areaPath, `${taskTempPrefix(task.id)}git-`)));
     sessionDirs.push(gitConfigDir);
     const gitConfig = writeAgentGitConfig(gitConfigDir, agent.name);
-    const prompt = taskPrompt(task);
     const cliVersion = typeof this.options.cliVersion === "function"
       ? this.options.cliVersion()
       : (this.options.cliVersion ?? CLAUDE_CLI_VERSION);
-    const memory = buildMemoryInjection(this.options.db, task, workspace, agent.name, query);
-    // ADR 0180 決定2・追記 #1239 / ADR 0279 決定2: meta-review は INDEX の代わりに指針の節を受け、主題の材料の節がその後ろに続く
-    const material = buildMetaReviewMaterial(this.options.db, task.id, registryDeclarations(registry, this.workspacesDir), Object.values(registry.agents));
     const verbs = taskVerbSwap(this.options.db, task.id);
     // ADR 0450 決定2: MCP の面と同じ材料で引き、伏せた事実だけを spawn の記録に残す(Claude は MCP の server 丸ごとを許すので面は MCP が決める)
     const github = githubVerbSurface(this.options.db, task, { requested: definition.githubOperations, profile, workspace, identity: this.options.githubIdentity === true });
-    // issue #379: 1タスクに複数の worker session(retry・decompose からの統合
-    // 復帰・quarantine 復帰)がありうるため、`worker_spawned` の event id で
-    // transcript / stderr のファイル名をセッションごとに一意にする。イベント
-    // は監査ログの正本として元々書いていたもの — ファイル名を確定できる位置
-    // まで先に書く(ADR 0149 決定2: transcript の open と spawn より先)。
-    // ADR 0405 決定2: 注入の記録は `worker_spawned` の id を指すので同じ transaction で書く。id は transaction の戻り値から取る ——
-    // callback の中で外の変数に入れると、巻き戻った後に存在しない id が残る
-    const spawnedEventId = this.options.db.transaction(() => {
-      const id = appendEvent(this.options.db, {
-        taskId: task.id,
-        // attributed to whichever agent actually got spawned (ADR 0012 / issue
-        // #36) — not this worker's configured default, which a pre-set
-        // delegation may override
-        actorId: agent.name,
-        origin: "board",
-        // issue #127: this records the *attempt* to spawn, not a successful
-        // session — it is written before the transcript open and spawn()
-        // (ADR 0149), and either can still fail after this write so that the
-        // process never comes into being. That is not a false
-        // record: every fact this event carries (the resolved definition, the
-        // registry commit read) is true regardless of whether the process
-        // starts. spawn_failed, when it follows, closes the pair honestly
-        // rather than this event needing to be walked back.
-        payload: {
-          kind: "worker_spawned",
-          registry_commit: registry.commit,
-          definition_version: definition.version,
-          // ADR 0110 決定3: 選んだ実行設定とその出所。
-          provider: routing.provider,
-          model: routing.model,
-          effort: routing.effort,
-          tier_id: routing.tier_id,
-          source: routing.source,
-          harness: "claude-code",
-          cli_version: cliVersion,
-          skills: enforcement.skills,
-          // ADR 0448 決定7: 解錠の列が名指したが届けなかった skill
-          ...(injection.unlockMissing.length > 0 && { unlock_missing: injection.unlockMissing }),
-          ...(injection.unlockDroppedKeys.length > 0 && { unlock_dropped_keys: injection.unlockDroppedKeys }),
-          ...(github.hidden && { github_operations_hidden: github.hidden }),
-          ...(injection.fromWriteTarget.length > 0 && { write_target_instructions: injection.fromWriteTarget }),
-          proxied_tools: proxiedTools,
-        },
-        at: this.options.clock.now(),
-      });
-      recordMemoryInjection(this.options.db, task.id, agent.name, id, memory, this.options.clock.now());
-      if (material) recordMetaReviewMaterial(this.options.db, task.id, agent.name, id, material, this.options.clock.now());
-      return id;
-    })();
-    // who the agent is (registry definition body) and what this task type's
-    // authority sounds like (ADR 0056: review overrides the registry profile),
-    // stitched at spawn time. A party review (self RCA) additionally carries
-    // the 当時版 definition as evidence (ADR 0020 part 4); the memory section
-    // (spec #586 C) and, for a meta-review, its material (ADR 0180) come last.
-    // 組むのは open の前 —— 渡す部分の列そのものが transcript の3本目(ADR 0313 決定1)
-    const system = boardProse({
-      db: this.options.db,
-      recordDir: this.options.transcripts.dir,
-      registry,
-      task,
-      spawnedEventId,
-      definition,
-      workspaceSkillNames: injection.carried,
-      skillCallNames: injection.skillCallNames,
-      injectedSkills: { workspace: place.name, skills: injection.injected },
-      prBodyForm: injection.prBodyForm && { workspace: place.name, ...injection.prBodyForm },
-      profile,
-      // ADR 0157 決定2: 委譲先は Agent tool、Workflow tool も実在するので禁止の段落が出る。decompose を伏せた task は分けない(ADR 0247 決定3)
-      doctrine: boardDoctrine({ delegate: "the Agent tool", workflow: true }, verbs),
-      verbs,
-      githubVerbs: github.verbs,
-      proxied,
-      allowedDomains: workspace.allowed_domains,
-      reviewAllowedCommands: opensReviewCommandAllowlist(task.type) ? (workspace.review_allowed_commands ?? []) : undefined,
-      memory,
-      material,
-    });
-    // ADR 0149 決定2: 記録の口は spawn より先に開く。開けなければ `RecordContainerError` が呼び手へ返り、
-    // process は1つも起きない(ADR 0266 決定4)
-    const record = workerPromptRecord("claude-code", system, prompt);
-    const transcript = this.options.transcripts.open(task.id, sessionId, spawnedEventId, record);
-    const submitted = promptInput(record);
-    const systemPromptFile = join(taskTemp, "system-prompt.txt");
-    writeFileSync(systemPromptFile, submitted.system, { mode: 0o600 });
-    // issue #2570: 停止の帰責の門はこの session の Episode の投影が決着するまで開かない
-    markProjectionPending(this.options.db, spawnedEventId);
-    // spawn の入力(MCP 設定・sandbox 設定)も同じ dir に置かれるので、transcript の open が器への最初の書き込みになるよう
-    // その後ろで書く —— 器が書けなければ open が先に落ちて盤面全体の停止になる(ADR 0266 決定4)。open の後で落ちた書き込みは
-    // spawn_failed のまま `worker_spawned` と対になる。
-    // shortcut: open からここより下の書き込みが同期で投げると、開いた Transcript の2本の fd は閉じない(ADR 0118 の question が1枚ずつ立つ稀な経路、
-    // #4557)。積み上がりが観測されたら destroy する
-    const mcpConfigPath = join(this.logDir, `${task.id}.mcp.json`);
-    writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers }));
-    // Written per task next to the MCP config, in the same shape and lifetime (ADR 0519 決定1: the shape is claudeWorkerLaunch's)
-    const sandboxSettingsPath = join(this.logDir, `${task.id}.sandbox.json`);
-    // ADR 0448 決定2・8: 指示の保守役と面接室の木には掛けない
-    const deniesInstructionEdits = !definition.instructionMaintainer && !inInterviewRoomTree(this.options.db, task);
-    const launch = claudeWorkerLaunch({
-      taskType: task.type,
-      workspacePath,
-      allowedDomains: workspace.allowed_domains,
-      taskTemp,
-      configDir,
-      commandEnvFile,
-      pluginDir,
-      gitConfig,
-      skillOff: enforcement.skillOff,
-      // ADR 0452 決定3・5: 盤面の `subagentLedgers` の Claude の行が同じ path から数える
-      subagentLedger,
-      subagentLedgerLimit: transcript.limit,
-      lib64: existsSync("/lib64"),
-      placeReadPaths: runPlaceReadPaths(place),
-      ...(deniesInstructionEdits && { instructionFiles: { declared: workspace.instruction_paths ?? [] } }),
-      routing,
-      subagentDeny: enforcement.subagentDeny,
-      reviewAllowedCommands: workspace.review_allowed_commands ?? [],
-      disableSlashCommands: enforcement.disableSlashCommands,
-      mcpConfigPath,
-      proxiedServers: proxied.map(({ server }) => server),
-      settingsPath: sandboxSettingsPath,
-      systemPromptFile,
-    });
-    writeFileSync(sandboxSettingsPath, JSON.stringify(launch.settings));
-    // #5012: deny した path の置き物を worker の git status / add -A から外す。checkout を開くときの stub の行(`openTaskCheckout`)に足す ——
-    // 指示の file を書ける worker(保守役・Codex。ADR 0448 決定2)で外すと、新しく作った指示の file が add -A から漏れる
-    if (deniesInstructionEdits) {
-      const absent = INSTRUCTION_ROOT_PATHS.filter((path) => !existsSync(join(workspacePath, path)));
-      appendFileSync(join(workspacePath, ".git", "info", "exclude"), absent.map((path) => `/${path}\n`).join(""));
-    }
     // the one reader (ADR 0316 決定1) collects what worker_exited needs without re-reading the transcript off disk
     const streamObserved = claudeStreamObservation({ commandFloor: opensReviewCommandAllowlist(task.type) });
     // init 行の照合は init 行1本で答えが出る。undefined は init 行をまだ見ていない
     let initStop: ResourceStop | null | undefined;
-    this.sessions.run({ ...session, spawnedEventId, transcript }, {
-      command: "claude",
-      args: [
-        // WHO IS ALLOWED TO WRITE PERMISSION AT ALL (ADR 0038). The permission
-        // mode is flag tier, but permission *merges* across tiers: an `allow` in the
-        // host human's `~/.claude/settings.json` or in the workspace's
-        // gitignored `settings.local.json` lifts the boundary that mode draws —
-        // measured with controls on both. Neither tier buys a worker anything
-        // (the board hands over everything it needs through `--settings`), and
-        // the local one grows on its own via "don't ask again"
-        // without ever passing a human's review. `project` and not `""`/`user`:
-        // the workspace's own CLAUDE.md and skills ride the project tier, and
-        // ADR 0037 measured the other two taking them down. The cost is that
-        // the host's personal `~/.claude/skills` and plugin skills no longer
-        // reach a worker — deliberate: the board does not carry what it does
-        // not manage into a session (ADR 0033). `--strict-mcp-config` keeps the
-        // session to the board's MCP config. Both are the worker-shaped posture
-        // (ADR 0341 決定1・3), which the conformance's worker-shaped run takes too.
-        ...POSTURE_FLAGS["worker-shaped"],
-        ...launch.args,
-      ],
-      env: launch.env,
-      cwd: workspacePath,
-      prompt: submitted.user,
-      ledgers: { subagent_ledger: subagentLedger },
-    }, {
+    this.sessions.launch(session, { task, registry, workspace, place, agent, injection, setting: routing, query, verbs, github, proxied, proxiedTools }, {
+      facts: {
+        harness: "claude-code",
+        cli_version: cliVersion,
+        skills: enforcement.skills,
+        // ADR 0448 決定7: 解錠の列が名指したが届けなかった skill
+        unlock_missing: injection.unlockMissing,
+        unlock_dropped_keys: injection.unlockDroppedKeys,
+        write_target_instructions: injection.fromWriteTarget,
+      },
+      // ADR 0157 決定2: 委譲先は Agent tool、Workflow tool も実在するので禁止の段落が出る。decompose を伏せた task は分けない(ADR 0247 決定3)
+      doctrine: boardDoctrine({ delegate: "the Agent tool", workflow: true }, verbs),
+      reviewAllowedCommands: opensReviewCommandAllowlist(task.type) ? (workspace.review_allowed_commands ?? []) : undefined,
+      launchForm: ({ limit, prompt }) => {
+        const systemPromptFile = join(taskTemp, "system-prompt.txt");
+        writeFileSync(systemPromptFile, prompt.system, { mode: 0o600 });
+        // 下の2つの file は記録の器と同じ dir に置かれる —— Transcript を開いた後に書くので、器が書けなければ open が先に落ちて盤面全体の
+        // 停止になり(ADR 0266 決定4)、ここの書き込みが落ちれば spawn_failed が `worker_spawned` と対になる
+        const mcpConfigPath = join(this.logDir, `${task.id}.mcp.json`);
+        writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers }));
+        // Written per task next to the MCP config, in the same shape and lifetime (ADR 0519 決定1: the shape is claudeWorkerLaunch's)
+        const sandboxSettingsPath = join(this.logDir, `${task.id}.sandbox.json`);
+        // ADR 0448 決定2・8: 指示の保守役と面接室の木には掛けない
+        const deniesInstructionEdits = !definition.instructionMaintainer && !inInterviewRoomTree(this.options.db, task);
+        const launch = claudeWorkerLaunch({
+          taskType: task.type,
+          workspacePath,
+          allowedDomains: workspace.allowed_domains,
+          taskTemp,
+          configDir,
+          commandEnvFile,
+          pluginDir,
+          gitConfig,
+          skillOff: enforcement.skillOff,
+          // ADR 0452 決定3・5: 盤面の `subagentLedgers` の Claude の行が同じ path から数える
+          subagentLedger,
+          subagentLedgerLimit: limit,
+          lib64: existsSync("/lib64"),
+          placeReadPaths: runPlaceReadPaths(place),
+          ...(deniesInstructionEdits && { instructionFiles: { declared: workspace.instruction_paths ?? [] } }),
+          routing,
+          subagentDeny: enforcement.subagentDeny,
+          reviewAllowedCommands: workspace.review_allowed_commands ?? [],
+          disableSlashCommands: enforcement.disableSlashCommands,
+          mcpConfigPath,
+          proxiedServers: proxied.map(({ server }) => server),
+          settingsPath: sandboxSettingsPath,
+          systemPromptFile,
+        });
+        writeFileSync(sandboxSettingsPath, JSON.stringify(launch.settings));
+        // #5012: deny した path の置き物を worker の git status / add -A から外す。checkout を開くときの stub の行(`openTaskCheckout`)に足す ——
+        // 指示の file を書ける worker(保守役・Codex。ADR 0448 決定2)で外すと、新しく作った指示の file が add -A から漏れる
+        if (deniesInstructionEdits) {
+          const absent = INSTRUCTION_ROOT_PATHS.filter((path) => !existsSync(join(workspacePath, path)));
+          appendFileSync(join(workspacePath, ".git", "info", "exclude"), absent.map((path) => `/${path}\n`).join(""));
+        }
+        return {
+          command: "claude",
+          args: [
+            // WHO IS ALLOWED TO WRITE PERMISSION AT ALL (ADR 0038). The permission
+            // mode is flag tier, but permission *merges* across tiers: an `allow` in the
+            // host human's `~/.claude/settings.json` or in the workspace's
+            // gitignored `settings.local.json` lifts the boundary that mode draws —
+            // measured with controls on both. Neither tier buys a worker anything
+            // (the board hands over everything it needs through `--settings`), and
+            // the local one grows on its own via "don't ask again"
+            // without ever passing a human's review. `project` and not `""`/`user`:
+            // the workspace's own CLAUDE.md and skills ride the project tier, and
+            // ADR 0037 measured the other two taking them down. The cost is that
+            // the host's personal `~/.claude/skills` and plugin skills no longer
+            // reach a worker — deliberate: the board does not carry what it does
+            // not manage into a session (ADR 0033). `--strict-mcp-config` keeps the
+            // session to the board's MCP config. Both are the worker-shaped posture
+            // (ADR 0341 決定1・3), which the conformance's worker-shaped run takes too.
+            ...POSTURE_FLAGS["worker-shaped"],
+            ...launch.args,
+          ],
+          env: launch.env,
+          cwd: workspacePath,
+          prompt: prompt.user,
+          ledgers: { subagent_ledger: subagentLedger },
+        };
+      },
       // 行は1度だけ decode し、読み手と live だけの照合が同じ `parsed` を読む(issue #1301)
       readLine: (line) => {
         const parsed = parseStreamLine(line);
