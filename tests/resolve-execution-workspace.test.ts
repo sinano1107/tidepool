@@ -39,6 +39,7 @@ function makeRegistry(
     commit: registry_commit,
     agents: {},
     authority: {},
+    proxiedServers: {},
     workspaces,
   };
 }

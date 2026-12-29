@@ -11,6 +11,7 @@ import { displayWorktreePath } from "./git.js";
 import type { GitHubVerb } from "./github-verbs.js";
 import { resolverInstructionReworkText } from "./instruction-stop.js";
 import { projectSession, readsWholeSession, skillsFollowed } from "./precedent.js";
+import { type ProxiedGrant, READ_NEXT_TOOL } from "./proxied-mcp.js";
 import { refusedWorkFacts } from "./refused-entries.js";
 import { type AgentDefinition, type AuthorityProfile, ownEntry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE, type Registry, type RosterAgent } from "./registry.js";
 import { effectiveAuthority, roleOfTask } from "./role.js";
@@ -217,12 +218,22 @@ function commandAllowlistLine(reviewAllowedCommands: readonly string[] | undefin
     : `\n\n${rule} This session cannot run any command that is not read-only. ${matching} Do not retry a refused command.`;
 }
 
+/** 盤面が繋ぐ代理サーバと、それ以外は無いこと(ADR 0327、#2695 の指摘)—— 無い道具を探して撃ち直さないように。 */
+function mcpServersLine(proxied: readonly ProxiedGrant[], holdsEscalate: boolean): string {
+  const servers = proxied.map(({ server, tools }) => `\`${server}\` (${tools.map((tool) => `\`${tool}\``).join(", ")})`).join(", ");
+  const has = proxied.length > 0
+    ? `Besides \`tidepool\`, this session has these MCP servers, each with only the tools named: ${servers}. Each also has \`${READ_NEXT_TOOL.name}\`, which reads the rest of a response too large for one piece. It has no other MCP server and no credentials for outside services.`
+    : "Besides `tidepool`, this session has no MCP server, and it has no credentials for outside services.";
+  return `${has} ${holdsEscalate ? "If the work cannot go on without one, that is a dead end: escalate instead of looking for a way around it." : "Do not look for a way around that."}`;
+}
+
 function workerProtocol(
   task: Task,
   allowedDomains: string[] | undefined,
   reviewAllowedCommands: readonly string[] | undefined,
   verbs: TaskVerbSwap,
   githubVerbs: readonly GitHubVerb[],
+  proxied: readonly ProxiedGrant[],
   findingsHandling: string,
   earlierSession: string,
 ): string {
@@ -243,7 +254,7 @@ function workerProtocol(
     : "Network egress is deny-by-default. This session cannot fetch from any external domain. Do not retry external downloads.";
   // ADR 0455 決定7。worker に gh の資格情報を渡す案は ADR 0450 で却下 —— 事実を言い、面に出ない tool は指さない
   const gh = `The \`gh\` CLI has no GitHub authentication in this environment.${githubVerbs.length > 0 ? " Reach GitHub through the `gh_*` tools." : ""}`;
-  return `${protocol}\n\n${network}${commandAllowlistLine(reviewAllowedCommands)}\n\n${TOOLCHAIN_RULE}\n\n${gh}`;
+  return `${protocol}\n\n${network}${commandAllowlistLine(reviewAllowedCommands)}\n\n${TOOLCHAIN_RULE}\n\n${gh}\n\n${mcpServersLine(proxied, !verbs.withheld.includes("escalate"))}`;
 }
 
 /** One roster line's text (issue #43 / ADR 0014): "name — description",
@@ -553,6 +564,8 @@ export function boardProse(input: {
   verbs: TaskVerbSwap;
   /** この spawn の `githubVerbSurface` が面に出す GitHub の verb(伏せたときは空)。 */
   githubVerbs: readonly GitHubVerb[];
+  /** この spawn が宣言した代理サーバと tool(`proxiedMcpSurface`)。 */
+  proxied: readonly ProxiedGrant[];
   memory: { section: string | null };
   material: { section: string } | null;
 }): PromptPart[] {
@@ -580,7 +593,7 @@ export function boardProse(input: {
     ["roster", rosterSection(roster)],
     ["doctrine", `\n\n${input.doctrine}${stage ? `\n\n${stageInstruction(stage, input.verbs)}` : ""}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
-    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.reviewAllowedCommands, input.verbs, input.githubVerbs, findingsHandlingLine(db, task, source), earlierSessionSentence(task, instructed, pastEvents, turnsBySpawn))}`],
+    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.reviewAllowedCommands, input.verbs, input.githubVerbs, input.proxied, findingsHandlingLine(db, task, source), earlierSessionSentence(task, instructed, pastEvents, turnsBySpawn))}`],
     ["task_diff", opened?.task_diff ? `\n\n${taskDiffSentence(opened.task_diff, task.id)}` : ""],
     ["kept_work", keptWorkSection(task.id, opened?.board_refs ?? [], pastEvents)],
     ["instruction_rework", instructionReworkSection(undelivered, input.verbs.added.includes("hand_conflict_to_human"))],

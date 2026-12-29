@@ -26,6 +26,7 @@ import { INSTRUCTION_ROOT_PATHS } from "./instruction-files.js";
 import { buildMemoryInjection, buildMetaReviewMaterial, type InjectionQuery, recordMemoryInjection, recordMetaReviewMaterial, registryDeclarations } from "./memory.js";
 import { markProjectionPending, projectWhenTranscriptCloses } from "./precedent.js";
 import type { ContainedProcess, ProcessContainers, PtyFn, PtyProcess } from "./process-container.js";
+import { type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface, proxiedMcpUrl, type UpstreamToolList, upstreamToolLists } from "./proxied-mcp.js";
 import { registerQuarantine, registerResourceStop, stopInvalidDeclaration, stopMissingSkillPickup } from "./quarantine.js";
 import {
   normalizeCheckoutFrontmatter,
@@ -33,6 +34,7 @@ import {
   type Registry,
   type RegistrySource,
   splitFrontmatter,
+  WORKER_MCP_SERVER,
 } from "./registry.js";
 import { loadRegistryOrStop, RegistryUnreadableError } from "./registry-unreadable.js";
 import { REVIEW_BASH_WRITE_DENIALS } from "./review-bash-denials.js";
@@ -63,7 +65,7 @@ import {
 import { liveSession, type TeardownAction } from "./teardown.js";
 import { promptInput, type RecordContainerError, recordSession, type Transcript, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
 import { settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
-import { endedWithoutAnswer } from "./unobserved.js";
+import { NoAnswerError, versionAnswer } from "./unobserved.js";
 import { composeTerminalScreen } from "./usage.js";
 import { RECLAIM_TIMEOUT } from "./watchdog.js";
 import { boardEnvByName, makeCommandHome, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
@@ -220,6 +222,8 @@ const MCP_TOOL_PREFIX = "mcp__";
  *  `status: "failed"` で現れるのは欠落側の事象で、status を条件に入れると欠落側の
  *  停止を裏口から再導入することになる。
  *
+ *  期待するサーバ `declaredServers` は、その spawn が `--mcp-config` に書いた宣言そのもの(tidepool と、付与された代理 —— ADR 0327 決定1)。
+ *
  *  純関数であり、**封じ込め能力の probe(`probeToolSurfaceCapability`)と worker 自身の
  *  init 行の照合が同じこれを共有する** — 期待集合を2箇所に置かない(ADR 0039
  *  決定3)。答えの型も封じ込め能力の他の半分と同じ1つ(`ContainmentCapability`)。 */
@@ -228,6 +232,7 @@ function checkToolSurface(
   taskType: Task["type"],
   slashCommandsDisabled: boolean,
   mcpServers: string[],
+  declaredServers: readonly string[],
 ): ContainmentCapability {
   const expected = spawnTools(taskType, slashCommandsDisabled);
   const builtIn = observed.filter((tool) => !tool.startsWith(MCP_TOOL_PREFIX));
@@ -235,7 +240,7 @@ function checkToolSurface(
   const missing = expected.filter((tool) => !builtIn.includes(tool));
   // task type には依らない — `spawnAllowedTools` が MCP verb を両プロファイルに
   // 載せており、盤面が書く `--mcp-config` も task type を見ない。
-  const unexpectedServers = mcpServers.filter((server) => server !== MCP_SERVER_NAME);
+  const unexpectedServers = mcpServers.filter((server) => !declaredServers.includes(server));
   if (unexpected.length === 0 && missing.length === 0 && unexpectedServers.length === 0) {
     return { available: true };
   }
@@ -334,7 +339,7 @@ export function checkSkillSurface(
  *  the board writes and the permission token it allows can never drift apart —
  *  a typo would leave a review session unable to touch the board at all
  *  (ADR 0035). */
-export const MCP_SERVER_NAME = "tidepool";
+export const MCP_SERVER_NAME = WORKER_MCP_SERVER;
 
 /** spawn の `--allowedTools`(ADR 0035 / 0038)。どちらのプロファイルも残余が
  *  承認要求に倒れるモードで走る(review は `manual`、work は `acceptEdits`)——
@@ -346,6 +351,7 @@ export const MCP_SERVER_NAME = "tidepool";
  *     が実測し、work が `auto` を離れたことで同じことが work にも起きる)。
  *     サーバ単位で開ける — verb の権限は盤面側(authority profile / MCP router)
  *     が縛るので、CLI 側で開けても権限モデルは緩まない。
+ *     その spawn が宣言した代理サーバ(`proxiedServers`)も同じ —— tool を絞るのは代理の扉(ADR 0327 決定1)。
  *  2. **workspace の `review_allowed_commands` — review 専用**。`npm test` の
  *     ような正当な副作用コマンドの巻き添えを、ホスト非依存のコマンド接頭辞と
  *     して registry が宣言し、ここが `Bash(<prefix>*)` へ機械変換する。work は
@@ -365,10 +371,11 @@ export const MCP_SERVER_NAME = "tidepool";
 export function spawnAllowedTools(
   taskType: Task["type"],
   reviewAllowedCommands: string[],
+  proxiedServers: readonly string[] = [],
 ): string[] {
   // 1つ目は task type に依らない — 綴られるのは一度だけで、それが「MCP は両
   // プロファイルに乗る」という決定そのものである。
-  const allowed = [`mcp__${MCP_SERVER_NAME}`];
+  const allowed = [MCP_SERVER_NAME, ...proxiedServers].map((server) => `mcp__${server}`);
   if (!opensReviewCommandAllowlist(taskType)) return allowed;
   return [...allowed, ...reviewAllowedCommands.map((prefix) => `Bash(${prefix}*)`)];
 }
@@ -725,6 +732,8 @@ export type ClaudeWorkerLaunchInput = Omit<WorkerSessionSettingsInput, "readPath
   reviewAllowedCommands: string[];
   disableSlashCommands: boolean;
   mcpConfigPath: string;
+  /** `mcpConfigPath` が tidepool と並べて宣言する代理サーバ(ADR 0327 決定1)。 */
+  proxiedServers?: readonly string[];
   settingsPath: string;
   systemPromptFile: string;
 };
@@ -734,7 +743,7 @@ export type ClaudeWorkerLaunchInput = Omit<WorkerSessionSettingsInput, "readPath
  *  what the conformance measures with it. The argv leaves out the worker-shaped posture flags (`POSTURE_FLAGS`), which the
  *  launch prepends and `claudeBoardCallSpec` prepends for the conformance. */
 export function claudeWorkerLaunch(input: ClaudeWorkerLaunchInput): { settings: WorkerSessionSettings; args: string[]; env: NodeJS.ProcessEnv } {
-  const { routing, commandEnvFile, gitConfig, placeReadPaths, subagentDeny, reviewAllowedCommands, disableSlashCommands, mcpConfigPath, settingsPath, systemPromptFile, ...sandbox } = input;
+  const { routing, commandEnvFile, gitConfig, placeReadPaths, subagentDeny, reviewAllowedCommands, disableSlashCommands, mcpConfigPath, proxiedServers, settingsPath, systemPromptFile, ...sandbox } = input;
   const gitConfigDir = dirname(gitConfig);
   return {
     // ADR 0033: every worker session — review and work alike — runs its Bash
@@ -787,7 +796,7 @@ export function claudeWorkerLaunch(input: ClaudeWorkerLaunchInput): { settings: 
       // Same comma join as the deny above, for the same reason — a
       // `Bash(npm test*)` token carries an internal space.
       "--allowedTools",
-      spawnAllowedTools(sandbox.taskType, reviewAllowedCommands).join(","),
+      spawnAllowedTools(sandbox.taskType, reviewAllowedCommands, proxiedServers).join(","),
       // A DEFAULT-DENY ALLOWLIST (ADR 0039). The mode above is the floor for
       // whatever the permission layer sees — but the non-file in-process tools
       // are not permission subjects at all, so nothing residual reaches them:
@@ -857,6 +866,9 @@ export interface ClaudeWorkerOptions {
   clock: Clock;
   /** 盤面に GitHub 身元があるか(ADR 0093)—— 無ければ GitHub の verb を伏せる(ADR 0450 決定2)。不在は無い。 */
   githubIdentity?: boolean;
+  /** この盤面の代理 MCP の上流(ADR 0327 決定4)。spawn は名前の有無で面を決め、面に出るサーバには URL と資格情報で
+   *  繋いで、上流の `tools/list` を spawn の記録に読む(決定5)。不在はどのサーバも未設定。 */
+  proxiedEndpoints?: () => Record<string, ProxiedEndpoint>;
   /** ADR 0201 決定2: root の exit から出力の読み切りを待つ上限。watchdog の回収 timeout と同じ値を
    *  盤面が渡す(新しい設定値ではない)。不在は watchdog と同じ既定。 */
   reclaimTimeout?: number;
@@ -1265,7 +1277,7 @@ export async function probeToolSurfaceCapability(
     };
   }
   // work プロファイルで撃っている(TOOL_SURFACE_PROBE_ARGS のコメント参照)
-  const surface = checkToolSurface(observed.tools, "work", false, observed.mcpServers);
+  const surface = checkToolSurface(observed.tools, "work", false, observed.mcpServers, [MCP_SERVER_NAME]);
   const autoMemory = surface.available ? checkAutoMemoryClosed(observed.autoMemoryPath) : surface;
   return autoMemory.available ? checkProbeSkillClosed(observed) : autoMemory;
 }
@@ -1390,19 +1402,23 @@ export async function probeClaudeHarnessCapability(
  *  完全一致。封じ込めの検査と Board call の口の門が共有する —— 暇な盤面では門が先に
  *  question を登録するので、文面を分けると入れるためのコマンドが運用者に届かない。 */
 export async function checkClaudeCliVersion(readVersion: () => Promise<string>): Promise<ContainmentCapability> {
-  const read = await tryReadAsync("claudeCliVersion", async () => (await readVersion()).split(/\s+/)[0] ?? "");
-  if (!read.ok && endedWithoutAnswer(read.reason)) {
-    return { available: false, unobservable: true, reason: `\`claude --version\` was ended before it answered, so the board could not read this host's Claude CLI version: ${String(read.reason)}` };
-  }
-  const observed = read.ok ? read.value : `unreadable (${String(read.reason)})`;
-  if (observed === CLAUDE_CLI_VERSION) return { available: true };
+  const read = versionAnswer("claude --version", await tryReadAsync("claudeCliVersion", readVersion));
   // 固定の版を入れる手順は ADR 0186
+  const install =
+    `install the pinned version (native install / Lima VM: \`claude install ${CLAUDE_CLI_VERSION}\`; ` +
+    `npm: \`npm install -g @anthropic-ai/claude-code@${CLAUDE_CLI_VERSION}\`)`;
+  if (!read.ok && read.reason instanceof NoAnswerError) {
+    return {
+      available: false,
+      unobservable: true,
+      reason: `the board could not read this host's Claude CLI version: ${read.reason.message} — if the CLI keeps giving no version, ${install}`,
+    };
+  }
+  const observed = read.ok ? read.value.split(/\s+/)[0] : `unreadable (${String(read.reason)})`;
+  if (observed === CLAUDE_CLI_VERSION) return { available: true };
   return {
     available: false,
-    reason:
-      `the board pins Claude CLI ${CLAUDE_CLI_VERSION}, but this host's \`claude --version\` is ${observed || "empty"} — ` +
-      `install the pinned version (native install / Lima VM: \`claude install ${CLAUDE_CLI_VERSION}\`; ` +
-      `npm: \`npm install -g @anthropic-ai/claude-code@${CLAUDE_CLI_VERSION}\`)`,
+    reason: `the board pins Claude CLI ${CLAUDE_CLI_VERSION}, but this host's \`claude --version\` is ${observed} — ${install}`,
   };
 }
 
@@ -1976,12 +1992,15 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       const checkout = scanWorkspaceSkills(place.path);
       // ping の間に session が終わったら(停止・解放・再 pickup)、継続は何も書かずに終わる —— 記録は停止の側が持つ(#1973)
       const live = liveSession(this.options.db, task.id);
+      const endpoints = this.options.proxiedEndpoints?.() ?? {};
+      const proxied = proxiedMcpSurface(this.options.db, task, { requested: agent.definition.mcp, profile: agent.profile, servers: registry.proxiedServers, endpoints });
       // a rejected probe is the same "could not enumerate" as null — never the old wedge
       void Promise.all([
         tryReadAsync("skillEnumeration", () => this.enumerateSkills(place.path, injection.copyDir)),
         tryReadAsync("skillEnumeration", () => this.enumerateHostSkills()),
+        upstreamToolLists(proxied, endpoints),
       ])
-        .then(([workspaceRead, bundledRead]) => {
+        .then(([workspaceRead, bundledRead, proxiedTools]) => {
           if (!live()) return;
           const enumerated = workspaceRead.ok ? workspaceRead.value : null;
           const bundled = bundledRead.ok ? bundledRead.value : null;
@@ -2022,7 +2041,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
           // ADR 0149 決定6: ここは scheduler の catch の外なので、launch の同期 throw をこの continuation が
           // `spawn_failed` に落とす。transcript が開けない器の失敗だけは盤面全体の停止へ渡す(ADR 0266 決定4)
           try {
-            this.launch(task, sessionId, workspace, place, agent, registry, enforcement, routing, query, injection);
+            this.launch(task, sessionId, workspace, place, agent, registry, enforcement, routing, query, injection, proxied, proxiedTools);
             pluginDirOwner = "launch";
           } catch (err) {
             settleFailure("claudeNeverRan", err, {
@@ -2091,6 +2110,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     routing: ProviderRouting,
     query: InjectionQuery | undefined,
     injection: ReturnType<typeof spawnSkillInjection>,
+    proxied: readonly ProxiedGrant[],
+    proxiedTools: Record<string, UpstreamToolList> | null,
   ): void {
     const { definition, profile } = agent;
     // ADR 0448 決定7: 解錠の列の写しを置いた plugin の dir。task temp と一緒に消す
@@ -2111,6 +2132,12 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     };
     let spawnedEventId: number;
     let transcript: Transcript;
+    const mcpServers = Object.fromEntries([
+      // the ?task= param is the attribution the MCP router checks against the
+      // slot — a stray call from a stale process fails that check and is refused
+      [MCP_SERVER_NAME, { type: "http", url: `${this.options.mcpUrl}?task=${task.id}` }],
+      ...proxied.map(({ server }) => [server, { type: "http", url: proxiedMcpUrl(this.options.mcpUrl, server, task.id) }]),
+    ]);
     const subagentLedger = claudeLedgerPath(this.logDir, task.id, sessionId);
     let child: ContainedProcess;
     let input = "";
@@ -2173,6 +2200,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             ...(injection.unlockDroppedKeys.length > 0 && { unlock_dropped_keys: injection.unlockDroppedKeys }),
             ...(github.hidden && { github_operations_hidden: github.hidden }),
             ...(injection.fromWriteTarget.length > 0 && { write_target_instructions: injection.fromWriteTarget }),
+            proxied_tools: proxiedTools,
           },
           at: this.options.clock.now(),
         });
@@ -2202,6 +2230,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         doctrine: boardDoctrine({ delegate: "the Agent tool", workflow: true }, verbs),
         verbs,
         githubVerbs: github.verbs,
+        proxied,
         allowedDomains: workspace.allowed_domains,
         reviewAllowedCommands: opensReviewCommandAllowlist(task.type) ? (workspace.review_allowed_commands ?? []) : undefined,
         memory,
@@ -2220,17 +2249,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       // spawn の入力(MCP 設定・sandbox 設定)も同じ dir に置かれるので、transcript の open が器への最初の書き込みになるよう
       // その後ろで書く —— 器が書けなければ open が先に落ちて盤面全体の停止になる(ADR 0266 決定4)。open の後で落ちた書き込みは
       // spawn_failed のまま `worker_spawned` と対になる
-      // the ?task= param is the attribution the MCP router checks against the
-      // slot — a stray call from a stale process fails that check and is refused
       const mcpConfigPath = join(this.logDir, `${task.id}.mcp.json`);
-      writeFileSync(
-        mcpConfigPath,
-        JSON.stringify({
-          mcpServers: {
-            [MCP_SERVER_NAME]: { type: "http", url: `${this.options.mcpUrl}?task=${task.id}` },
-          },
-        }),
-      );
+      writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers }));
       // Written per task next to the MCP config, in the same shape and lifetime (ADR 0519 決定1: the shape is claudeWorkerLaunch's)
       const sandboxSettingsPath = join(this.logDir, `${task.id}.sandbox.json`);
       // ADR 0448 決定2・8: 指示の保守役と面接室の木には掛けない
@@ -2256,6 +2276,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         reviewAllowedCommands: workspace.review_allowed_commands ?? [],
         disableSlashCommands: enforcement.disableSlashCommands,
         mcpConfigPath,
+        proxiedServers: proxied.map(({ server }) => server),
         settingsPath: sandboxSettingsPath,
         systemPromptFile,
       });
@@ -2321,7 +2342,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       const parsed = parseStreamLine(line);
       observeClaudeLine(streamObserved, parsed);
       if (initStop === undefined) {
-        initStop = this.checkSessionInit(task, sessionId, enforcement, parsed);
+        initStop = this.checkSessionInit(task, sessionId, enforcement, Object.keys(mcpServers), parsed);
       }
       // ADR 0331 帰結(#2703) / ADR 0473 決定2: ターンは走ったので、回収後も ADR 0145 の failure question を残す。
       const reason = streamObserved.sandboxFailure
@@ -2493,6 +2514,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     task: Task,
     sessionId: number,
     enforcement: SpawnEnforcement,
+    declaredServers: readonly string[],
     parsed: Record<string, unknown> | null,
   ): ResourceStop | null | undefined {
     const tools = readInitField(parsed, "tools");
@@ -2500,7 +2522,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     const mcpServers = readInitMcpServers(parsed);
     // 読めない mcp_servers は ADR 0108、unknown is not safe は ADR 0039
     const toolSurface: ContainmentCapability = mcpServers
-      ? checkToolSurface(tools, task.type, enforcement.disableSlashCommands, mcpServers.map(({ name }) => name))
+      ? checkToolSurface(tools, task.type, enforcement.disableSlashCommands, mcpServers.map(({ name }) => name), declaredServers)
       : {
           available: false,
           reason:

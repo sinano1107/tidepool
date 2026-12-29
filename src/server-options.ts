@@ -70,6 +70,7 @@ import {
   updateProfile,
 } from "./profile-create.js";
 import type { Provider } from "./provider.js";
+import { agentsGrantedServers, type ProxiedEndpoint } from "./proxied-mcp.js";
 import { type VapidConfig, WebPushClient } from "./push.js";
 import {
   type AuthorityProfile,
@@ -223,6 +224,8 @@ export interface BoardComposition {
    *  起動時に解決した結果なので、起動後のログインを映せない —— settings の
    *  「ログイン済みか」は毎回このパスを検査し直す。 */
   githubTokenFile: string | undefined;
+  /** この盤面の代理 MCP の上流(ADR 0327 決定4)。家の設定を呼ぶたびに読み直す。 */
+  proxiedEndpoints: () => Record<string, ProxiedEndpoint>;
   /** issue #14: VAPID の3点セット。「3つ揃うか、1つも無いか」のゲートは env を
    *  読む合成 root 側にあり、ここは push クライアントと公開鍵の**両方**をこの
    *  1つから導く — 2つの口が別々の判定を持つと黙ってずれる。 */
@@ -291,6 +294,7 @@ export function buildWorkerOptions(
     db: session.db,
     clock: session.clock,
     githubIdentity: session.githubIdentity,
+    proxiedEndpoints: board.proxiedEndpoints,
     // ADR 0201 決定2: 読み切りの上限は watchdog の回収 timeout と同じ値
     reclaimTimeout: session.reclaimTimeout,
     // ADR 0099 決定2: 盤面が1つだけ持つ容器の supervisor。adapter は
@@ -340,6 +344,7 @@ export function buildCodexWorkerOptions(
     db: session.db,
     clock: session.clock,
     githubIdentity: session.githubIdentity,
+    proxiedEndpoints: board.proxiedEndpoints,
     reclaimTimeout: session.reclaimTimeout,
     containers: session.containers,
     registry: { dir: board.registryDir, mode: board.registryMode, homeId: board.boardHomeId },
@@ -412,17 +417,19 @@ function agentsUsingHarnessesResolver(
   db: Db,
 ): ((harnesses: readonly string[]) => string[]) | undefined {
   if (!board.registryDir) return undefined;
-  return (harnesses) =>
-    Object.values(loadBoardRegistry(board, db).agents)
+  return (harnesses) => {
+    const registry = loadBoardRegistry(board, db);
+    return Object.values(registry.agents)
       .filter((agent) => {
         const uses = tryRead("agentHarnesses", () => {
-          assertValidAgentDefinition(agent.name, agent);
+          assertValidAgentDefinition(agent.name, agent, registry.proxiedServers);
           // Provider のどれか1つでもその Harness なら該当する(ADR 0110 決定1)
           return agent.provider.some((name) => harnesses.includes(canonicalHarness(name as Provider)));
         });
         return uses.ok && uses.value;
       })
       .map((agent) => agent.name);
+  };
 }
 
 /** One spelling for every registry-derived composition seam: mode is resolved
@@ -450,6 +457,7 @@ function sharedRegistryReads(board: BoardComposition, db: Db, load: LoadRegistry
     isProtectedWorkspace: protectedWorkspaceChecker(board, load),
     listAgents: listAgentsResolver(board, load),
     taskExecutionCandidates: taskExecutionCandidatesResolver(board, db, load),
+    proxiedServers: board.registryDir ? () => load().proxiedServers : undefined,
   };
 }
 
@@ -889,6 +897,7 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
   const github = board.githubAuth && new GhCliClient(board.githubAuth);
   const reads = sharedRegistryReads(board, db, () => loadBoardRegistry(board, db));
   const workspace = bootWorkspace(reads.resolveWorkspace);
+  const agents = agentAdmin(board, db, registry);
   return {
     db,
     credential: board.credential,
@@ -904,7 +913,7 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
     github,
     // ADR 0402 決定3: 設定の扉の gh も「gh の版」の信号を通す(scheduler・着地・人間の verb の分は startServer が包む)
     workspaceAdmin: workspaceAdmin(board, github && withGhVersionQuarantine(github, db, board.clock), db, registry),
-    agentAdmin: agentAdmin(board, db, registry),
+    agentAdmin: agents,
     profileAdmin: profileAdmin(board, db, registry),
     agentDefinitionFailure: agentDefinitionFailureChecker(board, db),
     // pass the provider itself, not a boot-time snapshot: the register screen's
@@ -933,6 +942,7 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
       harnessContainment: agentsUsingHarnessesResolver(board, db),
       harnessContainmentUnobservable: agentsUsingHarnessesResolver(board, db),
       workerMcpReachability: agentsUsingHarnessesResolver(board, db),
+      proxiedServer: agentsGrantedServers({ agentAdmin: agents, proxiedServers: reads.proxiedServers }),
     },
     credentialAbsence: {
       moonshot: () => moonshotKeyAbsence(board.moonshotApiKeyFile),
@@ -940,6 +950,7 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
     },
     // ADR 0331 決定8: Worker MCP の probe の帰属の扉が引く、開いている probe の id
     probeIds: new Set(),
+    proxiedEndpoints: board.proxiedEndpoints,
     // ADR 0452 決定3・5: 台帳は hook が盤面の Codex home と worker-logs の下に書く —— spawn が宣言する場所と同じ path から読む
     subagentLedgers: { codex: codexSubagents(board.codexHome), "claude-code": claudeSubagents(board.logDir) },
     registryAvailability: withoutBootWorkspace(registryAvailabilityCheck(board, db), workspace),

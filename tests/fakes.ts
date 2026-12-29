@@ -2161,6 +2161,7 @@ export async function driveCodexPreflight(
     skillsList?: (cwd: string) => unknown;
     configLayers?: (codexHome: string) => unknown[];
     statFolder?: (folder: string) => unknown;
+    cliVersion?: string;
   } = {},
 ) {
   const spawn = recordingSpawn();
@@ -2176,7 +2177,7 @@ export async function driveCodexPreflight(
   const before = stop === "sandboxProbe" ? [0, 1, 2, 3] : [0, 1, 2, 3, 4, 5];
   for (const i of before) {
     await vi.waitFor(() => expect(spawn.calls).toHaveLength(i + 1));
-    if (i === 0) spawn.processes[0]!.stdout.write(`${CODEX_CLI_VERSION}\n`);
+    if (i === 0) spawn.processes[0]!.stdout.write(`${overrides.cliVersion ?? CODEX_CLI_VERSION}\n`);
     if (i === 1) {
       listedCwd = await requestedSkillsListCwd(spawn.processes[1]!);
       spawn.processes[1]!.stdout.write(skillsListAnswer((overrides.skillsList ?? emptySkillsList)(listedCwd)));

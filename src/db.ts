@@ -683,6 +683,21 @@ function initializeDb(db: Db): void {
       created_at   TEXT NOT NULL,
       CHECK (verb = 'gh_issue_create' OR issue_repo IS NULL OR issue_number IS NOT NULL)
     );
+    -- 代理 MCP の1呼び出し1行(ADR 0327 決定5)。session_id は github_verb_calls と同じくその session の task_picked_up の event id。
+    -- 照合の後、上流へ送る前に書き、応答(response、上流の result の JSON の全文)か、応答の無い失敗の文(failure)を後から足す ——
+    -- どちらも NULL の行は、送ったが結果を受け取っていない。
+    CREATE TABLE IF NOT EXISTS proxied_mcp_calls (
+      id         INTEGER PRIMARY KEY,
+      task_id    TEXT NOT NULL REFERENCES tasks(id),
+      session_id INTEGER NOT NULL REFERENCES events(id),
+      server     TEXT NOT NULL,
+      tool       TEXT NOT NULL,
+      arguments  TEXT NOT NULL,
+      response   TEXT,
+      failure    TEXT CHECK (failure IS NULL OR response IS NULL),
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS proxied_mcp_calls_task ON proxied_mcp_calls (task_id);
     CREATE TABLE IF NOT EXISTS github_comment_edits (
       call_id INTEGER PRIMARY KEY REFERENCES github_verb_calls(id),
       edited_at TEXT NOT NULL,

@@ -18,6 +18,7 @@ import {
   type RegistrySource,
   UnknownAgentError,
   UnknownAuthorityProfileError,
+  whyInvalidMcpGrant,
 } from "./registry.js";
 import { type AsksConfirmation, type Confirmation, REGISTRY_DOOR_REFUSAL, type RegistryDoorRefusalKind } from "./registry-door-refusal.js";
 import { loadRegistryOrStop } from "./registry-unreadable.js";
@@ -184,8 +185,14 @@ export async function updateAgent(input: UpdateAgentInput, deps: AgentAdminDeps)
   // shortcut: フォームも管理 MCP も github_operations を運ばないので保存側の値を持ち越す —— 盤面の扉から変えたくなったら入力に欄を足す。
   // 知らない操作の名前は schema に無いキーと同じく書き直しで落とす(塞ぐとこの編集が修復経路でなくなる)
   const githubOperations = existing.githubOperations?.filter(isGitHubOperation);
-  const definition = { ...normalizedDefinition(input), ...(githubOperations?.length && { githubOperations }) };
-  assertValidAgentDefinition(input.name, definition);
+  // shortcut: mcp も同じ —— 扉の欄は #2714
+  const grants = Object.entries(existing.mcp ?? {}).filter(([server, tools]) => whyInvalidMcpGrant(server, tools, registry.proxiedServers) === undefined);
+  const definition = {
+    ...normalizedDefinition(input),
+    ...(githubOperations?.length && { githubOperations }),
+    ...(grants.length > 0 && { mcp: Object.fromEntries(grants) }),
+  };
+  assertValidAgentDefinition(input.name, definition, registry.proxiedServers);
   assertMaintainerConfirmed(input, existing);
   if (!sameEffectiveFields(existing, definition)) {
     commitAgentFile(
@@ -225,6 +232,8 @@ function sameEffectiveFields(
     sameNames(existing.injectSkills ?? [], input.injectSkills ?? []) &&
     sameNames(existing.unlockSkills ?? [], input.unlockSkills ?? []) &&
     sameNames(existing.githubOperations ?? [], input.githubOperations ?? []) &&
+    // 入力の付与は保存側から成立しないものを落としただけなので、違いは server の数に出る
+    Object.keys(existing.mcp ?? {}).length === Object.keys(input.mcp ?? {}).length &&
     existing.instructionMaintainer === input.instructionMaintainer &&
     existing.systemPrompt === input.systemPrompt.trim()
   );
@@ -410,7 +419,7 @@ function bumpVersion(version: string): string {
  *  fields are omitted, not serialized as null — round-trip keeps them
  *  undefined. */
 function serializeAgentFile(definition: AgentDefinition): string {
-  const meta: Record<string, string | boolean | readonly string[]> = {
+  const meta: Record<string, string | boolean | readonly string[] | Record<string, readonly string[]>> = {
     version: definition.version,
     authority: definition.authority,
     description: definition.description,
@@ -425,6 +434,7 @@ function serializeAgentFile(definition: AgentDefinition): string {
   if (definition.unlockSkills?.length) meta.unlock_skills = definition.unlockSkills;
   if (definition.instructionMaintainer) meta.instruction_maintainer = true;
   if (definition.githubOperations?.length) meta.github_operations = definition.githubOperations;
+  if (definition.mcp) meta.mcp = definition.mcp;
   // 外側の空白は trim して書く: parseAgentFile が body.trim() で読む以上、
   // 保存できるのは trim 済みの正規形だけ — 書き込み側も同じ正規形に揃える
   // ことでラウンドトリップと no-change 判定(sameEffectiveFields)が一致する

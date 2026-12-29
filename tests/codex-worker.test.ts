@@ -485,6 +485,27 @@ it.each(["completion", "WIP"] as const)("Codex %s sees changes to tracked Claude
   }
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
+it("保守役でない Codex の worker が違反した skill を書いた完了は、指示の承認 question より前に拒み、許す鍵だけに直せばその question になる(ADR 0472 決定5)", async () => {
+  const workspace = await makeWorkspace("work");
+  const proc = await bootCodexOn(workspace);
+  const work = task(t.db, "write a skill");
+  await t.clock.advance(HOUR);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+  const checkout = checkoutOf(t.db, work.id);
+  const stops = async () => (await questions(t)).filter((q: any) => q.parent_id === work.id).map((q: any) => q.question_items[0].title);
+  await mkdir(join(checkout, ".agents/skills/filing"), { recursive: true });
+  commitWork(checkout, ".agents/skills/filing/SKILL.md", "---\nname: filing\nhooks: {}\n---\nFile it.\n");
+
+  const refused = await callAsTask(t, work.id, "complete_task", WORK_COMPLETION);
+
+  expect(refused).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('- .agents/skills/filing/SKILL.md: "hooks"') }] });
+  expect(await stops()).toEqual([]);
+
+  commitWork(checkout, ".agents/skills/filing/SKILL.md", "---\nname: filing\n---\nFile it.\n");
+  expect((await callAsTask(t, work.id, "complete_task", WORK_COMPLETION)).isError ?? false).toBe(false);
+  expect(await stops()).toEqual(["instruction files changed: write a skill"]);
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
 function task(db: ReturnType<typeof openDb>, title = "codex-task") {
   return registerTask(db, {
     type: "work",
@@ -726,7 +747,10 @@ async function fixture(
     taskDiff,
     repo,
     githubIdentity,
+    proxiedEndpoints,
   }: {
+    /** 代理 MCP の上流(ADR 0327 決定4)。 */
+    proxiedEndpoints?: CodexWorkerOptions["proxiedEndpoints"];
     /** 盤面に GitHub 身元があるか(ADR 0450 決定2)。 */
     githubIdentity?: boolean;
     /** registry が `work` に宣言する repo。workspace の記憶は宣言の repo の記録で効く(ADR 0435 決定1)ので、記憶の注入を見るテストが渡す。 */
@@ -788,6 +812,7 @@ You are the Codex worker.`,
     db,
     clock,
     githubIdentity,
+    proxiedEndpoints,
     registry: { dir: registry, mode: "purely-local", homeId: TEST_BOARD_HOME },
     agent: "codex-agent",
     workspace: "work",
@@ -2278,6 +2303,32 @@ describe("CodexWorker (ADR 0098)", () => {
     const f = await fixture(undefined, undefined, undefined, undefined, { registryFiles: GITHUB_AGENT, repo: GITHUB_REPO, githubIdentity: true });
     await f.start(task(f.db));
     expect(boardText(f.process.calls[0]!.args)).toContain("gh_*");
+  });
+
+  // 面の交わりは proxied-mcp-domain.test.ts、代理の扉は proxied-mcp.test.ts、文は board-prose.test.ts —— ここは spawn の宣言だけ
+  it("代理サーバを付与された agent の spawn は、mcp_servers に代理の URL・付与した tool・承認済みの設定を書き、上流の URL と資格情報をどこにも渡さない(ADR 0327)", async () => {
+    const f = await fixture(undefined, undefined, undefined, undefined, {
+      registryFiles: {
+        "proxied-servers/blender.yaml": "operator: self\ntools:\n  render: read\n  save_file:\n",
+        "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: []\nmcp:\n  blender:\n    - render\n    - save_file\n---\nYou are the Codex worker.",
+      },
+      proxiedEndpoints: () => ({ blender: { url: "http://127.0.0.1:1/upstream-blender", token: "upstream-secret" } }),
+    });
+    const value = task(f.db);
+    await f.start(value);
+    const { args, env } = f.process.calls[0]!;
+    expect(args.filter((arg) => arg.startsWith("mcp_servers.blender."))).toEqual([
+      `mcp_servers.blender.url="http://127.0.0.1:4590/mcp/blender?task=${value.id}"`,
+      // authority は read まで —— save_file は面に出ない
+      'mcp_servers.blender.enabled_tools=["render","tidepool_read_next"]',
+      "mcp_servers.blender.tools.render.output_token_limit=10000",
+      "mcp_servers.blender.tools.tidepool_read_next.output_token_limit=10000",
+      'mcp_servers.blender.default_tools_approval_mode="approve"',
+    ]);
+    expect(boardText(args)).toContain("`blender` (`render`)");
+    const handed = JSON.stringify([args, env]);
+    expect(handed).not.toContain("upstream-secret");
+    expect(handed).not.toContain("upstream-blender");
   });
 
   it("要求の無い agent の spawn は伏せた記録を持たない —— 伏せたのは要求 ∩ 上限が開く操作があるときだけ", async () => {

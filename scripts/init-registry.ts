@@ -41,7 +41,7 @@ function main(): void {
   // TIDEPOOL_AUDITOR は読まない —— Auditor の既定は組み込みで種に無い(ADR 0117 決定1)
   const agentName = process.env.TIDEPOOL_AGENT ?? DEFAULT_AGENT_NAME;
   const workspaceName = process.env.TIDEPOOL_WORKSPACE ?? DEFAULT_WORKSPACE_NAME;
-  const emptyRegistry: Registry = { commit: "", agents: {}, authority: {}, workspaces: {} };
+  const emptyRegistry: Registry = { commit: "", agents: {}, authority: {}, workspaces: {}, proxiedServers: {} };
   assertValidAgentName(emptyRegistry, agentName);
   // 空の registry に対する名前検査は組み込みを知らない —— 既定 agent が組み込みの
   // 名前を取れば、種まき自身が静かな shadow を作ることになる(ADR 0117 決定2)

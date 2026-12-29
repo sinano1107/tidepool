@@ -1,5 +1,9 @@
 # 日常の conflict は盤面が立てる agent の解き手が解き、作業台はその戻り先になる
 
+**Status 追記: 決定9 の「人間が答える前に解き手が解いておく」と決定3 の「解き手は盤面が人間の回答なしに立てる」は、merge question の開いている PR では、CI が緑になる前だけになる —— 盤面が最後に push した head の CI が緑なら、盤面は conflict を解かずに置いて記録し、人間の `merge` 回答を契機に解く([ADR 0529](0529-a-merge-is-pinned-to-the-head-and-protected-branch-its-ci-tested-and-a-stale-pair-is-caught-up-and-retested.md) 決定5 の、回答が古い組に当たった道)。一度 `merge` と答えられた head は、緑でも今どおり解く —— 回答の直後に止まった解決を、人間に答え直させずに拾うため。先に解く理由は人間がすぐ merge できることだったが、ADR 0529 の後は保護ブランチが進めば回答は走らせ直しで一度拒まれるので、先の解決は保護ブランチが進むたびに無駄になり、人間の返事が遅いほど費用が増える。緑でない head を解くのは、conflict している PR では GitHub が CI を始めず、人間が判断できないから。代償は、`merge` の後に解き手を待つこと。回数の上限で止める形は、超えた後に再び解く契機が別に要るので採らない。無人 merge のキューと `external` の PR は変わらない(2026-12-29、issue #5007)。**
+
+**Status 追記: 決定9 の conflict が古い読みかどうかは、PR の読みが返す base でなく、保護ブランチの今の先端で判じる —— GitHub の返す base は、保護ブランチが進んでも PR への push まで動かない(実測は issue #5243)。check が猶予の後も未報告の PR は、`mergeable` に依らず手元の merge で conflict を確かめる。昇格を断念した根の PR は、盤面が push しないので追いつきへ渡さない([ADR 0227](0227-an-empty-check-rollup-is-not-green-and-waits-a-grace-from-the-boards-own-push.md) の Status 追記、2026-12-29、issue #5523)。**
+
 **Status 追記: 決定2 の追いつきは、着地の前だけでなく、ブランチを切った後に依存が解けた未決着の task にも収束が撃つ —— 切り出し元の内容を運び、conflict は同じ解き手が受ける([ADR 0528](0528-a-task-waits-for-the-open-dependencies-of-its-issue-read-live-and-the-board-carries-what-it-waited-for-into-its-branch.md) 決定3、2026-12-26、issue #4735)。**
 
 **Status 追記: 決定6 の成果(記録した2つの値を祖先に持つ commit)は、盤面が書く値どうしの届きを履歴で読む規則で書く先へ運ばれる —— 書く先の側だけを残して tree が変わらない解決も、書く先が tip を祖先に持つまでは届いていない([ADR 0507](0507-arrival-is-read-by-history-between-board-written-values-and-by-content-against-values-written-outside-the-board.md) 決定1・3、2026-12-16、issue #4762)。**

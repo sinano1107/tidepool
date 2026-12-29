@@ -31,6 +31,11 @@ describe("spawnAllowedTools", () => {
     ]);
   });
 
+  it("その spawn が宣言した代理サーバも、どの task type でもサーバ単位で allow する —— tool を絞るのは代理の側(ADR 0327 決定1)", () => {
+    expect(spawnAllowedTools("work", [], ["blender", "docs"])).toEqual(["mcp__tidepool", "mcp__blender", "mcp__docs"]);
+    expect(spawnAllowedTools("review", ["npm test"], ["blender"])).toEqual(["mcp__tidepool", "mcp__blender", "Bash(npm test*)"]);
+  });
+
   it("review_allowed_commands は review 専用 — 他の task type には畳まれない", () => {
     // work は元から書けるのでこの allow を必要とせず、開ければ registry のデータが
     // work の Bash 面を広げる経路になる。registry に入っていても work には効かない。

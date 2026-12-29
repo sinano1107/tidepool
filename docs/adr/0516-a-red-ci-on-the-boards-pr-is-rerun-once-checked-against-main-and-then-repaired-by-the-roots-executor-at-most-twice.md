@@ -1,5 +1,7 @@
 # 盤面の PR の CI が赤いときは、main を確かめ、失敗したジョブを1回再実行し、それでも赤なら root の Executor に修理を2回まで立てる
 
+**Status 追記: 決定2 の「猶予の後の `unreported` は今の question のまま」は、保護ブランチと conflict している PR には当たらない —— question を立てずに追いつきへ渡す。立った question も、check が報告されれば盤面が閉じてキューに戻し、赤ならこの ADR の道に入る([ADR 0227](0227-an-empty-check-rollup-is-not-green-and-waits-a-grace-from-the-boards-own-push.md) の Status 追記、2026-12-29、issue #5523)。**
+
 **Status 追記: この repo の main の CI は、merge した内容が PR の CI を通った内容と同じなら、残りの job を飛ばす。盤面は飛ばした job を通ったと読むので、決定3 が読む main の緑は「この内容は CI を通った」のまま変わらず、通った場所が main の run か PR の run かだけが違う。同じかは merge の commit の tree・merge 前の main を head が含むこと・PR の run の成功で判じ、1つでも確かめられなければ全部走らせる。直接 push は PR の CI を通っていないので、いつも全部走る。PR の run は飛ばさない —— 直近の PR の run 107 本に、既に通った内容を試したものは無かった。main は 93 本のうち 42 本がそうで、macOS の枠を次の PR の CI と取り合っていた。この条件で飛ぶのはその一部である(同じ期間の merge 66 件のうち 29 件)。head に main を取り込まずに merge した PR は、main と組み合わせた内容で試されていても全部走る(2026-12-27)。**
 
 **Status 追記: 上の「PR の run は飛ばさない」には例外が加わる。1つ前の head の CI が通っていて、そのときから今試す内容までに変わったのが文書(`docs/` の下と repo の直下の `.md`)だけなら、その PR の run は lint・typecheck と、文書を読むテストだけを走らせる。[ADR 0529](0529-a-merge-is-pinned-to-the-head-and-protected-branch-its-ci-tested-and-a-stale-pair-is-caught-up-and-retested.md) の後は、main に文書の commit が入るだけで盤面が PR を走らせ直し、#5339 は続けて2回、約20分ずつ full suite をやり直した。盤面が文書を「古い」に数えない形にはしない —— 何が文書かは repo ごとに違い、組み合わせを一度も試さずに merge することになる。文書だけの run は、上の main の run を飛ばす根拠には数えない。その内容の full suite は merge の後に main で走り、文書を読むテストの一覧の漏れはそこで赤になる(2026-12-28)。**

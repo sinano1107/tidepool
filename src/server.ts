@@ -46,12 +46,13 @@ import { requeueApprovedInstructionStops } from "./instruction-stop.js";
 import { IssueContentCache } from "./issue-view.js";
 import { createLanding } from "./landing.js";
 import { createManagementMcpRouter } from "./management-mcp.js";
-import { createMcpRouter, type McpDeps, surfacedGitHubOperations } from "./mcp.js";
+import { createMcpRouter, createProxiedMcpRouter, type McpDeps, surfacedGitHubOperations } from "./mcp.js";
 import { ensureMemoryIndex } from "./memory.js";
 import { type ContainerRuntime, ProcessContainers } from "./process-container.js";
 import type { ProfileAdmin } from "./profile-create.js";
 import { createProtectedBranchCiWatch } from "./protected-branch-ci.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
+import { type ProxiedServerReads, proxiedServerFault } from "./proxied-mcp.js";
 import { createNotificationTick, type PushClient } from "./push.js";
 import { allotmentOf, holdsLongLivedClaudeToken, openAllotmentStop, openQuarantineValues, type QuarantineResolvers, registerAllotmentStop, registerQuarantine } from "./quarantine.js";
 import { 
@@ -155,7 +156,7 @@ export interface ServerOptions {
    *  thrown without raising its stop. The teardown a verb starts keeps the board's own `resolveWorkspace`. Absent → the verbs share the board's. */
   verbRegistryReads?: Pick<
     McpDeps,
-    "resolveWorkspace" | "resolveAuthority" | "agentRegistered" | "resolvesToBuiltIn" | "isProtectedWorkspace" | "listAgents" | "agentAdmin" | "taskExecutionCandidates"
+    "resolveWorkspace" | "resolveAuthority" | "agentRegistered" | "resolvesToBuiltIn" | "isProtectedWorkspace" | "listAgents" | "agentAdmin" | "taskExecutionCandidates" | "proxiedServers"
   >;
   /** ADR 0018 の規約の基点。盤面が面接室を作る場所(ADR 0273 決定1)。Absent の解決は scheduler が持つ。 */
   workspacesDir?: string;
@@ -253,6 +254,10 @@ export interface ServerOptions {
   /** ADR 0331 決定8: 開いている Worker MCP の probe の id。Worker MCP の router が `?probe=` をここで引く。
    *  合成 root が空の集合を渡し、テストは id を直に足し引きするために自分のものを渡す。Absent → probe の扉は閉じている。 */
   probeIds?: Set<string>;
+  /** この盤面の代理 MCP の上流(ADR 0327 決定4)。Absent → どの代理サーバも未設定。 */
+  proxiedEndpoints?: McpDeps["proxiedEndpoints"];
+  /** registry の代理サーバの定義(ADR 0327 決定4)。pickup と人間面が読む —— agent の verb の読みは `verbRegistryReads`。Absent → registry の無い盤面。 */
+  proxiedServers?: McpDeps["proxiedServers"];
   /** ADR 0186 決定3: Board call の口が呼び出しのたびに読む Harness の CLI の版の検査。
    *  **省略できない** —— 渡し忘れで版の門が開かないように。 */
   checkHarnessCliVersion: HarnessContainmentCheck;
@@ -728,6 +733,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     agentAdmin,
   };
   const issueContent = new IssueContentCache(db);
+  const proxied: ProxiedServerReads = { agentAdmin, proxiedServers: options.proxiedServers, proxiedEndpoints: options.proxiedEndpoints };
   const scheduler = startScheduler({
     db,
     clock: options.clock,
@@ -770,6 +776,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     githubAuth: options.githubAuth,
     boardState: placeBoardState,
     listAgents: agentAdmin?.list,
+    proxied,
     retrospectiveCalls,
     translationClient: options.translationClient,
     converge: () => landing.converge(),
@@ -833,6 +840,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     harnessContainment,
     nestedDiscoveryProbe: options.nestedDiscoveryProbe,
     workerMcpReachability,
+    proxiedServerFault: (server) => proxiedServerFault(proxied, server),
     codexWorkspaceContainment: options.codexWorkspaceContainment,
     recordDir: options.transcripts.dir,
     containers,
@@ -916,6 +924,8 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     boardState: placeBoardState,
     workspaceAdmin,
     agentAdmin,
+    proxiedServers: options.proxiedServers,
+    proxiedEndpoints: options.proxiedEndpoints,
     resolveAuthority: options.resolveAuthority,
     profileAdmin,
   };
@@ -933,34 +943,33 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   // its own app/port (issue #37): `/mcp` never shares `port`, so publishing
   // `port` via `tailscale serve` can never also expose MCP tool calls
   const mcpApp = express();
-  mcpApp.use(
-    "/mcp",
-    createMcpRouter({
-      ...workerMcpScope,
-      slot,
-      clock: options.clock,
-      workspacesDir: options.workspacesDir,
-      // ADR 0109 決定1: 最終 verb の後の解放は、この supervisor の回収済み観測の
-      // 後ろでしか走らない
-      containers,
-      subagentLedgers: options.subagentLedgers,
-      // ADR 0099 決定3: 梯子の底へ落ちた session の解放の門は確認 question ただ1つ ——
-      // 遅れて届いた回収済み観測が跨がないよう、watchdog の保留を後始末が読む
-      heldForContainment: watchdog?.heldForContainment,
-      githubAuth: options.githubAuth,
-      boardHomeId: options.boardHomeId,
-      agentRegistered: options.agentRegistered,
-      resolvesToBuiltIn: options.resolvesToBuiltIn,
-      isProtectedWorkspace: options.isProtectedWorkspace,
-      listAgents: options.listAgents,
-      taskExecutionCandidates: options.taskExecutionCandidates,
-      probeIds,
-      pollNow,
-      stopSession,
-      ...options.verbRegistryReads,
-      teardownResolveWorkspace: options.resolveWorkspace,
-    }),
-  );
+  const mcpDeps: McpDeps = {
+    ...workerMcpScope,
+    slot,
+    clock: options.clock,
+    workspacesDir: options.workspacesDir,
+    // ADR 0109 決定1: 最終 verb の後の解放は、この supervisor の回収済み観測の
+    // 後ろでしか走らない
+    containers,
+    subagentLedgers: options.subagentLedgers,
+    // ADR 0099 決定3: 梯子の底へ落ちた session の解放の門は確認 question ただ1つ ——
+    // 遅れて届いた回収済み観測が跨がないよう、watchdog の保留を後始末が読む
+    heldForContainment: watchdog?.heldForContainment,
+    githubAuth: options.githubAuth,
+    boardHomeId: options.boardHomeId,
+    agentRegistered: options.agentRegistered,
+    resolvesToBuiltIn: options.resolvesToBuiltIn,
+    isProtectedWorkspace: options.isProtectedWorkspace,
+    listAgents: options.listAgents,
+    taskExecutionCandidates: options.taskExecutionCandidates,
+    probeIds,
+    pollNow,
+    stopSession,
+    ...options.verbRegistryReads,
+    teardownResolveWorkspace: options.resolveWorkspace,
+    proxiedEndpoints: options.proxiedEndpoints,
+  };
+  mcpApp.use("/mcp", createMcpRouter(mcpDeps), createProxiedMcpRouter(mcpDeps));
   const root = join(dirname(fileURLToPath(import.meta.url)), "..");
   app.use(express.static(join(root, "public")));
   app.use("/tokens", express.static(join(root, "design-system", "tokens")));

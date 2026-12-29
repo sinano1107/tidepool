@@ -9,6 +9,7 @@ import type { RegisterThroughHumanDoorDeps, SubmitAnswerDeps } from "./human-ver
 import type { IssueContentCache } from "./issue-view.js";
 import type { Landing } from "./landing.js";
 import type { ProfileAdmin } from "./profile-create.js";
+import type { ProxiedServerReads } from "./proxied-mcp.js";
 import type { QuarantineChecks, QuarantineResolvers } from "./quarantine.js";
 import type { RegistryCandidates } from "./registry.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
@@ -109,6 +110,9 @@ export interface HumanSurfaceDeps {
    *  a verb absent — tests fake them singly) → not configured, the route
    *  reports 503 and the tool an error. */
   agentAdmin?: Partial<AgentAdmin>;
+  /** 代理サーバの定義と上流。待っている相手の一覧が pickup と同じ式(`proxiedServerStops`)で読む。Absent → 代理サーバの無い盤面。 */
+  proxiedServers?: ProxiedServerReads["proxiedServers"];
+  proxiedEndpoints?: ProxiedServerReads["proxiedEndpoints"];
   /** 回答の口が読む task の agent の決裁権(ADR 0448 決定4 ③の割り当て直せる保守役)。Absent → 制限しない。 */
   resolveAuthority?: SubmitAnswerDeps["resolveAuthority"];
   /** The profile settings verbs (issue #77), agentAdmin's twin —

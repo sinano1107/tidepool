@@ -823,6 +823,8 @@ export interface QuarantineCheckDeps {
   nestedDiscoveryProbe?: () => Promise<NestedDiscoveryProbeResult>;
   /** ADR 0331 決定8: Worker MCP 到達性の受理の実接続 probe(盤面が id を発行して撃つ形)。Absent → その回答は拒まれる。 */
   workerMcpReachability?: WorkerMcpReachabilityCheck;
+  /** ADR 0327 決定7: 代理サーバの故障の受理の検査 —— 故障の理由、戻っていれば undefined。Absent → その回答は拒まれる。 */
+  proxiedServerFault?: (server: string) => Promise<string | undefined>;
   /** ADR 0259 決定5: (codex, workspace) の組の検査。Absent → その組への回答は拒まれる。 */
   codexWorkspaceContainment?: CodexWorkspaceCheck;
   /** ADR 0266 決定3: 盤面の記録の器の dir —— 解放の検査はここへ一時ファイルを書いて消す。Absent → その確認への回答は拒まれる。 */
@@ -865,7 +867,7 @@ function checkoutArea({ containers }: Pick<QuarantineCheckDeps, "containers">): 
 /** 解除の門の map(ADR 0137 決定5)。材料が無い種類は map に載らず、その確認への
  *  回答は拒まれる —— 検証できないまま受理する経路は無い。 */
 export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
-  const { containment, registryAvailability, teardownAwaitingRegistry, teardownQuarantine, closeUnclosedSession, rerunPoll, recheckIssueExpansion, readGhVersion, recheckProtectedBranchCi, providerCliAuth, modelProbes, clock, harnessContainment, workerMcpReachability, recordDir, containers } = deps;
+  const { containment, registryAvailability, teardownAwaitingRegistry, teardownQuarantine, closeUnclosedSession, rerunPoll, recheckIssueExpansion, readGhVersion, recheckProtectedBranchCi, providerCliAuth, modelProbes, clock, harnessContainment, workerMcpReachability, proxiedServerFault, recordDir, containers } = deps;
   // modelProbes は下の `modelProbes &&` の内側でだけ呼ぶので、絞った型で受け取る
   const recheckRow = async (
     presentProbes: Partial<Record<Provider, ModelProbe>>,
@@ -896,6 +898,11 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     } catch (err) {
       throw new DomainError(hideTaskCheckoutLocations(deps.db, null, err instanceof Error ? err.message : String(err)));
     }
+  };
+  /** 直す先が registry の停止の検査は、fetch してから今の定義を読む。fetch できなければ拒む。 */
+  const refreshRegistry = async () => {
+    const registry = await registryAvailability?.();
+    if (registry && !registry.available) throw new DomainError(registry.reason ?? "cannot refresh the registry");
   };
   // 前半の項1つが落ちるか
   const fails = (predicate: PickupPredicate) => {
@@ -1171,8 +1178,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     // ADR 0453 決定5: 直すのは registry なので、fetch してから今のエントリを読み直す
     workspaceDeclaration: async (value) => {
       const { workspace } = parseAgentWorkspacePair(value!);
-      const registry = await registryAvailability?.();
-      if (registry && !registry.available) throw new DomainError(registry.reason ?? "cannot refresh the registry");
+      await refreshRegistry();
       const invalid = invalidDeclarationOf(resolveWorkspaceForAnswer(deps, workspace, "cannot recheck its registry entry"));
       if (invalid !== undefined) throw new DomainError(`the ${invalid.key} of workspace ${workspace} is still invalid: ${invalid.reason}`);
     },
@@ -1180,8 +1186,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
       skillInjection: async (value, _answer, _origin, questionId) => {
         const { agent, workspace } = parseAgentWorkspacePair(value!);
         const checked = await refuseOnError(async () => {
-          const registry = await registryAvailability?.();
-          if (registry && !registry.available) throw new Error(registry.reason ?? "cannot refresh the registry");
+          await refreshRegistry();
           const target = resolveWorkspaceForAnswer(deps, workspace, "cannot recheck skill injection");
           await withWorkspaceInFlightKey(deps.db, workspace, async () => {
             compareSkillInjectionRefs(deps.db, target, clock.now());
@@ -1410,6 +1415,14 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
       workerMcpReachability: async (value) => {
         const reachable = await workerMcpReachability(value as Harness);
         if (!reachable.available) throw new DomainError(`${value} Worker MCP reachability is still not established: ${reachable.reason}`);
+      },
+    }),
+    ...(proxiedServerFault && {
+      // 無い tool の付与は registry から外して直す(ADR 0327 決定7)
+      proxiedServer: async (value) => {
+        await refreshRegistry();
+        const fault = await proxiedServerFault(value!);
+        if (fault !== undefined) throw new DomainError(`the MCP server still cannot be used: ${fault}`);
       },
     }),
   };

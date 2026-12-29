@@ -105,6 +105,7 @@ it("preflight はどの workspace も cwd にしないので、容器が空に�
     call: boardCall,
   })();
   await vi.waitFor(() => expect(spawn.calls).toHaveLength(1));
+  spawn.processes[0]!.stdout.write(`${CODEX_CLI_VERSION}\n`);
   spawn.emitExitAt(0, 0, null);
   await vi.waitFor(() => expect(spawn.calls).toHaveLength(2));
   spawn.processes[1]!.stdout.write(skillsListAnswer(emptySkillsList(await requestedSkillsListCwd(spawn.processes[1]!)))); // skills/list
@@ -371,6 +372,24 @@ it.each([
   const { spawn, capability, index } = await driveCodexPreflight("sandboxProbe");
   spawn.emitExitAt(index, code, signal);
   expect(await capability).toEqual(answer);
+});
+
+it.each([
+  ["何も出力せずに正常に終われば", 0, "`codex --version` exited normally and printed nothing"],
+  ["0 以外の exit で終われば", 1, "`codex --version` exited 1"],
+])("preflight の `--version` が%s、観測不能(ADR 0537 追記 #5522)", async (_, exitCode, happened) => {
+  const capability = createCodexCapabilityCheck({
+    executable: "/opt/tidepool/bin/codex",
+    codexHome: "/nonexistent/codex-home",
+    codexHomesDir: await tempDir("tidepool-codex-homes-"),
+    call: asBoardCall(async () => ({ exitCode, stdout: "\n", stderr: "" })),
+  });
+  expect(await capability()).toEqual({ available: false, unobservable: true, reason: expect.stringContaining(happened) });
+});
+
+it("preflight の `--version` が別の版を答えれば、観測不能ではなく不成立(ADR 0537 追記 #5522)", async () => {
+  const { capability } = await driveCodexPreflight("complete", { cliVersion: "codex-cli 0.148.0" });
+  expect(await capability).toEqual({ available: false, reason: expect.stringContaining("Codex containment preflight version mismatch") });
 });
 
 it("permission canary の打ち切りは、実物の canary が3秒で終わらないときの exit である", async () => {

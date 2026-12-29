@@ -31,6 +31,10 @@ export interface BoardHomePlaces {
   hostRelayConfig: string;
   /** host relay の共有 secret(平文、mode 600)—— Mac の relay と VM の中の relay が同じものを照合する。 */
   hostRelaySecretFile: string;
+  /** 代理 MCP の上流(ADR 0327 決定4): 1行に1つ、`名前: URL`。registry は盤面を跨ぐので、盤面ごとに違う URL はここに置く。 */
+  proxiedMcpFile: string;
+  /** 代理 MCP の上流の資格情報(平文、mode 600): 1行に1つ、`名前: token`。 */
+  proxiedMcpTokensFile: string;
 }
 
 export interface BoardPlaces extends BoardHomePlaces {
@@ -52,6 +56,8 @@ function boardHomePlaces(home: string): BoardHomePlaces {
     revisionKeepRepo: join(at, "revision-keep.git"),
     hostRelayConfig: join(at, "host-relay.yaml"),
     hostRelaySecretFile: join(at, "host-relay-secret"),
+    proxiedMcpFile: join(at, "proxied-mcp.yaml"),
+    proxiedMcpTokensFile: join(at, "proxied-mcp-tokens.yaml"),
   };
 }
 
