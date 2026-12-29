@@ -480,8 +480,6 @@ describe("updateWorkspace: 出元 repo の書き込みの巻き戻し", () => {
   });
 });
 
-// ADR 0395 決定3: 出元 repo が宣言されたとき、扉が `task/*` を出元 repo へ送る(送るのは1本ずつ)。issue #3563: 失敗しても宣言は残り、同じ値をもう一度
-// 通せば送り直す。出元 repo は GitHub の名前なので、盤面が組んだ網の行き先を shim で手元の bare へ回す
 /** setup のみ: 決まった id の決着した task の行。`declaration` は pickup が記録した宣言で、無ければ記録は NULL。 */
 function recordedTask(db: Db, id: string, declaration?: Parameters<typeof stampTaskRecord>[2]) {
   db.prepare(
@@ -490,6 +488,8 @@ function recordedTask(db: Db, id: string, declaration?: Parameters<typeof stampT
   if (declaration) stampTaskRecord(db, id, declaration);
 }
 
+// ADR 0395 決定3: 出元 repo が宣言されたとき、扉が `task/*` を出元 repo へ送る(送るのは1本ずつ)。issue #3563: 失敗しても宣言は残り、同じ値をもう一度
+// 通せば送り直す。出元 repo は GitHub の名前なので、盤面が組んだ網の行き先を shim で手元の bare へ回す
 describe("updateWorkspace: タスクブランチを出元 repo へ送る", { timeout: GIT_FIXTURE_TEST_TIMEOUT }, () => {
   async function headRepoBoard() {
     const checkout = await makeWorkspace("lagoon");
