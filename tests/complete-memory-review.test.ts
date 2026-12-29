@@ -283,12 +283,12 @@ it("祖先の枝の移動は枝の項目を覆わず、その枝は unjudged で
   expect(() => completeMemoryReview(db, review, { judgments: [{ memory_entry: stays }] }, "auditor", at, "worker")).toThrow("unjudged: branch tools in scope tidepool —");
 });
 
-it("scope だけを変える移動(workspace → 盤面全体)は移動先の (path, 盤面全体) の項目を覆い、行を求めない(ADR 0282 決定4)", () => {
+it("scope だけを変える移動(workspace → 盤面全体)の提案は移動先の (path, 盤面全体) の項目を覆い、行を求めない(ADR 0282 決定4)", () => {
   const db = openDb(":memory:");
   register(db, "memory", true);
   const stored = [knowledge(db, "notes", null), knowledge(db, "notes")].map((memory_entry) => ({ memory_entry }));
   const { review, injected } = injectedReview(db);
-  moveMemoryBranchByMetaReview(db, declared, { scope: "tidepool", path: "notes", to_scope: null, to_path: "notes", mover: metaReview }, "worker", at, review.id);
+  proposeMemoryChange(db, declared, review.id, { op: "move", move: { branch: { scope: "tidepool", path: "notes" }, to_path: "notes" }, rationale: "r" }, "auditor", at);
 
   expect(injected).toEqual([...stored, { branch: "notes", scope: null }]);
   expect(completeMemoryReview(db, review, { judgments: stored }, "auditor", at, "worker").status).toBe("done");

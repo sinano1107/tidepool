@@ -88,7 +88,7 @@ it("meta-review の define_memory / fold_memory / move_memory / move_memory_bran
     const { event_id: decision } = await call("log_decision", { line: "the build note belongs board-wide" });
     const folded = await call("fold_memory", { scope: null, path: "toolchain", title: "Node 22", text: "Use Node 22.", replaces: [material], based_on_decision: decision });
     const moved = await call("move_memory", { entry_id: folded.entry_id, scope: null, path: "toolchain/node" });
-    const branch = await call("move_memory_branch", { scope: "sandbox", path: "build", to_scope: null, to_path: "builds" });
+    const branch = await call("move_memory_branch", { scope: "sandbox", path: "build", to_scope: "sandbox", to_path: "builds" });
     const dropped = await call("invalidate_memory", { entry_id: moved.entry_id, reason: "requirement_change" });
 
     expect(await writeRecords(review.id)).toEqual([defined, folded, moved, branch, dropped].map((r) => r.event_id));

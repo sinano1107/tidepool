@@ -319,10 +319,21 @@ it("move_memory_branch は枝を to_scope の to_path へ移して件数と行�
     await call("define_memory", { scope: "sandbox", path: "build", definition: "How sandbox builds." });
 
     expect(await call("move_memory_branch", { scope: "sandbox", path: "build", to_scope: "charts", to_path: "toolchain" })).toEqual({ isError: true, body: "unknown workspace: charts" });
-    const moved = await call("move_memory_branch", { scope: "sandbox", path: "build", to_scope: null, to_path: "toolchain" });
+    const moved = await call("move_memory_branch", { scope: "sandbox", path: "build", to_scope: "sandbox", to_path: "toolchain" });
 
     // 移るのは material と定義の2件
-    expect(moved).toEqual({ isError: false, body: { moved: 2, folded: 0, to_scope: null, to_path: "toolchain", event_id: expect.any(Number) } });
+    expect(moved).toEqual({ isError: false, body: { moved: 2, folded: 0, to_scope: "sandbox", to_path: "toolchain", event_id: expect.any(Number) } });
+  } finally {
+    await client.close();
+  }
+});
+
+it("propose_memory_change の op move は広げる移動を domain に届け、提案 question の id を返す(ADR 0449 決定6)", async () => {
+  const { client, call, material } = await boardWithMetaReview();
+  try {
+    const one = await call("propose_memory_change", { op: "move", move: { entry_id: material, to_path: "toolchain" }, rationale: "Every workspace needs it." });
+    expect(one).toEqual({ isError: false, body: { question_id: expect.any(String) } });
+    expect((await api(t.baseUrl, "GET", `/api/tasks/${one.body.question_id}`)).json.question_proposal).toMatchObject({ op: "move", moves: [{ id: material, path: "toolchain" }] });
   } finally {
     await client.close();
   }

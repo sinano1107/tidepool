@@ -198,8 +198,8 @@ export interface McpDeps {
    *  **回収済み観測**の後ろでしか走らない(ADR 0109 決定1)。Absent → 容器を
    *  持たない盤面なので、観測は即座に解決したものとして扱う。 */
   containers?: ProcessContainers;
-  /** ADR 0452 決定3: Harness ごとの、session の台帳から走っている subagent を数える口。台帳を持つ Harness の session は、口が無ければ
-   *  数えられないので回収される。 */
+  /** ADR 0452 決定3: Harness ごとの、session の台帳から走っている subagent を読む口。台帳を持つ Harness の session は、口が無ければ
+   *  確かめられないので回収される。 */
   subagentLedgers?: Partial<Record<Harness, (taskId: string, sessionId: number) => SubagentCount>>;
   pollNow: () => void;
   workspace?: WorkspaceConfig;
@@ -617,8 +617,8 @@ const WORK_PROCESS_SETTLE_MS = 3_000;
 const COMMAND_LINE_LIMIT = 300;
 const COMMAND_LINES_LIMIT = 20;
 
-/** 盤面が見た、まだ走っている作業(ADR 0452 決定2・3)。拒否文の節ごとに1つで、空なら何も走っていない。材料は容器の作業の process と
- *  走っている subagent。容器が無い・一覧が読めない・session の Harness の記録が無い・台帳が読めないのは worker に直せず、拒んでも
+/** 盤面が見た、まだ走っている作業と、止まっていると確かめられない subagent(ADR 0452 決定2・3 / ADR 0547 決定1)。拒否文の節ごとに1つで、
+ *  空なら何も走っていない。材料は容器の作業の process と session の subagent の台帳。容器が無い・一覧が読めない・session の Harness の記録が無い・台帳が読めないのは worker に直せず、拒んでも
  *  escalate を指すだけなので、拒まずに投げる(runner が回収する、ADR 0424 決定2)。 */
 function runningWork(deps: McpDeps, task: Task): string[] {
   const sessionId = deps.slot.currentSessionId!;
@@ -644,9 +644,14 @@ function runningProcesses(deps: McpDeps, sessionId: number, harness: Harness | u
   ];
 }
 
+/** ADR 0547 決定1: 盤面の verb にも同じ名前の `list_agents` があり、そちらを呼んでも門は開かない。 */
+const CODEX_LIST_AGENTS = "`list_agents` from your own `collaboration` tools, without arguments (it lists your subagents; it is not the Tidepool verb of the same name)";
+const UNCONFIRMED_SUBAGENTS = `The board cannot confirm that this session's subagents have stopped. Call ${CODEX_LIST_AGENTS} to show it.`;
+
 /** 走っている subagent の節(ADR 0452 決定3)。台帳はどの Harness の session も持つ。`worker_spawned` の
  *  記録の無い session は worker を起こしていないので数えない。台帳の読み口の無い盤面は数えられないので回収する(容器の無い盤面と同じ)。
- *  数えられなかった台帳は、待っても開かないので使える場合は escalate を名指す。 */
+ *  数えられなかった Claude の台帳は、待っても開かないので使える場合は escalate を名指す。Codex の子は、`list_agents` を呼び直せば確かめられる
+ *  (ADR 0547 決定4)。 */
 function runningSubagents(deps: McpDeps, task: Task, sessionId: number, harness: Harness | undefined): string[] {
   if (!harness) return [];
   const count = deps.subagentLedgers?.[harness];
@@ -656,15 +661,24 @@ function runningSubagents(deps: McpDeps, task: Task, sessionId: number, harness:
     const exit = resolverMarkOf(deps.db, task.id) ? "" : " Call escalate.";
     return [`The board cannot count this session's subagents: it saw ${counted.closed}, so this check stays closed for the rest of the session.${exit}`];
   }
+  if ("unconfirmed" in counted) return [UNCONFIRMED_SUBAGENTS];
+  if ("listedRunning" in counted) {
+    return [`Subagents still running in this session: ${counted.listedRunning.join(", ")}. Wait for them to finish or interrupt them, then call ${CODEX_LIST_AGENTS}.`];
+  }
   return counted.running > 0 ? [`Subagents still running in this session: ${counted.running}. Wait for them to finish or interrupt them.`] : [];
 }
 
-/** ADR 0452 決定2・4: 走っている作業の拒否。直し方を先に言い、盤面が見たものを後に名指す。解き手には escalate が無い(ADR 0482 決定11)。 */
-const stillRunningRefusal = (verb: string, running: string[], resolver: boolean) =>
-  new DomainError(
-    "work is still running in this session, so the board does not record it as finished. " +
-      `Wait for it to finish or stop it, then call ${verb} again.${resolver ? "" : " If you cannot, call escalate."}\n${running.join("\n")}`,
+/** ADR 0452 決定2・4: 走っている作業の拒否。直し方を先に言い、盤面が見たものを後に名指す。解き手には escalate が無い(ADR 0482 決定11)。
+ *  subagent を確かめられないだけなら、もう止まっているかもしれないので「走っている」とも「待て」とも言わない。 */
+const stillRunningRefusal = (verb: string, running: string[], resolver: boolean) => {
+  const [seen, fix] = running.every((section) => section === UNCONFIRMED_SUBAGENTS)
+    ? ["work may still be running", "Do what the next line says"]
+    : ["work is still running", "Wait for it to finish or stop it"];
+  return new DomainError(
+    `${seen} in this session, so the board does not record it as finished. ` +
+      `${fix}, then call ${verb} again.${resolver ? "" : " If you cannot, call escalate."}\n${running.join("\n")}`,
   );
+};
 
 type ReleasingVerbCall = [
   /** ADR 0452 決定1: 成果を記録する verb は true を、成果を主張しない verb は false を渡す。線は性質で引くので、解放系 verb
@@ -2230,7 +2244,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
           "by a successor a human wrote was approved with the human's amendment, or replaced by a consolidation the human amended; successor " +
           "shows the wording they approved instead. Candidates come in id order. " +
         nextDescription("list_memory_candidates", "candidates"), "metaReview", "attribution"),
-      inputSchema: { include_invalidated: z.boolean().optional(), kind: z.enum(["behavior", "exemplar"]).optional(), next },
+      inputSchema: { include_invalidated: z.boolean().optional(), kind: memoryListFilterSchema.shape.kind, next },
     },
     async (input) => run("list_memory_candidates", (reader, now) => pullMemoryList(deps.db, reader, "list_memory_candidates", input, now)),
   );
@@ -2263,7 +2277,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
   server.registerTool(
     "list_memory_proposals",
     {
-      description: withDefinitions("List every past memory proposal (approve, consolidate, invalidate) with the human's answer, amendment and comment, or " +
+      description: withDefinitions("List every past memory proposal (approve, consolidate, invalidate, move) with the human's answer, amendment and comment, or " +
         "why the board settled it as observed (an entry it pinned was invalidated first). A rejected or deferred proposal always carries the " +
         "human's reason or what is still undecided in comment — read it so you re-propose a rejected one only when that reason no longer holds, and can redraft closer to what they want. " +
         "Each pinned entry that was since moved or restored is listed in relocated with the entry its body now lives as (tail_id, path, scope) " +
@@ -2294,7 +2308,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
       description:
         withDefinitions("Draft or revise a branch definition in the given scope: one line declaring what is filed under the path. " +
         `The definition ${newTextSight(side)}; the definitions it replaces — the one already at this path in this scope, and those in ` +
-        "supersedes — stay until then. supersedes lists definitions at this path only; a " +
+        "supersedes — stay until then. The board asks the human at once with a proposal question (question_id); do not propose it again while that is open. supersedes lists definitions at this path only; a " +
         "definition at another path is refused. To rename a branch or merge two, use move_memory_branch, then revise the " +
         "definition in place. A definition in supersedes must " +
         "be in the same scope or, when this definition is whole-board, in any scope. " +
@@ -2329,7 +2343,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
       description: withDefinitions("Fold the entries in replaces into one successor. Give exactly one of: " +
         "scope, path, title, text and based_on_decision, to write a new Knowledge entry replacing Knowledge entries (based_on_decision " +
         `is the event id log_decision returned for your reasoning; it becomes the source, an inference) — it ${newTextSight(side)}; the entries in replaces ` +
-        "stay until a human approves it; or successor_id, an existing " +
+        "stay until a human approves it, and the board asks at once with a proposal question (question_id); or successor_id, an existing " +
         "approved entry: Knowledge into Knowledge, Behavior and Exemplar candidates into an approved Behavior or Exemplar — each entry in replaces is invalidated as superseded by it. The successor must cover every entry in replaces: its scope is whole-board or the same scope, and its addressee " +
         "is every agent or the same agent. An approved Behavior or Exemplar cannot be replaced here — propose a consolidate instead. " +
         BOARD_WRITE_LANGUAGE_RULE + side.reach, "behavior", "exemplar", "knowledge", ...reachTerms),
@@ -2352,9 +2366,12 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
   server.registerTool(
     "propose_memory_change",
     {
-      description: withDefinitions("Propose a Behavior or Exemplar change to the human as one approve / reject / defer question attached to this task. op approve asks to " +
-        "approve a Behavior or Exemplar candidate exactly as worded (candidate_id), even while entries it once proposed to replace are " +
-        "still live. op consolidate replaces the candidates, approved Behaviors and Exemplars in replaces with one successor: text, " +
+      description: withDefinitions("Propose a memory change to the human as one approve / reject / defer question attached to this task. op approve asks to " +
+        "approve a candidate of any kind exactly as worded (candidate_id). Approving a Knowledge or Definition candidate also replaces the entries it was written to " +
+        "replace, and the question shows them; a Behavior or Exemplar candidate can be approved even while entries it once proposed to replace are " +
+        "still live. op move asks to widen a workspace entry or branch to the whole board (move); approval moves exactly the entries the question shows, " +
+        "and each keeps its text and state, so a candidate stays a candidate. It is refused when it includes an approved Behavior or Exemplar or an entry an open proposal " +
+        "question names. op consolidate replaces the candidates, approved Behaviors and Exemplars in replaces with one successor: text, " +
         "drafted as a new candidate; successor_id, an approved Behavior or Exemplar you keep instead; or candidate_id, an existing " +
         "Behavior or Exemplar candidate. With successor_id, replaces takes approved entries only; fold a candidate into an existing approved " +
         "entry with fold_memory's successor_id. Re-propose a consolidation that went stale or was deferred with its candidate_id and the " +
@@ -2367,9 +2384,18 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
         PROMOTION_RULE +
         " " +
         "The board applies the answer itself, so you can complete this task without waiting for it. Returns the question id. " +
-        BOARD_WRITE_LANGUAGE_RULE + side.reach, "behavior", "exemplar", ...reachTerms),
+        BOARD_WRITE_LANGUAGE_RULE + side.reach, "behavior", "exemplar", "knowledge", "definition", ...reachTerms),
       inputSchema: {
-        op: z.enum(["approve", "consolidate", "invalidate"]),
+        op: z.enum(["approve", "consolidate", "invalidate", "move"]),
+        move: z
+          .object({
+            entry_id: z.number().int().optional(),
+            branch: z.object({ scope: requiredTextSchema, path: requiredTextSchema }).optional(),
+            to_path: requiredTextSchema,
+            merge: z.boolean().optional(),
+          })
+          .optional()
+          .describe("op move: one entry (entry_id) or a whole branch (branch: a workspace name and a path), and its path in the whole board. merge is for a branch, as in move_memory_branch."),
         candidate_id: z.number().int().optional(),
         text: z
           .object({
@@ -2424,11 +2450,11 @@ function registerMemoryMoves(server: McpServer, deps: McpDeps, run: MetaReviewRu
   server.registerTool(
     "move_memory",
     {
-      description: withDefinitions("Move one entry to another path in its scope, or widen it to the whole board: the board copies it — title, text, " +
+      description: withDefinitions("Move one entry to another path in its scope: the board copies it — title, text, " +
         "source, author, state and approval included — into a new entry and invalidates the old one as path_moved. Any kind, " +
-        "approved or candidate. scope is the entry's own scope or null (whole-board). Refused: narrowing to a workspace or " +
-        "moving between workspaces; changing the scope of an approved Behavior or Exemplar, or of an entry an open proposal " +
-        "question names; changing a Definition's path (use move_memory_branch)." + side.reach, "behavior", "exemplar", "definition", ...reachTerms),
+        "approved or candidate. scope is the entry's own scope (null = whole-board). Refused: changing the scope" +
+        (side.activity === "meta_review" ? " (to widen an entry to the whole board, use propose_memory_change op move)" : "") +
+        "; changing a Definition's path (use move_memory_branch)." + side.reach, "definition", ...reachTerms),
       inputSchema: { entry_id: z.number().int(), scope, path: requiredTextSchema },
     },
     async (input) =>
@@ -2439,14 +2465,14 @@ function registerMemoryMoves(server: McpServer, deps: McpDeps, run: MetaReviewRu
     "move_memory_branch",
     {
       description: withDefinitions("Move a branch — every live entry at path or under it in scope — to to_path in to_scope, in one step. This is how " +
-        "a branch is renamed and how two branches are merged. to_scope is scope or null (whole-board); widening is refused " +
-        "as a whole when the branch holds an approved Behavior or Exemplar or an entry an open proposal question names. " +
+        "a branch is renamed and how two branches are merged. to_scope is the same as scope" +
+        (side.activity === "meta_review" ? " (to widen a branch to the whole board, use propose_memory_change op move). " : ". ") +
         "Moving a whole-board branch to another whole-board path also carries every workspace's entries under path, each " +
         "staying in its own scope. When a moved Definition would land on a path already defined in its scope, the move is " +
         "refused and names every such pair. To merge, pass merge: true: each of those Definitions is folded into the one " +
         "already there (superseded — the destination's wording stays; revise it in place with " + (side.judges ? "define_memory" : "replace_memory") + " before or " +
         "after) and everything else moves. merge: true is refused when no such pair exists. Returns moved and folded (how " +
-        "many entries were moved and how many Definitions were folded) with to_scope and to_path." + side.reach, "behavior", "exemplar", "definition", ...reachTerms),
+        "many entries were moved and how many Definitions were folded) with to_scope and to_path." + side.reach, "definition", ...reachTerms),
       inputSchema: { scope, path: requiredTextSchema, to_scope: scope, to_path: requiredTextSchema, merge: z.boolean().optional() },
     },
     // 照合は行き先の scope だけ —— 移動元は行を引くだけ(人間の面の枝ごとの移動と同じ、ADR 0173 決定2)
@@ -2460,8 +2486,8 @@ function registerMemoryMoves(server: McpServer, deps: McpDeps, run: MetaReviewRu
   server.registerTool(
     "invalidate_memory",
     {
-      description: withDefinitions("Drop a candidate (Behavior or Exemplar), Knowledge entry, or Definition with no successor. reason is " +
-        "capability / environment / requirement_change, or rejected — only for a candidate that will become neither a Behavior nor an Exemplar. " +
+      description: withDefinitions("Drop a candidate of any kind, a Knowledge entry, or a Definition with no successor. reason is " +
+        "capability / environment / requirement_change, or rejected — only for a candidate you judge should not be approved. " +
         (side.judges
           ? "To replace an entry, use fold_memory, define_memory's supersedes, move_memory or move_memory_branch. " +
             "An approved Behavior or Exemplar cannot be invalidated here — propose it instead."

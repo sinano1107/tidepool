@@ -1080,6 +1080,7 @@ describe("CodexWorker (ADR 0098)", () => {
       `hooks.PostToolUse=[${declared("^(collaboration.*|spawn_agent|multi_agent_v1.*)$")},${declared("^(Bash|apply_patch)$", hookLedger)}]`,
       `hooks.SubagentStart=[${declared(null)}]`,
       `hooks.SubagentStop=[${declared(null)}]`,
+      `hooks.PreModelRequest=[${declared(null)}]`,
     ]);
     // 門の識別は agent_id 1本(ADR 0130 決定1)—— state file の env は渡らない
     expect(call.env.TIDEPOOL_SUBAGENT_STATE).toBeUndefined();
@@ -2747,6 +2748,22 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(invoke(unwritable, stop)).toBe("");
     // PostToolUse も止めない —— Hook の台帳に書けなかった呼び出しは stdout の側が拾う(ADR 0469 決定1)
     expect(invoke(unwritable, { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "ls" }, tool_response: "a\n" })).toBe("");
+  });
+
+  it("the spawned ledger hook records a subagent's PreModelRequest and not the parent's (ADR 0547 決定3)", async () => {
+    const f = await fixture();
+    await f.start(task(f.db, "codex-model-request-hook"));
+    const ledger = join(f.codexHome, "tidepool-ledgers", "1.jsonl");
+    const invoke = (path: string, input: unknown) =>
+      execFileSync(process.execPath, [join(f.codexHome, "tidepool-hooks", "ledger.mjs"), path], { env: f.process.calls[0]!.env, input: JSON.stringify(input), encoding: "utf8" });
+    const parent = { hook_event_name: "PreModelRequest", turn_id: "t" };
+    const child = { ...parent, agent_id: "agent-1" };
+
+    expect(invoke(ledger, parent)).toBe("");
+    expect(existsSync(ledger)).toBe(false);
+    expect(invoke(ledger, child)).toBe("");
+    expect(readFileSync(ledger, "utf8")).toBe(`${JSON.stringify(child)}\n`);
+    expect(invoke(join(ledger, "under-a-file.jsonl"), child)).toBe("");
   });
 
   it("every ledger hook of a spawned session carries the session's limit, and at that size the hook writes no more and denies a PreToolUse (ADR 0477 決定3)", async () => {

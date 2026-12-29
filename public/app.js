@@ -712,6 +712,7 @@ function TpMemoryAmendment({ candidateId, onTranslate, onChange, onDeadAddressee
     onDeadAddressee(draft.addressee === base.dead);
   }, [base, draft]);
   if (!base) return error ? /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--coral-4)", marginBottom: 14 } }, error) : null;
+  const titled = base.kind !== "definition";
   const set = (key) => (e) => {
     setDraft({ ...draft, [key]: e.target.value });
     if (key === "title" || key === "text") setBack(null);
@@ -719,9 +720,9 @@ function TpMemoryAmendment({ candidateId, onTranslate, onChange, onDeadAddressee
   const translate = async (toEnglish) => {
     setError(null);
     try {
-      const out = await translateMemoryWording(onTranslate, { title: draft.title, text: draft.text }, toEnglish ? { title: draft.originalTitle, text: draft.originalText } : null);
+      const out = await translateMemoryWording(onTranslate, { ...titled && { title: draft.title }, text: draft.text }, toEnglish ? { ...titled && { title: draft.originalTitle }, text: draft.originalText } : null);
       setDraft({ ...draft, ...out.english });
-      setBack(`${out.back.title} \u2014 ${out.back.text}`);
+      setBack(titled ? `${out.back.title} \u2014 ${out.back.text}` : out.back.text);
     } catch (err) {
       setError(String(err.message || err));
     }
@@ -750,7 +751,7 @@ function TpMemoryAmendment({ candidateId, onTranslate, onChange, onDeadAddressee
       }
     ), error && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--coral-4)" } }, error));
   }
-  return /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8, marginBottom: 14 } }, onTranslate && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Input, { label: "Amend original title (optional)", value: draft.originalTitle, onChange: set("originalTitle") }), /* @__PURE__ */ React.createElement(Input, { label: "Amend original (optional)", multiline: true, rows: 3, value: draft.originalText, onChange: set("originalText") }), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", disabled: !!TidepoolRules.whyBlank(draft.originalTitle) || !!TidepoolRules.whyBlank(draft.originalText), onClick: () => translate(true) }, "Translate")), /* @__PURE__ */ React.createElement(Input, { label: "Title (English)", value: draft.title, onChange: set("title") }), /* @__PURE__ */ React.createElement(Input, { label: "English (approved as the canonical text)", multiline: true, rows: 3, value: draft.text, onChange: set("text") }), addressee, onTranslate && /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", disabled: !!TidepoolRules.whyBlank(draft.title) || !!TidepoolRules.whyBlank(draft.text), onClick: () => translate(false) }, "Back-translate"), back && /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" }, "data-testid": "amendment-back-translation" }, "back: ", back), error && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--coral-4)" } }, error));
+  return /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8, marginBottom: 14 } }, onTranslate && /* @__PURE__ */ React.createElement(React.Fragment, null, titled && /* @__PURE__ */ React.createElement(Input, { label: "Amend original title (optional)", value: draft.originalTitle, onChange: set("originalTitle") }), /* @__PURE__ */ React.createElement(Input, { label: "Amend original (optional)", multiline: true, rows: 3, value: draft.originalText, onChange: set("originalText") }), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", disabled: titled && !!TidepoolRules.whyBlank(draft.originalTitle) || !!TidepoolRules.whyBlank(draft.originalText), onClick: () => translate(true) }, "Translate")), titled && /* @__PURE__ */ React.createElement(Input, { label: "Title (English)", value: draft.title, onChange: set("title") }), /* @__PURE__ */ React.createElement(Input, { label: "English (approved as the canonical text)", multiline: true, rows: 3, value: draft.text, onChange: set("text") }), base.kind === "behavior" && addressee, onTranslate && /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", disabled: titled && !!TidepoolRules.whyBlank(draft.title) || !!TidepoolRules.whyBlank(draft.text), onClick: () => translate(false) }, "Back-translate"), back && /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" }, "data-testid": "amendment-back-translation" }, "back: ", back), error && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--coral-4)" } }, error));
 }
 const tpBytes = (bytes) => bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
 const tpMuted = { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" };

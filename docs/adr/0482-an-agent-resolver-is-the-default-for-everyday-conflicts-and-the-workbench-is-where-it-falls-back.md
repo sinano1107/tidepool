@@ -1,5 +1,10 @@
 # 日常の conflict は盤面が立てる agent の解き手が解き、作業台はその戻り先になる
 
+**Status 追記: 決定11 の託した作業台は、人間が何も足さなくても、conflict の印が残っていなければ `take in` で取り込める(2026-12-29、issue #5541)** —— 解き手は、走っている作業の門を
+開けられないとき、解き終えた merge も託す([ADR 0452](0452-a-verb-that-records-work-as-a-deliverable-is-refused-while-a-command-or-a-subagent-is-still-running.md) の Status 追記)。託した tip のままの `take in` を拒む今の形では、直す所の無い人間が空の commit を積むしかない。印が残っていれば今どおり拒む。
+代償は、印の残らない conflict(削除と変更など)が人間の commit 無しで通ること —— 人間は解き手の分析を読んで答えるので、`take in` をその解決の受け入れと読む。
+もう1つの代償は、決定8 の review が付かないこと —— 判じるのは解き手の完了だけなので、託した解決を見るのは人間だけになる。question は、解決が review を受けていないことを言う。託した解決にも review を付ける形は、人間の前に agent の review を待つ経路が増えるので採らない。
+
 **Status 追記: 決定9 の「人間が答える前に解き手が解いておく」と決定3 の「解き手は盤面が人間の回答なしに立てる」は、merge question の開いている PR では、CI が緑になる前だけになる —— 盤面が最後に push した head の CI が緑なら、盤面は conflict を解かずに置いて記録し、人間の `merge` 回答を契機に解く([ADR 0529](0529-a-merge-is-pinned-to-the-head-and-protected-branch-its-ci-tested-and-a-stale-pair-is-caught-up-and-retested.md) 決定5 の、回答が古い組に当たった道)。一度 `merge` と答えられた head は、緑でも今どおり解く —— 回答の直後に止まった解決を、人間に答え直させずに拾うため。先に解く理由は人間がすぐ merge できることだったが、ADR 0529 の後は保護ブランチが進めば回答は走らせ直しで一度拒まれるので、先の解決は保護ブランチが進むたびに無駄になり、人間の返事が遅いほど費用が増える。緑でない head を解くのは、conflict している PR では GitHub が CI を始めず、人間が判断できないから。代償は、`merge` の後に解き手を待つこと。回数の上限で止める形は、超えた後に再び解く契機が別に要るので採らない。無人 merge のキューと `external` の PR は変わらない(2026-12-29、issue #5007)。**
 
 **Status 追記: 決定9 の conflict が古い読みかどうかは、PR の読みが返す base でなく、保護ブランチの今の先端で判じる —— GitHub の返す base は、保護ブランチが進んでも PR への push まで動かない(実測は issue #5243)。check が猶予の後も未報告の PR は、`mergeable` に依らず手元の merge で conflict を確かめる。昇格を断念した根の PR は、盤面が push しないので追いつきへ渡さない([ADR 0227](0227-an-empty-check-rollup-is-not-green-and-waits-a-grace-from-the-boards-own-push.md) の Status 追記、2026-12-29、issue #5523)。**

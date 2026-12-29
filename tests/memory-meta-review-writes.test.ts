@@ -23,7 +23,7 @@ import {
   recordKnowledge,
   rejectMemoryProposal,
 } from "../src/memory.js";
-import { completeTask, getTask, logDecision, type MemoryProposal, pickupTask, registerTask } from "../src/tasks.js";
+import { completeTask, getTask, listChildren, logDecision, type MemoryProposal, pickupTask, registerTask } from "../src/tasks.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import { bundledObjection, HUMAN_WEBUI, rewriteTreeContext, STORED_TREE_CONTEXT_RENDERED, WORK_COMPLETION, WORKER_SPAWNED, writerTask } from "./harness.js";
 
@@ -142,21 +142,49 @@ it("meta-review の move_memory は4種別の approved / candidate を同じ sco
   });
 });
 
-it("meta-review の move_memory は Knowledge・Definition・candidate を workspace から盤面全体へ広げ、書き手と状態を継ぐ(ADR 0176 決定2)", () => {
-  const { db, replaced } = approvedPair();
+/** 盤面全体へ広げる移動の提案(ADR 0449 決定6)と、その承認。 */
+const widen = (db: ReturnType<typeof openDb>, taskId: string, move: Parameters<typeof proposeMemoryChange>[3]["move"]) =>
+  getTask(db, proposeMemoryChange(db, declared, taskId, { op: "move", move, rationale: "Every workspace needs it." }, "auditor", at).question_id)!;
+const approveQuestion = (db: ReturnType<typeof openDb>, question: ReturnType<typeof widen>) =>
+  approveMemoryProposal(db, declared, question.question_proposal as MemoryProposal, question.id, "webui", at);
+
+it("広げる移動の提案は Knowledge・Definition・candidate を承認まで動かさず、承認で盤面全体へ移して書き手・状態・出所の種別を継ぐ —— 移動は question の印を持ち、直接の move_memory は提案へ案内して拒む(ADR 0449 決定6)", () => {
+  const { db, task, replaced } = approvedPair();
   const moves: Array<[number, string]> = [
     [knowledgeEntry(db, "tidepool"), "toolchain/node"],
-    [definitionEntry(db), "build"],
+    [humanDefinition(db, "tidepool", "build"), "build"],
     [replaced("Two commits per migration"), "habits"],
   ];
+  const before = listMemoryEntries(db, {});
+  for (const [entry_id, path] of moves) {
+    expect(() => moveMemoryByMetaReview(db, declared, { entry_id, scope: null, path, mover: metaReview }, "worker", at, writerTask(db))).toThrow("propose it with propose_memory_change op move");
+  }
+  const questions = moves.map(([entry_id, to_path]) => widen(db, task.id, { entry_id, to_path }));
+  expect(listMemoryEntries(db, {})).toEqual(before);
+  expect(questions[0]!.question_items![0]!.detail).toContain(`Widen approved knowledge #${moves[0]![0]} from scope tidepool to the whole board, at toolchain/node.`);
 
-  const widened = moves.map(([entry_id, path]) => moveMemoryByMetaReview(db, declared, { entry_id, scope: null, path, mover: metaReview }, "worker", at, writerTask(db)).entry_id);
+  for (const question of questions) approveQuestion(db, question);
 
-  expect(widened.map((id) => entry(db, id))).toMatchObject([
-    { kind: "knowledge", state: "approved", scope: null, path: "toolchain/node", author: HUMAN_AUTHOR },
-    { kind: "definition", state: "candidate", scope: null, path: "build", author: metaReview },
-    { kind: "behavior", state: "candidate", scope: null, path: "habits", author: { activity: "rca", name: "auditor" } },
+  expect(moves.map(([id]) => entry(db, entry(db, id)!.successor_id!))).toMatchObject([
+    { kind: "knowledge", state: "approved", scope: null, path: "toolchain/node", author: HUMAN_AUTHOR, source_kind: "human" },
+    { kind: "definition", state: "approved", scope: null, path: "build", author: HUMAN_AUTHOR, source_kind: "human" },
+    { kind: "behavior", state: "candidate", scope: null, path: "habits", author: { activity: "rca", name: "auditor" }, source_kind: entry(db, moves[2]![0])!.source_kind },
   ]);
+  expect(moves.map(([id]) => entry(db, id))).toMatchObject(questions.map(({ id }) => ({ invalidation_reason: "path_moved", invalidated_by: { question_id: id } })));
+});
+
+it("広げる移動の提案の reject は何も動かさず、提案の後に落ちたエントリを含む提案は陳腐化して閉じる", () => {
+  const { db, task } = board();
+  const [kept, dropped] = [knowledgeEntry(db, "tidepool"), knowledgeEntry(db, "tidepool")];
+  const refused = widen(db, task.id, { entry_id: kept, to_path: "toolchain" });
+  const stale = widen(db, task.id, { entry_id: dropped, to_path: "toolchain" });
+
+  rejectMemoryProposal(db, refused.question_proposal as MemoryProposal, refused.id, "webui", at);
+  invalidateMemoryEntry(db, { entry_id: dropped, reason: "environment" }, "human", "webui", at);
+
+  expect(entry(db, kept)).toMatchObject({ scope: "tidepool", path: "habits", invalidation_reason: null });
+  expect(getTask(db, stale.id)!.status).toBe("done");
+  expect(() => approveQuestion(db, stale)).toThrow(/stale/);
 });
 
 /** meta-review の scope を跨ぐ移動の門(ADR 0176 決定2〜4)。approved の Exemplar は workspace にも1つ置く。 */
@@ -169,7 +197,9 @@ function rescoping() {
     return proposal.candidate_id;
   };
   const move = (entry_id: number, scope: string | null) => () => moveMemoryByMetaReview(db, declared, { entry_id, scope, path: "moved", mover: metaReview }, "worker", at, writerTask(db));
-  return { ...fixture, workspaceExemplar, move };
+  /** scope を変える移動: 盤面全体へ広げるなら提案、それ以外は直接の移動。 */
+  const rescope = (entry_id: number, scope: string | null) => (scope === null ? () => widen(db, fixture.task.id, { entry_id, to_path: "moved" }) : move(entry_id, scope));
+  return { ...fixture, workspaceExemplar, move, rescope };
 }
 type Rescoping = ReturnType<typeof rescoping>;
 const pinned = /open proposal question/;
@@ -209,12 +239,12 @@ it.each([
     },
     pinned,
   ],
-] as const)("meta-review の move_memory で%s移すと domain error で何も書かず、同じエントリの同じ scope の中の移動は通る(ADR 0176 決定2〜4)", (_, setup, refusal) => {
+] as const)("meta-review が%s移すと、広げる移動は提案の時点で、それ以外は move_memory が domain error で拒んで何も書かず、同じエントリの同じ scope の中の移動は通る(ADR 0176 決定2〜4)", (_, setup, refusal) => {
   const fixture = rescoping();
   const [id, scope] = setup(fixture) as [number, string | null];
   const before = listMemoryEntries(fixture.db, {});
 
-  expect(fixture.move(id, scope)).toThrow(refusal);
+  expect(fixture.rescope(id, scope)).toThrow(refusal);
   expect(listMemoryEntries(fixture.db, {})).toEqual(before);
   const { scope: own } = entry(fixture.db, id)!;
   expect(entry(fixture.db, fixture.move(id, own)().entry_id)).toMatchObject({ scope: own, path: "moved" });
@@ -246,17 +276,23 @@ it("meta-review の move_memory_branch は同じ scope の中で枝を改名し�
   expect(liveUnder(f.db, "tidepool", "habits")).toEqual([]);
 });
 
-it("meta-review の move_memory_branch は approved の Behavior / Exemplar も名指されたエントリも無い workspace の枝を盤面全体へ広げる(ADR 0176 決定2)", () => {
+it("枝ごとの広げる移動の提案は、配下のエントリと行き先をすべて見せ、承認で見せたものだけを盤面全体へ広げる —— 提案の後に枝に入ったエントリは残る(ADR 0449 決定6)", () => {
   const f = rescoping();
-  defineMemoryByMetaReview(f.db, declared, { scope: "tidepool", path: "habits/workflow", text: "How we work.", author: metaReview }, "worker", at, writerTask(f.db));
+  humanDefinition(f.db, "tidepool", "habits/workflow");
   knowledgeEntry(f.db, "tidepool");
   f.replaced("Rebase before push");
   const under = liveUnder(f.db, "tidepool", "habits");
 
-  const { moved } = moveBranch(f.db, "tidepool", null);
+  expect(() => moveBranch(f.db, "tidepool", null)).toThrow("propose it with propose_memory_change op move");
+  const question = widen(f.db, f.task.id, { branch: { scope: "tidepool", path: "habits" }, to_path: "practices" });
+  const { detail } = question.question_items![0]!;
+  const to = (path: string) => path.replace(/^habits/, "practices");
+  for (const e of under) expect(detail).toContain(`#${e.id} (${e.state} ${e.kind}, addressee: every agent) ${e.path} → ${to(e.path)}: `);
+  const later = knowledgeEntry(f.db, "tidepool");
+  approveQuestion(f.db, question);
 
-  expect(moved.map(({ successor_id }) => entry(f.db, successor_id))).toMatchObject(under.map(({ kind, state, path }) => ({ kind, state, scope: null, path })));
-  expect(liveUnder(f.db, "tidepool", "habits")).toEqual([]);
+  expect(under.map(({ id }) => entry(f.db, entry(f.db, id)!.successor_id!))).toMatchObject(under.map(({ kind, state, path }) => ({ kind, state, scope: null, path: to(path) })));
+  expect(liveUnder(f.db, "tidepool", "habits").map((e) => e.id)).toEqual([later]);
 });
 
 it("meta-review の move_memory_branch の盤面全体 → 盤面全体の移動は、workspace の approved の Behavior / Exemplar を運んでも scope が変わらないので門に掛からず、それぞれの scope のまま移す(ADR 0177 決定5)", () => {
@@ -272,7 +308,7 @@ it("meta-review の move_memory_branch の盤面全体 → 盤面全体の移動
   expect(liveUnder(f.db, "tidepool", "habits")).toEqual([]);
 });
 
-it("meta-review の move_memory_branch は scope が変わるとき、配下に approved の Behavior / Exemplar か open な提案が名指すエントリが1件でもあれば全体を domain error で拒んでそのすべてを名指し、行き先が別 workspace・狭める向きも拒む —— どれも何も変わらない(ADR 0176 決定2・5)", () => {
+it("枝ごとの広げる移動の提案は、配下に approved の Behavior / Exemplar か open な提案が名指すエントリが1件でもあれば全体を domain error で拒んでそのすべてを名指し、move_memory_branch は行き先が別 workspace・狭める向きを拒む —— どれも何も変わらない(ADR 0176 決定2・5)", () => {
   const f = rescoping();
   defineMemoryByMetaReview(f.db, declared, { scope: "tidepool", path: "habits/workflow", text: "How we work.", author: metaReview }, "worker", at, writerTask(f.db));
   knowledgeEntry(f.db, "tidepool");
@@ -283,7 +319,7 @@ it("meta-review の move_memory_branch は scope が変わるとき、配下に 
   const before = listMemoryEntries(f.db, {});
 
   for (const id of [approved, exemplar, replaced, candidate_id]) {
-    expect(() => moveBranch(f.db, "tidepool", null)).toThrow(`memory entry ${id} (`);
+    expect(() => widen(f.db, f.task.id, { branch: { scope: "tidepool", path: "habits" }, to_path: "habits" })).toThrow(`memory entry ${id} (`);
   }
   expect(() => moveBranch(f.db, "tidepool", "charts")).toThrow(DomainError);
   // 盤面全体の枝(approvedPair の approved の Behavior / Exemplar)を workspace へ
@@ -291,43 +327,121 @@ it("meta-review の move_memory_branch は scope が変わるとき、配下に 
   expect(listMemoryEntries(f.db, {})).toEqual(before);
 });
 
-it("meta-review の move_memory_branch は NFD の path でも NFC で記録した配下に scope の門を掛けるので、approved の Behavior を含む枝を盤面全体へ広げられない(#1191)", () => {
+it("枝ごとの広げる移動の提案は NFD の path でも NFC で記録した配下に scope の門を掛けるので、approved の Behavior を含む枝を盤面全体へ広げられない(#1191)", () => {
   const f = approvedPair();
   const proposal = f.consolidate([f.replaced("Pin npm")], { scope: "tidepool", path: "ガイド".normalize("NFC"), title: "Pin npm", text: "Pin npm." });
   approveMemoryProposal(f.db, declared, proposal, "question-guide", "webui", at);
   const before = listMemoryEntries(f.db, {});
 
   expect(() =>
-    moveMemoryBranchByMetaReview(f.db, declared, { scope: "tidepool", path: "ガイド".normalize("NFD"), to_scope: null, to_path: "ガイド", mover: metaReview }, "worker", at, writerTask(f.db)),
+    widen(f.db, f.task.id, { branch: { scope: "tidepool", path: "ガイド".normalize("NFD") }, to_path: "ガイド" }),
   ).toThrow(`memory entry ${proposal.candidate_id} (an approved behavior)`);
   expect(listMemoryEntries(f.db, {})).toEqual(before);
 });
 
 it.each([
-  ["同じ scope の中で", "tidepool"],
-  ["盤面全体へ広げる向きで", null],
-] as const)("meta-review の move_memory_branch の merge は%s、移される定義を行き先の定義へ meta_review の印で畳み、残りを移す(ADR 0177 決定7)", (_, to_scope) => {
-  const { db } = board();
+  ["move_memory_branch の merge は同じ scope の中で", "tidepool"],
+  ["広げる移動の提案の merge は承認で", null],
+] as const)("meta-review の%s、移される定義を行き先の定義へ畳み、残りを移す(ADR 0177 決定7 / ADR 0449 決定6)", (_, to_scope) => {
+  const { db, task } = board();
   const old = humanDefinition(db, "tidepool", "habits", "How we work.");
   const fact = knowledgeEntry(db, "tidepool");
   const kept = humanDefinition(db, to_scope, "practices", "How we practise.");
 
-  const { moved, folded } = moveBranch(db, "tidepool", to_scope, "practices", true);
+  let by: object = { activity: "meta_review" };
+  if (to_scope === null) {
+    const move = { branch: { scope: "tidepool", path: "habits" }, to_path: "practices" };
+    expect(() => widen(db, task.id, move)).toThrow("pass merge: true");
+    const question = widen(db, task.id, { ...move, merge: true });
+    expect(question.question_items![0]!.detail).toContain(`#${old} (approved definition, addressee: every agent) at habits is replaced by whole-board definition #${kept} (How we practise.): How we work.`);
+    expect(entry(db, old)!.invalidation_reason).toBeNull();
+    approveQuestion(db, question);
+    by = { question_id: question.id };
+  } else moveBranch(db, "tidepool", to_scope, "practices", true);
 
-  expect(folded).toEqual([{ entry_id: old, successor_id: kept }]);
-  expect(entry(db, old)).toMatchObject({ invalidation_reason: "superseded", successor_id: kept, invalidated_by: { activity: "meta_review" } });
-  expect(moved).toEqual([{ entry_id: fact, successor_id: expect.any(Number) }]);
-  expect(entry(db, moved[0]!.successor_id)).toMatchObject({ scope: to_scope, path: "practices", invalidation_reason: null });
+  expect(entry(db, old)).toMatchObject({ invalidation_reason: "superseded", successor_id: kept, invalidated_by: by });
+  expect(entry(db, fact)).toMatchObject({ invalidation_reason: "path_moved" });
+  expect(entry(db, entry(db, fact)!.successor_id!)).toMatchObject({ scope: to_scope, path: "practices", invalidation_reason: null });
 });
 
-it("meta-review の move_memory_branch の merge も、scope の門に掛かる行(approved の Behavior)が配下にあれば全体を domain error で拒み何も変わらない(ADR 0177 決定7 / ADR 0176 決定2)", () => {
+/** 2つの定義を持つ枝を盤面全体へ merge で広げる提案: habits は行き先の practices に畳まれ、habits/git は移るだけ、と question が見せる。 */
+function shownMerge() {
+  const { db, task } = board();
+  const old = humanDefinition(db, "tidepool", "habits", "How we work.");
+  const moving = humanDefinition(db, "tidepool", "habits/git", "How we use git.");
+  const kept = humanDefinition(db, null, "practices", "How we practise.");
+  const question = widen(db, task.id, { branch: { scope: "tidepool", path: "habits" }, to_path: "practices", merge: true });
+  const revise = (path: string, text: string, supersedes?: number[]) => defineMemoryBranch(db, declared, { scope: null, path, text, supersedes, author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  return { db, old, moving, kept, question, revise };
+}
+
+it.each([
+  ["見せた行き先の定義を人間が書き直す", ({ old, kept, revise }) => {
+    const revised = revise("practices", "How everyone practises.", [kept]);
+    return `definition #${old} replaced by #${kept}, but approving now would replace it with #${revised}`;
+  }],
+  ["移るだけと見せた定義の行き先を人間が定義する", ({ moving, revise }) => {
+    const added = revise("practices/git", "How everyone uses git.");
+    return `definition #${moving} only moving, but approving now would replace it with #${added}`;
+  }],
+  ["見せた行き先の定義が無くなる", ({ db, old, kept }) => {
+    invalidateMemoryEntry(db, { entry_id: kept, reason: "environment" }, "human", "webui", at);
+    return `definition #${old} replaced by #${kept}, but approving now would only move it`;
+  }],
+] as Array<[string, (f: ReturnType<typeof shownMerge>) => string]>)("枝ごとの広げる移動の提案は、question の後に%sと、見せた置き換えと違うので承認は拒まれて何も変わらず、reject は通る", (_, change) => {
+  const f = shownMerge();
+  const refusal = change(f);
+  const before = listMemoryEntries(f.db, {});
+
+  expect(getTask(f.db, f.question.id)!.status).toBe("todo");
+  expect(() => approveQuestion(f.db, f.question)).toThrow(refusal);
+  rejectMemoryProposal(f.db, f.question.question_proposal as MemoryProposal, f.question.id, "webui", at);
+  expect(listMemoryEntries(f.db, {})).toEqual(before);
+});
+
+it("枝ごとの広げる移動の提案の承認は、見せた行き先の定義が question の後に移されて戻っても、同じ本文の複製へ畳む", () => {
+  const { db, old, kept, question } = shownMerge();
+  const move = (path: string, to_path: string) => moveMemoryBranchByMetaReview(db, declared, { scope: null, path, to_scope: null, to_path, mover: metaReview }, "worker", at, writerTask(db)).moved[0]!.successor_id;
+  move("practices", "elsewhere");
+  const back = move("elsewhere", "practices");
+
+  approveQuestion(db, question);
+
+  expect([kept, old].map((id) => entry(db, id))).toMatchObject([{ invalidation_reason: "path_moved" }, { invalidation_reason: "superseded", successor_id: back }]);
+});
+
+it.each([
+  ["entry_id も branch も無い", () => ({ to_path: "x" }), "exactly one of move.entry_id and move.branch"],
+  ["1件の移動に merge", (id: number) => ({ entry_id: id, to_path: "x", merge: true }), "move.merge is for a branch"],
+  ["盤面全体のエントリ", (_: number, whole: number) => ({ entry_id: whole, to_path: "x" }), "move a whole-board entry or branch directly"],
+  ["エントリの無い枝", () => ({ branch: { scope: "tidepool", path: "nowhere" }, to_path: "x" }), "no live memory entry at nowhere"],
+] as const)("広げる移動の提案は%sなら domain error で、question を立てない", (_, move, refusal) => {
+  const { db, task } = board();
+  const [local, whole] = [knowledgeEntry(db, "tidepool"), knowledgeEntry(db)];
+
+  expect(() => widen(db, task.id, move(local, whole))).toThrow(refusal);
+  expect(listChildren(db, task.id)).toEqual([]);
+});
+
+it("広げる移動の提案は Definition の path を1件では変えず、承認前の定義どうしの merge はどちらかを落とすよう言って拒む", () => {
+  const { db, task } = board();
+  const definition = humanDefinition(db, "tidepool", "build");
+  expect(() => widen(db, task.id, { entry_id: definition, to_path: "make" })).toThrow("widen the whole branch (move.branch) to change its path");
+
+  const author = { activity: "worker_verb" as const, name: "deckhand" };
+  const drafted = (scope: string | null, path: string) => defineMemoryBranch(db, declared, { scope, path, text: `${path}.`, author }, "worker", at, writerTask(db)).entry_id;
+  const [from, into] = [drafted("tidepool", "habits"), drafted(null, "practices")];
+  expect(() => widen(db, task.id, { branch: { scope: "tidepool", path: "habits" }, to_path: "practices", merge: true })).toThrow(`definitions ${from} and ${into} at practices are both unapproved`);
+});
+
+it("枝ごとの広げる移動の提案の merge も、scope の門に掛かる行(approved の Behavior)が配下にあれば全体を domain error で拒み何も変わらない(ADR 0177 決定7 / ADR 0176 決定2)", () => {
   const f = rescoping();
   defineMemoryByMetaReview(f.db, declared, { scope: "tidepool", path: "habits/workflow", text: "How we work.", author: metaReview }, "worker", at, writerTask(f.db));
   const approved = f.approvedReplaced("Pin npm");
   defineMemoryByMetaReview(f.db, declared, { scope: null, path: "practices/workflow", text: "How we practise.", author: metaReview }, "worker", at, writerTask(f.db));
   const before = listMemoryEntries(f.db, {});
 
-  expect(() => moveBranch(f.db, "tidepool", null, "practices", true)).toThrow(`memory entry ${approved} (an approved behavior)`);
+  expect(() => widen(f.db, f.task.id, { branch: { scope: "tidepool", path: "habits" }, to_path: "practices", merge: true })).toThrow(`memory entry ${approved} (an approved behavior)`);
   expect(listMemoryEntries(f.db, {})).toEqual(before);
 });
 
