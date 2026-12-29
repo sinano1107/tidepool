@@ -106,6 +106,7 @@ import type { TranslationClient } from "../src/translate.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { startWatchdog, type WatchdogConfig } from "../src/watchdog.js";
 import type { WorkerAdapter, WorkerExit, WorkerExitClassification } from "../src/worker.js";
+import { homeWorkerArea } from "../src/worker-area.js";
 import type { WorkerMcpReachabilityProbe } from "../src/worker-mcp-reachability.js";
 import {
   acceptWorkerTip,
@@ -248,6 +249,8 @@ export interface Tidepool {
   containers: FakeContainerRuntime;
   /** worker の区画の fake(ADR 0477 決定4)。worker の形の process の置き場はこの下に作られる。 */
   area: FakeWorkerArea;
+  /** 区画の中の、この盤面の家の領域(ADR 0436 決定1)。 */
+  areaPath: string;
   /** The default fake, or the explicitly supplied FakeGitHubClient. */
   github: FakeGitHubClient;
   push: FakePushClient;
@@ -568,6 +571,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     worker,
     containers,
     area,
+    areaPath: homeWorkerArea(area, home.identifier).path,
     github,
     push,
     db,

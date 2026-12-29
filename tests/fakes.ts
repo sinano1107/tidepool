@@ -1852,8 +1852,8 @@ export function containerHarness(
 
 /** 実 adapter に渡す supervisor を process 境界1つから組む。`spawn` を省くと実
  *  process を起こす(実 CLI は起こさない — ADR 0027)。 */
-export function passthroughContainers(spawn: ContainerSpawn = defaultSpawn): ProcessContainers {
-  return new ProcessContainers(passthroughContainerRuntime(spawn), new FakeWorkerArea());
+export function passthroughContainers(spawn: ContainerSpawn = defaultSpawn, area: WorkerArea = new FakeWorkerArea()): ProcessContainers {
+  return new ProcessContainers(passthroughContainerRuntime(spawn), area);
 }
 
 /** Containers whose spawn throws because the worker area ran out of space. */

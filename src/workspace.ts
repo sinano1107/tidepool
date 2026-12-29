@@ -871,7 +871,7 @@ export function recheckSkillInjection(
   }
 }
 
-/** ADR 0356 決定2: pickup ごとに task の checkout を作る。番地は worker の区画 + task id + pickup の event id(ADR 0353 と同じ鍵)なので、
+/** ADR 0356 決定2: pickup ごとに task の checkout を作る。番地は worker の区画の家の領域 + task id + pickup の event id(ADR 0353 と同じ鍵)なので、
  *  前の session が残した checkout は動かさず再利用もしない。どの type でもタスクブランチとその task の取り置きを引いた複製で、閉包を全部持つ(ADR 0411 決定1 / ADR 0481 決定6)
  *  —— Interview の役は兄弟の答案を見ない。閉包が読めない名前の場所では fetch が落ち、呼び手の quarantine へ(ADR 0411 決定5)。root の番地は面接室
  *  (基点 + root id)の外 —— 面接室の内側に checkout を置かない(ADR 0276 決定1)。開いた event は repo ができた後に書く(ADR 0329)。
