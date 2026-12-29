@@ -204,6 +204,8 @@ export type CiStatus = "pending" | "success" | "failure" | "unreported";
 /** GitHub's own PR state (ADR 0229 決定2). */
 export type PrState = "OPEN" | "CLOSED" | "MERGED";
 
+/** The PR's base branch and the commit GitHub returns for it (`baseRefOid`): the one stored at the PR's last push, not the branch's current tip ——
+ *  measured in #5243. */
 export interface PrBase {
   branch: string;
   sha: string;
@@ -233,7 +235,7 @@ export interface CommitChecks {
   checks: PrCheck[];
 }
 
-/** The PR's state, who merged it, head, live base, `mergeable` and checks, read together (ADR 0265 決定5 / ADR 0376 決定1 / ADR 0395 決定4 /
+/** The PR's state, who merged it, head, base, `mergeable` and checks, read together (ADR 0265 決定5 / ADR 0376 決定1 / ADR 0395 決定4 /
  *  ADR 0482 決定9 / ADR 0516 決定1). `mergedBy` is `gh`'s `mergedBy.login`, null unless merged. */
 export interface PrStateRead {
   state: PrState;

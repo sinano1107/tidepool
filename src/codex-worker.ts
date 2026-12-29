@@ -54,7 +54,7 @@ import { META_REVIEW_SUBJECTS, WORKER_MEMORY_VERBS } from "./meta-review.js";
 import { roomForkSource } from "./pickup-predicates.js";
 import { markProjectionPending, projectWhenTranscriptCloses } from "./precedent.js";
 import type { ContainerSpawn, ProcessContainers } from "./process-container.js";
-import { type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface, proxiedMcpUrl } from "./proxied-mcp.js";
+import { type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface, proxiedMcpUrl, READ_NEXT_TOOL, upstreamToolLists } from "./proxied-mcp.js";
 import { registerResourceStop, stopInvalidDeclaration, stopMissingSkillPickup } from "./quarantine.js";
 import { prBodyFormFor, type RegistrySource, WORKER_MCP_SERVER } from "./registry.js";
 import { loadRegistryOrStop } from "./registry-unreadable.js";
@@ -116,8 +116,8 @@ export const CODEX_CLI_VERSION = CODEX_APP_SERVER_VERSION;
 const BOARD_HOOK_MATCHER = "mcp__tidepool__.*";
 /** 子の操作だけを選ぶ matcher(ADR 0452 決定3)。`collaboration` で始まる v2 の名前(#4119 の実測で Bash・MCP verb には出なかった)と、
  *  v1 の名前 —— rust-v0.163.0 では v1 の spawn は `spawn_agent`(`core/src/tools/registry.rs` の `function_hook_tool_name`)、ほかは
- *  名前空間 `multi_agent_v1` を前に付けた名前(`core/src/tools/mod.rs` の `flat_tool_name`)。v1 は数え方が測られていないので、台帳に
- *  届けて知らない操作として門を閉じる。Codex は `|` 以外の記号を含む matcher を端を固定しない正規表現として読む
+ *  名前空間 `multi_agent_v1` を前に付けた名前(`core/src/tools/mod.rs` の `flat_tool_name`)。v1 は `list_agents` を持たないので、
+ *  台帳に届けば門は閉じたままになる(ADR 0547 決定4)。Codex は `|` 以外の記号を含む matcher を端を固定しない正規表現として読む
  *  (`hooks/src/engine/matcher.rs`)ので、両端を固定する。 */
 const CHILD_OPERATION_MATCHER = "^(collaboration.*|spawn_agent|multi_agent_v1.*)$";
 /** Hook の台帳に書く道具(ADR 0469 決定1)。stdout が item ごと落とす呼び出しは、この道具のもの(#4370 の実測)。道具は投影が照合に使う表と同じ。 */
@@ -458,7 +458,8 @@ export interface CodexWorkerOptions {
   clock: Clock;
   /** 盤面に GitHub 身元があるか(ADR 0093)—— 無ければ GitHub の verb を伏せる(ADR 0450 決定2)。不在は無い。 */
   githubIdentity?: boolean;
-  /** この盤面の代理 MCP の上流(ADR 0327 決定4)。spawn が読むのは名前の有無だけ。不在はどのサーバも未設定。 */
+  /** この盤面の代理 MCP の上流(ADR 0327 決定4)。spawn は名前の有無で面を決め、面に出るサーバには URL と資格情報で
+   *  繋いで、上流の `tools/list` を spawn の記録に読む(決定5)。不在はどのサーバも未設定。 */
   proxiedEndpoints?: () => Record<string, ProxiedEndpoint>;
   /** ADR 0201 決定2: root の exit から出力の読み切りを待つ上限。watchdog の回収 timeout と同じ値を
    *  盤面が渡す(新しい設定値ではない)。不在は watchdog と同じ既定。 */
@@ -1026,10 +1027,11 @@ try {
 `;
 
 /** Board-owned hook: append the hook input as one line to the ledger named by argv[2] — the session's child-operation ledger the
- * running-subagent gate counts (ADR 0452 決定3), or its Hook ledger the Episode projection reads (ADR 0469 決定1). A PreToolUse it cannot
+ * running-subagent gate reads (ADR 0452 決定3), or its Hook ledger the Episode projection reads (ADR 0469 決定1). A PreToolUse it cannot
  * record is denied, so no unrecorded call starts; other events cannot be stopped. Unparseable input is recorded as an unreadable line,
- * so the readers close or count it instead of skipping it. A ledger that reached argv[3] bytes takes no more lines: the board observes
- * the same size and reclaims the session (ADR 0477 決定3). */
+ * so the readers close or count it instead of skipping it. The parent's own PreModelRequest is not recorded: no matcher tells it from a
+ * subagent's, and its line would close the gate on a session that has no subagent (ADR 0547 決定3). A ledger that reached argv[3] bytes
+ * takes no more lines: the board observes the same size and reclaims the session (ADR 0477 決定3). */
 const LEDGER_HOOK = `import { appendFileSync, readFileSync, statSync } from "node:fs";
 ${DENY}
 let event;
@@ -1039,6 +1041,7 @@ try {
   try {
     const input = JSON.parse(raw);
     event = input.hook_event_name;
+    if (event === "PreModelRequest" && !("agent_id" in input)) process.exit(0);
     line = JSON.stringify(input);
   } catch { line = JSON.stringify(raw); }
   const [ledger, limit = "Infinity"] = process.argv.slice(2);
@@ -1066,14 +1069,14 @@ export function installBoardHooks(codexHome: string): void {
 
 /** 盤面が Codex に宣言する hook の1つ。 */
 export interface BoardHook {
-  event: "PreToolUse" | "PostToolUse" | "SubagentStart" | "SubagentStop";
+  event: "PreToolUse" | "PostToolUse" | "SubagentStart" | "SubagentStop" | "PreModelRequest";
   matcher: string | null;
   command: string;
 }
 
 /** 盤面の hook の宣言の表。`-c` の宣言と preflight が期待する登録はここから導く(ADR 0130 決定3)。盤面 verb の門(ADR 0130 決定1)、
- *  子の操作を session の子の操作の台帳(`subagentLedger`)に書く hook(ADR 0452 決定3)、stdout が落とす呼び出しの出所として Bash と
- *  apply_patch を session の Hook の台帳(`hookLedger`)に書く hook(ADR 0469 決定1)。`limit` は台帳1つの大きさの上限(ADR 0477 決定3)——
+ *  子の操作と子の model への要求を session の子の操作の台帳(`subagentLedger`)に書く hook(ADR 0452 決定3 / ADR 0547 決定3)、
+ *  stdout が落とす呼び出しの出所として Bash と apply_patch を session の Hook の台帳(`hookLedger`)に書く hook(ADR 0469 決定1)。`limit` は台帳1つの大きさの上限(ADR 0477 決定3)——
  *  無いのは、session の無い preflight と検査だけ。Codex は command を `$SHELL -lc` で走らせる(rust-v0.163.0 の `build_command`)。 */
 export function boardHooks(codexHome: string, subagentLedger: string, hookLedger: string, limit?: number): BoardHook[] {
   const ledgerCommand = (path: string) => boardNodeCommand(hookScriptPath(codexHome, "ledger.mjs"), path, ...(limit === undefined ? [] : [String(limit)]));
@@ -1085,6 +1088,7 @@ export function boardHooks(codexHome: string, subagentLedger: string, hookLedger
     { event: "PostToolUse", matcher: HOOK_LEDGER_MATCHER, command: ledgerCommand(hookLedger) },
     { event: "SubagentStart", matcher: null, command: ledgerCommand(subagentLedger) },
     { event: "SubagentStop", matcher: null, command: ledgerCommand(subagentLedger) },
+    { event: "PreModelRequest", matcher: null, command: ledgerCommand(subagentLedger) },
   ];
 }
 
@@ -2002,12 +2006,8 @@ export class CodexWorker implements WorkerAdapter {
     const withheld: readonly string[] = verbs.withheld;
     // ADR 0450 決定2: MCP の面と同じ材料で引く —— 面に出る verb は enabled_tools に足し、伏せた事実は spawn の記録に残す
     const github = githubVerbSurface(this.options.db, task, { requested: agent.definition.githubOperations, profile: agent.profile, workspace, identity: this.options.githubIdentity === true });
-    const proxied = proxiedMcpSurface(this.options.db, task, {
-      requested: agent.definition.mcp,
-      profile: agent.profile,
-      servers: registry.proxiedServers,
-      endpoints: this.options.proxiedEndpoints?.() ?? {},
-    });
+    const endpoints = this.options.proxiedEndpoints?.() ?? {};
+    const proxied = proxiedMcpSurface(this.options.db, task, { requested: agent.definition.mcp, profile: agent.profile, servers: registry.proxiedServers, endpoints });
     const taskMcpUrl = new URL(this.options.mcpUrl);
     taskMcpUrl.searchParams.set("task", task.id);
     const subagentLedger = codexLedgerPath(this.options.codexHome, task.id, sessionId);
@@ -2036,7 +2036,7 @@ export class CodexWorker implements WorkerAdapter {
         ...verbs.added,
         ...github.verbs,
       ],
-      proxied: proxied.map((grant) => ({ ...grant, url: proxiedMcpUrl(this.options.mcpUrl, grant.server, task.id) })),
+      proxied: proxied.map((grant) => ({ server: grant.server, tools: [...grant.tools, READ_NEXT_TOOL.name], url: proxiedMcpUrl(this.options.mcpUrl, grant.server, task.id) })),
       workspace: workspacePath,
       allowedDomains: workspace.allowed_domains ?? [],
       readPaths: runPlaceReadPaths(place),
@@ -2138,8 +2138,9 @@ export class CodexWorker implements WorkerAdapter {
       });
     return (async () => {
       let checked: Awaited<ReturnType<typeof codexWorkspaceContainment>>;
+      let proxiedTools: Awaited<ReturnType<typeof upstreamToolLists>>;
       try {
-        checked = await containmentAt(workspacePath);
+        [checked, proxiedTools] = await Promise.all([containmentAt(workspacePath), upstreamToolLists(proxied, endpoints)]);
       } catch (error) {
         settleFailure("codexSkillCheck", error, {
           spawnFailed: () => {
@@ -2239,6 +2240,7 @@ export class CodexWorker implements WorkerAdapter {
             ...(injection.unlockDroppedKeys.length > 0 && { unlock_dropped_keys: injection.unlockDroppedKeys }),
             ...(github.hidden && { github_operations_hidden: github.hidden }),
             ...(fromWriteTarget.length > 0 && { write_target_instructions: fromWriteTarget }),
+            proxied_tools: proxiedTools,
           },
           at: this.options.clock.now(),
         });

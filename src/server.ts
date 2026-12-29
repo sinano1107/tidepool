@@ -248,8 +248,8 @@ export interface ServerOptions {
   /** ADR 0473 決定3: Claude の Harness の封じ込めの回答の受理時にだけ撃つ入れ子の探索の probe。起動時と pickup ごとには撃たない。
    *  Absent → claude-code の封じ込めの回答は拒まれる。 */
   nestedDiscoveryProbe?: () => Promise<NestedDiscoveryProbeResult>;
-  /** ADR 0452 決定3: Harness ごとの、session の台帳から走っている subagent を数える口。Absent → 台帳を持つ Harness の session の成果を
-   *  記録する verb は、数えられないので回収される。 */
+  /** ADR 0452 決定3: Harness ごとの、session の台帳から走っている subagent を読む口。Absent → 台帳を持つ Harness の session の成果を
+   *  記録する verb は、確かめられないので回収される。 */
   subagentLedgers?: McpDeps["subagentLedgers"];
   /** ADR 0331 決定8: 開いている Worker MCP の probe の id。Worker MCP の router が `?probe=` をここで引く。
    *  合成 root が空の集合を渡し、テストは id を直に足し引きするために自分のものを渡す。Absent → probe の扉は閉じている。 */
@@ -868,8 +868,12 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   // For settling, the scan buys comfort only (correctness is the answer-time
   // backstop's job). It is also the only reader that finds a conflict with the
   // protected branch on an escalate or external PR (ADR 0482 決定9); 10 minutes
-  // suits that too, since the PR waits on a human answer or on GitHub's own
-  // merge either way. So the 10 minutes is not a thing to "fix" down to 60 seconds.
+  // suits that too, since that PR waits on a human answer or on GitHub's own
+  // merge either way. And it is the only thing that returns a PR whose question
+  // asked about unreported CI to the auto-merge queue (ADR 0227 の Status 追記,
+  // #5523): without a human answer nothing else moves that PR, and the up to 10
+  // minutes it waits after its checks report is accepted. So the 10 minutes is
+  // not a thing to "fix" down to 60 seconds.
   // The protected branch's CI is read right after it (ADR 0535 決定2), so that the PRs the scan settled, restarted or gave a rerun
   // are no longer counted as waiting. The board may have closed its DB meanwhile.
   const stopOutsideMergeScan =

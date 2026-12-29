@@ -12,6 +12,7 @@ import { DomainError } from "./domain-error.js";
 import { readRelaySecret } from "./host-relay.js";
 import { openQuarantineQuestion, openQuarantineQuestions, registerQuarantine } from "./quarantine.js";
 import { type AuthorityProfile, ownEntry, type ProxiedServerDefinition, UNCLASSIFIED_TOOL } from "./registry.js";
+import { packItems, RESPONSE_BUDGET_BYTES, type ReadPosition, readNext } from "./response-budget.js";
 import { effectiveAuthority, roleOfTask, withinCeiling } from "./role.js";
 import { type ResourceStopDefaults, runningTaskIds, settleQuestionAsObserved, stopsHolding, type Task, type TaskStop } from "./tasks.js";
 import { tryReadAsync } from "./unattended-failure.js";
@@ -307,7 +308,73 @@ export function listUpstreamTools(endpoint: ProxiedEndpoint, signal: AbortSignal
   );
 }
 
-/** 照合の済んだ呼び出し1回: 記録の行を書いてから上流へ転送し、応答を行に足して返す(ADR 0327 決定5)。外への書き込みの記録なので、盤面の状態の変化の
+/** spawn の時に読んだ上流の `tools/list`: 付与で絞らない全文の JSON か、読めなかった理由。object でなく1つの文字列で持つ —— task の履歴を返す
+ *  MCP の口は event の長い文字列の欄を切って続きにするが、短い欄ばかりの object は切れない(ADR 0195 追記 #1393 の5)。 */
+export type UpstreamToolList = { tools: string } | { failure: string };
+
+/** spawn の記録に残す、面に出る代理サーバごとの上流の `tools/list`(ADR 0327 決定5)。代理サーバの無い spawn では null。
+ *  読めない上流は spawn を止めない(止めるかは #5524)—— 答えない上流も `timeoutMs` で諦める。 */
+export async function upstreamToolLists(
+  grants: readonly ProxiedGrant[],
+  endpoints: Readonly<Record<string, ProxiedEndpoint>>,
+  timeoutMs = 10_000,
+): Promise<Record<string, UpstreamToolList> | null> {
+  if (grants.length === 0) return null;
+  return Object.fromEntries(
+    await Promise.all(
+      grants.map(async ({ server }): Promise<[string, UpstreamToolList]> => {
+        const read = await tryReadAsync("upstreamToolList", () => listUpstreamTools(endpoints[server]!, AbortSignal.timeout(timeoutMs)));
+        return [server, read.ok ? { tools: JSON.stringify(read.value) } : { failure: failureText(read.reason) }];
+      }),
+    ),
+  );
+}
+
+/** 予算を超えた応答の続きを読む盤面の tool。どの代理サーバの面にも盤面が足す —— 上流の tool の schema には `next` を足せない(必須の引数や
+ *  同名の引数とぶつかる)。Worker MCP の verb にしないのは、代理の tool を継ぐ subagent が盤面の verb を呼べないため(ADR 0327 帰結)。 */
+export const READ_NEXT_TOOL = {
+  name: "tidepool_read_next",
+  description:
+    "Read the rest of a response of this server that was too large for one piece. Pass only the `next` string the previous piece carried, and repeat until a piece " +
+    "carries no `next`. `blocks` holds the response's content blocks in their order: `text` is a plain text block, `json` any other block as JSON text. After " +
+    "them, `fields` is the JSON text of the response's other fields, if it has any. `remaining` counts the items not fully returned yet. An item too large for " +
+    "one piece comes alone, marked `partial`: join its `text`, `json` or `fields` across the pieces in order to get it verbatim.",
+  inputSchema: { type: "object", properties: { next: { type: "string", description: "The next string from the previous piece." } }, required: ["next"], additionalProperties: false },
+} satisfies Tool;
+
+/** 予算を超えた応答 `response` の、`read` の位置の1切れ(ADR 0195 決定3・4)。item は上流の順の1列に、文字列の欄1つで置く —— object のままでは、
+ *  短い欄ばかりの `structuredContent` が切れない(ADR 0195 追記 #1393 の5)。 */
+function responsePiece(read: ReadPosition<{ call: number }>, response: Record<string, unknown>): CallToolResult {
+  const { content, isError, ...fields } = response;
+  const items = [content ?? []].flat().map((block): Record<string, string> => {
+    const { type, text, ...rest } = (block ?? {}) as Record<string, unknown>; // 緩く読んだ応答なので、block は null でもありうる
+    const plain = type === "text" && typeof text === "string" && Object.keys(rest).length === 0;
+    return plain ? { text } : { json: JSON.stringify(block) };
+  });
+  if (Object.keys(fields).length > 0) items.push({ fields: JSON.stringify(fields) });
+  const notice =
+    `This response is over the ${RESPONSE_BUDGET_BYTES}-byte response budget, so the board returns it in pieces. ` +
+    `If this piece carries \`next\`, call ${READ_NEXT_TOOL.name} of this MCP server with only that \`next\` to read the rest.`;
+  const piece = packItems(read, "blocks", items, {}, {
+    keyOf: (_, index) => index, // 保存した応答は変わらないので、位置が鍵になる
+    // 失敗の印は本文で運ぶ —— CallToolResult の isError を立てると、読み手が失敗の文として予算より短く切りうる
+    every: { notice, ...(isError === true && { isError }) },
+  });
+  return { content: [{ type: "text", text: JSON.stringify(piece) }] };
+}
+
+/** 予算を超えた応答の続きを、記録した全文から読む。読めるのは、この task が `grant` のサーバの、いまも付与されている tool から受けた応答だけ。 */
+export function readRestOfResponse(db: Db, taskId: string, grant: ProxiedGrant, next: unknown): CallToolResult {
+  const read = readNext<{ call: number }>(READ_NEXT_TOOL.name, next as string);
+  const { call } = read.args;
+  const row = Number.isInteger(call)
+    ? (db.prepare("SELECT tool, response FROM proxied_mcp_calls WHERE id = ? AND task_id = ? AND server = ?").get(call, taskId, grant.server) as { tool: string; response: string | null } | undefined)
+    : undefined;
+  if (!row?.response || !grant.tools.includes(row.tool)) throw new DomainError(`next names no response this session can read from the MCP server ${JSON.stringify(grant.server)}`);
+  return responsePiece(read, JSON.parse(row.response));
+}
+
+/** 照合の済んだ呼び出し1回: 記録の行を書いてから上流へ転送し、応答の全文を行に足して、予算まで切って返す(ADR 0327 決定5)。外への書き込みの記録なので、盤面の状態の変化の
  *  transaction には入れない(ADR 0405 決定3(a))。上流とのやり取りの失敗だけを domain error で投げる。 */
 export async function callUpstreamTool(
   db: Db,
@@ -329,8 +396,10 @@ export async function callUpstreamTool(
     throw new DomainError(`the call to the MCP server ${JSON.stringify(call.server)} failed: ${message}`);
   });
   // ADR 0442 決定3: この書き込みの失敗は盤面の故障なので、上流の失敗に混ぜず runner に回収させる
-  db.prepare("UPDATE proxied_mcp_calls SET response = ? WHERE id = ?").run(JSON.stringify(response), id);
-  return response as CallToolResult;
+  const recorded = JSON.stringify(response);
+  db.prepare("UPDATE proxied_mcp_calls SET response = ? WHERE id = ?").run(recorded, id);
+  if (Buffer.byteLength(recorded) <= RESPONSE_BUDGET_BYTES) return response as CallToolResult;
+  return responsePiece({ verb: READ_NEXT_TOOL.name, args: { call: Number(id) } }, response);
 }
 
 /** task の代理の呼び出しの記録を呼んだ順に。`spawn_id` はその session の `worker_spawned` の event id —— session に spawn は1回なので行には書かず

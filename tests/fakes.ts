@@ -127,6 +127,9 @@ export const unusedLanding: Landing = {
   takeInFlightMark() {
     return () => {};
   },
+  beginMergeAnswer() {
+    return () => {};
+  },
   isMarked() {
     return false;
   },
@@ -2119,7 +2122,7 @@ export const conformingConfigLayers = (codexHome: string): unknown[] => [
 export const boardConfigRequirements = { supportsIndependentSpeedModes: true, requirements: { allowedLoginMethods: ["chatgpt"] } };
 
 /** 盤面が preflight で宣言する hook の、`hooks/list` から読んだ登録(`observedHooks` の形)。盤面 verb の門(ADR 0130 決定1)と、
- *  placeholder の台帳に書く子の操作の hook 4つ(ADR 0452 決定3)と、placeholder の Hook の台帳に書く hook 2つ(ADR 0469 決定1)。command は
+ *  placeholder の台帳に書く子の操作の hook 5つ(ADR 0452 決定3 / ADR 0547 決定3)と、placeholder の Hook の台帳に書く hook 2つ(ADR 0469 決定1)。command は
  *  宣言の文字列そのまま —— 盤面の node の絶対 path(ADR 0520 決定2)に、script と台帳を shell の単語として渡す(Codex は `$SHELL -lc` で走らせる)。 */
 export function boardHookRegistrations(codexHome: string) {
   // v2 の子の操作と、v1 の子の操作(閉じるために台帳へ届ける)。Codex の matcher は正規表現で、端を固定しない
@@ -2137,6 +2140,7 @@ export function boardHookRegistrations(codexHome: string) {
     registration("postToolUse", HOOK_LEDGER_CALLS, ledgerHook("placeholder.hooks.jsonl")),
     registration("subagentStart", null, ledger),
     registration("subagentStop", null, ledger),
+    registration("preModelRequest", null, ledger),
   ];
 }
 

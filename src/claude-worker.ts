@@ -26,7 +26,7 @@ import { INSTRUCTION_ROOT_PATHS } from "./instruction-files.js";
 import { buildMemoryInjection, buildMetaReviewMaterial, type InjectionQuery, recordMemoryInjection, recordMetaReviewMaterial, registryDeclarations } from "./memory.js";
 import { markProjectionPending, projectWhenTranscriptCloses } from "./precedent.js";
 import type { ContainedProcess, ProcessContainers, PtyFn, PtyProcess } from "./process-container.js";
-import { type ProxiedEndpoint, proxiedMcpSurface, proxiedMcpUrl } from "./proxied-mcp.js";
+import { type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface, proxiedMcpUrl, type UpstreamToolList, upstreamToolLists } from "./proxied-mcp.js";
 import { registerQuarantine, registerResourceStop, stopInvalidDeclaration, stopMissingSkillPickup } from "./quarantine.js";
 import {
   normalizeCheckoutFrontmatter,
@@ -866,7 +866,8 @@ export interface ClaudeWorkerOptions {
   clock: Clock;
   /** 盤面に GitHub 身元があるか(ADR 0093)—— 無ければ GitHub の verb を伏せる(ADR 0450 決定2)。不在は無い。 */
   githubIdentity?: boolean;
-  /** この盤面の代理 MCP の上流(ADR 0327 決定4)。spawn が読むのは名前の有無だけ。不在はどのサーバも未設定。 */
+  /** この盤面の代理 MCP の上流(ADR 0327 決定4)。spawn は名前の有無で面を決め、面に出るサーバには URL と資格情報で
+   *  繋いで、上流の `tools/list` を spawn の記録に読む(決定5)。不在はどのサーバも未設定。 */
   proxiedEndpoints?: () => Record<string, ProxiedEndpoint>;
   /** ADR 0201 決定2: root の exit から出力の読み切りを待つ上限。watchdog の回収 timeout と同じ値を
    *  盤面が渡す(新しい設定値ではない)。不在は watchdog と同じ既定。 */
@@ -1991,12 +1992,15 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       const checkout = scanWorkspaceSkills(place.path);
       // ping の間に session が終わったら(停止・解放・再 pickup)、継続は何も書かずに終わる —— 記録は停止の側が持つ(#1973)
       const live = liveSession(this.options.db, task.id);
+      const endpoints = this.options.proxiedEndpoints?.() ?? {};
+      const proxied = proxiedMcpSurface(this.options.db, task, { requested: agent.definition.mcp, profile: agent.profile, servers: registry.proxiedServers, endpoints });
       // a rejected probe is the same "could not enumerate" as null — never the old wedge
       void Promise.all([
         tryReadAsync("skillEnumeration", () => this.enumerateSkills(place.path, injection.copyDir)),
         tryReadAsync("skillEnumeration", () => this.enumerateHostSkills()),
+        upstreamToolLists(proxied, endpoints),
       ])
-        .then(([workspaceRead, bundledRead]) => {
+        .then(([workspaceRead, bundledRead, proxiedTools]) => {
           if (!live()) return;
           const enumerated = workspaceRead.ok ? workspaceRead.value : null;
           const bundled = bundledRead.ok ? bundledRead.value : null;
@@ -2037,7 +2041,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
           // ADR 0149 決定6: ここは scheduler の catch の外なので、launch の同期 throw をこの continuation が
           // `spawn_failed` に落とす。transcript が開けない器の失敗だけは盤面全体の停止へ渡す(ADR 0266 決定4)
           try {
-            this.launch(task, sessionId, workspace, place, agent, registry, enforcement, routing, query, injection);
+            this.launch(task, sessionId, workspace, place, agent, registry, enforcement, routing, query, injection, proxied, proxiedTools);
             pluginDirOwner = "launch";
           } catch (err) {
             settleFailure("claudeNeverRan", err, {
@@ -2106,6 +2110,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     routing: ProviderRouting,
     query: InjectionQuery | undefined,
     injection: ReturnType<typeof spawnSkillInjection>,
+    proxied: readonly ProxiedGrant[],
+    proxiedTools: Record<string, UpstreamToolList> | null,
   ): void {
     const { definition, profile } = agent;
     // ADR 0448 決定7: 解錠の列の写しを置いた plugin の dir。task temp と一緒に消す
@@ -2126,12 +2132,6 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     };
     let spawnedEventId: number;
     let transcript: Transcript;
-    const proxied = proxiedMcpSurface(this.options.db, task, {
-      requested: definition.mcp,
-      profile,
-      servers: registry.proxiedServers,
-      endpoints: this.options.proxiedEndpoints?.() ?? {},
-    });
     const mcpServers = Object.fromEntries([
       // the ?task= param is the attribution the MCP router checks against the
       // slot — a stray call from a stale process fails that check and is refused
@@ -2200,6 +2200,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             ...(injection.unlockDroppedKeys.length > 0 && { unlock_dropped_keys: injection.unlockDroppedKeys }),
             ...(github.hidden && { github_operations_hidden: github.hidden }),
             ...(injection.fromWriteTarget.length > 0 && { write_target_instructions: injection.fromWriteTarget }),
+            proxied_tools: proxiedTools,
           },
           at: this.options.clock.now(),
         });

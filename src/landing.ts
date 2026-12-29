@@ -73,6 +73,7 @@ import {
   PR_PROMOTION_FAILURE_OPTIONS,
   prTitleOf,
   QuestionClosedError,
+  queuePendingAutoMerge,
   receiversAndPairQuestions,
   recordPrNumber,
   recordPrOpened,
@@ -147,6 +148,7 @@ import {
   withDeclaredRepoCheck,
   withRememberedRepoCheck,
   workspaceNeedsHuman,
+  writeMergeTree,
 } from "./workspace.js";
 
 export type LandingVerdict =
@@ -631,8 +633,7 @@ export async function checkPrMergeContent(
   let targets = leftBehindTargets(db, workspace, taskId);
   const forContent = targets.length > 0;
   // ADR 0395 決定4: the path floor still needs the exact head when there is no local task branch to compare.
-  const liveBase = protectedPrBaseSha(workspace, pr);
-  const forPaths = liveBase !== undefined && COMMIT_OID.test(pr.head);
+  const forPaths = protectedPrBaseSha(workspace, pr) !== undefined && COMMIT_OID.test(pr.head);
   // 積み残しを比べないなら、取れない head は拒まず、祖先関係を確かめられない head と読む(ADR 0387 決定1)
   const headFetched = <T>(read: ReadResult<T>): T | undefined => {
     if (read.ok) return read.value;
@@ -861,6 +862,7 @@ export function* resolverPickupAwaits(db: Db, named: WorkspaceConfig, resolver: 
 
 /** question 自身の記録に残る観測(ADR 0265 決定1)。根から導く種類を除いた印の全部 —— 種類を足してここを足さないと typecheck が落ちる。 */
 const QUESTION_RECORDED_SQL = Object.keys({
+  auto_merge_requeued: true,
   pr_promotion_observed: true,
   conflict_settled_outside_observed: true,
   task_branch_lost_observed: true,
@@ -1053,6 +1055,9 @@ export interface Landing {
   takeInFlightMark(rootId: string): (() => void) | null;
   /** 根に印が付いているかを読むだけ —— 執行しない回答が印の付いた根の PR を拒むための口(ADR 0288 決定2)。 */
   isMarked(rootId: string): boolean;
+  /** ADR 0227 の Status 追記: merge question への回答の処理の始まりを覚え、終わりを言う関数を返す —— 処理中の question を、遅い走査は閉じてキューに
+   *  戻さない。処理中の印(`takeInFlightMark`)と違い、回答も執行も拒まない。 */
+  beginMergeAnswer(questionId: string): () => void;
   /** 収束がその workspace の根を着地させている間(根ごとの着地の入口から出口まで)、その根の id。読むだけ —— give-up の受理が拒むための口
    *  (ADR 0407 決定2 追記、#3732)。 */
   landingRootIn(workspace: string): string | undefined;
@@ -1542,7 +1547,7 @@ function tryCheckMergeReferences(workspace: WorkspaceConfig, pr: PrDiff): MergeR
   }
 }
 
-/** ADR 0395 決定4: The live PR base may differ from the board's cached protected ref. */
+/** ADR 0395 決定4: The PR's base commit may differ from the board's cached protected ref. */
 function reviewHumanMergePaths(workspace: WorkspaceConfig, pr: PrDiff | undefined): HumanMergePathReview | undefined {
   if (!pr?.base) return { kind: "unreadable" };
   const expected = protectedBranch(workspace);
@@ -1724,7 +1729,7 @@ type CatchUpReason = "conflict" | "ci_restart" | "stale_pair";
 
 type StalePair = Extract<TaskScopedPayload, { kind: "ci_pair_stale" }>;
 
-type StalePairReader = {
+type ProtectedTipReader = {
   db: Db;
   github: GitHubClient;
   workspace: WorkspaceConfig;
@@ -1734,27 +1739,33 @@ type StalePairReader = {
   compareRefs: () => void;
 };
 
-/** ADR 0529 決定1: PR の CI が試した組が古ければ、走らせ直す決定の記録(`ci_pair_stale`)になる読みを返す。新しければ undefined。先端は merge の
- *  判断ごとに GitHub のブランチから読む —— PR の `baseRefOid` が PR への push 無しに先端を追うとは確かめていない。先端・commit の取り込み・祖先関係の
- *  読みの失敗は古いと読まずに投げる。試した base はジョブのログの checkout から run ごとに読む: checkout の無い run は PR の組を試していないので
- *  数えず、ログを読めない run は何を試したか分からないので古いと読む。`known` は同じ PR の前の読みで、head と先端が同じならログを読み直さない。
- *  ADR 0395 決定4 / ADR 0399 決定4: base が保護ブランチでない PR には、比べる先端が無い。 */
-export async function staleCiPair(
-  { db, github, workspace, auth, now, compareRefs }: StalePairReader,
-  pr: PrStateRead,
-  { prNumber, trigger, known }: { prNumber: number; trigger: StalePair["trigger"]; known?: StalePair },
-): Promise<StalePair | undefined> {
+/** 保護ブランチの今の先端(ADR 0529 決定1 / ADR 0482 決定9 の Status 追記)。判断ごとに GitHub のブランチから読む —— PR の `baseRefOid` は、保護ブランチが
+ *  進んでも PR への push まで動かない(#5243 の実測)。先端の commit は手元に取り込んで返す。読みか取り込みの失敗は投げる。 */
+async function readProtectedTip({ db, github, workspace, auth, now, compareRefs }: ProtectedTipReader): Promise<string> {
   const branch = protectedBranch(workspace);
-  if (pr.base && pr.base.branch !== branch) return undefined;
   const [commit] = await github.readCommitChecks({ workspace }, [`refs/heads/${branch}`]);
   if (!commit) throw new Error(`GitHub returned no commit for ${branch}`);
-  const tip = commit.sha;
-  const fetching = prepareFetchCommitIfMissing(db, workspace, tip, auth, now, "origin");
+  const fetching = prepareFetchCommitIfMissing(db, workspace, commit.sha, auth, now, "origin");
   if (fetching) {
     const fetch = await fetching;
     compareRefs();
     fetch();
   }
+  return commit.sha;
+}
+
+/** ADR 0529 決定1: PR の CI が試した組が古ければ、走らせ直す決定の記録(`ci_pair_stale`)になる読みを返す。新しければ undefined。先端
+ *  (`readProtectedTip`)と祖先関係の読みの失敗は古いと読まずに投げる。試した base はジョブのログの checkout から run ごとに読む: checkout の無い run は
+ *  PR の組を試していないので数えず、ログを読めない run は何を試したか分からないので古いと読む。`known` は同じ PR の前の読みで、head と先端が同じならログを読み直さない。
+ *  ADR 0395 決定4 / ADR 0399 決定4: base が保護ブランチでない PR には、比べる先端が無い。 */
+export async function staleCiPair(
+  reader: ProtectedTipReader,
+  pr: PrStateRead,
+  { prNumber, trigger, known }: { prNumber: number; trigger: StalePair["trigger"]; known?: StalePair },
+): Promise<StalePair | undefined> {
+  const { github, workspace } = reader;
+  if (pr.base && pr.base.branch !== protectedBranch(workspace)) return undefined;
+  const tip = await readProtectedTip(reader);
   if (isAncestor(workspace, tip, pr.head)) return undefined;
   if (known?.head === pr.head && known.tip === tip) return known;
 
@@ -2472,6 +2483,13 @@ export function createLanding(deps: LandingDeps): Landing {
     return () => {
       inFlight.delete(rootId);
     };
+  };
+  // merge question への処理中の回答 —— 同じ question への回答が重なりうるので、回答ごとに1つ
+  const mergeAnswers = new Set<{ questionId: string }>();
+  const beginMergeAnswer = (questionId: string) => {
+    const answer = { questionId };
+    mergeAnswers.add(answer);
+    return () => void mergeAnswers.delete(answer);
   };
   /** ADR 0482 決定4: 根の PR の読み `read` が言う外の変化 —— 外の merge・close、盤面の最後に push した値から外で動いた head。盤面自身の merge は外でない。
    *  ADR 0387 決定4 と Status 追記(2): 読みの await の後の同期区間で呼ぶ —— 印があるか、読む前の最後に push した値(`pushedBefore`)から変わって
@@ -3320,14 +3338,15 @@ export function createLanding(deps: LandingDeps): Landing {
   let stopped = false;
   /** ADR 0529 決定3・ADR 0482 決定9・ADR 0516 決定3: tick の1回が conflict と読んだ根と、保護ブランチ待ちの後に PR の CI を走らせ直す根に追いつきの印を付け(`mark`)、
    *  tick の終わりに収束を1回だけ突く(`run`)—— 印をすべて
-   *  放した後に突くのは、収束の push が根の処理中の印を取るから(ADR 0387 決定4)。作業台に倒れて昇格の失敗の question が開いている根は、
-   *  人間の retry を待つので印を付けない —— 付ければ tick ごとに何もしない収束を回す。回の失敗は tick を落とさず、次の tick が読み直す。 */
+   *  放した後に突くのは、収束の push が根の処理中の印を取るから(ADR 0387 決定4)。作業台に倒れて昇格の失敗の question が開いている根は
+   *  人間の retry を待ち、昇格を断念した根には盤面が push しない(ADR 0225)ので、印を付けない —— 付ければ tick ごとに何もしない収束を回す。
+   *  回の失敗は tick を落とさず、次の tick が読み直す。 */
   const tickCatchUps = () => {
     let marked = false;
     return {
       mark: (root: string, reason: CatchUpReason) => {
         if (openWorkbenchQuestionIds(deps.db, root).length > 0) return false;
-        if (openPrPromotionQuestionIds(deps.db, root).length > 0) return false;
+        if (openPrPromotionQuestionIds(deps.db, root).length > 0 || promotionAbandoned(deps.db, root)) return false;
         // conflict の追いつきは CI の赤を追うのを止めても撃つので、走らせ直しの印で置き換えない
         if (catchUpRequested.get(root) !== "conflict") catchUpRequested.set(root, reason);
         marked = true;
@@ -3491,6 +3510,22 @@ export function createLanding(deps: LandingDeps): Landing {
             catchUps.mark(root, "conflict");
           }
         };
+        /** ADR 0227 の Status 追記: 未報告を問う question の前提は「check が報告されていない」こと —— 盤面が最後に push した head に1つでも報告されれば、緑を
+         *  待たずに question を閉じて無人 merge のキューに戻す。外の head を問う question(ADR 0394 決定1)と、盤面が push しない昇格を断念した根
+         *  (ADR 0225)は戻さない。印と question は PR を読んだ await の後に見る。 */
+        const requeueIfReported = ({ id, root, pr_number }: OpenMergeQuestion, read: PrStateRead | null): boolean => {
+          const asked = getTask(deps.db, id)!;
+          if (asked.status !== "todo" || asked.question_pr_merge_reason !== "ci_unreported" || asked.question_pr_merge_outside_sha !== null) return false;
+          if (read?.state !== "OPEN" || !read.checks?.length || read.head !== lastPushedHead(deps.db, root)) return false;
+          if (isMarked(root) || promotionAbandoned(deps.db, root)) return false;
+          // 人間が答えている question を閉じると、`hold` が記録されずに PR が無人で merge されうる
+          if ([...mergeAnswers].some(({ questionId }) => questionId === id)) return false;
+          deps.db.transaction(() => {
+            settleQuestionAsObserved(deps.db, id, { kind: "auto_merge_requeued", pr_number, head: read.head }, deps.clock.now());
+            queuePendingAutoMerge(deps.db, root, pr_number);
+          })();
+          return true;
+        };
         for (const question of listOpenMergeQuestions(deps.db)) {
           const { id, pr_number, workspace: taskWorkspace } = question;
           try {
@@ -3503,6 +3538,8 @@ export function createLanding(deps: LandingDeps): Landing {
             }
             markIfConflicting(question.root, workspace, read);
             endProtectedBranchWaitIfGreen(question.root, pr_number, read);
+            // ADR 0516 の Status 追記(#5523): 戻した PR の赤は、キューの tick が ADR 0516 の道で追う
+            if (requeueIfReported(question, read)) continue;
             // ADR 0516 決定1: merge question の開いている PR の CI を、ダイヤルに依らず読む
             if (ciRedOnBoardHead(question.root, read)) {
               const root = getTask(deps.db, question.root)!;
@@ -3629,6 +3666,7 @@ export function createLanding(deps: LandingDeps): Landing {
                   reason: "ci_unreported",
                   recommendation: "hold",
                 };
+          const compareRefs = () => assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now());
           // 積み残しは門と同じくキューに残す(ADR 0231 決定3)。CI を読んだ head と比べ、手元に無ければ sha で取る
           // (ADR 0242 決定1)。比べられなければ null(積み残し)。fetch を待つので面の読み直しより前に読む。
           // 最後に push した値と違う head は CI の色に依らず出所を読む(ADR 0387 決定1)
@@ -3637,7 +3675,7 @@ export function createLanding(deps: LandingDeps): Landing {
               ? await tryReadAsync("queuedPrContent", () => checkPrMergeContent(deps.db, workspace, task_id, { ...pr, number: pr_number, lastPushed }, {
                 auth: deps.githubAuth,
                 now,
-                compareRefs: () => assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now()),
+                compareRefs,
               }))
               : undefined;
           // ref の比較の止まりは「比べられない」ではない(ADR 0370 決定1)
@@ -3652,17 +3690,27 @@ export function createLanding(deps: LandingDeps): Landing {
             assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now());
             fetch?.();
           }
-          /** GitHub の保護ブランチが head に入っていなければ根に追いつきの印を付ける。入っていれば追いつきは何も運ばないので今の道へ進む
-           *  —— 古い CONFLICTING の読みでキューを黙って止めない。base か祖先関係が読めなければ入っていると読む —— 緑の PR は merge の前の
-           *  新しさの読みがもう一度確かめ、読めなければ次の tick を待つ(ADR 0529 決定1)。 */
-          const catchUpIfBehind = (observed: PrDiff) => {
-            const base = protectedPrBaseSha(workspace, observed);
-            if (base === undefined) return false;
-            const holds = tryRead("protectedBranchInHead", () => isAncestor(workspace, base, observed.head));
-            return holds.ok && !holds.value && catchUps.mark(task_id, "conflict");
+          const tipReader: ProtectedTipReader = { db: deps.db, github, workspace, auth: deps.githubAuth, now, compareRefs };
+          /** 追いつきが head へ運ぶ保護ブランチの今の先端。head に入っていれば undefined —— 追いつきは何も運ばないので今の道へ進み、古い CONFLICTING の
+           *  読みでキューを黙って止めない。base が保護ブランチでない PR(ADR 0395 決定4)と、盤面が push しない昇格を断念した根(ADR 0225)も undefined。
+           *  先端か祖先関係を読めなければ投げ、行はキューに残って次の tick を待つ。 */
+          const tipToCarry = async (observed: PrDiff): Promise<string | undefined> => {
+            if (observed.base?.branch !== protectedBranch(workspace) || promotionAbandoned(deps.db, task_id)) return undefined;
+            const tip = await readProtectedTip(tipReader);
+            return isAncestor(workspace, tip, observed.head) ? undefined : tip;
           };
-          // ADR 0482 決定9: 保護ブランチとの conflict は追いつきへ渡し、この回は merge も question もしない。外の head は今の question の道のまま(決定4)
-          if (pr.mergeable === "CONFLICTING" && head === lastPushed && catchUpIfBehind(pr)) continue;
+          // ADR 0482 決定9: 保護ブランチとの conflict は追いつきへ渡し、この回は merge も question もしない。外の head は今の question の道のまま(決定4)。
+          // ADR 0227 の Status 追記: 猶予の後も未報告の head は、GitHub が conflict と言う前でも手元で merge を試す —— conflict している PR では CI が始まらない
+          const unreportedPastGrace = ci === "unreported" && red;
+          if (head === lastPushed && (pr.mergeable === "CONFLICTING" || unreportedPastGrace)) {
+            const tip = await tipToCarry(pr);
+            if (!isQueuedForAutoMerge(deps.db, task_id)) continue;
+            if (tip !== undefined && (pr.mergeable === "CONFLICTING" || writeMergeTree(workspace, head, tip) === undefined)) {
+              // 印を断られた根は、昇格の失敗か作業台の question が開いていて人間がもう知っている
+              catchUps.mark(task_id, "conflict");
+              continue;
+            }
+          }
           // ADR 0516 決定2・4・5: 盤面が push した head の赤は、キューに残したまま再実行と修理を追う —— 承認待ちと、修理が倒れたときだけ今の CI 赤の question。
           // 実行中が残る間は待ち、cancel だけは1回の再実行の後も待つ。追いつきに渡らなかった CONFLICTING の読みは修理せず、今の道(question)へ
           let fall: CiRedFall | undefined;
@@ -3714,8 +3762,7 @@ export function createLanding(deps: LandingDeps): Landing {
             };
             if (!merging || waits()) return;
             const stale = await staleCiPair(
-              { db: deps.db, github, workspace, auth: deps.githubAuth, now, compareRefs: () => assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now()) },
-              pr, { prNumber: pr_number, trigger: "auto_merge", known: staleRead.get(task_id) },
+              tipReader, pr, { prNumber: pr_number, trigger: "auto_merge", known: staleRead.get(task_id) },
             );
             if (stale) {
               staleRead.set(task_id, stale);
@@ -3790,7 +3837,7 @@ export function createLanding(deps: LandingDeps): Landing {
             // head が動いただけなら、次の tick で新しい head の CI を読む(ADR 0231 決定1)。gh の文面では見分けない
             if (after.head !== head) return;
             // ADR 0482 決定9: merge の失敗も追いつきを試し、question は立てない。変わるものが無ければ今どおり hold の question(ADR 0229)。
-            // 失敗の後の読みの保護ブランチで判じる —— merge の間に進んだかもしれない
+            // 失敗の後に読み直した先端で判じる —— merge の間に進んだかもしれない
             const fetchingAfterBase = prepareQuestionProtectedBaseFetch(deps.db, workspace, after, deps.githubAuth, now);
             if (fetchingAfterBase) {
               const fetch = await fetchingAfterBase;
@@ -3798,10 +3845,11 @@ export function createLanding(deps: LandingDeps): Landing {
               assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now());
               fetch?.();
             }
-            if (catchUpIfBehind(after)) {
+            const tip = await tipToCarry(after);
+            if (!isQueuedForAutoMerge(deps.db, task_id)) return;
+            if (tip !== undefined && catchUps.mark(task_id, "conflict")) {
               // ADR 0529 決定4: 緑の PR は、merge の間に進んだ保護ブランチへの追いつきも順番を持ったまま走らせ直す
-              const tip = protectedPrBaseSha(workspace, after);
-              if (tip && retestTurn(task_id)) {
+              if (retestTurn(task_id)) {
                 recordBoardFact(task_id, { kind: "ci_pair_stale", pr_number, head, base: null, tip, trigger: "auto_merge" });
               }
               return;
@@ -3839,6 +3887,7 @@ export function createLanding(deps: LandingDeps): Landing {
     },
     isMarked,
     takeInFlightMark,
+    beginMergeAnswer,
     landingRootIn: (workspace) => landingIn.get(workspace),
   };
   return landing;

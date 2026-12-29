@@ -4484,6 +4484,7 @@ const SETTLED_BY_OBSERVATION_COPY = {
   pr_merged: "board merged \xB7 no answer recorded",
   pr_merge_observed: "observed \xB7 PR merged",
   pr_close_observed: "observed \xB7 PR closed",
+  auto_merge_requeued: "observed \xB7 CI reported, so the PR went back to the auto-merge queue",
   pr_promotion_observed: "observed \xB7 PR promoted",
   conflict_settled_outside_observed: "observed \xB7 conflict settled outside the board",
   task_branch_lost_observed: "observed \xB7 task branch lost",

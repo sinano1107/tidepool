@@ -345,9 +345,9 @@ it.each<[Stage, string, string, Record<string, string>]>([
 
 it.each<[Stage, string, string, Record<string, string>]>([
   ["autoMergeTick", "無人 merge の tick", "logged", {
-    "名前の場所の側の失敗": "logged(決定 0529 決定1)",
-    "git の道具の失敗": "logged(決定 0529 決定1)",
-    "host の失敗": "logged(決定 0529 決定1)",
+    "名前の場所の側の失敗": "logged(決定 0229 決定1)",
+    "git の道具の失敗": "logged(決定 0229 決定1)",
+    "host の失敗": "logged(決定 0229 決定1)",
     "remote の側の失敗": "logged(決定 0229 決定3)",
     "止まりを立て済みの失敗": "logged(写し #3840)",
     "drift": "logged(写し #5112)",
@@ -850,7 +850,6 @@ it.each<[Declared, string, Record<string, string[]>, string[]]>([
 });
 
 it.each<[Declared, string, Record<string, string[]>]>([
-  ["protectedBranchInHead", "保護ブランチが PR の head に入っているかの読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["prHeadAncestry", "PR の head の祖先関係の読み", { "決定 0387 決定1": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["authProbe", "認証 probe", { "写し #5078": [UNCLASSIFIED] }],
   ["injectionView", "注入の関連 leaf を引く文面の翻訳", { "決定 0175 決定4": [UNCLASSIFIED] }],
@@ -951,6 +950,7 @@ it.each<[Declared, string]>([
   ["boardCgroup", "決定 0099 決定5"],
   ["containerEmpty", "決定 0099 決定3"],
   ["leftoverContainers", "遅れ 0109 決定5 #5128"],
+  ["upstreamToolList", "遅れ 0327 決定7 #5524"],
   ["containerCreation", "決定 0099 決定5"],
   ["workerShare", "決定 0477 決定7"],
   ["allotmentCounts", "写し #5078"],

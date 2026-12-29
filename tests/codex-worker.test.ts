@@ -1080,6 +1080,7 @@ describe("CodexWorker (ADR 0098)", () => {
       `hooks.PostToolUse=[${declared("^(collaboration.*|spawn_agent|multi_agent_v1.*)$")},${declared("^(Bash|apply_patch)$", hookLedger)}]`,
       `hooks.SubagentStart=[${declared(null)}]`,
       `hooks.SubagentStop=[${declared(null)}]`,
+      `hooks.PreModelRequest=[${declared(null)}]`,
     ]);
     // 門の識別は agent_id 1本(ADR 0130 決定1)—— state file の env は渡らない
     expect(call.env.TIDEPOOL_SUBAGENT_STATE).toBeUndefined();
@@ -2312,7 +2313,7 @@ describe("CodexWorker (ADR 0098)", () => {
         "proxied-servers/blender.yaml": "operator: self\ntools:\n  render: read\n  save_file:\n",
         "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: []\nmcp:\n  blender:\n    - render\n    - save_file\n---\nYou are the Codex worker.",
       },
-      proxiedEndpoints: () => ({ blender: { url: "http://host.lima.internal:4591/blender", token: "upstream-secret" } }),
+      proxiedEndpoints: () => ({ blender: { url: "http://127.0.0.1:1/upstream-blender", token: "upstream-secret" } }),
     });
     const value = task(f.db);
     await f.start(value);
@@ -2320,14 +2321,15 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(args.filter((arg) => arg.startsWith("mcp_servers.blender."))).toEqual([
       `mcp_servers.blender.url="http://127.0.0.1:4590/mcp/blender?task=${value.id}"`,
       // authority は read まで —— save_file は面に出ない
-      'mcp_servers.blender.enabled_tools=["render"]',
+      'mcp_servers.blender.enabled_tools=["render","tidepool_read_next"]',
       "mcp_servers.blender.tools.render.output_token_limit=10000",
+      "mcp_servers.blender.tools.tidepool_read_next.output_token_limit=10000",
       'mcp_servers.blender.default_tools_approval_mode="approve"',
     ]);
     expect(boardText(args)).toContain("`blender` (`render`)");
     const handed = JSON.stringify([args, env]);
     expect(handed).not.toContain("upstream-secret");
-    expect(handed).not.toContain("host.lima.internal");
+    expect(handed).not.toContain("upstream-blender");
   });
 
   it("要求の無い agent の spawn は伏せた記録を持たない —— 伏せたのは要求 ∩ 上限が開く操作があるときだけ", async () => {
@@ -2746,6 +2748,22 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(invoke(unwritable, stop)).toBe("");
     // PostToolUse も止めない —— Hook の台帳に書けなかった呼び出しは stdout の側が拾う(ADR 0469 決定1)
     expect(invoke(unwritable, { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "ls" }, tool_response: "a\n" })).toBe("");
+  });
+
+  it("the spawned ledger hook records a subagent's PreModelRequest and not the parent's (ADR 0547 決定3)", async () => {
+    const f = await fixture();
+    await f.start(task(f.db, "codex-model-request-hook"));
+    const ledger = join(f.codexHome, "tidepool-ledgers", "1.jsonl");
+    const invoke = (path: string, input: unknown) =>
+      execFileSync(process.execPath, [join(f.codexHome, "tidepool-hooks", "ledger.mjs"), path], { env: f.process.calls[0]!.env, input: JSON.stringify(input), encoding: "utf8" });
+    const parent = { hook_event_name: "PreModelRequest", turn_id: "t" };
+    const child = { ...parent, agent_id: "agent-1" };
+
+    expect(invoke(ledger, parent)).toBe("");
+    expect(existsSync(ledger)).toBe(false);
+    expect(invoke(ledger, child)).toBe("");
+    expect(readFileSync(ledger, "utf8")).toBe(`${JSON.stringify(child)}\n`);
+    expect(invoke(join(ledger, "under-a-file.jsonl"), child)).toBe("");
   });
 
   it("every ledger hook of a spawned session carries the session's limit, and at that size the hook writes no more and denies a PreToolUse (ADR 0477 決定3)", async () => {
