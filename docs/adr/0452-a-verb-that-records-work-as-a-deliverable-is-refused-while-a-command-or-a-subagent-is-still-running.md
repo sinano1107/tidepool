@@ -1,5 +1,11 @@
 # 成果を記録する verb は、走っているコマンドか subagent が残る間は拒まれる
 
+**Status 追記: 決定1・4 に、`escalate` を伏せる session の扱いを足す(2026-12-29、issue #5541)** —— `escalate` を伏せる session には、門を通らない出口を必ず1つ残す。
+門は、開けられない worker が `escalate` で出られることを前提にしているので、その出口を伏せて代わりを門に掛けると、session を終える verb が無くなる。
+今これに当たるのは解き手だけで、出口は `hand_conflict_to_human`([ADR 0482](0482-an-agent-resolver-is-the-default-for-everyday-conflicts-and-the-workbench-is-where-it-falls-back.md) 決定11)である。この verb は「自分では終えられなかった」と渡して cancelled で終わり、成果を
+主張しないので、決定1 の線でも門の外になる。決定2 のコマンドの門も掛けない —— 子が起こした process は親から見えず、子を止められなければこの門も開かない。引き渡しの後に
+子が書いたものは、託した tip に混ざらず取り置かれる。「門が開かないと分かったときだけ通す」形は退けた —— 止まった子は台帳では走っている子と同じに見え、開かないとは判じられない。
+
 **Status 追記: 決定3 の Codex の数え方と「門を閉じたままにする」は [ADR 0547](0547-the-codex-subagent-gate-opens-on-the-last-list-agents-answer-instead-of-a-count-from-the-operation-history.md) で改めた(2026-12-29、issue #5221)** —— 子の操作の数の足し引きをやめ、親が呼んだ最後の `list_agents` の応答で開ける。Claude の数え方は変わらない。
 
 **Status 追記: Codex の決定3 の前提は [ADR 0467](0467-the-board-makes-its-tool-descriptions-reach-the-worker-model-before-a-call-and-measures-it-at-each-cli-version-bump.md) 決定3 で直接呼びの形に変わる(2026-12-07、issue #4343)** —— 盤面の verb は exec の外の直接の function call になり、spawn と同じ script に並ぶことは無い。並ばない保証は `use_responses_lite` の1応答1 call で、決定7 の版上げの検査はこの形で照らす。
