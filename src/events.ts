@@ -601,7 +601,7 @@ export type EventPayload =
         | { result: "unreadable"; reason: string };
       // issue #379: the id of the `worker_spawned` event that opened this
       // same session — a task can have several worker sessions (retry /
-      // decompose 統合復帰 / quarantine 復帰), and the adapter now names each
+      // decompose 統合復帰 / quarantine 復帰), and the transcript store names each
       // session's transcript/stderr file `<taskId>.<this id>.stream.jsonl` /
       // `.stderr.log`, so this is what lets a reader of worker_exited
       // reconstruct which file belongs to it.
