@@ -160,8 +160,8 @@ const PROTECTED_BRANCH_WAIT_COPY = {
   cancelled: 'whose CI was cancelled',
   unreported: 'whose CI has not reported',
 } satisfies Record<NonNullable<import('../src/wire-contract').LandingWait['ci_protected_branch_wait']>['result'], string>;
-/** 着地が動いていない理由の文(ADR 0516 決定3・5)—— 盤面の札と triage の merge 判断が同じ文を出す。`ci_repair` は修理の担当を選ぶ question のこともあるので、
- *  修理が走っているとは言わない。積み残しは、昇格を abandon した後は盤面が運ばないので、運んでいる途中とは言わない。 */
+/** 着地が動いていない理由の文 —— 盤面の札と triage の merge 判断が同じ文を出す。`ci_repair` は修理の担当を選ぶ question のこともあるので、
+ *  修理が走っているとは言わない(CI 修理と保護ブランチの待ちは ADR 0516 決定3・5)。積み残し(門ではない別の待ち —— ADR 0231 決定3)は、昇格を abandon した後は盤面が運ばないので、運んでいる途中とは言わない。 */
 const landingWaitText = ({ ci_repair, ci_protected_branch_wait: wait, content_left_behind }: import('../src/wire-contract').LandingWait): string =>
   [
     ci_repair && 'waits for its CI repair',
@@ -529,7 +529,7 @@ function mapData(
     .map((q) => ({
       ...toQuestionCardShape(q, icons),
       // 着地 question(purely-local の land question / PR の merge question)は
-      // `landing` を持ち、その blocked_by が回答可否 — 一般 question は null
+      // `landing` を持ち、その blocked_by は着地の門が閉じている理由 — 一般 question は null
       // (ADR 0092 決定4)。判定は盤面側、triage-screen は描画だけ
       landing: q.landing ?? null,
     }));

@@ -331,8 +331,8 @@ interface ApprovalAnnotation {
   raises_parent_risk: boolean;
 }
 
-/** 着地が動いていない理由(ADR 0516 決定3・5、src/landing.ts の landingWait): 決着していない CI 修理子かその担当を選ぶ question の id と、待っている
- *  保護ブランチの commit とその理由と、積み残し(あるときだけ載る)。 */
+/** 着地が動いていない理由(src/landing.ts の landingWait): 決着していない CI 修理子かその担当を選ぶ question の id と、待っている
+ *  保護ブランチの commit とその理由(ADR 0516 決定3・5)と、積み残し(あるときだけ載る。門ではない別の待ち —— ADR 0231 決定3)。 */
 export interface LandingWait {
   ci_repair?: string;
   ci_protected_branch_wait?: { base: string; result: "failure" | "cancelled" | "unreported" };

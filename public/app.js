@@ -4931,7 +4931,7 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
   const questions = board.filter((t) => t.status === "todo" && t.type === "question").map((q) => ({
     ...toQuestionCardShape(q, icons),
     // 着地 question(purely-local の land question / PR の merge question)は
-    // `landing` を持ち、その blocked_by が回答可否 — 一般 question は null
+    // `landing` を持ち、その blocked_by は着地の門が閉じている理由 — 一般 question は null
     // (ADR 0092 決定4)。判定は盤面側、triage-screen は描画だけ
     landing: q.landing ?? null
   }));
