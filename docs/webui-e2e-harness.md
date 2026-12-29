@@ -34,6 +34,7 @@
   初回昇格では CI 実測前なので `expect.timeout` 15s / test timeout 45s を据え置いた。
 - `e2e/fixtures.ts` — `boot(opts)` **関数**を配る fixture。事前起動したインスタンスではなく
   関数を配るのは、画面ごとに要る seam が違うから。起こした台は fixture が全部 `stop()` する。
+- 共有 fixture は Google Fonts(`fonts.googleapis.com` / `fonts.gstatic.com`)への要求を、外へ出さずに空の 200 で応答する。
 - **`boot()` は bootstrap まで済ませる**(issue #153 / ADR 0036)。人間面は credential を
   要求するので、cookie を持たない `page` は盤面ではなく 401 の token 入力ページに着地する。
   fixture が `page.goto(bootstrapUrl(t.baseUrl))` を1回踏んで cookie を張るので、spec 本文は

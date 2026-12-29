@@ -21,6 +21,19 @@ type Fixtures = {
 };
 
 export const test = base.extend<Fixtures>({
+  // 外へ出られない環境でも同じ結果にする(#4933)。`page` でなく `context` に張るのは、
+  // spec が開いた別のページにも効かせるため。他の外への要求は、欠陥を隠さないよう止めない。
+  context: async ({ context }, use) => {
+    for (const [host, contentType] of [
+      ["fonts.googleapis.com", "text/css"],
+      ["fonts.gstatic.com", "font/woff2"],
+    ]) {
+      await context.route(`https://${host}/**`, (route) =>
+        route.fulfill({ contentType, headers: { "x-tidepool-e2e": "google-fonts" }, body: "" }),
+      );
+    }
+    await use(context);
+  },
   // 起こした台の bootstrap まで fixture が済ませる(issue #153 / ADR 0036): 人間面は
   // credential を要求するので、素の `page.goto(t.baseUrl)` は盤面ではなく 401 の
   // token 入力ページに着地する。vitest 側で `api()` が bearer を付けているのと同じ
