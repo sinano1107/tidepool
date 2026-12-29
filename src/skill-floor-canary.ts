@@ -12,7 +12,7 @@ import { isInitLine, parseStreamLine, readInitField } from "./stream-json.js";
 /** 測る spawn の形: work・review と、指示の保守役(work の形で、指示の file の Edit の deny が無い —— ADR 0448 決定2)。 */
 export type SpawnShape = "work" | "review" | "maintainer";
 
-/** worker の spawn の形を、launch() と同じ `claudeWorkerLaunch` から組む(ADR 0519 決定1)。手で写した flag で測ると、測っているのは盤面ではない。
+/** worker の spawn の形を、`ClaudeCodeWorker` と同じ `claudeWorkerLaunch` から組む(ADR 0519 決定1)。手で写した flag で測ると、測っているのは盤面ではない。
  *  task ごとの入力は placeholder: 盤面の MCP は無いので `--mcp-config` は空の宣言、盤面の system prompt は空の file、git の身元は呼び手が書く file。
  *  測るための差分: model は haiku / low、`--max-turns 15`、`sandbox: false`(discovery-observed の形)は settings の `sandbox.enabled` だけを変える。 */
 export function skillFloorSpawn(
@@ -56,7 +56,7 @@ export function skillFloorSpawn(
     systemPromptFile: input.systemPromptFile,
   });
   const settings = input.sandbox === false ? { ...launch.settings, sandbox: { ...launch.settings.sandbox, enabled: false } } : launch.settings;
-  // Board call を通らずに spawn するので、worker の姿勢のフラグ(launch() と同じ)をここで前に置く
+  // Board call を通らずに spawn するので、worker の姿勢のフラグ(`ClaudeCodeWorker` と同じ)をここで前に置く
   return { settings, args: [...POSTURE_FLAGS["worker-shaped"], ...launch.args, "--max-turns", "15"], env: launch.env };
 }
 

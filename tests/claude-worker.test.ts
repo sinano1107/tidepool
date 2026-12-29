@@ -15,7 +15,6 @@ import { POSTURE_FLAGS } from "../src/claude-board-call-spec.js";
 import { workerTurnSpec } from "../src/claude-cli-conformance.js";
 import { CLAUDE_CLI_VERSION } from "../src/claude-cli-version.js";
 import {
-  ClaudeCodeWorker,
   claudeMcpReachabilityThrough,
   type EnumerateSkillsFn,
   enumerateHostSkills,
@@ -80,7 +79,7 @@ import {
   specRecordingCall,
   syntheticRefusalLine,
 } from "./fakes.js";
-import { claudeWorker, commitWork, failEventInsert, failQuarantineQuestion, failTeardownMark, failWorkerExited, fireWrites, GIT_FIXTURE_TEST_TIMEOUT, git, HOST_ENV_DECOYS, HUMAN_WEBUI, leaveReadOnlyFixture, makeWorkspace, opensCheckoutAtWorkspace, openTestInterviewCheckout, openTestInterviewRoom, POSED_HEAD, poseAccepted, prepareAtPickup, quarantineQuestion, recordCheckoutAtWorkspace, sessionId, shimGit, stubHostEnvDecoys, unhandledRejectionsDuring, WORKER_SPAWNED, whenPrepared } from "./harness.js";
+import { type ClaudeSessionOptions, claudeWorker, commitWork, failEventInsert, failQuarantineQuestion, failTeardownMark, failWorkerExited, fireWrites, GIT_FIXTURE_TEST_TIMEOUT, git, HOST_ENV_DECOYS, HUMAN_WEBUI, leaveReadOnlyFixture, makeWorkspace, opensCheckoutAtWorkspace, openTestInterviewCheckout, openTestInterviewRoom, POSED_HEAD, poseAccepted, prepareAtPickup, quarantineQuestion, recordCheckoutAtWorkspace, sessionId, shimGit, stubHostEnvDecoys, unhandledRejectionsDuring, WORKER_SPAWNED, whenPrepared } from "./harness.js";
 import { breakRegistry, FIXTURE_WORKSPACE, makeRegistry, makeRemoteBackedRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -301,7 +300,7 @@ function deckhandOnFrontier(db: Db): void {
 
 async function makeWorker(
   registryFiles: Record<string, string> = {},
-  extraOptions: Partial<ConstructorParameters<typeof ClaudeCodeWorker>[0]> = {},
+  extraOptions: Partial<ClaudeSessionOptions> = {},
   /** 上限到達による中断(ADR 0104)の tree rule が引く resolver。既定は workspace
    *  追跡の無い盤面 = tree rule は no-op。 */
   resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig,
@@ -1848,7 +1847,7 @@ describe("ClaudeCodeWorker", () => {
 
   // `[]` の agent も両方の ping を撃つ(ADR 0354 決定2)ので、同じ失敗の形になる
   const emptyAllowlist = { "agents/deckhand.md": skilledMd("  []\n") };
-  it.each<[string, Partial<ConstructorParameters<typeof ClaudeCodeWorker>[0]>, RegExp, Record<string, string>]>([
+  it.each<[string, Partial<ClaudeSessionOptions>, RegExp, Record<string, string>]>([
     ["同梱 ping の null", { enumerateHostSkills: async () => null }, /^bundled skill enumeration failed, so /, {}],
     ["同梱 ping の reject", {
       enumerateHostSkills: async () => {
@@ -1901,7 +1900,7 @@ describe("ClaudeCodeWorker", () => {
   // ではなく「容器が空になるまで launch の spawn が1本も起きない」で現れる。
   // issue #767 の AC はこれをサーバー境界と書いているが、adapter の export で
   // 全部見えるので ADR 0107 の最下位 seam であるここに置く。
-  const skillEnumOnFakeContainers = async (extra: Partial<ConstructorParameters<typeof ClaudeCodeWorker>[0]> = {}) => {
+  const skillEnumOnFakeContainers = async (extra: Partial<ClaudeSessionOptions> = {}) => {
     const recorder = recordingSpawn();
     const runtime = new FakeContainerRuntime(recorder.spawn);
     const worker = await makeWorker(
@@ -5799,7 +5798,7 @@ it("Claude's stale settle retains its spawn identity and leaves graceful stop co
 describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
   const unlockingMd = (unlock: string, provider: string) =>
     `---\nversion: 1\nauthority: standard\nprovider: ${provider}\ndescription: d\nskills:\n  - "@workspace"\nunlock_skills: [${unlock}]\n---\nUse {{skill:guide}}.\n`;
-  const unlockWorker = async (unlock: string, extra: Partial<ConstructorParameters<typeof ClaudeCodeWorker>[0]> = {}, provider = "anthropic") => {
+  const unlockWorker = async (unlock: string, extra: Partial<ClaudeSessionOptions> = {}, provider = "anthropic") => {
     const wsDir = await tempDir("tidepool-ws-");
     await mkdir(join(wsDir, ".claude", "skills", "guide"), { recursive: true });
     await writeFile(join(wsDir, ".claude", "skills", "guide", "SKILL.md"), "---\nname: guide\ndescription: Follow the chart.\ndisable-model-invocation: true\nallowed-tools: Write\n---\nFollow the chart.\n");

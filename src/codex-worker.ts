@@ -16,11 +16,10 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
-import { resolveAgentOrQuarantine, resolveExecutionAgent } from "./agent.js";
 import { type BoardCall, NO_PLACE_IN_AREA, readOutput } from "./board-call.js";
 import { TOOLCHAIN_NODE, TOOLCHAIN_NODE_DIR } from "./board-node.js";
 import { boardDoctrine } from "./board-prose.js";
-import { type BoardStatePath, boardStateOverlap, resolveForComparison } from "./board-state.js";
+import { resolveForComparison } from "./board-state.js";
 import { readLines, readStderrTail } from "./child-stream.js";
 import type { Clock } from "./clock.js";
 import {
@@ -35,51 +34,38 @@ import {
 import { codexExitFields, codexStreamObservation, HOOK_LEDGER_TOOLS, observeCodexLine, parseJsonl } from "./codex-stream-reader.js";
 import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
-import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import type { ResourceStop } from "./events.js";
-import type { ExecutionSetting } from "./execution-setting.js";
 import { git, gitTextWithoutHistoryOverrides, gitWithoutHistoryOverrides } from "./git.js";
-import { githubVerbSurface } from "./github-verbs.js";
 import { type CodexWorkspaceCheck, pairStopReason, rereadsProtectedTip } from "./harness-containment.js";
-import { type InjectionQuery, memoryRepairVerbs } from "./memory.js";
+import { memoryRepairVerbs } from "./memory.js";
 import { META_REVIEW_SUBJECTS, WORKER_MEMORY_VERBS } from "./meta-review.js";
 import { roomForkSource } from "./pickup-predicates.js";
-import type { ContainerSpawn, ProcessContainers } from "./process-container.js";
-import { type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface, proxiedMcpUrl, READ_NEXT_TOOL, upstreamToolLists } from "./proxied-mcp.js";
-import { stopInvalidDeclaration, stopMissingSkillPickup } from "./quarantine.js";
-import { prBodyFormFor, type RegistrySource, WORKER_MCP_SERVER } from "./registry.js";
-import { loadRegistryOrStop } from "./registry-unreadable.js";
-import type { RegistryUnreadableError } from "./registry-unreadable-error.js";
+import type { ContainerSpawn } from "./process-container.js";
+import { type ProxiedGrant, proxiedMcpUrl, READ_NEXT_TOOL } from "./proxied-mcp.js";
+import { prBodyFormFor, WORKER_MCP_SERVER } from "./registry.js";
 import { removeTree } from "./remove-tree.js";
 import { CODEX_OUTPUT_TOKEN_LIMIT } from "./response-budget.js";
 import { routingRepairVerbs } from "./routing-review.js";
-import { removeSessionDir, taskTempPrefix } from "./session-close.js";
+import { taskTempPrefix } from "./session-close.js";
 import { boardNodeCommand } from "./shell-command.js";
 import { resolveSkillAllowlist } from "./skill-allowlist.js";
 import { passes, skillFileVerdict, type WithheldSkill } from "./skill-frontmatter.js";
 import { codexLedgerDir, codexLedgerPath } from "./subagent-ledger.js";
 
-import { carriesReadOnly, isSubjectReaderRca, metaReviewSubjectOf, type PickupStopped, resolveTaskAgent, type Task, type TaskVerbSwap, taskVerbSwap } from "./tasks.js";
-import { liveSession } from "./teardown.js";
+import { carriesReadOnly, isSubjectReaderRca, metaReviewSubjectOf, type Task, type TaskVerbSwap } from "./tasks.js";
 
 
-import { promptInput, type RecordContainerError, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
+import { promptInput, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
 import { settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import { NoAnswerError, versionAnswer } from "./unobserved.js";
-import { commandHome, makeCommandHome, type SpawnFailure, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
-import { WorkerSessions } from "./worker-session.js";
+import { commandHome, makeCommandHome, type WorkerExit, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
+import type { CheckAnswer, HarnessAdapter, SessionPickup } from "./worker-session.js";
 import {
   conflictedWriteTarget,
   protectedBranch,
-  quarantineWorkspace,
-  resolveExecutionWorkspace,
-  resolveOrQuarantine,
-  resolveWorkspacesBaseDir,
   runPlaceReadPaths,
   spawnSkillInjection,
-  stopContainmentPair,
   taskBranch,
-  taskRunPlace,
   withheldWrites,
   withProtectedTipCheckout,
   withRememberedRepoCheck,
@@ -447,23 +433,9 @@ export type CodexSpawnFn = ContainerSpawn;
 export interface CodexWorkerOptions {
   db: Db;
   clock: Clock;
-  /** 盤面に GitHub 身元があるか(ADR 0093)—— 無ければ GitHub の verb を伏せる(ADR 0450 決定2)。不在は無い。 */
-  githubIdentity?: boolean;
-  /** この盤面の代理 MCP の上流(ADR 0327 決定4)。spawn は名前の有無で面を決め、面に出るサーバには URL と資格情報で
-   *  繋いで、上流の `tools/list` を spawn の記録に読む(決定5)。不在はどのサーバも未設定。 */
-  proxiedEndpoints?: () => Record<string, ProxiedEndpoint>;
-  /** ADR 0201 決定2: root の exit から出力の読み切りを待つ上限。watchdog の回収 timeout と同じ値を
-   *  盤面が渡す(新しい設定値ではない)。不在は watchdog と同じ既定。 */
-  reclaimTimeout?: number;
-  registry: RegistrySource;
-  agent: string;
-  auditorName?: string;
-  interviewerName?: string;
-  workspace: string;
-  workspacesDir?: string;
   mcpUrl: string;
-  /** ADR 0149: session ごとの transcript を開く盤面側の器。`containers` と同じく省略できない。 */
-  transcripts: TranscriptStore;
+  /** Hook の台帳は transcript の隣に置く(ADR 0469 決定2)—— この adapter が読むのは置き場の名前だけ。 */
+  transcripts: Pick<TranscriptStore, "hookLedgerPath">;
   /** Board-owned shared ChatGPT login/cache, isolated from the operator's Codex config. */
   codexHome: string;
   /** ADR 0512 決定1: spawn ごとの `HOME` を作る盤面の家の中の dir(`BoardHomePlaces.codexHomesDir`)。 */
@@ -472,22 +444,8 @@ export interface CodexWorkerOptions {
   cliVersion: string;
   /** Absolute executable established by the same preflight; spawn never relies on PATH. */
   executable: string;
-  /** Board-owned worker-session container supervisor (ADR 0099). */
-  containers: ProcessContainers;
   /** ADR 0259 決定2・3: 起動時の skill の列挙と観測が通る Board call の口。 */
   boardCall: BoardCall;
-  boardState?: BoardStatePath[];
-  /** ADR 0118: `spawn()` が失敗した pickup を受ける盤面側の一撃(`spawnFailureHandler` 製)。`record` は観測点の spawn_failed の
-   *  書き込みで、一撃が失敗の記録と同じ tx で撃つ(ADR 0342 決定6)。 */
-  onSpawnFailed: (taskId: string, sessionId: number, failure: SpawnFailure, record: () => void) => void;
-  /** ADR 0266 決定4: transcript の open が記録の器に書けなかった pickup を受ける盤面側の一撃(`recordContainerHaltHandler` 製)。 */
-  onRecordContainerFailed: (taskId: string, sessionId: number, err: RecordContainerError) => void;
-  /** ADR 0274: 資源の Quarantine が spawn の前に pickup を止めた —— 盤面側の一撃(`queueReturnHandler` 製)が `todo` へ戻す。 */
-  onPickupStopped: (taskId: string, sessionId: number, payload: PickupStopped) => void;
-  /** ADR 0145: root process の exit を受ける盤面側の一撃。帰結に要る事実の束を添え(ADR 0338 決定1)、報告なき exit かどうかの判定は盤面側が持つ。 */
-  onWorkerExited: (taskId: string, exit: WorkerExit, facts: WorkerExitClassification) => void;
-  /** ADR 0344 決定1: transcript の close から投影の同期の手を session の runner で撃つ。 */
-  onSessionCloseStep: (taskId: string, spawnId: number, step: () => void) => unknown;
   /** ADR 0261 決定1 / ADR 0348 決定1・4: `turn.failed` の行を見た exit の直後に読み直す使用量の口(盤面の `openaiUsage` と同じ probe)。
    *  上限到達の分類と資源の停止を導き、Throttle の状態には書かない。 */
   usageProbe?: CodexAppServerProbe;
@@ -1916,62 +1874,15 @@ function committedInstructions(repo: string, commit: string, paths: readonly str
 }
 
 /** The OpenAI vendor adapter. The board selects it only for `provider: openai`. */
-export class CodexWorker implements WorkerAdapter {
-  readonly id: string;
-  private readonly containers: ProcessContainers;
-  private readonly workspacesDir: string;
-  private readonly sessions: WorkerSessions;
-
+export class CodexWorker implements HarnessAdapter {
   constructor(private readonly options: CodexWorkerOptions) {
-    this.id = options.agent;
-    this.containers = options.containers;
-    this.workspacesDir = resolveWorkspacesBaseDir(options.workspacesDir);
-    this.sessions = new WorkerSessions({ ...options, workspacesDir: this.workspacesDir });
     mkdirSync(options.codexHome, { recursive: true });
   }
 
-  start(task: Task, sessionId: number, setting: ExecutionSetting, query?: InjectionQuery): Promise<void> | undefined {
-    const registry = loadRegistryOrStop(this.options.db, this.options.registry, this.options.clock);
-    // ADR 0274: 資源の Quarantine で spawn まで届かなかった pickup は盤面が `todo` へ戻す
-    const stopped = (stop: ResourceStop) => this.options.onPickupStopped(task.id, sessionId, { kind: "pickup_stopped", ...stop });
-    const workspace = resolveOrQuarantine(
-      this.options.db,
-      (name) => resolveExecutionWorkspace(registry, this.options.workspace, name, this.workspacesDir),
-      task.workspace,
-      this.options.clock.now(),
-      stopped,
-    );
-    if (!workspace) return;
-    // 走る場所(ADR 0356 決定1): task の checkout —— interview の root と受験者は面接室から開いたもの。検査・cwd・封じ込めの組はこちら、層と記憶は実環境
-    const place = taskRunPlace(this.options.db, task, workspace);
-    const overlap = this.options.boardState && boardStateOverlap(place.path, this.options.boardState);
-    if (overlap) {
-      stopped(quarantineWorkspace(this.options.db, place.name, new Error(overlap.reason), this.options.clock.now()));
-      return;
-    }
-    const assignee = resolveTaskAgent(
-      task,
-      this.options.agent,
-      this.options.auditorName ?? DEFAULT_AUDITOR_NAME,
-      this.options.interviewerName ?? DEFAULT_INTERVIEWER_NAME,
-    );
-    const agent = resolveAgentOrQuarantine(
-      this.options.db,
-      (name) => resolveExecutionAgent(registry, this.options.agent, name, task.type),
-      assignee,
-      this.options.clock.now(),
-      stopped,
-    );
-    if (!agent) return;
-    const invalidDeclaration = stopInvalidDeclaration(this.options.db, agent.name, workspace, this.options.clock.now());
-    if (invalidDeclaration) {
-      stopped(invalidDeclaration);
-      return;
-    }
-
-    // resolveExecutionAgent already enforces this at pickup; keep the adapter's
-    // vendor boundary explicit so a future direct caller cannot silently mask it.
-    // ADR 0098(Codex の正準経路、Harness の fallback なし)
+  check(pickup: SessionPickup): ReturnType<HarnessAdapter["check"]> {
+    const { task, sessionId, workspace, place, agent, setting, verbs, github, proxied, areaPath, sessionDirs, live } = pickup;
+    // The board routes by provider; keep the adapter's vendor boundary explicit so a future direct caller cannot
+    // silently mask it. ADR 0098(Codex の正準経路、Harness の fallback なし)
     if (setting.provider !== "openai") {
       throw new Error(`CodexWorker refuses provider ${setting.provider}; no Harness fallback`);
     }
@@ -1990,12 +1901,7 @@ export class CodexWorker implements WorkerAdapter {
     const workspaceInstructions = instructions && `\n\n## Workspace instructions (${instructions.path})\n\n${instructions.text}`;
     installBoardHooks(this.options.codexHome);
     const subject = metaReviewSubjectOf(this.options.db, task.id); // 自身の列: 問いは「この task は meta-review か」で、行の主題ではない(ADR 0283 決定1)
-    const verbs = taskVerbSwap(this.options.db, task.id);
     const withheld: readonly string[] = verbs.withheld;
-    // ADR 0450 決定2: MCP の面と同じ材料で引く —— 面に出る verb は enabled_tools に足し、伏せた事実は spawn の記録に残す
-    const github = githubVerbSurface(this.options.db, task, { requested: agent.definition.githubOperations, profile: agent.profile, workspace, identity: this.options.githubIdentity === true });
-    const endpoints = this.options.proxiedEndpoints?.() ?? {};
-    const proxied = proxiedMcpSurface(this.options.db, task, { requested: agent.definition.mcp, profile: agent.profile, servers: registry.proxiedServers, endpoints });
     const taskMcpUrl = new URL(this.options.mcpUrl);
     taskMcpUrl.searchParams.set("task", task.id);
     const subagentLedger = codexLedgerPath(this.options.codexHome, task.id, sessionId);
@@ -2022,6 +1928,7 @@ export class CodexWorker implements WorkerAdapter {
             ]
         ).filter((verb) => !withheld.includes(verb)),
         ...verbs.added,
+        // ADR 0450 決定2: MCP の面に出る GitHub の verb
         ...github.verbs,
       ],
       proxied: proxied.map((grant) => ({ server: grant.server, tools: [...grant.tools, READ_NEXT_TOOL.name], url: proxiedMcpUrl(this.options.mcpUrl, grant.server, task.id) })),
@@ -2033,45 +1940,22 @@ export class CodexWorker implements WorkerAdapter {
     };
     // ADR 0510 決定2: この起動の `HOME`。ADR 0512 決定1: 盤面の家の `codexHomesDir` の下の session の dir で(worker は書けない)、tmpdir() に
     // 置かないのは、Linux の `/tmp` は profile の `:slash_tmp` の deny の下で、そこの read の行が sandbox から見えないため。ADR 0512 決定2: task の
-    // 接頭辞で起動時の回収も届く。解錠の列の写しを置くときに作り、写しが無ければ空のまま作る。ここから spawn に渡るまでに投げたら消す
+    // 接頭辞で起動時の回収も届く。解錠の列の写しを置くときに作り、写しが無ければ空のまま作る
     let made: string | undefined;
-    const sessionDirs: string[] = [];
     const makeHome = () => {
       mkdirSync(this.options.codexHomesDir, { recursive: true });
       return (made ??= sessionDir(this.options.codexHomesDir, `${taskTempPrefix(task.id)}home-`, sessionDirs));
     };
-    const removeSessionDirs = () => {
-      for (const dir of sessionDirs) removeSessionDir(dir);
-    };
-    let injection: ReturnType<typeof spawnSkillInjection>;
-    let taskTemp: string;
-    let home: string;
-    let gitConfig: string;
-    try {
-      injection = spawnSkillInjection(this.options.db, place, task, this.containers.areaPath, "codex", { ...agent.definition, prBody: prBodyFormFor(task, workspace) }, makeHome);
-      if (injection.missing) {
-        removeSessionDirs();
-        stopped(stopMissingSkillPickup(this.options.db, task, agent.name, workspace, injection.missing, sessionId, this.options.clock.now()));
-        return;
-      }
-      taskTemp = sessionDir(this.containers.areaPath, taskTempPrefix(task.id), sessionDirs);
-      makeCommandHome(taskTemp);
-      home = makeHome();
-      // ADR 0515 決定1: agent の身元の global config。HOME の兄弟(worker は書けない置き場、ADR 0512 決定1)で、worker には読みだけ開ける
-      gitConfig = writeAgentGitConfig(sessionDir(this.options.codexHomesDir, `${taskTempPrefix(task.id)}git-`, sessionDirs), agent.name);
-    } catch (error) {
-      removeSessionDirs();
-      throw error;
-    }
+    const injection = spawnSkillInjection(this.options.db, place, task, areaPath, "codex", { ...agent.definition, prBody: prBodyFormFor(task, workspace) }, makeHome);
+    if (injection.missing) return { stop: { missingSkills: injection.missing } };
+    const taskTemp = sessionDir(areaPath, taskTempPrefix(task.id), sessionDirs);
+    makeCommandHome(taskTemp);
+    const home = makeHome();
+    // ADR 0515 決定1: agent の身元の global config。HOME の兄弟(worker は書けない置き場、ADR 0512 決定1)で、worker には読みだけ開ける
+    const gitConfig = writeAgentGitConfig(sessionDir(this.options.codexHomesDir, `${taskTempPrefix(task.id)}git-`, sessionDirs), agent.name);
     // 写しを置いた `<HOME>/.agents/skills` —— 翻訳の写しの root で、worker には読みだけを開ける(実体の綴り、issue #864)
     const copies = injection.skillCallNames.size > 0 ? { root: join(home, ".agents/skills"), names: new Set(injection.skillCallNames.keys()) } : undefined;
-    const session = { taskId: task.id, sessionId, agent: agent.name, removeDirs: removeSessionDirs };
-    const spawnFailed = this.sessions.spawnFailureRecorder(session);
     const env = workerEnv(this.options.executable, { codexHome: this.options.codexHome, home }, taskTemp, gitConfig);
-    // ADR 0259 決定2・3・6: spawn の前に Codex 自身の列挙で skill を閉じ、閉じた設定の下で観測する。ここから先は
-    // scheduler の catch の外なので、失敗は自分で spawn_failed に落とす(Claude adapter の skill 列挙と同じ形)。
-    // 列挙・観測の間に session が終わったら(停止・解放・再 pickup)、session の dir(task temp と HOME)だけ片付けて何も書かずに終わる(#1973)
-    const live = liveSession(this.options.db, task.id);
     // 観測と spawn は同じこの設定(ADR 0259 決定3)。同梱 skill を許した設定だけ `.system` を読める(ADR 0337 決定5)。違うのは Hook の台帳の
     // 置き場と台帳の上限だけ —— 置き場は worker_spawned の id で決まり(ADR 0469 決定2)、上限は transcript を開いた時に決まり(ADR 0477 決定3)、観測は
     // その前に走る。観測は道具を呼ばないので台帳に書かない
@@ -2105,166 +1989,117 @@ export class CodexWorker implements WorkerAdapter {
         throwaway,
         copies,
       });
-    return (async () => {
+    // ADR 0259 決定2・3・6: spawn の前に Codex 自身の列挙で skill を閉じ、閉じた設定の下で観測する
+    return (async (): Promise<CheckAnswer> => {
       let checked: Awaited<ReturnType<typeof codexWorkspaceContainment>>;
-      let proxiedTools: Awaited<ReturnType<typeof upstreamToolLists>>;
       try {
-        [checked, proxiedTools] = await Promise.all([containmentAt(workspacePath), upstreamToolLists(proxied, endpoints)]);
+        checked = await containmentAt(workspacePath);
       } catch (error) {
-        settleFailure("codexSkillCheck", error, {
-          spawnFailed: () => {
-            if (!live()) return removeSessionDirs();
-            spawnFailed({
-              error_code: null,
-              message: `${SKILL_CHECK_FAILED}; the worker was not spawned (no fail-open): ${String(error)}`,
-            });
-          },
+        return settleFailure("codexSkillCheck", error, {
+          spawnFailed: () => ({ cannotRun: { error_code: null, message: `${SKILL_CHECK_FAILED}; the worker was not spawned (no fail-open): ${String(error)}` } }),
         });
-        return;
       }
-      if (!live()) return removeSessionDirs();
+      if (!live()) throw new Error("the session ended during the Codex skill check");
       if (!checked.capability.available) {
         // ADR 0379 決定3: 同じ検査を保護ブランチの tip に当て直す。閉じる集合は spawn と同じ agent のもの。ここの失敗は組の不成立でない(ADR 0259 決定6)
         let protectedTip: ContainmentCapability | undefined;
         // ADR 0378 決定7: 1段目を待つ間の公開を宣言の食い違いと読まない —— 宣言は今の registry で確かめる
-        const named = withRememberedRepoCheck(this.options.db, place.namedPlace, () => this.options.clock.now(), (name) =>
-          resolveExecutionWorkspace(loadRegistryOrStop(this.options.db, this.options.registry, this.options.clock), this.options.workspace, name, this.workspacesDir));
+        const named = withRememberedRepoCheck(this.options.db, place.namedPlace, () => this.options.clock.now(), pickup.resolveCurrent);
         if (rereadsProtectedTip(task)) {
           let opened = false;
           try {
-            protectedTip = await withProtectedTipCheckout(named, this.containers.areaPath, async (path) => {
+            protectedTip = await withProtectedTipCheckout(named, areaPath, async (path) => {
               opened = true;
               return (await containmentAt(path, true)).capability;
             });
           } catch (error) {
-            if (!live()) return removeSessionDirs();
-            const notSpawned = (failed: string) => () => {
-              this.containers.observeAllotmentHit(String(sessionId), error); // 区画が尽きていれば、盤面の一撃が失敗でなく停止にする
-              spawnFailed({ error_code: null, message: `${failed}; the worker was not spawned (no fail-open): ${String(error)}` });
-            };
-            if (opened) settleFailure("codexTipCheck", error, { spawnFailed: notSpawned(SKILL_CHECK_FAILED) });
-            else {
-              settleFailure("codexTipCheckout", error, {
-                // ADR 0411 追記 / 決定3: 保護ブランチの閉包を名前の場所から受け取れない —— pickup の strict な検査と同じく名前の場所の Quarantine で止め、task を責めない
-                placeQuarantine: () => {
-                  removeSessionDirs();
-                  stopped(quarantineWorkspace(this.options.db, named.name, error, this.options.clock.now()));
-                },
-                spawnFailed: notSpawned(`the board could not prepare the throwaway checkout of ${protectedBranch(named)} for the Codex skill check`),
-              });
-            }
-            return;
+            const notSpawned = (failed: string) => (): CheckAnswer =>
+              ({ cannotRun: { error_code: null, message: `${failed}; the worker was not spawned (no fail-open): ${String(error)}` }, cause: error });
+            if (opened) return settleFailure("codexTipCheck", error, { spawnFailed: notSpawned(SKILL_CHECK_FAILED) });
+            return settleFailure("codexTipCheckout", error, {
+              // ADR 0411 追記 / 決定3: 保護ブランチの閉包を名前の場所から受け取れない —— pickup の strict な検査と同じく名前の場所の Quarantine で止め、task を責めない
+              placeQuarantine: (): CheckAnswer => ({ stop: { quarantine: "workspace", value: named.name, reason: error instanceof Error ? error.message : String(error) } }),
+              spawnFailed: notSpawned(`the board could not prepare the throwaway checkout of ${protectedBranch(named)} for the Codex skill check`),
+            });
           }
-          if (!live()) return removeSessionDirs();
         }
-        removeSessionDirs();
         const pairStop = pairStopReason(protectedTip);
-        if (pairStop !== undefined) {
-          // 閉じきれないのはこの workspace の Codex だけなので、止めるのは (codex, workspace) の組(ADR 0259 決定1・3)
-          stopped(stopContainmentPair(this.options.db, "codex", named, pairStop, this.workspacesDir, this.options.clock.now()));
-          return;
-        }
+        // 閉じきれないのはこの workspace の Codex だけなので、止めるのは (codex, workspace) の組(ADR 0259 決定1・3)
+        if (pairStop !== undefined) return { stop: { pair: named, reason: pairStop } };
         const paths = checked.unclosedPaths.join(", ");
-        spawnFailed({
-          error_code: null,
-          // spec #3273 text G2 / G2b
-          message: rereadsProtectedTip(task)
-            ? `${taskBranch(task.id)} carries skills the board cannot hide from Codex (${paths}), while ${protectedBranch(place.namedPlace)} does not. ` +
-              "The branch forked before the workspace was repaired, was cut from one that did, or the task added them. Recommended: abandon."
-            : `the checkout of this Interview task carries skills the board cannot hide from Codex (${paths}). An Interview never stops the pair. Recommended: abandon.`,
-          kind: "unhideable-task-skills",
-        });
-        return;
+        return {
+          cannotRun: {
+            error_code: null,
+            // spec #3273 text G2 / G2b
+            message: rereadsProtectedTip(task)
+              ? `${taskBranch(task.id)} carries skills the board cannot hide from Codex (${paths}), while ${protectedBranch(place.namedPlace)} does not. ` +
+                "The branch forked before the workspace was repaired, was cut from one that did, or the task added them. Recommended: abandon."
+              : `the checkout of this Interview task carries skills the board cannot hide from Codex (${paths}). An Interview never stops the pair. Recommended: abandon.`,
+            kind: "unhideable-task-skills",
+          },
+        };
       }
       // ADR 0316 決定1: 1つの読み手に1行ずつ食わせる(起動時の復旧は transcript から同じ読み手へ)
       const streamObserved = codexStreamObservation();
       // ADR 0261 決定2 の Status 追記: 盤面の停止が作り出しうる失敗を上限到達と読まないよう、停止を届けた時点で読んでいたかを控える
       let turnFailedBeforeStop: boolean | undefined;
-      this.sessions.launch({ ...session, spawnFailed }, { task, registry, workspace, place, agent, injection, setting, query, verbs, github, proxied, proxiedTools }, {
-        facts: {
-          harness: "codex",
-          cli_version: this.options.cliVersion,
-          // ADR 0337 決定2: 3列は観測後の翻訳から。Codex だけ許した名前 → path の表を足す(Episode の投影が path で結ぶ)
-          skills: {
-            workspace: checked.translation.workspace,
-            host: checked.translation.host,
-            permitted: checked.translation.permitted,
-            paths: checked.translation.paths,
-            withheld: checked.translation.withheld,
+      return {
+        run: {
+          facts: {
+            harness: "codex",
+            cli_version: this.options.cliVersion,
+            // ADR 0337 決定2: 3列は観測後の翻訳から。Codex だけ許した名前 → path の表を足す(Episode の投影が path で結ぶ)
+            skills: {
+              workspace: checked.translation.workspace,
+              host: checked.translation.host,
+              permitted: checked.translation.permitted,
+              paths: checked.translation.paths,
+              withheld: checked.translation.withheld,
+            },
+            // ADR 0497 決定2・4: 写しを届けなかった名前 —— Codex の置き場に無いものと、置いた写しを Codex が開いて列挙しなかったもの
+            // (ADR 0501 決定2: 届け損ねで封じ込めの崩れではないので走らせる)—— と、写しで落とした集合の外の鍵
+            unlock_missing: [...injection.unlockMissing, ...[...(copies?.names ?? [])].filter((name) => !checked.translation.permitted.includes(name))],
+            unlock_dropped_keys: injection.unlockDroppedKeys,
+            write_target_instructions: [...injection.fromWriteTarget, ...(kept ? [{ path: kept.path }] : [])],
           },
-          // ADR 0497 決定2・4: 写しを届けなかった名前 —— Codex の置き場に無いものと、置いた写しを Codex が開いて列挙しなかったもの
-          // (ADR 0501 決定2: 届け損ねで封じ込めの崩れではないので走らせる)—— と、写しで落とした集合の外の鍵
-          unlock_missing: [...injection.unlockMissing, ...[...(copies?.names ?? [])].filter((name) => !checked.translation.permitted.includes(name))],
-          unlock_dropped_keys: injection.unlockDroppedKeys,
-          write_target_instructions: [...injection.fromWriteTarget, ...(kept ? [{ path: kept.path }] : [])],
+          injection,
+          doctrine: codexDoctrine(verbs),
+          workspaceInstructions,
+          launchForm: ({ spawnedEventId, limit, prompt }) => {
+            const hookLedger = this.options.transcripts.hookLedgerPath(task.id, spawnedEventId);
+            return {
+              command: this.options.executable,
+              args: workerExecArgs(workspacePath, workerConfig(checked.translation, sessionHooks(hookLedger, limit)), setting.model),
+              env,
+              cwd: workspacePath,
+              prompt: prompt.user,
+              ledgers: { subagent_ledger: subagentLedger, hook_ledger: hookLedger },
+            };
+          },
+          readLine: (line) => {
+            observeCodexLine(streamObserved, parseJsonl(line));
+            return undefined;
+          },
+          exit: ({ exit_code, stderr_tail }) => {
+            const probe = streamObserved.turnFailed ? this.options.usageProbe : undefined;
+            return {
+              fields: codexExitFields(streamObserved),
+              // ADR 0331 決定3・7: #2701 の実測した署名だけを資源に帰属させ、観測値を理由に残す
+              ...(exit_code === 1 && stderr_tail?.includes("Failed to initialize session: required MCP servers failed to initialize: tidepool:") && {
+                stop: { quarantine: "workerMcpReachability", value: "codex", reason: `this Codex worker session exited with code 1: ${stderr_tail}` },
+              }),
+              cap: probe
+                ? recheckUsage(probe, () => this.options.clock.now()).then(({ usage_recheck, stop }) => ({
+                    capInterrupted: usage_recheck.result === "full" && turnFailedBeforeStop !== false,
+                    ...(stop && { stop }),
+                    usage_recheck,
+                  }))
+                : { capInterrupted: false },
+            };
+          },
+          foldUp: { signal: "SIGINT", delivered: () => { turnFailedBeforeStop ??= streamObserved.turnFailed; } },
         },
-        doctrine: codexDoctrine(verbs),
-        workspaceInstructions,
-        launchForm: ({ spawnedEventId, limit, prompt }) => {
-          const hookLedger = this.options.transcripts.hookLedgerPath(task.id, spawnedEventId);
-          return {
-            command: this.options.executable,
-            args: workerExecArgs(workspacePath, workerConfig(checked.translation, sessionHooks(hookLedger, limit)), setting.model),
-            env,
-            cwd: workspacePath,
-            prompt: prompt.user,
-            ledgers: { subagent_ledger: subagentLedger, hook_ledger: hookLedger },
-          };
-        },
-        readLine: (line) => {
-          observeCodexLine(streamObserved, parseJsonl(line));
-          return undefined;
-        },
-        exit: ({ exit_code, stderr_tail }) => {
-          const probe = streamObserved.turnFailed ? this.options.usageProbe : undefined;
-          return {
-            fields: codexExitFields(streamObserved),
-            // ADR 0331 決定3・7: #2701 の実測した署名だけを資源に帰属させ、観測値を理由に残す
-            ...(exit_code === 1 && stderr_tail?.includes("Failed to initialize session: required MCP servers failed to initialize: tidepool:") && {
-              stop: { quarantine: "workerMcpReachability", value: "codex", reason: `this Codex worker session exited with code 1: ${stderr_tail}` },
-            }),
-            cap: probe
-              ? recheckUsage(probe, () => this.options.clock.now()).then(({ usage_recheck, stop }) => ({
-                  capInterrupted: usage_recheck.result === "full" && turnFailedBeforeStop !== false,
-                  ...(stop && { stop }),
-                  usage_recheck,
-                }))
-              : { capInterrupted: false },
-          };
-        },
-        foldUp: { signal: "SIGINT", delivered: () => { turnFailedBeforeStop ??= streamObserved.turnFailed; } },
-      });
-    })().catch((error) => {
-      // ADR 0433 決定2: scheduler の catch の外なので、検査のあとの同期 throw(quarantine の登録、spawn まで、
-      // spawn のあとの配線)は、下の2つの例外を除いて spawn_failed に落とす —— 未処理の reject にしない。
-      // 例外は、盤面全体の停止へ渡す transcript が開けない器の失敗(ADR 0266 決定4)と、registry の止まり
-      this.sessions.forget(task.id);
-      settleFailure("codexNeverRan", error, {
-        recordContainerHalt: ({ cause }) => {
-          removeSessionDirs();
-          this.options.onRecordContainerFailed(task.id, sessionId, cause as RecordContainerError);
-        },
-        // ADR 0444 決定3: 止まりは読み込みの1点が立て済み —— spawn の失敗にせず `todo` へ戻す
-        raisedStop: ({ cause }) => {
-          removeSessionDirs();
-          stopped((cause as RegistryUnreadableError).stop);
-        },
-        spawnFailed: () => {
-          this.containers.observeAllotmentHit(String(sessionId), error); // 区画が尽きていれば、盤面の一撃が失敗でなく停止にする
-          spawnFailed({
-            error_code: (error as NodeJS.ErrnoException).code ?? null,
-            message: error instanceof Error ? error.message : String(error),
-          });
-        },
-      });
-    });
-  }
-
-  gracefulStop(taskId: string): void {
-    this.sessions.gracefulStop(taskId);
-  }
-
-  async checkUsage(): Promise<string | null> {
-    return null;
+      };
+    })();
   }
 }

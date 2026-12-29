@@ -19,8 +19,8 @@ import { settleFailure, tryRead } from "./unattended-failure.js";
  *  path の上限のため(`WORKER_AREA_PATH`)。末尾の `-` で、同じ区画に並ぶ checkout の番地(`<task id>`、`<task id>.checkout` など)には当たらない。 */
 export const taskTempPrefix = (taskId: string) => `${taskId}-`;
 
-/** session の dir の削除(ADR 0257 決定2): 失敗は log だけで、残りの後始末を止めない(issue #705)。`by` は log の名乗りで、Claude と Codex の
- *  adapter は既定で呼ぶ。 */
+/** session の dir の削除(ADR 0257 決定2): 失敗は log だけで、残りの後始末を止めない(issue #705)。`by` は log の名乗りで、`WorkerSessions` は
+ *  既定で呼ぶ。 */
 export function removeSessionDir(dir: string, by: "worker" | "recovery" = "worker"): void {
   try {
     removeTree(dir);
@@ -125,7 +125,7 @@ function closeSpawned(db: Db, events: EventRow[], spawned: EventRow, opts: Recor
       },
     }),
     // ADR 0344 決定5: path は session ごとに記録に無く、task 接頭辞の削除は watermark より後の走っている session の領域も消す。watermark 以下の後の spawn は死んでいるので止めない
-    // shortcut: 飛ばした一時領域は後から消えない —— 閉じ直しは window.exited で削除の前に返り、adapter は自分の path しか消さない。ほかにも、
+    // shortcut: 飛ばした一時領域は後から消えない —— 閉じ直しは window.exited で削除の前に返り、`WorkerSessions` はその session の path しか消さない。ほかにも、
     // Codex の HOME を作ってから `worker_spawned` を書くまでに盤面が止まると、その HOME はどの復旧にも当たらない(spawn の記録が無い)。preflight の
     // 最中に殺されると `codex-homes` に `tidepool-codex-preflight-read-*` が、区画に `tidepool-codex-preflight-*` と nil UUID の task temp
     // `00000000-0000-0000-0000-000000000000-*` が残る(起動時の復旧は実在の task id しか掃かない)。区画にも、呼び出しの最中に盤面が殺された Board call の
@@ -171,7 +171,7 @@ function readStderrTail(path: string): string | null {
 }
 
 function removeTaskTemps(parents: readonly string[], taskId: string): void {
-  // 削除の失敗は log だけで、閉じる手を投げない(adapter の削除の手と同じ、issue #705)—— 投げると行が立ち、閉じ直しは window.exited で削除を撃たないまま受理を通す
+  // 削除の失敗は log だけで、閉じる手を投げない(`removeSessionDir` と同じ、issue #705)—— 投げると行が立ち、閉じ直しは window.exited で削除を撃たないまま受理を通す
   for (const parent of parents) {
     const names = tryRead("sessionDirNames", () => readdirSync(parent));
     if (!names.ok) {

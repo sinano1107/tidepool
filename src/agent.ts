@@ -20,7 +20,7 @@ import type { WorkspaceResolver } from "./workspace.js";
 
 /** An assignee (or the board's default) resolved against the registry —
  *  the agent's own definition and its authority profile together, since spawn
- *  needs both in the same moment (claude-worker.ts). Mirrors
+ *  needs both in the same moment (worker-session.ts). Mirrors
  *  workspace.ts's WorkspaceConfig. */
 export interface ResolvedAgent {
   name: string;

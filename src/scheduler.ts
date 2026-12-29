@@ -418,7 +418,7 @@ export function startScheduler(deps: {
    *  (`recordContainerHaltHandler` 製)。 */
   onRecordContainerFailed: (taskId: string, sessionId: number, err: RecordContainerError) => void;
   /** ADR 0274: 資源の Quarantine が worker の起動前に pickup を止めた —— `todo` へ戻して後始末を通す一撃(`queueReturnHandler` 製)。
-   *  adapter の中の停止は adapter が同じ一撃を呼ぶ。 */
+   *  `start` の中の停止は `WorkerSessions` が同じ一撃を呼ぶ。 */
   onPickupStopped: (taskId: string, sessionId: number, payload: PickupStopped) => void;
   /** ADR 0448 決定1・4: spawn の線が worker の起動前に pickup を止めた —— `raise` の承認 question で task を止めて後始末を通す一撃(`instructionStopHandler` 製)。 */
   onInstructionStop: (taskId: string, sessionId: number, raise: (task: Task, now: Date) => Task) => void;
@@ -428,7 +428,7 @@ export function startScheduler(deps: {
    *  board's single fixed `workspace` (pre-#26 behavior). */
   resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
   /** 規約の基点(ADR 0018): interview の root の最初の pickup が面接室を作る場所(ADR 0273 決定1)。
-   *  Absent → `resolveWorkspacesBaseDir` 自身の既定(adapter の `workspacesDir` と同じ)。 */
+   *  Absent → `resolveWorkspacesBaseDir` 自身の既定(`WorkerSessions` に渡す `workspacesDir` と同じ)。 */
   workspacesDir?: string;
   /** The board's Auditor pointer (GLOSSARY.md / issue #15 layer 2), the
    *  fallback a `review` task's unset assignee resolves to instead of
@@ -629,7 +629,7 @@ export function startScheduler(deps: {
     // **順序の不変条件(ADR 0119 決定5)**: slot は最初の await より前に読み、候補(`nextSlotTask`)
     // は await の後に読む。poll 中に届いた契機は `inFlight` で捨てるが、登録は後ろの候補の読み取りに
     // 間に合うので取りこぼさない。順序を入れ替えると tests/scheduler-poll-order.test.ts が赤くなる。
-    // 解放のほうは poll 中にも起きる —— 資源の停止で1度も走らなかった pickup(ADR 0274)は adapter の
+    // 解放のほうは poll 中にも起きる —— 資源の停止で1度も走らなかった pickup(ADR 0274)は worker の
     // `start()` の中から同期に後始末へ入り、空の容器の回収済み観測は即届くので、`slot.release()` と
     // その契機はこの poll の `inFlight` の間に撃たれる(#2230 / #2252 の観測)。それでも契機が失われないのは
     // `pollNow` の判定が収束の後ろにあり、収束が走っている poll の終わり(`idle`)を待つから(ADR 0241 決定5)。
@@ -718,7 +718,7 @@ export function startScheduler(deps: {
    *  戻り値は worker が1度も走らなかった pickup の後始末の一撃で、呼び手が poll の外で撃つ —— 資源の Quarantine の停止
    *  (registry drift・準備の失敗、ADR 0274)、記録の器が書けない pickup(ADR 0266 決定3)、`pickupTask` が行を返した後から `start` までの想定外の throw(ADR 0118 / ADR 0294 決定3)。
    *  thunk で poll の外へ出す形は #570 のもので、記録された理由は「poll の中で解放すれば契機は捨てられる(ADR 0119 決定5)」
-   *  だけである。その理由は ADR 0241 の後では成り立たない —— adapter の同期の枝は `start()` の中から同じ一撃を撃ち、その契機は
+   *  だけである。その理由は ADR 0241 の後では成り立たない —— `WorkerSessions` の同期の枝は `start()` の中から同じ一撃を撃ち、その契機は
    *  `inFlight` の間に届くが、収束が走っている poll の終わりを待つので失われない(ADR 0241 決定5、`pollNow`)。形はそのまま
    *  残している(#2252)。 */
   async function pickup(

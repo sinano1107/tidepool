@@ -176,7 +176,7 @@ export class ProcessContainers {
   /** 盤面が単位ごとに**先に**作る —— worker session なら pickup 時、Board call
    *  なら呼び出しの口が1回ごとに。`WorkerSessions` も口もここで作られた容器の中へ spawn
    *  するだけである。2度目の open は同じ容器を返す — scheduler を通らずに直接
-   *  adapter を動かす経路でも器が1つに保たれる。**id は単位をまたいで衝突させない**:
+   *  worker を動かす経路でも器が1つに保たれる。**id は単位をまたいで衝突させない**:
    *  衝突すれば Board call が worker session の容器の中に入る(ADR 0136 決定3 が
    *  置かないと決めた例外そのもの)。`unit` は省略できない —— 書き忘れた Board call が
    *  worker session の取り分で走るのを型で止める(ADR 0477 決定2)。 */

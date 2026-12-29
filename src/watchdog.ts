@@ -215,7 +215,7 @@ function pickupStopApplies(db: Db, task: Task, stop: PickupStopped, defaults: Re
 }
 
 /** 盤面の記録の器が書けない pickup(ADR 0266 決定3・4)。入口は transcript の open(ADR 0276 決定5)で、観測点は
- *  scheduler の catch と、`start` が返った後の失敗を受ける adapter の最後の catch(ADR 0544 決定3)。`settleAndReclaim` の同じ
+ *  scheduler の catch と、`start` が返った後の失敗を受ける `WorkerSessions` の最後の catch(ADR 0544 決定3)。`settleAndReclaim` の同じ
  *  transaction で盤面全体の停止を登録し、`todo` へ戻す —— 盤面が止まっているので、後始末の pickup の契機は `boardHalts` が止める。踏んだ task は解放後の pickup で自分のブランチへ戻って続ける。 */
 export function recordContainerHaltHandler(
   deps: TeardownDeps,
@@ -228,8 +228,8 @@ export function recordContainerHaltHandler(
 }
 
 /** worker が1度も走らなかった pickup(ADR 0118)の盤面側の一撃。観測点は、scheduler が捕まえる
- *  `start` の同期 throw と、adapter が捕まえるもの —— skill の列挙・検査の失敗(issue #770)、`start` が返った後のほかの throw
- *  (最後の catch、ADR 0544 決定3)—— と、`WorkerSessions` が捕まえる `spawn()` の非同期の失敗で、`spawn_failed` event の中身はそれぞれの
+ *  `start` の同期 throw と、`WorkerSessions` が捕まえるもの —— 走らせられないという検査の答え(skill の列挙の失敗など、issue #770)、`start` が返った後のほかの throw
+ *  (最後の catch、ADR 0544 決定3)、`spawn()` の非同期の失敗 —— で、`spawn_failed` event の中身はそれぞれの
  *  観測点が持つ。scheduler のほかの観測点は `WorkerSessions` の1つの手を通り、その手が書く行為を `record` で渡して、失敗の記録と同じ
  *  transaction で書く(ADR 0342 決定6 / ADR 0544 決定2)。
  *

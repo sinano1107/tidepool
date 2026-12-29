@@ -288,11 +288,9 @@ it("開いた後の tip の検査は、止まりを立て済みの失敗だけ�
   });
 });
 
-it("worker が走らなかった adapter の非同期の段は、記録の器を盤面全体の停止へ送り、registry の止まりを todo へ戻すのは Codex だけである", () => {
-  const recordContainer = { "記録の器が書けない失敗": "recordContainerHalt(決定 0266 決定4)" };
-  expectColumn("claudeNeverRan", "spawnFailed", { ...recordContainer, "どの族にも属さない失敗": "spawnFailed(決定 0149 決定6)" });
-  expectColumn("codexNeverRan", "spawnFailed", {
-    ...recordContainer,
+it("start が返った後に worker が走らなかった段は、どの Harness でも、記録の器を盤面全体の停止へ送り、registry の止まりを todo へ戻す", () => {
+  expectColumn("workerNeverRan", "spawnFailed", {
+    "記録の器が書けない失敗": "recordContainerHalt(決定 0266 決定4)",
     "止まりを立て済みの失敗": "raisedStop(決定 0444 決定3)",
     "どの族にも属さない失敗": "spawnFailed(決定 0433 決定2)",
   });

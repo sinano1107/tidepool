@@ -610,7 +610,7 @@ function clearTeardown(db: Db, taskId: string): void {
  *  まだ生きた session か。継続の冒頭で呼んで pickup の記録(status・後始末の印・最後の `task_picked_up` の id)を取り、返った述語を
  *  各 await の後・次の副作用の前に読む —— 後始末の印が置かれた・status が動いた・別の pickup が来た(停止 → 解放 → 同じ task の
  *  retry)のどれでも閉じる。pickup は時刻でなく event id で見分ける(時刻を進めない retry で衝突する)。status は `in_progress` と
- *  比べず冒頭の値と比べる —— 盤面の継続の冒頭は必ず `in_progress` で、pickup を経ずに adapter を直接走らせる呼び手を閉じない。 */
+ *  比べず冒頭の値と比べる —— 盤面の継続の冒頭は必ず `in_progress` で、pickup を経ずに worker を直接走らせる呼び手を閉じない。 */
 export function liveSession(db: Db, taskId: string): () => boolean {
   const record = () => {
     const row = db.prepare("SELECT status, teardown_started_at FROM tasks WHERE id = ?").get(taskId) as

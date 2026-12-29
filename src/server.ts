@@ -90,7 +90,7 @@ import { probeWorkerMcpReachability, type WorkerMcpReachabilityProbe } from "./w
 import { buildWorkspaceResolver, sweepBoardStateOverlap, type WorkspaceConfig } from "./workspace.js";
 import type { WorkspaceAdmin } from "./workspace-create.js";
 
-/** The real adapter needs the board's own db and clock, which are created in
+/** The real worker needs the board's own db and clock, which are created in
  *  here — so the worker arrives as a factory fed with them. `containers` は
  *  盤面が1つだけ持つ worker 容器の supervisor(ADR 0099 決定2): `WorkerSessions` は
  *  その中へ spawn し、watchdog は同じ帳簿へ force / reclaimed を撃つ。 */
@@ -101,7 +101,7 @@ export type WorkerFactory = (deps: {
   reclaimTimeout: number;
   containers: ProcessContainers;
   /** Board call の口(ADR 0136)。skill 列挙はここを通る —— 容器と Clock は
-   *  `startServer` にしか無いので、口もここで組んで adapter へ配る。 */
+   *  `startServer` にしか無いので、口もここで組んで Harness の adapter へ配る。 */
   boardCall: BoardCall;
   /** 盤面に GitHub 身元があるか —— MCP と同じ、GitHub の client の有無(ADR 0093 / ADR 0450 決定2)。 */
   githubIdentity: boolean;
@@ -212,7 +212,7 @@ export interface ServerOptions {
   /** The board's Auditor pointer (GLOSSARY.md / issue #15 layer 2) — same
    *  shape as the default agent (`worker.id` below): the fallback a `review`
    *  task's unset `assignee` resolves to, at pickup (scheduler), spawn
-   *  (claude-worker.ts via `resolveExecutionAgent`), and MCP attribution
+   *  (worker-session.ts via `resolveExecutionAgent`), and MCP attribution
    *  (mcp.ts) alike, in place of the default agent (issue #42). Absent →
    *  `DEFAULT_AUDITOR_NAME` — GLOSSARY.md's Auditor never reads as unset,
    *  resolved once here rather than by each consumer separately. */
@@ -610,11 +610,11 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   // — GLOSSARY.md's Auditor never reads as unset (issue #42). Consumers built
   // directly rather than through startServer (e.g. a unit test constructing
   // McpDeps by hand) still carry their own `?? DEFAULT_AUDITOR_NAME` fallback
-  // (mcp.ts's attributedActorId, claude-worker.ts's start()) — defense in
+  // (mcp.ts's attributedActorId, worker-session.ts's start()) — defense in
   // depth.
   const auditorName = options.auditorName ?? DEFAULT_AUDITOR_NAME;
   const interviewerName = options.interviewerName ?? DEFAULT_INTERVIEWER_NAME;
-  // ADR 0368 決定1: scheduler と adapter から戻す pickup は、停止の門と同じ既定で確かめる。
+  // ADR 0368 決定1: scheduler と `WorkerSessions` から戻す pickup は、停止の門と同じ既定で確かめる。
   const onPickupStopped = queueReturnHandler(sessionTeardown, containers, {
     defaultWorkspaceName: options.workspace?.name,
     defaultAgentName: worker.id,
