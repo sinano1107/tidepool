@@ -269,7 +269,7 @@ export type EventPayload =
   // protected branch. This is a board-observed fact, not a human decision.
   // ADR 0500 決定1: `landed_tip` は着地した tip —— そのときの根の tip(`base` は保護ブランチの ref 名で commit ではない)
   | { kind: "nothing_to_land"; base: string; landed_tip: string }
-  // ADR 0399 決定5・6: 人間が PR の根の昇格失敗の question に「end landing」と答えた —— 以後この根は収束の候補に入らず、PR は記録の repo に
+  // ADR 0399 決定5・6: 人間が PR を持ちうる根(番号の無い根も、ADR 0431 決定2)の昇格失敗の question に「end landing」と答えた —— 以後この根は収束の候補に入らず、PR は在れば記録の repo に
   // 残る(merge も close も刻まない)。question_ids は同じ回答が PR の観測を刻まずに閉じた根の着地の question(merge・他の昇格失敗・local 着地 ——
   // 失われた ref の give-up と同じ片づけ `retireLandingDecisions` を通るので local 着地の question も閉じる)
   | { kind: "landing_ended_pr_left"; question_ids: string[] }

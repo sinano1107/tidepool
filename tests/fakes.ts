@@ -127,6 +127,9 @@ export const unusedLanding: Landing = {
   async cancelResolverBeforePickup() {
     return false;
   },
+  async findPrOf() {
+    throw new Error("unexpected landing call");
+  },
   takeInFlightMark() {
     return () => {};
   },

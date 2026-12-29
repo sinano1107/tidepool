@@ -1196,7 +1196,7 @@ export function localLandingExecutedSql(taskRef: string): string {
 }
 
 /** 着地の終わりの記録の kind —— merge の記録か内容で終わった PR の根(`landing_finished`、ADR 0265 決定3)、運ぶ内容が無かった根
- *  (`nothing_to_land`)、人間が着地を終えた PR の根(`landing_ended_pr_left`、ADR 0399 決定6)、削除の扉が着地を終えた task
+ *  (`nothing_to_land`)、人間が着地を終えた根(`landing_ended_pr_left`、ADR 0399 決定6)、削除の扉が着地を終えた task
  *  (`landing_ended_workspace_deleted`、ADR 0421 決定2)。`landingEndedSql` だけが読む。 */
 const LANDING_ENDED_KINDS_SQL = "('landing_finished', 'nothing_to_land', 'landing_ended_pr_left', 'landing_ended_workspace_deleted')";
 
@@ -2526,10 +2526,11 @@ export interface ResourceStopDefaults {
   interviewerName?: string;
 }
 
-/** 子を塞いでいる根 —— 盤面の外で閉じた PR の根(ADR 0265 決定6)か人間が着地を終えた PR の根(ADR 0399 決定6)と、その PR。 */
+/** 子を塞いでいる根 —— 盤面の外で閉じた PR の根(ADR 0265 決定6)か人間が着地を終えた根(ADR 0399 決定6)と、その PR。 */
 export interface BlockingRoot {
   task_id: string;
-  pr_number: number;
+  /** null は、番号を記録しないまま人間が着地を終えた根だけ(ADR 0431 決定4)。 */
+  pr_number: number | null;
   /** 塞ぎの種類(ADR 0413 決定3): 盤面の外で閉じた PR か、人間が終えた着地か。 */
   kind: "pr_closed" | "landing_ended";
 }
@@ -4088,7 +4089,7 @@ export const MERGE_QUESTION_OPTIONS = ["merge", "hold"] as const;
 
 export const PR_PROMOTION_FAILURE_OPTIONS = ["retry", "abandon promotion"] as const;
 
-/** ADR 0399 決定5: PR を記録した根の昇格失敗の question にだけ足す出口 —— 根の着地を終え、PR は記録の repo に残す。 */
+/** ADR 0399 決定5 / ADR 0431 決定2: PR を持ちうる根の昇格失敗の question にだけ足す出口 —— 根の着地を終え、PR は記録の repo に残す。 */
 export const END_LANDING_OPTION = "end landing";
 
 /** ADR 0394 決定2 / ADR 0462 決定3: 外の部分が変わったときや未提示の参照があるときは、開いた question を観測で閉じて立て直す。 */

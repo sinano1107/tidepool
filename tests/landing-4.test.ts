@@ -1596,7 +1596,7 @@ it("PR 昇格を abandon した後、修理が内容を変えて決着すると�
   expect(reasked).toMatchObject([
     {
       title: "PR promotion re-asked: ship",
-      question_items: [{ options: ["retry", "abandon promotion"], recommendation: "retry" }],
+      question_items: [{ options: ["retry", "abandon promotion", "end landing"], recommendation: "retry" }],
     },
   ]);
   expect(taskIdsAwaitingLanding(db, () => workspace, "tako", "tako")).toHaveLength(1);

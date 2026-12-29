@@ -53,7 +53,7 @@ it("a failed PR promotion leaves the work done and asks Tidepool whether to retr
     raw_assignee: null,
     question_items: [
       {
-        options: ["retry", "abandon promotion"],
+        options: ["retry", "abandon promotion", "end landing"],
         recommendation: "retry",
       },
     ],

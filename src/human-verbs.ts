@@ -66,7 +66,7 @@ import {
 } from "./instruction-stop.js";
 import { ancestorWaitRefusal } from "./issue-dependencies.js";
 import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
-import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, hasContentToLand, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, ownMergeRoute, type PrHeadOrigin, prInFlightRefusal, promotionAbandoned, type RootVerdict, raiseRootResolver, refuseUnaskedHead, settledByObservation, staleCiPair, stopCiPursuit, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
+import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, hasContentToLand, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, leftOnGitHub, type MergeReferenceCheck, observePrHead, ownMergeRoute, type PrHeadOrigin, prInFlightRefusal, promotionAbandoned, promotionFailureOptions, type RootVerdict, raiseRootResolver, refuseUnaskedHead, rootPrOutcome, rootPrRecord, settledByObservation, staleCiPair, stopCiPursuit, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf, taskIdOfBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
@@ -209,6 +209,7 @@ import {
   containmentWorkbenchNotTakenIn,
   contentNotCarried,
   DeclaredRepoMismatchError,
+  declaredRepoDisagreement,
   discardHeldCheckout,
   discardMergeBack,
   fetchLostTargets,
@@ -1776,8 +1777,8 @@ const BLOCKING_ROOT_REFUSAL: Record<BlockingRoot["kind"], (root: BlockingRoot) =
   pr_closed: ({ task_id, pr_number }) =>
     `cannot start work: this task's work returns to the branch of task ${task_id}, whose PR #${pr_number} was closed outside the board, so it would not land. ` +
     "To go on, reopen the PR on GitHub and merge it, then start work again. To stop, cancel this task.",
-  landing_ended: ({ task_id, pr_number }) =>
-    `cannot start work: this task's work returns to the branch of task ${task_id}, whose landing was ended with PR #${pr_number} left as it was, so it would not land. ` +
+  landing_ended: (root) =>
+    `cannot start work: this task's work returns to the branch of task ${root.task_id}, whose landing was ended with ${leftOnGitHub(root)} left as it was, so it would not land. ` +
     "Cancel this task; register the work again if it is still wanted.",
 };
 
@@ -2249,7 +2250,8 @@ export async function submitAnswer(
       case "pr_promotion_retry": {
         const pair = catchUpPairOf(deps.db, task.id);
         if (pair) {
-          // 断念も「end landing」も workspace を要らない —— 解けなければ今どおり進む
+          // この告知は workspace が解けたときだけ読む。「end landing」は workspace を要らず、断念も、番号が無く出元 repo の記録がある根が PR を探せずに
+          // 拒まれる(ADR 0431 決定3)ほかは、解けなくても進む
           const named = resolvedOrUndefined(task.workspace);
           if (named) notice = notCarriedNotice(deps.db, named, pair, now, true);
           if (notice) break;
@@ -2258,7 +2260,8 @@ export async function submitAnswer(
           // ADR 0119 決定2: 拒まれた retry も poll を撃つ —— 収束が回答の中で立てた解き手(ADR 0482 決定10)の登録は pickup の契機
           const verdict = await answerThroughConvergence(deps.db, deps.landing, task.id, origin, kind.task_id, kind.left_behind).catch((err: unknown) => {
             deps.pollNow();
-            throw err;
+            // ADR 0288 決定4: 待つ間に閉じた question への回答は、収束の verdict でなく閉じた理由で応える
+            throw getTask(deps.db, task.id)?.status === "todo" ? err : new QuestionClosedError();
           });
           notice = verdict?.notice;
         } else if (answers[0] === END_LANDING_OPTION) {
@@ -2271,7 +2274,45 @@ export async function submitAnswer(
             rootRecord = { root, payload: { kind: "landing_ended_pr_left", question_ids: retireLandingDecisions(deps.db, root, now(), { answering: questionId }) } };
           };
         } else {
-          rootRecord = { root: kind.task_id, payload: landingDeclined(task.id, kind) };
+          const root = kind.task_id;
+          // ADR 0431 決定5: question を立てたときの組でなく、答える時点の根で判じる。workspace を解けなければ食い違いは読めないので、ここでは
+          // 拒まない —— 番号が無く出元 repo の記録がある根は、下の探索が落ちて拒まれる(決定3)
+          const assertAbandonOffered = () => {
+            const named = resolvedOrUndefined(task.workspace);
+            const mismatch = named && declaredRepoDisagreement(deps.db, root, named);
+            if (promotionFailureOptions(deps.db, root, mismatch !== undefined).includes(PR_PROMOTION_FAILURE_OPTIONS[1])) return;
+            const pr = rootPrOutcome(deps.db, root)?.state === "MERGED" ? `the PR of task ${root} is already merged` : `task ${root} may have an open PR on GitHub`;
+            throw new DomainError(
+              mismatch === undefined
+                ? `cannot abandon promotion: ${pr}. Answer \`retry\` and the board finishes its landing.`
+                : `cannot abandon promotion: ${pr}, and ${mismatch} Answer \`retry\` once the workspace declares the recorded repo again.`,
+            );
+          };
+          assertAbandonOffered();
+          const record = rootPrRecord(deps.db, root);
+          if (record !== "recorded") {
+            // 番号の無い根の印は回答の commit まで持つ —— 印を持つ収束は PR を作る途中でありえ、下の探索の間に収束が PR を作れば探した答えが古くなる
+            // (ADR 0236 決定2)
+            mark.release = deps.landing.takeInFlightMark(root);
+            if (!mark.release) throw new DomainError(inFlightRefusalOf(deps.db, deps.landing, [root])!);
+          }
+          // ADR 0431 決定3: PR を持ちうる根の断念は、探して無いと確かめたときだけ受ける。番号のある根は探さない
+          if (record === "possible") {
+            const found = await deps.landing.findPrOf(root).catch((err: unknown) => {
+              throw new DomainError(
+                `cannot abandon promotion: the board pushed ${taskBranch(root)} but could not check whether it has a PR on GitHub — ` +
+                  `${(err instanceof Error ? err.message : String(err)).replace(/\.$/, "")}. Answer \`retry\`, or \`abandon promotion\` again once the check can succeed.`,
+              );
+            });
+            if (found) {
+              throw new DomainError(
+                `cannot abandon promotion: ${taskBranch(root)} has PR #${found.number} on GitHub (${found.state.toLowerCase()}), which the board has not recorded. ` +
+                  "Answer `retry` instead.",
+              );
+            }
+            assertAbandonOffered();
+          }
+          rootRecord = { root, payload: landingDeclined(task.id, kind) };
         }
         break;
       }
