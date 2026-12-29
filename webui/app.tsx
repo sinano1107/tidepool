@@ -160,6 +160,8 @@ const PROTECTED_BRANCH_WAIT_COPY = {
   cancelled: 'whose CI was cancelled',
   unreported: 'whose CI has not reported',
 } satisfies Record<NonNullable<import('../src/wire-contract').LandingWait['ci_protected_branch_wait']>['result'], string>;
+/** `landing.conflict_awaits_merge` の文(ADR 0482 の Status 追記)—— 人間の回答で進むので、`landingWaitText` には混ぜない。 */
+const LANDING_CONFLICT_COPY = 'conflicts with the protected branch — answer merge and the board resolves it, then answer merge again once CI is green';
 /** 着地が動いていない理由の文 —— 盤面の札と triage の merge 判断が同じ文を出す。`ci_repair` は修理の担当を選ぶ question のこともあるので、
  *  修理が走っているとは言わない(CI 修理と保護ブランチの待ちは ADR 0516 決定3・5)。積み残し(門ではない別の待ち —— ADR 0231 決定3)は、昇格を abandon した後は盤面が運ばないので、運んでいる途中とは言わない。 */
 const landingWaitText = ({ ci_repair, ci_protected_branch_wait: wait, content_left_behind }: import('../src/wire-contract').LandingWait): string =>
@@ -582,7 +584,7 @@ function mapData(
     const col = t.status as BoardScreenColumn;
     if (!cols[col]) continue; // e.g. held/skipped have no column of their own
     // PR だけを待つ根は木ごと盤面から退いているので、残っている merge question の行にも同じ札を出す
-    const wait = landingWaitText(t.landing_wait ?? t.landing ?? {});
+    const wait = [landingWaitText(t.landing_wait ?? t.landing ?? {}), t.landing?.conflict_awaits_merge && LANDING_CONFLICT_COPY].filter(Boolean).join(' · ');
     cols[col].push({
       id: t.id, title: liveTitle(t), type: t.type,
       assignee: t.assignee === 'human' ? 'you' : t.assignee ?? undefined,

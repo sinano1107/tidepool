@@ -688,7 +688,8 @@ function checkKind({ verdict }: PrCheck): CheckKind {
   return verdict !== null && Object.hasOwn(CHECK_VERDICTS, verdict) ? CHECK_VERDICTS[verdict as keyof typeof CHECK_VERDICTS] : "running";
 }
 
-function ciStatusOf(checks: PrCheck[]): CiStatus {
+/** The one colour rule of a PR's checks — the merge gate's `ci` and the conflict scan (ADR 0482 の Status 追記) both read it. */
+export function ciStatusOf(checks: PrCheck[]): CiStatus {
   if (checks.length === 0) return "unreported";
   const kinds = checks.map(checkKind);
   if (kinds.some((kind) => RED_KINDS.includes(kind))) return "failure";

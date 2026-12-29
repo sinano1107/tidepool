@@ -1269,7 +1269,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
         " \u2014 show"
       ), visibleReadEntries.map(renderLogRow), unreadEntries.map(renderLogRow));
     })));
-  })(), section === S_MERGE && /* @__PURE__ */ React.createElement("div", null, landingReady.map((q, i) => /* @__PURE__ */ React.createElement("div", { key: q.id, className: "tp-rise", style: { animationDelay: `${180 + i * 90}ms` } }, /* @__PURE__ */ React.createElement(TpQuestionCard, { key: `${q.id}-${reopened[q.id]?.n ?? 0}`, q: shown(q), answer: answers[q.id], onAnswer: (a, amendment, comment) => answerQ(q, a, amendment, comment), locked: !!answers[q.id], refusal: refusals[q.id], onTranslate }), landingWaits.includes(q) && /* @__PURE__ */ React.createElement("p", { "data-testid": `landing-wait-${q.id}`, style: landingNote }, landingWaitNote(q)))), Object.keys(TP_LANDING_BLOCKED).map((kind) => {
+  })(), section === S_MERGE && /* @__PURE__ */ React.createElement("div", null, landingReady.map((q, i) => /* @__PURE__ */ React.createElement("div", { key: q.id, className: "tp-rise", style: { animationDelay: `${180 + i * 90}ms` } }, /* @__PURE__ */ React.createElement(TpQuestionCard, { key: `${q.id}-${reopened[q.id]?.n ?? 0}`, q: shown(q), answer: answers[q.id], onAnswer: (a, amendment, comment) => answerQ(q, a, amendment, comment), locked: !!answers[q.id], refusal: refusals[q.id], onTranslate }), landingWaits.includes(q) && /* @__PURE__ */ React.createElement("p", { "data-testid": `landing-wait-${q.id}`, style: landingNote }, landingWaitNote(q)), !answers[q.id] && landingOf(q).conflict_awaits_merge && /* @__PURE__ */ React.createElement("p", { "data-testid": `landing-conflict-${q.id}`, style: landingNote }, "this PR ", LANDING_CONFLICT_COPY))), Object.keys(TP_LANDING_BLOCKED).map((kind) => {
     const blocked = landingBlocked.filter((q) => landingBlockOf(q) === kind);
     if (blocked.length === 0) return null;
     return /* @__PURE__ */ React.createElement(React.Fragment, { key: kind }, /* @__PURE__ */ React.createElement("p", { style: landingNote }, blocked.length, " landing question", blocked.length > 1 ? "s" : "", " not yet answerable \u2014 ", TP_LANDING_BLOCKED[kind]), blocked.filter((q) => landingWaitText(landingOf(q))).map((q) => /* @__PURE__ */ React.createElement("p", { key: q.id, "data-testid": `landing-wait-${q.id}`, style: landingNote }, q.items[0].title, " \u2014 ", landingWaitText(landingOf(q)))), blocked.filter((q) => refusals[q.id]).map((q) => /* @__PURE__ */ React.createElement("div", { key: q.id, "data-testid": `landing-refusal-${q.id}` }, /* @__PURE__ */ React.createElement("div", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", marginBottom: 4, overflowWrap: "anywhere" } }, q.id), /* @__PURE__ */ React.createElement(TpRefusal, { text: refusals[q.id] }))));
@@ -4674,6 +4674,7 @@ const PROTECTED_BRANCH_WAIT_COPY = {
   cancelled: "whose CI was cancelled",
   unreported: "whose CI has not reported"
 };
+const LANDING_CONFLICT_COPY = "conflicts with the protected branch \u2014 answer merge and the board resolves it, then answer merge again once CI is green";
 const landingWaitText = ({ ci_repair, ci_protected_branch_wait: wait, content_left_behind }) => [
   ci_repair && "waits for its CI repair",
   wait && `waits for the protected branch, ${PROTECTED_BRANCH_WAIT_COPY[wait.result]}`,
@@ -4975,7 +4976,7 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
   for (const t of board) {
     const col = t.status;
     if (!cols[col]) continue;
-    const wait = landingWaitText(t.landing_wait ?? t.landing ?? {});
+    const wait = [landingWaitText(t.landing_wait ?? t.landing ?? {}), t.landing?.conflict_awaits_merge && LANDING_CONFLICT_COPY].filter(Boolean).join(" \xB7 ");
     cols[col].push({
       id: t.id,
       title: liveTitle(t),

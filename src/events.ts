@@ -311,6 +311,13 @@ export type EventPayload =
   // また刻む)。契機が無人 merge なら、走らせ直しの順番の始まりで、順番を持つ緑の PR がまた古くなれば刻み直して持ち続ける。base が読めないか、
   // merge が断られた後に進んだ保護ブランチへ追いつくので読んでいなければ null
   | { kind: "ci_pair_stale"; pr_number: number; head: string; base: string | null; tip: string; trigger: "auto_merge" | "answer" }
+  // ADR 0482 の Status 追記(決定3・9、#5007): merge question の開いている PR の、CI が緑の head が保護ブランチと conflict していると読み、解かずに置いた ——
+  // 根に刻み、終わるまで刻み直さない。`merge` と答えられたことは `ci_pair_stale` が、盤面の push は `pr_branch_pushed` が言う
+  | { kind: "pr_conflict_left"; pr_number: number; head: string }
+  // 開いている PR を読み、置いた conflict が終わったと判じた —— MERGEABLE と読んだか、head が外で動いたか、CONFLICTING のままでも置く条件を外れた
+  // (CI が緑でない、base が保護ブランチでなくなった、question が読む間に閉じたか PR が無人 merge のキューに戻った、区切りの解き手が立った)。
+  // 盤面が人間の答えを待って追いつけない間の CONFLICTING は終わりでない。`head` は置いた head
+  | { kind: "pr_conflict_left_ended"; pr_number: number; head: string }
   // ADR 0516 決定3: 盤面が最後に push した head の赤で、落ちた run が試した merge ref の base(保護ブランチの commit)の CI を確かめた結果 —— head ごとに
   // 結果が出た時に刻み、待つ間は結果が変わった時に刻み直す。`failure`・`cancelled`・`unreported` は保護ブランチ待ちの始まりか続き。`no_ci` は保護ブランチの直近の commit に check も status も
   // 無く、`no_base` はジョブのログから base が読めず、どちらも確かめずに再実行へ進んだ

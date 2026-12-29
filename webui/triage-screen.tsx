@@ -1429,6 +1429,11 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
                   {landingWaitNote(q)}
                 </p>
               )}
+              {!answers[q.id] && landingOf(q).conflict_awaits_merge && (
+                <p data-testid={`landing-conflict-${q.id}`} style={landingNote}>
+                  this PR {LANDING_CONFLICT_COPY}
+                </p>
+              )}
             </div>
           ))}
           {/* 回答不能な着地 question は件数と理由の1行だけ — 押せば必ず 409 になる
