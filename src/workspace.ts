@@ -4884,7 +4884,8 @@ function stopOnRememberedRepo(db: Db, name: string, reason: string, now: Date): 
 export function assertWorkspaceBelongingMark(db: Db, workspace: Pick<WorkspaceConfig, "name" | "path">, homeId: string | undefined, now: Date): void {
   if (homeId === undefined) return;
   try {
-    claimBelongingMark(workspace.path, homeId);
+    // ADR 0545 決定3: 開く前の項と同じ手 —— 読めない印は、基準を持つ場所でも名前の場所の側の失敗(disk の満杯なら host の失敗)
+    namedPlaceDiskStep(workspace.path, () => claimBelongingMark(workspace.path, homeId));
   } catch (err) {
     settleFailure("belongingMarkCheck", err, {
       placeQuarantine: ({ error }) => {

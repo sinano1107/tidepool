@@ -9,6 +9,7 @@ import { quarantineContainment } from "../src/containment.js";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, listEvents, listEventsOfKinds } from "../src/events.js";
+import { GhProcessError } from "../src/github.js";
 import {
   cancelThroughHumanDoor,
   completeThroughHumanDoor,
@@ -1061,7 +1062,7 @@ it("CI を読んだ後に head が動いた PR への merge 回答は失敗し�
 // ADR 0103 決定4 / ADR 0231 決定1: 失敗の文面で分けず、どの merge の失敗も DomainError に包んで question を開いたまま返す
 it("PR への merge 回答で merge が別の理由で失敗しても DomainError になり、question は todo のまま残る", async () => {
   const github = new FakeGitHubClient();
-  github.scriptMergeFailure(42, new Error("Pull request is not mergeable: merge conflict"));
+  github.scriptMergeFailure(42, new GhProcessError("Pull request is not mergeable: merge conflict"));
 
   const error = await answerMerge(github, 0).catch((err: unknown) => err);
   expect(error).toBeInstanceOf(DomainError);

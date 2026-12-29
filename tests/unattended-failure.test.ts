@@ -308,10 +308,10 @@ it.each<[Stage, string, string]>([
 });
 
 it.each<[Stage, string, string, Record<string, string>]>([
-  ["landingRefCheck", "着地の ref の確認", "unverifiedQuarantine", {
+  ["landingRefCheck", "着地の ref の確認", "rootFailure", {
     "名前の場所の側の失敗": "unverifiedQuarantine(決定 0399 決定7)",
     "git の道具の失敗": "unverifiedQuarantine(決定 0403 決定4)",
-    "host の失敗": "unverifiedQuarantine(写し #5073)",
+    "host の失敗": "rootFailure(決定 0545 決定2)",
     "止まりを立て済みの失敗": "rootFailure(決定 0444 決定1)",
     "動いた ref": "placeQuarantine(決定 0370 決定1)",
     "repo の食い違い": "passOn(決定 0399 決定5)",
@@ -320,7 +320,21 @@ it.each<[Stage, string, string, Record<string, string>]>([
     "最初の撮りの確認で名前を引けなかった失敗": "rootFailure(決定 0433 決定2)",
     "宣言と実態のずれ": "unverifiedQuarantine(決定 0378 決定3)",
     "所属の印の食い違い": "unverifiedQuarantine(決定 0436 決定4)",
-    "どの族にも属さない失敗": "unverifiedQuarantine(遅れ 0433 決定2 #3946)",
+    "どの族にも属さない失敗": "rootFailure(決定 0433 決定2)",
+  }],
+  ["rootlessRefCheck", "根が決まる前の ref の確認", "unverifiedQuarantine", {
+    "名前の場所の側の失敗": "unverifiedQuarantine(決定 0399 決定7)",
+    "git の道具の失敗": "unverifiedQuarantine(決定 0403 決定4)",
+    "host の失敗": "unverifiedQuarantine(写し #5458)",
+    "止まりを立て済みの失敗": "rootFailure(決定 0444 決定1)",
+    "動いた ref": "placeQuarantine(決定 0370 決定1)",
+    "repo の食い違い": "passOn(決定 0399 決定5)",
+    "宣言が覚えた repo と違う失敗": "passOn(決定 0378 決定8)",
+    "最初の撮りの確認に落ちた失敗": "raisedStop(決定 0373 決定13)",
+    "最初の撮りの確認で名前を引けなかった失敗": "rootFailure(決定 0433 決定2)",
+    "宣言と実態のずれ": "unverifiedQuarantine(決定 0378 決定3)",
+    "所属の印の食い違い": "unverifiedQuarantine(決定 0436 決定4)",
+    "どの族にも属さない失敗": "unverifiedQuarantine(写し #5458)",
   }],
   ["firstCaptureLookup", "最初の撮りの前の確認で名前を引く手", "unresolvedName", {
     "止まりを立て済みの失敗": "passOn(決定 0444 決定4)",
@@ -334,8 +348,10 @@ it.each<[Stage, string, string, Record<string, string>]>([
     "どの族にも属さない失敗": "placeQuarantine(遅れ 0433 決定2 #3993)",
   }],
   ["belongingMarkCheck", "所属の印の照合", "passOn", {
+    "名前の場所の側の失敗": "passOn(決定 0545 決定3)",
+    "host の失敗": "passOn(決定 0433 決定5)",
     "所属の印の食い違い": "placeQuarantine(決定 0436 決定4)",
-    "どの族にも属さない失敗": "passOn(写し #3946)",
+    "どの族にも属さない失敗": "passOn(決定 0433 決定2)",
   }],
   ["failedWriteFold", "落ちた書き込みの後の基準の畳み", "logged", { "どの族にも属さない失敗": "logged(写し #5129)" }],
 ])("%s: %sが受けた失敗の行き先と出所", (stage, _, rest, reached) => {
@@ -366,20 +382,20 @@ it.each<[Stage, string, string, Record<string, string>]>([
     "宣言と実態のずれ": "logged(写し #5112)",
     "どの族にも属さない失敗": "logged(決定 0229 決定1)",
   }],
-  ["autoMergeFire", "無人 merge を撃つ手", "mergeFailed", {
-    "remote の側の失敗": "mergeFailed(写し #3946)",
+  ["autoMergeFire", "無人 merge を撃つ手", "promotionFailure", {
+    "remote の側の失敗": "mergeFailed(決定 0545 決定4)",
     "止まりを立て済みの失敗": "passOn(決定 0444 決定4)",
-    "drift": "mergeFailed(写し #3946)",
+    "drift": "promotionFailure(決定 0545 決定4)",
     "repo の食い違い": "passOn(決定 0399 決定5)",
     "宣言が覚えた repo と違う失敗": "passOn(決定 0378 決定8)",
     "gh の版の不一致": "passOn(決定 0402 決定3)",
-    "宣言と実態のずれ": "mergeFailed(写し #3946)",
-    "どの族にも属さない失敗": "mergeFailed(遅れ 0433 決定8 #3946)",
+    "宣言と実態のずれ": "promotionFailure(決定 0545 決定4)",
+    "どの族にも属さない失敗": "promotionFailure(決定 0433 決定8)",
   }],
   ["mergeReferenceCheck", "merge の直前の履歴の検査", "promotionFailure", {
-    "git の道具の失敗": "promotionFailure(写し #3946)",
+    "git の道具の失敗": "promotionFailure(決定 0545 決定1)",
     "host の失敗": "promotionFailure(写し #5073)",
-    "読めない checkout": "promotionFailure(写し #3946)",
+    "読めない checkout": "promotionFailure(決定 0545 決定1)",
     "どの族にも属さない失敗": "promotionFailure(決定 0433 決定8)",
   }],
   ["ciRerun", "CI の run の再実行", "logged", {
@@ -415,17 +431,17 @@ it.each<[Stage, string, string, Record<string, string>]>([
   }],
   ["rootLanding", "根の失敗の境界", "promotionFailure", {
     "remote の側の失敗": "promotionFailure(決定 0443 決定6)",
-    "名前の場所の側の失敗": "promotionFailure(写し #3946)",
-    "git の道具の失敗": "promotionFailure(写し #3946)",
+    "名前の場所の側の失敗": "promotionFailure(決定 0545 決定1)",
+    "git の道具の失敗": "promotionFailure(決定 0545 決定1)",
     "host の失敗": "promotionFailure(写し #5073)",
     "止まりを立て済みの失敗": "promotionFailure(決定 0403 決定5)",
-    "動いた ref": "promotionFailure(写し #3946)",
-    "drift": "promotionFailure(写し #3946)",
+    "動いた ref": "promotionFailure(決定 0545 決定1)",
+    "drift": "promotionFailure(決定 0545 決定1)",
     "repo の食い違い": "repoMismatch(決定 0399 決定5)",
     "宣言が覚えた repo と違う失敗": "promotionFailure(決定 0378 決定8)",
     "gh の版の不一致": "rootWaits(決定 0402 決定3)",
-    "宣言と実態のずれ": "promotionFailure(写し #3946)",
-    "読めない checkout": "promotionFailure(写し #3946)",
+    "宣言と実態のずれ": "promotionFailure(決定 0545 決定1)",
+    "読めない checkout": "promotionFailure(決定 0545 決定1)",
     "どの族にも属さない失敗": "promotionFailure(決定 0403 決定2)",
   }],
   ["rootPass", "根ごとの catch", "promotionFailure", { "どの族にも属さない失敗": "promotionFailure(決定 0403 決定3)" }],
@@ -457,8 +473,8 @@ it("書く先の pass の merge back の段は、資源の故障を呼び手へ�
     "上限を超える写し": "passOn(決定 0477 決定3)",
     "止まりを立て済みの失敗": "stopDelivery(遅れ 0444 決定1 #5033)",
     "動いた ref": "passOn(決定 0370 決定1)",
-    "drift": "passOn(写し #3946)",
-    "repo の食い違い": "stopDelivery(写し #3946)",
+    "drift": "passOn(写し #5458)",
+    "repo の食い違い": "stopDelivery(写し #5458)",
     "宣言が覚えた repo と違う失敗": "stopDelivery(遅れ 0378 決定8 #5144)",
     "宣言と実態のずれ": "stopDelivery(遅れ 0378 決定3 #5144)",
     "どの族にも属さない失敗": "stopDelivery(決定 0492 決定9)",
@@ -472,11 +488,11 @@ it("書く先の pass の残りの2段は、型に依らず、比べる前の失
     "host の失敗": "compareRefsFirst(決定 0370 決定1)",
     "止まりを立て済みの失敗": "compareRefsFirst(写し #5033)",
     "動いた ref": "compareRefsFirst(決定 0370 決定1)",
-    "drift": "compareRefsFirst(写し #3946)",
-    "repo の食い違い": "compareRefsFirst(写し #3946)",
-    "宣言が覚えた repo と違う失敗": "compareRefsFirst(写し #3946)",
-    "宣言と実態のずれ": "compareRefsFirst(写し #3946)",
-    "どの族にも属さない失敗": "compareRefsFirst(写し #3946)",
+    "drift": "compareRefsFirst(写し #5458)",
+    "repo の食い違い": "compareRefsFirst(写し #5458)",
+    "宣言が覚えた repo と違う失敗": "compareRefsFirst(写し #5458)",
+    "宣言と実態のずれ": "compareRefsFirst(写し #5458)",
+    "どの族にも属さない失敗": "compareRefsFirst(写し #5458)",
   });
   expectColumn("writeTargetPass", "placeQuarantine", {
     "git の道具の失敗": "placeQuarantine(決定 0492 決定1)",
@@ -484,11 +500,11 @@ it("書く先の pass の残りの2段は、型に依らず、比べる前の失
     "host の失敗": "placeQuarantine(決定 0492 決定1)",
     "止まりを立て済みの失敗": "placeQuarantine(遅れ 0444 決定1 #5033)",
     "動いた ref": "placeQuarantine(決定 0370 決定1)",
-    "drift": "placeQuarantine(写し #3946)",
-    "repo の食い違い": "placeQuarantine(写し #3946)",
+    "drift": "placeQuarantine(写し #5458)",
+    "repo の食い違い": "placeQuarantine(写し #5458)",
     "宣言が覚えた repo と違う失敗": "placeQuarantine(決定 0378 決定8)",
     "宣言と実態のずれ": "placeQuarantine(決定 0378 決定3)",
-    "どの族にも属さない失敗": "placeQuarantine(写し #3946)",
+    "どの族にも属さない失敗": "placeQuarantine(写し #5458)",
   });
 });
 
@@ -581,7 +597,7 @@ it("束になった失敗は、merge back の段だけが中を見て、1つで�
   const stages = (Object.keys(FAILURE_TABLE) as Stage[]).filter((stage) => stage !== "mergeBackCarry");
   const opened = stages.filter((stage) => Object.values(FAMILIES).some((error) => destination(stage, holding(error)) !== destination(stage, bug)));
   expect(opened).toEqual([]);
-  expect(BUNDLES.mergeBackCarry!.from).toEqual({ kind: "copied", issue: 3946 });
+  expect(BUNDLES.mergeBackCarry!.from).toEqual({ kind: "copied", issue: 5458 });
 });
 
 it("門の包みは、場所を止めない失敗だけを素で通し、残りを場所と落ちた項の説明つきで包む", () => {

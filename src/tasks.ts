@@ -2535,7 +2535,8 @@ export interface BlockingRoot {
 }
 
 /** 「根に塞がれた子」の唯一の述語の形(landing.ts の `blockingRootOf` が作る)。git を読むので呼び手が渡す ——
- *  pickup の候補(`nextSlotTask`)・待っている相手の一覧(human-reads.ts の `waiting_on`)・直接 cancel の範囲が同じ1本を受け取る。 */
+ *  pickup の候補(`nextSlotTask`)・待っている相手の一覧(human-reads.ts の `waiting_on`)・直接 cancel の範囲が同じ1本を受け取る。
+ *  人間担当の work の `start_work` も同じ述語を使うが、受け取らず扉が自分で組む(ADR 0440 決定3)。 */
 export type BlockingRootOf = (task: Pick<Task, "type" | "parent_id" | "workspace">) => BlockingRoot | null;
 
 /** The pointers the direct-cancel question gate's quarantine half resolves an

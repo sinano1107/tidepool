@@ -51,7 +51,7 @@ const CODEX = { delegate: "a subagent", workflow: false };
 const NOT_SPLIT =
   "This task is not split: complete it in this session. If it is larger than one session can finish, finish what you can and state in the completion report what remains.";
 const words = (text: string) => text.replace(/\s+/g, " ");
-/** adapter と同じく、文面を描く session の `worker_spawned` を先に刻んでその id を返す(ADR 0295 決定3)。 */
+/** `WorkerSessions` と同じく、文面を描く session の `worker_spawned` を先に刻んでその id を返す(ADR 0295 決定3)。 */
 const spawn = (db: Db, task: Task, at: Date, actorId = "deckhand", payload = WORKER_SPAWNED) => appendEvent(db, { taskId: task.id, actorId, origin: "board", at, payload });
 /** task ごとの verb の差し替え(taskVerbSwap の値): 普通の task、分けない task(pin の子)、出題前と出題済みの Interview の root。 */
 const SPLIT = { withheld: [], added: [] };
@@ -182,7 +182,7 @@ function rcaOf(db: Db, objected: Task, at: Date, worker = "deckhand", assignee?:
 type BoardDirs = { registryDir: string; recordDir: string };
 const boardDirs = async (): Promise<BoardDirs> => ({ registryDir: await makeRegistry(), recordDir: await tempDir("tidepool-records-") });
 
-/** adapter と同じく、`task` の `actorId` の spawn を刻んでその文面を組み、記録の器に prompt を書く(ADR 0313 決定1)。定義と profile は
+/** `WorkerSessions` と同じく、`task` の `actorId` の spawn を刻んでその文面を組み、記録の器に prompt を書く(ADR 0313 決定1)。定義と profile は
  *  registry のもの(組み込みは reviewer 定数)。 */
 function recordedSpawn(
   db: Db,

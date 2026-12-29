@@ -7,6 +7,7 @@ import { definitionsOf } from "../src/board-terms.js";
 import { type Db, } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, listEvents, listEventsOfKinds } from "../src/events.js";
+import { GhProcessError } from "../src/github.js";
 import { GitHubAuth, tokenAcquisitionFailure } from "../src/github-auth.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import {
@@ -134,7 +135,7 @@ it("merge に失敗した開いたままの PR も、question を立てる直前
   let dial: MergeDial = "auto_if_ci_green";
   github.prepareMerge = async () => async () => {
     dial = "external";
-    throw new Error(CONFLICT);
+    throw new GhProcessError(CONFLICT);
   };
 
   const landing = autoMerging(db, clock, workspace, github, () => profile(dial));

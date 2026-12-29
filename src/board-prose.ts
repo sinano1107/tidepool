@@ -162,8 +162,8 @@ const commitBeforeSessionEnds = (holdsDecompose: boolean) =>
 // board-wide doctrine, so it lives here and is injected into every session —
 // not copied into each agent definition, where it would drift the same way
 // the board doctrine would. The MCP tool descriptions already carry each verb's
-// semantics, and "call get_current_task first" already rides each adapter's
-// task prompt — re-listing either here would just relocate the drift ADR 0017
+// semantics, and "call get_current_task first" already rides
+// `taskPrompt` — re-listing either here would just relocate the drift ADR 0017
 // removes. The board-language rule lives on the write verbs' own tool
 // descriptions, not here (ADR 0015, 2026-08-21 addendum) — a front-loaded
 // instruction here was losing to a task's own non-English payload. The

@@ -462,36 +462,54 @@ const BOARD_CALL = {
   loggedHand: allButUnclassified(unreached("logged"), copied("logged", 5129)),
 } satisfies Record<string, Column>;
 
+/** The cells that the two ref-check stages, `landingRefCheck` and `rootlessRefCheck`, share. */
+const REF_CHECK_SHARED = {
+  gitTool: decided("unverifiedQuarantine", "0403 決定4"),
+  stopRaised: decided("rootFailure", "0444 決定1"),
+  refsMoved: decided("placeQuarantine", "0370 決定1"),
+  // Not known to reach here: the read of the destination before the `try` meets it first, in the same synchronous stretch. Not `unreached`,
+  // because the catch never sent it where it sends the rest
+  declaredRepo: decided("passOn", "0399 決定5"),
+  // The check that throws it stopped the workspace
+  rememberedRepo: decided("passOn", "0378 決定8"),
+  firstCaptureRefused: decided("raisedStop", "0373 決定13"),
+  // It holds what the name's lookup threw, except a drift and the registry's stop: a board bug
+  firstCaptureUnresolved: decided("rootFailure", "0433 決定2"),
+  remoteMismatch: decided("unverifiedQuarantine", "0378 決定3"),
+  belongingMark: decided("unverifiedQuarantine", "0436 決定4"),
+  // The checks before the open, whose workspace Quarantine is decided at the landing too, and a mark that cannot be read (ADR 0545 決定3)
+  namedPlaceSide: decided("unverifiedQuarantine", "0399 決定7"),
+};
+
 /** The stages around a named place's ref baseline. The human doors go through them too. Of the unattended processes, only the landing goes
- *  through `landingRefCheck` and `belongingMarkCheck`, the pickup shares the two before a first capture, and every one that writes a ref
+ *  through the two ref checks and `belongingMarkCheck`, the pickup shares the two before a first capture, and every one that writes a ref
  *  shares `failedWriteFold`. */
 const REF_BASELINE = {
   /** The landing's ref check. `placeQuarantine` gives the failure itself as the reason, `unverifiedQuarantine` says that the refs could not be
-   *  verified; a check that failed before the open keeps the gate's wrapper as its reason under both. `rootFailure` stops no place. */
+   *  verified; a check that failed before the open keeps the gate's wrapper as its reason under both. `rootFailure` stops no place: the
+   *  convergence turns it into the root's promotion failure question, the auto-merge tick only logs it and keeps the PR queued (ADR 0229 決定1;
+   *  #5077 asks again), and a human door refuses. */
   landingRefCheck: {
-    gitTool: decided("unverifiedQuarantine", "0403 決定4"),
-    // ADR 0433 決定5 sends it to the stage's own host line, and no ADR draws one for the landing
-    host: copied("unverifiedQuarantine", 5073),
-    stopRaised: decided("rootFailure", "0444 決定1"),
-    refsMoved: decided("placeQuarantine", "0370 決定1"),
-    // Not known to reach here: the read of the destination before the `try` meets it first, in the same synchronous stretch. Not `unreached`,
-    // because the catch never sent it where it sends the rest
-    declaredRepo: decided("passOn", "0399 決定5"),
-    // The check that throws it stopped the workspace
-    rememberedRepo: decided("passOn", "0378 決定8"),
-    firstCaptureRefused: decided("raisedStop", "0373 決定13"),
-    // It holds what the name's lookup threw, except a drift and the registry's stop: a board bug. The convergence turns it into the promotion
-    // failure question that decision names; the auto-merge tick only logs it and keeps the PR queued (ADR 0229 決定1; #5077 asks again)
-    firstCaptureUnresolved: decided("rootFailure", "0433 決定2"),
-    remoteMismatch: decided("unverifiedQuarantine", "0378 決定3"),
-    belongingMark: decided("unverifiedQuarantine", "0436 決定4"),
-    // The checks before the open, whose workspace Quarantine is decided at the landing too
-    namedPlaceSide: decided("unverifiedQuarantine", "0399 決定7"),
-    unclassified: lagging("unverifiedQuarantine", "0433 決定2", 3946),
+    ...REF_CHECK_SHARED,
+    host: decided("rootFailure", "0545 決定2"),
+    unclassified: decided("rootFailure", "0433 決定2"),
     ...cells(
-      unreached("unverifiedQuarantine"),
+      unreached("rootFailure"),
       // `drift`: as `declaredRepo`
       "drift",
+      "remoteSide", "copyOverLimit", "ghVersion", "unresolvableAgent", "recordContainer", "noReturnLineage", "checkoutUnreadable",
+    ),
+  },
+  /** The same check before it is known which root it is for: before the write-target pass, and before the lineage of a landing candidate is read.
+   *  Where it differs from `landingRefCheck` it keeps the Quarantine: a `rootFailure` there would reach no human, or would ask on a child that is
+   *  no root (ADR 0545 決定5). The cells are today's behaviour, the shared `rootFailure` ones too; #5458 decides them, `firstCaptureUnresolved`
+   *  included. */
+  rootlessRefCheck: {
+    ...REF_CHECK_SHARED,
+    ...cells(copied("unverifiedQuarantine", 5458), "host", "unclassified"),
+    ...cells(
+      unreached("unverifiedQuarantine"),
+      "drift", // as in `landingRefCheck`
       "remoteSide", "copyOverLimit", "ghVersion", "unresolvableAgent", "recordContainer", "noReturnLineage", "checkoutUnreadable",
     ),
   },
@@ -520,16 +538,17 @@ const REF_BASELINE = {
   },
   /** Comparing the belonging mark, outside the checks before an open. Its hand stops the place and rethrows. */
   belongingMarkCheck: {
-    // The row holds a board bug, which ADR 0433 決定2 decides, and a file system's failure on the mark, which is the place's own and which no
-    // decision names: #3946 sorts the untyped failures that reach the landing's ref check
-    ...allButUnclassified(unreached("passOn"), copied("passOn", 3946)),
+    ...allButUnclassified(unreached("passOn"), decided("passOn", "0433 決定2")),
+    // The mark that the file system cannot read, and the one a full disk keeps from being read
+    namedPlaceSide: decided("passOn", "0545 決定3"),
+    host: decided("passOn", "0433 決定5"),
     belongingMark: decided("placeQuarantine", "0436 決定4"),
   },
   /** Folding the announced baseline after the write itself failed. It never passes on: the write's failure is the one to throw. */
   failedWriteFold: allButUnclassified(unreached("logged"), copied("logged", 5129)),
 } satisfies Record<string, Column>;
 
-/** The convergence's write-target pass (ADR 0492 決定4). What `copied` #3946 leaves open is whether a failure is one of the place's resources
+/** The convergence's write-target pass (ADR 0492 決定4). What `copied` #5458 leaves open is whether a failure is one of the place's resources
  *  (ADR 0492 決定1) or a board bug (決定9). */
 const WRITE_TARGET_PASS = {
   /** One merge back, and raising the receiver of its conflict. `passOn` goes to `mergeBackPass`. The human door that accepts a repair shares the
@@ -540,9 +559,9 @@ const WRITE_TARGET_PASS = {
     // `namedPlaceSide` and `copyOverLimit` are not known to reach here; not `unreached`, because the catch never sent them where it sends the rest
     namedPlaceSide: decided("passOn", "0492 決定1"),
     copyOverLimit: decided("passOn", "0477 決定3"),
-    drift: copied("passOn", 3946),
+    drift: copied("passOn", 5458),
     stopRaised: lagging("stopDelivery", "0444 決定1", 5033),
-    declaredRepo: copied("stopDelivery", 3946),
+    declaredRepo: copied("stopDelivery", 5458),
     rememberedRepo: lagging("stopDelivery", "0378 決定8", 5144),
     remoteMismatch: lagging("stopDelivery", "0378 決定3", 5144),
     unclassified: decided("stopDelivery", "0492 決定9"),
@@ -555,7 +574,7 @@ const WRITE_TARGET_PASS = {
    *  them and drops the failure when that stops the workspace; every other failure it throws on to `writeTargetPass`. */
   mergeBackPass: {
     ...cells(decided("compareRefsFirst", "0370 決定1"), "gitTool", "remoteSide", "host", "refsMoved"),
-    ...cells(copied("compareRefsFirst", 3946), "drift", "declaredRepo", "rememberedRepo", "remoteMismatch", "unclassified"),
+    ...cells(copied("compareRefsFirst", 5458), "drift", "declaredRepo", "rememberedRepo", "remoteMismatch", "unclassified"),
     stopRaised: copied("compareRefsFirst", 5033),
     ...cells(
       unreached("compareRefsFirst"),
@@ -570,7 +589,7 @@ const WRITE_TARGET_PASS = {
     rememberedRepo: decided("placeQuarantine", "0378 決定8"),
     remoteMismatch: decided("placeQuarantine", "0378 決定3"),
     stopRaised: lagging("placeQuarantine", "0444 決定1", 5033),
-    ...cells(copied("placeQuarantine", 3946), "drift", "declaredRepo", "unclassified"),
+    ...cells(copied("placeQuarantine", 5458), "drift", "declaredRepo", "unclassified"),
     ...cells(
       unreached("placeQuarantine"),
       "namedPlaceSide", "copyOverLimit", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage",
@@ -608,23 +627,21 @@ const LANDING_TICKS = {
     unclassified: decided("logged", "0229 決定1"),
     ...cells(unreached("logged"), ...notMetByGitHubCalls),
   },
-  /** The merge itself: gh's token and version, the last synchronous section, and gh's answer. `mergeFailed` becomes the `merge_failed` question. */
+  /** The merge itself: gh's token and version, and the last synchronous section. `mergeFailed` becomes the `merge_failed` question, as gh's own
+   *  failure to merge does, which the catch tells by its type (`GhProcessError`) before it asks here. */
   autoMergeFire: {
-    remoteSide: copied("mergeFailed", 3946),
+    remoteSide: decided("mergeFailed", "0545 決定4"),
     stopRaised: decided("passOn", "0444 決定4"),
     declaredRepo: decided("passOn", "0399 決定5"),
     rememberedRepo: decided("passOn", "0378 決定8"),
     ghVersion: decided("passOn", "0402 決定3"),
-    ...cells(copied("mergeFailed", 3946), "drift", "remoteMismatch"),
-    // What lags is a board bug. The row also holds gh's own failure to merge, whose question ADR 0229 決定3 decides. It must leave the row before
-    // the cell changes
-    unclassified: lagging("mergeFailed", "0433 決定8", 3946),
-    ...cells(unreached("mergeFailed"), ...notMetByGitHubCalls),
+    ...cells(decided("promotionFailure", "0545 決定4"), "drift", "remoteMismatch"),
+    unclassified: decided("promotionFailure", "0433 決定8"),
+    ...cells(unreached("promotionFailure"), ...notMetByGitHubCalls),
   },
   /** Inspecting the commits' references in that synchronous section, before gh merges. */
   mergeReferenceCheck: {
-    // ADR 0433 決定3 sends a git that reads the named place to its Quarantine, and 決定8 speaks of a board bug
-    ...cells(copied("promotionFailure", 3946), "gitTool", "checkoutUnreadable"),
+    ...cells(decided("promotionFailure", "0545 決定1"), "gitTool", "checkoutUnreadable"),
     host: copied("promotionFailure", 5073),
     unclassified: decided("promotionFailure", "0433 決定8"),
     ...cells(
@@ -691,9 +708,8 @@ const CONVERGENCE = {
     stopRaised: decided("promotionFailure", "0403 決定5"),
     declaredRepo: decided("repoMismatch", "0399 決定5"),
     ghVersion: decided("rootWaits", "0402 決定3"),
-    // ADR 0403 決定2 has one exit for every failure in the boundary. ADR 0433 決定3・4, ADR 0370 決定1 and ADR 0378 決定3 send some of these to the named
-    // place's Quarantine, and none says whether that reaches here
-    ...cells(copied("promotionFailure", 3946), "namedPlaceSide", "gitTool", "refsMoved", "drift", "remoteMismatch", "checkoutUnreadable"),
+    // Only the ref check stops a named place here
+    ...cells(decided("promotionFailure", "0545 決定1"), "namedPlaceSide", "gitTool", "refsMoved", "drift", "remoteMismatch", "checkoutUnreadable"),
     host: copied("promotionFailure", 5073),
     unclassified: decided("promotionFailure", "0403 決定2"),
     ...cells(
@@ -910,7 +926,7 @@ export const FAILURE_TABLE = {
  *  stage not named here, goes where `unclassified` does. */
 export const BUNDLES: { [S in keyof typeof FAILURE_TABLE]?: Cell<(typeof FAILURE_TABLE)[S][FailureFamily]["to"]> } = {
   // A write whose rollback failed too: the worktree it left is broken
-  mergeBackCarry: copied("passOn", 3946),
+  mergeBackCarry: copied("passOn", 5458),
 };
 
 /** ADR 0522 決定6: the families a failed read counts as unreadable, today's behaviour as it is. Every other failure passes through the read,

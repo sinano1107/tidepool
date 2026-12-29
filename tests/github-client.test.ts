@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
-import { forkPrCredentialRefusal, GhCliClient, IssueGoneError, IssueRepoMismatchError, PullRequestSearchError, RunRerunRefusedError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
+import { forkPrCredentialRefusal, GhCliClient, GhProcessError, IssueGoneError, IssueRepoMismatchError, PullRequestSearchError, RunRerunRefusedError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
 import { GitHubAuth, headRepoRecordRef } from "../src/github-auth.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
@@ -893,6 +893,35 @@ it("prepareMerge が返った後に宛先が変われば、返した関数は gh
   await expect(readFile(logPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+// ADR 0545 決定4
+it.each<[string, string, string, { timeoutMs?: number }, unknown]>([
+  ["非零の終了", "echo 'not mergeable' >&2; exit 1", "abc123", {}, expect.stringMatching(/^Command failed: gh pr merge 7 [\s\S]*not mergeable/)],
+  // the timeout's message is stated by the `unansweredCalls` test below
+  ["時間切れ", "exec sleep 5", "abc123", { timeoutMs: 200 }, expect.any(String)],
+  ["OS が断った起動", "exit 0", "a".repeat(200_000), {}, "spawn E2BIG"],
+])("prepareMerge が返した関数は、gh の%sを、gh の子プロセスの失敗として返す", async (_, script, head, options, message) => {
+  const dir = await tempDir("tidepool-fakebin-");
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+  const merge = await ghClient(await makeAuth(), options).prepareMerge({ workspace: await githubCheckout(), number: 7 });
+
+  const failure = await Promise.resolve().then(() => merge(head)).catch((error: unknown) => error);
+
+  expect(failure).toBeInstanceOf(GhProcessError);
+  expect((failure as Error).message).toEqual(message);
+});
+
+it("prepareMerge が返した関数は、gh を起動する前の宛先の確認の失敗を、gh の子プロセスの失敗にしない", async () => {
+  const workspace = await githubCheckout();
+  const merge = await ghClient(await makeAuth()).prepareMerge({ workspace, number: 7 });
+  const bug = new TypeError("a board bug");
+
+  workspace.checkRememberedRepo = () => { throw bug; };
+
+  await expect(merge("abc123")).rejects.toBe(bug);
+});
+
 it("prepareMerge が返した関数は、呼んだ同期区間のうちに gh を撃つ", async () => {
   const firstLog = join(await tempDir("tidepool-gh-log-"), "invocations");
   const laterLog = join(await tempDir("tidepool-gh-log-"), "invocations");
@@ -1137,7 +1166,7 @@ it("本文を読まずに終わった gh の結末は、書き込みの失敗で
   // longer than a pipe holds, so the write is still going when gh ends
   const posted = ghClient(await makeAuth()).addIssueComment({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" }, "x".repeat(4 * 1024 * 1024));
 
-  await expect(posted).rejects.toMatchObject({ code: 1, stderr: "HTTP 502: Bad Gateway\n" });
+  await expect(posted).rejects.toMatchObject({ cause: { code: 1 }, stderr: "HTTP 502: Bad Gateway\n" });
 });
 
 it("addIssueComment は gh が comment id を刷らなければ、投稿の失敗でなく id を読めなかった失敗で投げる", async () => {
@@ -1474,7 +1503,7 @@ it("forkPrCredentialSettings は public なら設定を読まず、private な�
   ]);
 });
 
-// ADR 0330 決定2: 上限超過は到達不能 = 一時的失敗(untyped)。not_found に誤判定しない
+// ADR 0330 決定2: 上限超過は到達不能 = 一時的失敗(族を持たない `GhProcessError`)。not_found に誤判定しない
 it.each(unansweredCalls)("%s は gh が返らなくても上限で、どの呼び出しが何 ms で切れたかを書いた一時的失敗として返る(ADR 0330)", async (_, call) => {
   await withSleepingGh();
   const client = ghClient(await makeAuth(), { timeoutMs: 200 });

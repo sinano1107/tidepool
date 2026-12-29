@@ -3330,7 +3330,7 @@ export function memoryIndex(
   })();
 }
 
-/** spawn 直後の注入記録(task 帰属、worker_spawned の直後に両 adapter が書く)。 */
+/** spawn 直後の注入記録(task 帰属、worker_spawned の直後に `WorkerSessions` が書く)。 */
 export function recordMemoryInjection(
   db: Db,
   taskId: string,
@@ -3590,7 +3590,7 @@ export function completeMemoryReview(
   );
 }
 
-/** 材料の節の記録(task 帰属、memory_injected の直後に両 adapter が書く): 両端の watermark、部分ごとに載せた id、memory は注入した
+/** 材料の節の記録(task 帰属、memory_injected の直後に `WorkerSessions` が書く): 両端の watermark、部分ごとに載せた id、memory は注入した
  *  Items to judge(verb の鍵の列)、token 量。 */
 export function recordMetaReviewMaterial(
   db: Db,

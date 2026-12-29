@@ -3,7 +3,7 @@ import type { Exception } from "../unattended-catch-guard.js";
 export default [
   { fn: "parseJson", sites: ["catch folds"], kind: "answerOnly", reason: "only JSON.parse is inside: text that does not parse has no value" },
   { fn: "GhCliClient.constructor", sites: ["catch rewraps; rethrows"], kind: "typesAtSource", reason: "says that reading the version timed out; `assertGhVersion` puts the gh version's type on every failure of the read (ADR 0402)" },
-  { fn: "GhCliClient.spawn", sites: [".then rewraps; rethrows"], kind: "typesAtSource", reason: "names the gh call that timed out, where gh is started; the rest is rethrown with its stderr. Neither has a type yet (#5078)" },
+  { fn: "GhCliClient.spawn", sites: ["catch rewraps; rethrows", ".then rewraps"], kind: "typesAtSource", reason: "puts `GhProcessError` on gh's own failure, where gh is started: a start the OS refuses, a non-zero exit, a timeout. A failure before the start is rethrown as it is" },
   { fn: "GhCliClient.createPullRequest", sites: ["catch rewraps"], kind: "typesAtSource", reason: "names the request that timed out or did not reach GitHub, where it is sent; it has no type yet (#5078)" },
   { fn: "GhCliClient.rerunFailedJobs", sites: ["catch rewraps; rethrows"], kind: "typesAtSource", reason: "puts the refusal's type on GitHub's answer that it will not rerun the run; the rest is rethrown" },
   { fn: "GhCliClient.readRunAttempt", sites: ["catch rewraps; rethrows"], kind: "typesAtSource", reason: "puts the refusal's type on GitHub's answer that it has no such run; the rest is rethrown" },

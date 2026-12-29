@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { DomainError } from "../src/domain-error.js";
+import { GhProcessError } from "../src/github.js";
 import { GitHubAuth } from "../src/github-auth.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import { getTask, listBoard } from "../src/tasks.js";
@@ -346,7 +347,7 @@ it("CI 赤の question が開いた後に外から進んだ head への「merge�
 it("merge 失敗の question が開いた後に人間が conflict を解いて push した head への「merge」は、push した commit を列挙し立て直した question を名指して拒まれ、その question への「merge」が merge する", async () => {
   const pr = await openPushedPr("outside-head-after-conflict", "auto_if_ci_green");
   const lastPushed = forkHead(pr.workspace, pr.work.id);
-  vi.spyOn(pr.github, "prepareMerge").mockResolvedValueOnce(() => Promise.reject(new Error(CONFLICT)));
+  vi.spyOn(pr.github, "prepareMerge").mockResolvedValueOnce(() => Promise.reject(new GhProcessError(CONFLICT)));
   await pr.landing.tick("auto_merge");
   expect(mergeQuestions(pr.db).map(({ purpose }) => purpose)).toEqual([expect.stringContaining(`could not merge PR #1: ${CONFLICT}.`)]);
   expect(openQuestion(pr).purpose).toContain("merge main into the PR's head in your own clone and push it");
@@ -366,7 +367,7 @@ it("conflict and outside-head questions name the branch GitHub reports for an ol
     const current = await read(ref);
     return current.state === "unreadable" ? current : { ...current, headRef };
   });
-  vi.spyOn(pr.github, "prepareMerge").mockResolvedValueOnce(() => Promise.reject(new Error(CONFLICT)));
+  vi.spyOn(pr.github, "prepareMerge").mockResolvedValueOnce(() => Promise.reject(new GhProcessError(CONFLICT)));
   await pr.landing.tick("auto_merge");
 
   expect(openQuestion(pr).purpose).toContain(`merge main into ${headRef.branch} in your own clone and push it to head repo ${headRef.repo}`);

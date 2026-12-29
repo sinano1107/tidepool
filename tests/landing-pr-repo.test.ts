@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import type { Db } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
-import { GhCliClient } from "../src/github.js";
+import { GhCliClient, GhProcessError } from "../src/github.js";
 import { HEAD_REPO_REMOTE } from "../src/github-auth.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import { blockingRootOf, createLanding, type Landing, landingState, registerPrPromotionFailureQuestion, rootPrOutcome, settledByObservation } from "../src/landing.js";
@@ -346,7 +346,7 @@ it("無人 merge の失敗を待つ間に登録し直すと、PR を読み直す
   const window = awaitWindow();
   github.prepareMerge = async () => async () => {
     await window.hold();
-    throw new Error("merge unavailable");
+    throw new GhProcessError("merge unavailable");
   };
 
   const ticking = landing.tick("auto_merge");

@@ -11,7 +11,8 @@ import { UnknownAgentError } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { getTask } from "../src/tasks.js";
 import { DeclaredRepoMismatchError, NamedPlaceSideError, RefsMovedError, releaseWorkspace, taskRunPlaceForBoard, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError } from "../src/workspace.js";
-import { GIT_FIXTURE_TEST_TIMEOUT, git, shimGit, whenPrepared } from "./harness.js";
+import { FakeGitHubClient } from "./fakes.js";
+import { GIT_FIXTURE_TEST_TIMEOUT, git, quarantineQuestion, shimGit, whenPrepared } from "./harness.js";
 import {
   agentQuarantines,
   answerLocalMerge,
@@ -27,6 +28,7 @@ import {
   mergeBackResolverUnderRoot,
   mergeQuestions,
   openLocalMergeQuestions,
+  openPrMergeQuestion,
   openPromotionQuestions,
   openPushedPr,
   profile,
@@ -36,7 +38,9 @@ import {
   readOnNextTick,
   settleRepairNotMergedBack,
   tearDownRepair,
+  UNVERIFIED_REFS,
 } from "./landing-fixture.js";
+import { boardWithParent, completedChild } from "./workbench-fixture.js";
 
 // Where the convergence sends the failures it catches, and what its reads answer when they fail, for the families no other test covers (ADR 0522).
 // This pins today's behaviour: the issues named in the table (src/failure-table.ts) decide the cells marked "copied".
@@ -105,6 +109,59 @@ it.each(named(NAMED_PLACE, GIT_TOOL, HOST, MOVED, UNREADABLE, DRIFT, REMOTE_MISM
     expect.objectContaining({ purpose: `Landing completed task "ship" failed: ${failure.message}`, question_landing_tip: c.pushed, question_pr_promotion_repo_mismatch: null }),
   ]);
   expect(workspaceStops(c.db)).toEqual([]);
+});
+
+// ADR 0545 決定2
+it.each(UNVERIFIED_REFS)("根の ref の確認が%sに落ちれば、workspace を止めずに、その根の昇格失敗 question を1枚立てる", async (_, arrange, reason) => {
+  const { db, landing, github, root } = await doneRoot("root-refs-unverified");
+  await arrange(db);
+
+  expect(await convergeOn(landing, root.id)).toMatchObject({ kind: "failed", reason: "promotion_failed", error: expect.stringContaining(reason) });
+  await landing.converge();
+
+  expect(promotionFailures(db, root.id)).toEqual([expect.objectContaining({ status: "todo", purpose: expect.stringContaining("could not verify refs for workspace") })]);
+  expect(workspaceStops(db)).toEqual([]);
+  expect(github.pushes).toEqual([]);
+});
+
+// ADR 0545 決定5. The root is unfinished, so no landing of a root would ask in place of the write-target pass.
+it.each(UNVERIFIED_REFS)("書く先の pass の前の ref の確認が%sに落ちれば、実行途中の分解ツリーでも workspace の Quarantine になる", async (_, arrange, reason) => {
+  const b = await boardWithParent();
+  const child = await completedChild(b, { file: "child.txt", release: (place, task) => releaseWorkspace(b.db, place, task, b.clock.now(), true, undefined, undefined, true) });
+  await arrange(b.db);
+
+  await createLanding({ defaultAgentName: "tako", db: b.db, clock: b.clock, workspace: b.ws, github: new FakeGitHubClient() }).converge();
+
+  expect(getTask(b.db, b.parent.id)!.status).toBe("todo");
+  expect(quarantineQuestion(b.db, "workspace", b.ws.name)?.purpose).toContain(reason);
+  expect(promotionFailures(b.db, child.id)).toEqual([]);
+});
+
+it.each(UNVERIFIED_REFS)("完了した親を持つ子の lineage を読む前の ref の確認が%sに落ちれば、その子に昇格失敗 question を立てず、workspace の Quarantine になる", async (_, arrange, reason) => {
+  const b = await boardWithParent();
+  // the child's content reached the parent, so the write-target pass has nothing to write and compares nothing
+  const child = await completedChild(b, { file: "child.txt" });
+  finish(b.db, b.clock, b.parent);
+  await arrange(b.db);
+
+  await createLanding({ defaultAgentName: "tako", db: b.db, clock: b.clock, workspace: b.ws, github: new FakeGitHubClient() }).converge();
+
+  expect(promotionFailures(b.db, child.id)).toEqual([]);
+  expect(quarantineQuestion(b.db, "workspace", b.ws.name)?.purpose).toContain(reason);
+});
+
+// ADR 0433 決定1 / ADR 0545 決定2
+it.each(UNVERIFIED_REFS)("着地の「merge」の回答の ref の確認が%sに落ちれば、拒否文だけを返し、workspace を止めず、question は開いたまま残る", async (_, arrange, reason) => {
+  const pr = await openPushedPr("answer-refs-unverified", "escalate");
+  finish(pr.db, pr.clock, pr.work);
+  await arrange(pr.db);
+
+  await expect(answerMergeQuestion(pr)).rejects.toThrow(reason);
+
+  expect(workspaceStops(pr.db)).toEqual([]);
+  expect(openPrMergeQuestion(pr.db)).toBeDefined();
+  expect(promotionFailures(pr.db, pr.work.id)).toEqual([]);
+  expect(pr.github.merged).toEqual([]);
 });
 
 // ADR 0217 決定3 stops an agent that cannot be resolved (landing-4.test.ts)
