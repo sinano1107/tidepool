@@ -263,9 +263,9 @@ export class LoggingWorker implements WorkerAdapter {
  *
  *  ADR 0041 はこの層を「#172 の類ではない」と除外していた。その根拠は当時の任意
  *  フィールドが `spawn` / `pty` / `enumerateSkills` —— **不在 = 実物を使う**という
- *  テスト用の注入 seam —— だけだったことにある。`onWorkerExited` などはその類では
- *  ない: 機能そのものであり、渡し忘れたときの壊れ方は静かな fail(盤面のどこも
- *  赤くならない)。したがって網羅の観測をこの層まで
+ *  テスト用の注入 seam —— だけだったことにある。`moonshotApiKeyFile` などはその類では
+ *  ない: 機能そのものであり、渡し忘れても盤面の検査は設定された path の鍵を見て
+ *  健康と答え、spawn だけが既定の path を読む。したがって網羅の観測をこの層まで
  *  伸ばす —— 一覧をここへ出さなければ、テストが見るのはテスト自身が書いた複製に
  *  しかならない(ADR 0041 §1 / §4)。
  *
@@ -320,14 +320,10 @@ export function buildWorkerOptions(
     boardState: board.boardState,
     // ADR 0097 決定4: Moonshot キーの置き場。アダプタが spawn 時にだけ読む
     moonshotApiKeyFile: board.moonshotApiKeyFile,
-    // ADR 0118: 渡し忘れは「spawn に失敗した pickup が in_progress のまま枠を握る」形で静かに fail する
     onSpawnFailed: session.onSpawnFailed,
-    // ADR 0266 決定4: 渡し忘れは「transcript を開けない pickup が in_progress のまま枠を握る」形で静かに fail する
     onRecordContainerFailed: session.onRecordContainerFailed,
-    // ADR 0274: 渡し忘れは「資源の Quarantine が止めた pickup が in_progress のまま枠を握る」形で静かに fail する
     onPickupStopped: session.onPickupStopped,
-    // ADR 0145: 渡し忘れは「報告なしに exit した session が時間制限まで枠を握る」形で静かに fail する。行の拒否と0ターンの
-    // 資源の停止もこの束に乗る(ADR 0338 決定1)
+    // ADR 0338 決定1: 行の拒否と0ターンの資源の停止もこの束に乗る
     onWorkerExited: session.onWorkerExited,
     onSessionCloseStep: session.onSessionCloseStep,
     // ADR 0149: transcript は盤面側の器が開く

@@ -2,7 +2,6 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, 
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
-import { ClaudeCodeWorker } from "../src/claude-worker.js";
 import { DEFAULT_INTERVIEWER_NAME } from "../src/defaults.js";
 import { appendEvent, latestEventOfTask, listEvents, taskDecisionLog } from "../src/events.js";
 import { applyExecutionSettingsChange, executionSettingsFor } from "../src/execution-setting.js";
@@ -26,6 +25,7 @@ import {
   callAsTask,
   checkoutOf,
   children,
+  claudeWorkerOnBoard,
   commit,
   commitWork,
   completeMetaReviews,
@@ -500,8 +500,7 @@ it.each(["directory", "repository"])("出題した根拠の root の面接室の
     dir,
     workspace,
     containerRuntime: new FakeContainerRuntime(proc.spawn),
-    workerAdapter: (deps) => withHealthyUsage(new ClaudeCodeWorker({
-      ...deps,
+    workerAdapter: (deps) => withHealthyUsage(claudeWorkerOnBoard(deps, {
       registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
       agent: "deckhand",
       workspace: workspace.name,

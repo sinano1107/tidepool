@@ -25,10 +25,11 @@ import type { BoardCall } from "../src/board-call.js";
 import { createBoardHome, openBoardHome, resolveBoardPlaces, startBoardOnHome } from "../src/board-home.js";
 import type { BoardStatePath } from "../src/board-state.js";
 import type { Cause } from "../src/cause.js";
-import { ClaudeCodeWorker, moonshotKeyAbsence } from "../src/claude-worker.js";
+import { ClaudeCodeWorker, type ClaudeWorkerOptions, moonshotKeyAbsence } from "../src/claude-worker.js";
 import type { CliAuthCheck, ModelProbe } from "../src/cli-auth.js";
 import type { Clock } from "../src/clock.js";
 import { type CodexAppServerProbe, codexLoginAbsence } from "../src/codex-app-server.js";
+import { CodexWorker, type CodexWorkerOptions } from "../src/codex-worker.js";
 import { AGENT_EMAIL_DOMAIN } from "../src/commit-references.js";
 import { gateWorkerCompletion } from "../src/completion-gate.js";
 import { type CompletionInput, TREE_CONTEXT_FIELDS, type TreeContextField } from "../src/completion-records.js";
@@ -63,7 +64,7 @@ import { removeTree } from "../src/remove-tree.js";
 import { type AttributionClient, type BehaviorDraftClient, completeRca } from "../src/retrospective.js";
 import { completeRoutingReview, judgmentKey, type RegistryAgent, type RoutingObject } from "../src/routing-review.js";
 import { HOURLY, type TaskExecutionCandidates } from "../src/scheduler.js";
-import { type BoardCallers, type ServerOptions, startServer } from "../src/server.js";
+import { type BoardCallers, type ServerOptions, startServer, type WorkerFactory } from "../src/server.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import type { Slot } from "../src/slot.js";
 import { claudeSubagents, codexSubagents } from "../src/subagent-ledger.js";
@@ -609,6 +610,30 @@ export function apiRouterForRoutes(db: Db): ReturnType<typeof createApiRouter> {
   );
 }
 
+/** adapter が盤面へ戻す5つの口(#5446)。 */
+type BoardCallbacks = Pick<CodexWorkerOptions, "onSpawnFailed" | "onRecordContainerFailed" | "onPickupStopped" | "onWorkerExited" | "onSessionCloseStep">;
+type WithoutBoard<Options> = Omit<Options, keyof BoardCallbacks> & Partial<BoardCallbacks>;
+type BoardDeps = Parameters<WorkerFactory>[0];
+type OnBoard<Options> = Omit<Options, keyof BoardDeps> & { boardCall?: BoardCall };
+
+/** 盤面の無いテストが渡さなかった口の代わり: 記録の手と step はその場で撃ち、exit の `writes` は分類が Promise なら解決を待って撃つ。
+ *  撃つものを渡されない2つ(記録の器の失敗・pickup の停止)は何もしない。明示の `undefined` も渡さなかったものに数える。 */
+const boardCallbacks = (given: Partial<BoardCallbacks>): BoardCallbacks => ({
+  onSpawnFailed: given.onSpawnFailed ?? ((_taskId, _sessionId, _failure, record) => record()),
+  onRecordContainerFailed: given.onRecordContainerFailed ?? (() => {}),
+  onPickupStopped: given.onPickupStopped ?? (() => {}),
+  onWorkerExited: given.onWorkerExited ?? ((_taskId, _exit, facts) => fireWrites(facts)),
+  onSessionCloseStep: given.onSessionCloseStep ?? ((_taskId, _spawnId, step) => step()),
+});
+
+/** テストが adapter を作る場所はここだけ(#5446)。盤面に載せないものは `claudeWorker` / `codexWorker`、盤面に載せるものは盤面の `deps` を
+ *  丸ごと受ける `…OnBoard` で作る。例外は合成の option を検査する `server-options.test.ts`。 */
+export const claudeWorker = (options: WithoutBoard<ClaudeWorkerOptions>) => new ClaudeCodeWorker({ ...options, ...boardCallbacks(options) });
+export const codexWorker = (options: WithoutBoard<CodexWorkerOptions>) => new CodexWorker({ ...options, ...boardCallbacks(options) });
+export const claudeWorkerOnBoard = (deps: BoardDeps, options: OnBoard<ClaudeWorkerOptions>) => claudeWorker({ ...deps, ...options });
+// 使用量の口は盤面と adapter で名前が違う —— `buildCodexWorkerOptions` と同じ対応で渡す
+export const codexWorkerOnBoard = (deps: BoardDeps, options: OnBoard<CodexWorkerOptions>) => codexWorker({ ...deps, usageProbe: deps.openaiUsage, ...options });
+
 /** 実物の Claude adapter で `workspace` を追跡する盤面を起こす(spawn は `proc` が記録するだけ)。`beforeStart` は pickup の準備の後・
  *  adapter の start の前に撃つ。 */
 export async function bootClaudeOn(
@@ -637,8 +662,7 @@ export async function bootClaudeOn(
     workspaceAdmin: options.workspaceAdmin,
     workspaceEntryAt: options.workspaceEntryAt,
     workerAdapter: (deps) => {
-      const worker = new ClaudeCodeWorker({
-        ...deps,
+      const worker = claudeWorkerOnBoard(deps, {
         registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
         agent: "deckhand",
         workspace: workspace.name,

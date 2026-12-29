@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { ClaudeCodeWorker } from "../src/claude-worker.js";
-import { CodexWorker } from "../src/codex-worker.js";
+import type { ClaudeCodeWorker } from "../src/claude-worker.js";
+import type { CodexWorker } from "../src/codex-worker.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
 import type { Provider } from "../src/provider.js";
 import { UNCLOSED_SESSION_QUESTION_TITLE } from "../src/quarantine.js";
@@ -14,6 +14,8 @@ import { cliFailureStream, closedCodexSkillsCall, FakeContainerRuntime, healthyO
 import {
   api,
   bootTidepool,
+  claudeWorkerOnBoard,
+  codexWorkerOnBoard,
   git,
   HOUR,
   HUMAN_WEBUI,
@@ -508,8 +510,7 @@ async function bootClaude() {
   const logDir = await tempDir("exit-without-report-logs-");
   return bootWithAdapter(
     (deps) =>
-      new ClaudeCodeWorker({
-        ...deps,
+      claudeWorkerOnBoard(deps, {
         registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
         agent: "deckhand",
         workspace: "tidepool",
@@ -533,20 +534,13 @@ async function bootCodex() {
   const codexHome = await tempDir("exit-without-report-codex-home-");
   const codexHomesDir = await tempDir("exit-without-report-codex-homes-");
   return bootWithAdapter(
-    ({ db, clock, containers, onSpawnFailed, onWorkerExited, onSessionCloseStep, transcripts }) =>
-      new CodexWorker({
-        db,
-        clock,
-        containers,
-        onSpawnFailed,
-        onWorkerExited,
-        onSessionCloseStep,
+    (deps) =>
+      codexWorkerOnBoard(deps, {
         registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
         agent: "codex-agent",
         workspace: "work",
         workspacesDir: tmpdir(),
         mcpUrl: "http://127.0.0.1:1/mcp",
-        transcripts,
         codexHome,
         codexHomesDir,
         cliVersion: "codex-cli 0.147.0",

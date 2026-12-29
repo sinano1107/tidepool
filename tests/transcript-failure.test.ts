@@ -2,8 +2,8 @@ import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { ClaudeCodeWorker, type ClaudeWorkerOptions } from "../src/claude-worker.js";
-import { CodexWorker } from "../src/codex-worker.js";
+import type { ClaudeCodeWorker, ClaudeWorkerOptions } from "../src/claude-worker.js";
+import type { CodexWorker } from "../src/codex-worker.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
 import type { Provider } from "../src/provider.js";
 import type { WorkerFactory } from "../src/server.js";
@@ -13,6 +13,8 @@ import { closedCodexSkillsCall, FakeContainerRuntime, healthyOpenai, noSkillPing
 import {
   api,
   bootTidepool,
+  claudeWorkerOnBoard,
+  codexWorkerOnBoard,
   git,
   HOUR,
   initWithMcpServers,
@@ -84,8 +86,7 @@ async function bootClaude(registryFiles: Record<string, string> = {}, extra: Par
   const registryDir = await makeRegistry(registryFiles);
   return bootWithAdapter(
     (deps) =>
-      new ClaudeCodeWorker({
-        ...deps,
+      claudeWorkerOnBoard(deps, {
         registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
         agent: "deckhand",
         workspace: "tidepool",
@@ -111,15 +112,8 @@ async function bootCodex() {
   const codexHome = await tempDir("transcript-failure-codex-home-");
   const codexHomesDir = await tempDir("transcript-failure-codex-homes-");
   const booted = await bootWithAdapter(
-    ({ db, clock, containers, onSpawnFailed, onRecordContainerFailed, onWorkerExited, transcripts }) =>
-      new CodexWorker({
-        db,
-        clock,
-        containers,
-        onSpawnFailed,
-        onRecordContainerFailed,
-        onWorkerExited,
-        transcripts,
+    (deps) =>
+      codexWorkerOnBoard(deps, {
         registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
         agent: "codex-agent",
         workspace: "work",

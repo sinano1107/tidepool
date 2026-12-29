@@ -487,17 +487,16 @@ export interface CodexWorkerOptions {
   boardCall: BoardCall;
   boardState?: BoardStatePath[];
   /** ADR 0118: `spawn()` が失敗した pickup を受ける盤面側の一撃(`spawnFailureHandler` 製)。`record` は観測点の spawn_failed の
-   *  書き込みで、一撃が失敗の記録と同じ tx で撃つ(ADR 0342 決定6)。不在 → 観測点が自分で書く。 */
-  onSpawnFailed?: (taskId: string, sessionId: number, failure: SpawnFailure, record: () => void) => void;
+   *  書き込みで、一撃が失敗の記録と同じ tx で撃つ(ADR 0342 決定6)。 */
+  onSpawnFailed: (taskId: string, sessionId: number, failure: SpawnFailure, record: () => void) => void;
   /** ADR 0266 決定4: transcript の open が記録の器に書けなかった pickup を受ける盤面側の一撃(`recordContainerHaltHandler` 製)。 */
-  onRecordContainerFailed?: (taskId: string, sessionId: number, err: RecordContainerError) => void;
+  onRecordContainerFailed: (taskId: string, sessionId: number, err: RecordContainerError) => void;
   /** ADR 0274: 資源の Quarantine が spawn の前に pickup を止めた —— 盤面側の一撃(`queueReturnHandler` 製)が `todo` へ戻す。 */
-  onPickupStopped?: (taskId: string, sessionId: number, payload: PickupStopped) => void;
-  /** ADR 0145: root process の exit を受ける盤面側の一撃。帰結に要る事実の束を添え(ADR 0338 決定1)、報告なき exit かどうかの判定は盤面側が持つ。
-   *  不在なら束の `writes` は adapter が自分で撃つ。 */
-  onWorkerExited?: (taskId: string, exit: WorkerExit, facts: WorkerExitClassification) => void;
+  onPickupStopped: (taskId: string, sessionId: number, payload: PickupStopped) => void;
+  /** ADR 0145: root process の exit を受ける盤面側の一撃。帰結に要る事実の束を添え(ADR 0338 決定1)、報告なき exit かどうかの判定は盤面側が持つ。 */
+  onWorkerExited: (taskId: string, exit: WorkerExit, facts: WorkerExitClassification) => void;
   /** ADR 0344 決定1: transcript の close から投影の同期の手を session の runner で撃つ。 */
-  onSessionCloseStep?: (taskId: string, spawnId: number, step: () => void) => unknown;
+  onSessionCloseStep: (taskId: string, spawnId: number, step: () => void) => unknown;
   /** ADR 0261 決定1 / ADR 0348 決定1・4: `turn.failed` の行を見た exit の直後に読み直す使用量の口(盤面の `openaiUsage` と同じ probe)。
    *  上限到達の分類と資源の停止を導き、Throttle の状態には書かない。 */
   usageProbe?: CodexAppServerProbe;
@@ -1942,7 +1941,7 @@ export class CodexWorker implements WorkerAdapter {
   start(task: Task, sessionId: number, setting: ExecutionSetting, query?: InjectionQuery): Promise<void> | undefined {
     const registry = loadRegistryOrStop(this.options.db, this.options.registry, this.options.clock);
     // ADR 0274: 資源の Quarantine で spawn まで届かなかった pickup は盤面が `todo` へ戻す
-    const stopped = (stop: ResourceStop) => this.options.onPickupStopped?.(task.id, sessionId, { kind: "pickup_stopped", ...stop });
+    const stopped = (stop: ResourceStop) => this.options.onPickupStopped(task.id, sessionId, { kind: "pickup_stopped", ...stop });
     const workspace = resolveOrQuarantine(
       this.options.db,
       (name) => resolveExecutionWorkspace(registry, this.options.workspace, name, this.workspacesDir),
@@ -2093,8 +2092,7 @@ export class CodexWorker implements WorkerAdapter {
           at: this.options.clock.now(),
         });
       // kind は一撃にだけ運ぶ —— `spawn_failed` の event の型には無い
-      if (this.options.onSpawnFailed) this.options.onSpawnFailed(task.id, sessionId, kind ? { ...failure, kind } : failure, record);
-      else record();
+      this.options.onSpawnFailed(task.id, sessionId, kind ? { ...failure, kind } : failure, record);
       // ADR 0342 決定5: 印は一撃が返った後 —— 失敗した書き込みを記録済みと読まない
       recorded = true;
     };
@@ -2340,14 +2338,10 @@ export class CodexWorker implements WorkerAdapter {
             }),
             removeSessionDirs,
             () => projectWhenTranscriptCloses(this.options.db, transcript.stream, { workerSpawnedEventId: spawned, transcriptPath: transcript.streamPath, taskId: task.id },
-              (step) => this.options.onSessionCloseStep ? this.options.onSessionCloseStep(task.id, spawned, step) : step()),
+              (step) => this.options.onSessionCloseStep(task.id, spawned, step)),
           ),
           ...(mcpStop ? [() => registerResourceStop(this.options.db, mcpStop.quarantine, mcpStop.value, mcpStop.reason, this.options.clock.now())] : []),
         ];
-        // 本番は常に `onWorkerExited` を配線する(ADR 0043 の釘)。これは盤面の一撃を持たない構成のため
-        const fire = () => {
-          for (const write of writes) write();
-        };
         // ADR 0338 決定1: 読み手(ターン)・process の事実(MCP の起動時 exit)・probe(cap)の3出所を同じ束にする。
         // 停止の登録は `writes` の中で、盤面は分類を待って撃ってから決める(決定2)
         const facts = (classification: WorkerExitClassification["classification"]): WorkerExitClassification => ({
@@ -2360,8 +2354,7 @@ export class CodexWorker implements WorkerAdapter {
         });
         const { onWorkerExited, usageProbe: probe } = this.options;
         if (!streamObserved.turnFailed || !probe) {
-          if (onWorkerExited) onWorkerExited(task.id, exit, facts({ capInterrupted: false }));
-          else fire();
+          onWorkerExited(task.id, exit, facts({ capInterrupted: false }));
           return;
         }
         // ADR 0309: exit の逐語は即時に渡す。分類は値だけを運び、書き込みは運ばない(決定4 / ADR 0342 決定6)
@@ -2379,8 +2372,7 @@ export class CodexWorker implements WorkerAdapter {
             ...(probeStop && { stop: { registered: { kind: "session_stopped_by_resource" as const, ...probeStop, worker_spawned_event_id: spawned } } }),
           };
         });
-        if (onWorkerExited) onWorkerExited(task.id, exit, facts(classification));
-        else void classification.then(fire);
+        onWorkerExited(task.id, exit, facts(classification));
       };
       // ADR 0109 決定4: root の exit は容器に残るものが孤児である証拠 —— 読み切りを待たずに
       // 強制回収を撃つ(ADR 0201 決定1)。Harness 非依存に、盤面 supervisor 経由。
@@ -2396,7 +2388,7 @@ export class CodexWorker implements WorkerAdapter {
       settleFailure("codexNeverRan", error, {
         recordContainerHalt: ({ cause }) => {
           removeSessionDirs();
-          this.options.onRecordContainerFailed?.(task.id, sessionId, cause as RecordContainerError);
+          this.options.onRecordContainerFailed(task.id, sessionId, cause as RecordContainerError);
         },
         // ADR 0444 決定3: 止まりは読み込みの1点が立て済み —— spawn の失敗にせず `todo` へ戻す
         raisedStop: ({ cause }) => {

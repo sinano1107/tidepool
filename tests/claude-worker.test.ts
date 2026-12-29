@@ -78,7 +78,7 @@ import {
   specRecordingCall,
   syntheticRefusalLine,
 } from "./fakes.js";
-import { commitWork, failEventInsert, failTeardownMark, failWorkerExited, fireWrites, GIT_FIXTURE_TEST_TIMEOUT, git, HOST_ENV_DECOYS, HUMAN_WEBUI, leaveReadOnlyFixture, makeWorkspace, opensCheckoutAtWorkspace, openTestInterviewCheckout, openTestInterviewRoom, POSED_HEAD, poseAccepted, prepareAtPickup, quarantineQuestion, recordCheckoutAtWorkspace, sessionId, shimGit, stubHostEnvDecoys, WORKER_SPAWNED, whenPrepared } from "./harness.js";
+import { claudeWorker, commitWork, failEventInsert, failTeardownMark, failWorkerExited, fireWrites, GIT_FIXTURE_TEST_TIMEOUT, git, HOST_ENV_DECOYS, HUMAN_WEBUI, leaveReadOnlyFixture, makeWorkspace, opensCheckoutAtWorkspace, openTestInterviewCheckout, openTestInterviewRoom, POSED_HEAD, poseAccepted, prepareAtPickup, quarantineQuestion, recordCheckoutAtWorkspace, sessionId, shimGit, stubHostEnvDecoys, WORKER_SPAWNED, whenPrepared } from "./harness.js";
 import { breakRegistry, FIXTURE_WORKSPACE, makeRegistry, makeRemoteBackedRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -277,7 +277,7 @@ async function makeUsageWorker(pty: PtyFn) {
   const db = openDb(":memory:");
   const clock = new FakeClock();
   const runtime = new FakeContainerRuntime();
-  const worker = new ClaudeCodeWorker({
+  const worker = claudeWorker({
     db,
     clock,
     registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
@@ -326,7 +326,7 @@ async function makeWorker(
   // 既定 agent の `*` は列挙 ping と同梱 ping を撃つ(ADR 0335 決定1)。既定はどちらも空集合を返す偽物で、deny は空のまま
   const enumeration = recordingEnumerator([]);
   const bundled = recordingBundledSet([]);
-  const worker = new ClaudeCodeWorker({
+  const worker = claudeWorker({
     db,
     clock,
     registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
@@ -2984,7 +2984,7 @@ describe("ClaudeCodeWorker", () => {
     const transcripts = new SettlingTranscripts("worker-logs");
     process.chdir(base);
     try {
-      const worker = new ClaudeCodeWorker({
+      const worker = claudeWorker({
         db,
         clock: new FakeClock(),
         registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
@@ -3131,7 +3131,7 @@ describe("ClaudeCodeWorker", () => {
     const logDir = await tempDir("tidepool-worker-logs-");
     expect(
       () =>
-        new ClaudeCodeWorker({
+        claudeWorker({
           db: openDb(":memory:"),
           clock: new FakeClock(),
           registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
@@ -3153,7 +3153,7 @@ describe("ClaudeCodeWorker", () => {
     const logDir = await tempDir("tidepool-worker-logs-");
     expect(
       () =>
-        new ClaudeCodeWorker({
+        claudeWorker({
           db: openDb(":memory:"),
           clock: new FakeClock(),
           registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
@@ -3178,7 +3178,7 @@ describe("ClaudeCodeWorker", () => {
 
     expect(
       () =>
-        new ClaudeCodeWorker({
+        claudeWorker({
           db,
           clock: new FakeClock(),
           registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
@@ -4126,7 +4126,7 @@ describe("ClaudeCodeWorker", () => {
     const logDir = await tempDir("tidepool-worker-logs-");
     const transcripts = settlingTranscripts(db, logDir);
     onTestFinished(() => recorder.emitExit(0, null)); // task temp の後始末(ADR 0257)
-    const worker = new ClaudeCodeWorker({
+    const worker = claudeWorker({
       db,
       clock: new FakeClock(),
       registry: { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME },

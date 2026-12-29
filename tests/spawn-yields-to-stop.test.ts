@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
-import { ClaudeCodeWorker } from "../src/claude-worker.js";
-import { CodexWorker } from "../src/codex-worker.js";
+import type { ClaudeCodeWorker } from "../src/claude-worker.js";
+import type { CodexWorker } from "../src/codex-worker.js";
 import { openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
@@ -36,6 +36,8 @@ import {
   api,
   bootTidepool,
   checkoutOf,
+  claudeWorkerOnBoard,
+  codexWorkerOnBoard,
   git,
   HOUR,
   HUMAN_WEBUI,
@@ -205,8 +207,7 @@ async function bootClaudeHeldInEnumeration(workspace?: WorkspaceConfig) {
   const boot = (dir?: string) =>
     bootWithAdapter(
       (deps) =>
-        new ClaudeCodeWorker({
-          ...deps,
+        claudeWorkerOnBoard(deps, {
           registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
           agent: "deckhand",
           workspace: "tidepool",
@@ -247,16 +248,8 @@ async function bootCodexHeldAt(holdAt: 1 | 2) {
     return inner(...args);
   });
   const proc = await bootWithAdapter(
-    ({ db, clock, containers, onSpawnFailed, onRecordContainerFailed, onWorkerExited, onPickupStopped, transcripts }) =>
-      new CodexWorker({
-        db,
-        clock,
-        containers,
-        onSpawnFailed,
-        onRecordContainerFailed,
-        onWorkerExited,
-        onPickupStopped,
-        transcripts,
+    (deps) =>
+      codexWorkerOnBoard(deps, {
         registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
         agent: "codex-agent",
         workspace: "work",
