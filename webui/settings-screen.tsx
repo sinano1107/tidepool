@@ -2292,7 +2292,7 @@ function MemoryEntriesCard({ workspaceNames, agentNames, language, say, edit, fo
       </div>
       {branchMove && (
         <React.Fragment>
-          <p style={muted}>moves the branch and every live entry under it in the workspace (moving a whole-board branch to another whole-board path also carries every workspace's entries under it); invalidated entries stay where they are</p>
+          <p style={muted}>moves the branch and every live entry under it in the workspace (moving a whole-board branch to another whole-board path also carries every workspace's entries under it); a registered workspace's entries from an earlier registration stay behind unless "From record" names their record, and naming one moves only the entries carrying it; invalidated entries stay where they are</p>
           <Select label="From workspace" value={branchMove.workspace} options={[...workspaceOptions, ...orphanedFrom]}
             onChange={(e) => setBranchMove({ ...branchMove, workspace: e.target.value, record: '' })} />
           {recordOptions(branchMove.workspace).length > 0 && (

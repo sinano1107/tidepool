@@ -853,15 +853,17 @@ function moveEntries(
   const question = questionId === undefined ? {} : { question_id: questionId };
   const by = questionId === undefined ? { activity: mover.activity } : { question_id: questionId };
   const moving = new Set(moves.map(({ old }) => old.id));
+  // 衝突の判定と複製が同じ記録を見るよう、継ぐ前のエントリはここで1度だけ決める
+  const planned = moves.map(({ kept, ...move }) => ({ ...move, from: kept === null ? undefined : (kept ?? move.old) }));
   return db.transaction(() => {
     const since = memoryWatermark(db);
     const into = new Map<number, number>();
     const collisions: string[] = [];
     const sight = declaredSight(declarations);
-    for (const { old, scope, path, kept, onto } of moves) {
-      if (kept !== null && old.scope === scope && old.path === path) throw new DomainError(`memory entry ${old.id} is already at ${path} in this scope`);
+    for (const { old, scope, path, from, onto } of planned) {
+      if (from !== undefined && old.scope === scope && old.path === path) throw new DomainError(`memory entry ${old.id} is already at ${path} in this scope`);
       if (old.kind !== "definition") continue;
-      const defined = liveDefinitions(db, sight, { scope, ...stampedRecord(db, declarations, scope, kept === null ? undefined : (kept ?? old)) }, path, old.state).find((id) => !moving.has(id));
+      const defined = liveDefinitions(db, sight, { scope, ...stampedRecord(db, declarations, scope, from) }, path, old.state).find((id) => !moving.has(id));
       if (questionId !== undefined && defined !== onto) {
         throw new DomainError(
           `this question shows definition #${old.id} ${onto === undefined ? "only moving" : `replaced by #${onto}`}, but approving now would ${defined === undefined ? "only move it" : `replace it with #${defined}`}: ` +
@@ -883,11 +885,11 @@ function moveEntries(
       invalidateMemoryEntry(db, { entry_id, reason: "superseded", successor_id }, mover.name, origin, at, by);
       return { entry_id, successor_id };
     });
-    const moved = moves
+    const moved = planned
       .filter(({ old }) => !into.has(old.id))
-      .map(({ old: row, scope, path, kept }) => {
+      .map(({ old: row, scope, path, from }) => {
         const old = rowToEntry(row);
-        const copy = copyBody(db, declarations, old, { scope, path }, kept === null ? undefined : (kept ?? row), mover, origin, at, { ...question, ...(old.version === null ? {} : { version: old.version }) });
+        const copy = copyBody(db, declarations, old, { scope, path }, from, mover, origin, at, { ...question, ...(old.version === null ? {} : { version: old.version }) });
         invalidateMemoryEntry(db, { entry_id: old.id, reason: "path_moved", successor_id: copy }, mover.name, origin, at, by);
         return { entry_id: old.id, successor_id: copy };
       });
