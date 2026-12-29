@@ -564,12 +564,12 @@ export const landingInWorkspaceRefusal = (rootId: string, workspace: string) =>
   `the board is landing task ${rootId} in workspace ${workspace} right now — answer again in a moment`;
 
 /** 処理中の印を持つ task への回答の拒否文(ADR 0236 決定3・ADR 0399 決定6・ADR 0407 決定2)、印が無ければ undefined。PR をまだ記録して
- *  いない根(収束が作っている途中)は task を名指す。 */
+ *  いない根(収束が PR を探して作っている途中か、断念の回答が PR を探している途中 —— ADR 0431 決定3)は task を名指す。 */
 export function inFlightRefusalOf(db: Db, landing: Pick<Landing, "isMarked"> | undefined, taskIds: string[]): string | undefined {
   const marked = taskIds.find((id) => landing?.isMarked(id));
   if (marked === undefined) return undefined;
   const prNumber = getTask(db, marked)!.pr_number;
-  return prNumber === null ? `the board is opening the PR of task ${marked} right now — answer again in a moment` : prInFlightRefusal(prNumber);
+  return prNumber === null ? `the board is looking for or opening the PR of task ${marked} right now — answer again in a moment` : prInFlightRefusal(prNumber);
 }
 
 const headBranchLabel = (head: PrHeadRef) => `${head.branch} on head repo ${repositoryLabel(head.repo)}`;
@@ -2679,10 +2679,11 @@ export function createLanding(deps: LandingDeps): Landing {
       outcome,
       workspaceName: () => resolvedWorkspace ?? quietlyResolved(task)?.name,
     };
-    // ADR 0394 決定2: 収束の列で待つ間に取り替えられた回答では作業台に触れない。
-    const closedMergeAnswer = () => entry === "landing_merge" && question !== undefined && getTask(deps.db, question)?.status !== "todo"
+    // ADR 0394 決定2: 収束の列で待つ間に取り替えられた回答では作業台に触れない。ADR 0225: 待つ間に断念が受けられて閉じた question への
+    // retry は push しない
+    const closedAnswer = () => question !== undefined && getTask(deps.db, question)?.status !== "todo"
       ? failedAnswer(new QuestionClosedError().message) : undefined;
-    const closed = closedMergeAnswer();
+    const closed = closedAnswer();
     if (closed) return closed;
     /** ADR 0370 決定1: 断念・hold が写した tip を今のブランチと比べる前の比較。tip が無いか workspace を解決できなければ ref を読まない
      *  (`declinedContentChanged` は読まずに「変わった」と読む、ADR 0225 決定1 / ADR 0234 決定3)。比較そのものが落ちれば、比べていない
@@ -2941,7 +2942,7 @@ export function createLanding(deps: LandingDeps): Landing {
         const fetchingBase = pr && prepareQuestionProtectedBaseFetch(deps.db, workspace, pr, deps.githubAuth, now);
         const [fetch, fetchBase] = fetchingHead || fetchingBase
           ? await Promise.all([fetchingHead && tryReadAsync("headBeforePush", () => fetchingHead).then(readable), fetchingBase]) : [];
-        const closed = closedMergeAnswer();
+        const closed = closedAnswer();
         if (closed) return closed;
         const settled = recordedPrVerdict();
         if (settled) return settled;
@@ -3042,7 +3043,7 @@ export function createLanding(deps: LandingDeps): Landing {
         if (withheld) throw new Error(`${withheld} Then retry.`);
         const pushBranch = await github.preparePush({ workspace, branch: taskBranch(task.id), expected });
         return actIfGateOpen<null, LandingVerdict>(() => {
-          const closed = closedMergeAnswer();
+          const closed = closedAnswer();
           if (closed) return closed;
           // ADR 0370 決定1: 準備の await の間に動いた ref があれば、確かめた sha も運ばない —— 比較と push を同じ同期区間に置く
           stopRootIfRefsMoved(workspace);
@@ -3117,7 +3118,7 @@ export function createLanding(deps: LandingDeps): Landing {
         // ADR 0376 決定1: the fork identity, head and base must come from the same observation.
         const expected = await judgeHeadBeforePush(matching, undefined, before);
         if (typeof expected !== "string") return expected;
-        const closed = closedMergeAnswer();
+        const closed = closedAnswer();
         if (closed) return closed;
         const settledBeforePush = recordedPrVerdict();
         if (settledBeforePush) return await settledBeforePush;
@@ -3172,9 +3173,9 @@ export function createLanding(deps: LandingDeps): Landing {
       }
       // ADR 0407 決定2 / ADR 0236: 探索から PR の作成・見つけた PR への push、記録まで処理中の印を持つ —— その間に根を失わせる give-up は、
       // キューの行と question の片づけがこの行為と競るので拒まれる。収束の回は盤面全体で1つなので、取れないのは PR の無い根に印を持つ
-      // 別の経路だけで、撃たずに次の突きへ回す
+      // 別の経路(断念の回答の探索 —— ADR 0431 決定3)だけで、撃たずに次の突きへ回す(回答の中の収束なら答え直させる)
       const release = takeInFlightMark(task.id);
-      if (!release) return undefined;
+      if (!release) return ctx.intake ? failedAnswer(inFlightRefusalOf(deps.db, { isMarked }, [task.id])!) : undefined;
       try {
         // ADR 0241 決定4: 作る前に同じタスクブランチの PR を探す —— 作成の後・記録の前に落ちた盤面が2つ目を作らない
         const found = await deps.github.findPullRequestByHead({ workspace, branch: taskBranch(task.id) });

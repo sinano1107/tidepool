@@ -4,7 +4,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { DomainError } from "../src/domain-error.js";
 import { GitHubAuth } from "../src/github-auth.js";
 import { submitAnswer } from "../src/human-verbs.js";
-import { blockingRootOf, createLanding, landingState, rootPrOutcome } from "../src/landing.js";
+import { blockingRootOf, createLanding, landingState, rootPrOutcome, writePrOutcome } from "../src/landing.js";
 import { openQuarantineQuestion } from "../src/quarantine.js";
 import type { MergeDial } from "../src/registry.js";
 import { loadRegistry } from "../src/registry.js";
@@ -68,7 +68,7 @@ async function lagoonWithDoneRoot(merge?: MergeDial) {
       if (!(rejecting && error instanceof HeadRepoTaskBranchesNotSentError)) throw error;
     });
   };
-  const boot = () => createLanding({ defaultAgentName: "tako", db, clock, resolveWorkspace: resolve, github, githubAuth, resolveAuthority: merge && (() => profile(merge)) });
+  const boot = (pickupIdle?: () => Promise<void>) => createLanding({ pickupIdle, defaultAgentName: "tako", db, clock, resolveWorkspace: resolve, github, githubAuth, resolveAuthority: merge && (() => profile(merge)) });
   const landing = boot();
   const work = landingWork(db, clock, "lagoon");
   await commitThroughTaskCheckout(db, clock, resolve(), work, "feature.txt", "ready\n");
@@ -287,16 +287,9 @@ async function crashedBeforeRecordingPr() {
   const board = await lagoonWithDoneRoot();
   const { db, github, root } = board;
   await board.setHeadRepo("acme/fork");
-  const create = github.createPullRequest.bind(github);
-  const window = awaitWindow();
-  github.createPullRequest = async (input) => {
-    const created = await create(input);
-    await window.hold();
-    return created;
-  };
+  const window = holdCreated(github);
   void board.landing.converge();
   await window.entered;
-  github.createPullRequest = create;
   expect(getTask(db, root.id)?.pr_number).toBeNull();
   return { ...board, landing: board.boot() };
 }
@@ -407,22 +400,22 @@ it("PR を探す間に出元 repo を差し替えられた根の断念は、答�
   expect(boardEvents(board.db, board.root.id, "landing_declined")).toEqual([]);
 });
 
-/** push が拒まれて `[retry, 断念]` で立った question を開いたまま、`retry` の収束が PR #1 を作った根。`recorded` でなければ番号を記録する前に
- *  盤面が落ちている。 */
-async function openedAfterQuestion({ recorded }: { recorded: boolean }) {
+/** push が拒まれ、出元 repo も PR 番号も記録せずに `[retry, 断念]` の question が立った根。 */
+async function pushRejected() {
   const board = await lagoonWithDoneRoot();
   await board.setHeadRepo("acme/fork");
   board.github.scriptPushFailure(new Error("push rejected"));
   await board.landing.converge();
   board.github.scriptPushFailure(null);
   expect(failureOptions(board.db, board.root.id)).toEqual([["retry", "abandon promotion"]]);
-  const create = board.github.createPullRequest.bind(board.github);
-  const window = awaitWindow();
-  board.github.createPullRequest = async (input) => {
-    const created = await create(input);
-    await window.hold();
-    return created;
-  };
+  return board;
+}
+
+/** push が拒まれて `[retry, 断念]` で立った question を開いたまま、`retry` の収束が PR #1 を作った根。`recorded` でなければ番号を記録する前に
+ *  盤面が落ちている。 */
+async function openedAfterQuestion({ recorded }: { recorded: boolean }) {
+  const board = await pushRejected();
+  const window = holdCreated(board.github);
   void answerFailure(board, "retry");
   await window.entered;
   if (recorded) recordPrOpened(board.db, getTask(board.db, board.root.id)!, 1, "f".repeat(40), board.clock.now(), { merge: "external" }, undefined);
@@ -447,6 +440,105 @@ it("retry と断念だけで立った question でも、PR 番号を記録した
   await expect(answerFailure(board, "abandon promotion")).rejects.toThrow(/pushed to head repo acme\/fork.*Answer `retry`/);
 
   expect(boardEvents(board.db, board.root.id, "landing_declined")).toEqual([]);
+});
+
+const SETTLED = "this question was settled while the answer was being checked";
+
+it("retry の収束が根に届く前に断念が受けられると、その retry は閉じた question への回答として拒まれ、push も PR の作成もしない", async () => {
+  const board = await creationReportedFailed();
+  const { db, github, root } = board;
+  const window = awaitWindow();
+  const waiting = { ...board, landing: board.boot(window.hold) };
+  const pushed = vi.spyOn(github, "preparePush");
+  const created = vi.spyOn(github, "createPullRequest");
+
+  const retrying = answerFailure(waiting, "retry").catch((error: Error) => error);
+  await window.entered;
+  await answerFailure(waiting, "abandon promotion");
+  window.open();
+  const refusal = await retrying;
+
+  expect(pushed).not.toHaveBeenCalled();
+  expect(created).not.toHaveBeenCalled();
+  expect(refusal).toBeInstanceOf(DomainError);
+  expect(String(refusal)).toContain(SETTLED);
+  expect(boardEvents(db, root.id, "landing_declined")).toHaveLength(1);
+});
+
+it("PR のある根の retry が印を取る前の読みを待つ間に断念が受けられると、その retry は閉じた question への回答として拒まれ、push しない", async () => {
+  const board = await lagoonWithDoneRoot();
+  const { db, clock, github, landing, resolve, root } = board;
+  await board.setHeadRepo("acme/fork");
+  await expect(convergeOn(landing, root.id)).resolves.toMatchObject({ form: "pull_request_opened", prNumber: 1 });
+  await commitThroughTaskCheckout(db, clock, resolve(), root, "repair.txt", "repair\n");
+  vi.spyOn(github, "findPullRequestByHead").mockRejectedValueOnce(new Error("HTTP 502"));
+  await landing.converge();
+  const window = holdFind(github);
+
+  const retrying = answerFailure(board, "retry").catch((error: Error) => error);
+  await window.entered;
+  await answerFailure(board, "abandon promotion");
+  window.open();
+  const refusal = await retrying;
+
+  expect(boardEvents(db, root.id, "pr_branch_pushed")).toEqual([]);
+  expect(String(refusal)).toContain(SETTLED);
+});
+
+it("出元 repo も PR 番号も記録の無い根の断念は、retry が処理中の印を持つ間は拒まれ、その retry が PR を開く", async () => {
+  const board = await pushRejected();
+  const { db, github, root } = board;
+  const window = holdFind(github);
+
+  const retrying = answerFailure(board, "retry");
+  await window.entered;
+  await expect(answerFailure(board, "abandon promotion")).rejects.toThrow("answer again in a moment");
+  window.open();
+  await retrying;
+
+  expect(getTask(db, root.id)?.pr_number).toBe(1);
+  expect(boardEvents(db, root.id, "landing_declined")).toEqual([]);
+});
+
+it("断念が PR を探す間の retry は、根が処理中であることを言って拒まれる", async () => {
+  const board = await creationReportedFailed();
+  const window = holdFind(board.github);
+
+  const abandoning = answerFailure(board, "abandon promotion");
+  await window.entered;
+  await expect(answerFailure(board, "retry")).rejects.toThrow(`the board is looking for or opening the PR of task ${board.root.id} right now — answer again in a moment`);
+  window.open();
+  await abandoning;
+
+  expect(boardEvents(board.db, board.root.id, "landing_declined")).toHaveLength(1);
+});
+
+it.each(["MERGED", "CLOSED"] as const)("PR 番号の無い根の断念は、探して見つけた PR が %s でも retry を名指して拒まれる", async (state) => {
+  const board = await creationReportedFailed({ opened: true });
+  if (state === "MERGED") board.github.scriptMergedOutside(1);
+  else board.github.scriptClosedOutside(1);
+
+  await expect(answerFailure(board, "abandon promotion")).rejects.toThrow(new RegExp(`PR #1 on GitHub \\(${state.toLowerCase()}\\).*Answer \`retry\``));
+
+  expect(boardEvents(board.db, board.root.id, "landing_declined")).toEqual([]);
+});
+
+// ADR 0500 決定9: merge を記録した根の着地は断念に依らず終える
+it.each([
+  { mismatched: false, says: /is already merged\. Answer `retry`/ },
+  { mismatched: true, says: /is already merged, and .*pushed to head repo acme\/fork.*Answer `retry`/ },
+])("retry と断念だけで立った question でも、PR の merge を記録した根の断念は retry を名指して拒まれる(食い違い: $mismatched)", async ({ mismatched, says }) => {
+  const board = await openedAfterQuestion({ recorded: true });
+  const { db, clock, root } = board;
+  writePrOutcome(db, root.id, { kind: "pr_merge_observed", pr_number: 1, head: "f".repeat(40) }, clock.now());
+  if (mismatched) await board.setHeadRepo("another/fork");
+
+  const refusal = await answerFailure(board, "abandon promotion").catch((error: Error) => error);
+
+  expect(refusal).toBeInstanceOf(DomainError);
+  expect(String(refusal)).toMatch(says);
+  expect(String(refusal)).not.toContain("open PR");
+  expect(boardEvents(db, root.id, "landing_declined")).toEqual([]);
 });
 
 it("PR 番号の無い根の「end landing」も下の子を塞ぎ、番号の代わりにタスクブランチを名指す告知を書く(ADR 0431 決定4)", async () => {
@@ -571,6 +663,18 @@ function holdFind(github: FakeGitHubClient) {
     const found = await find(input);
     await window.hold();
     return found;
+  };
+  return window;
+}
+
+/** `createPullRequest` を、GitHub が PR を作った後・番号が盤面に返る前で窓が開くまで待たせる。 */
+function holdCreated(github: FakeGitHubClient) {
+  const window = awaitWindow();
+  const create = github.createPullRequest.bind(github);
+  github.createPullRequest = async (input) => {
+    const created = await create(input);
+    await window.hold();
+    return created;
   };
   return window;
 }
