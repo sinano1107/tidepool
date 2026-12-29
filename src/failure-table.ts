@@ -677,6 +677,19 @@ const LANDING_TICKS = {
   repoMismatchQuestion: allButUnclassified(unreached("logged"), copied("logged", 5129)),
 } satisfies Record<string, Column>;
 
+/** Bringing the state labels of the delegated issues up to date. */
+const STATE_LABELS = {
+  /** One issue's labels. The failure is recorded once on a task that holds the issue, and the next run writes again: a label is a copy and stops
+   *  nothing. */
+  issueStateLabels: {
+    ...cells(
+      decided("failureRecorded", "0546 決定1"),
+      "remoteSide", "stopRaised", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch", "ghVersion", "unclassified",
+    ),
+    ...cells(unreached("failureRecorded"), ...notMetByGitHubCalls),
+  },
+} satisfies Record<string, Column>;
+
 /** The convergence. Its other failures are in `WRITE_TARGET_PASS`, `REF_BASELINE` and `workspaceLookup`. */
 const CONVERGENCE = {
   /** Reading the authority profile a root lands under, right before its surface is chosen. The auto-merge tick shares it. */
@@ -903,6 +916,7 @@ export const FAILURE_TABLE = {
   ...REF_BASELINE,
   ...WRITE_TARGET_PASS,
   ...LANDING_TICKS,
+  ...STATE_LABELS,
   ...CONVERGENCE,
   ...TEARDOWN,
   ...WORKBENCH,
@@ -971,6 +985,15 @@ const LANDING_READS = {
   landingRootWorkspace: {
     ...counted({ kind: "copied", issue: 5112 }, "stopRaised", "drift"),
     ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
+  /** Resolving a workspace whose issues may carry state labels. An unreadable one leaves its issues as they are. */
+  stateLabelWorkspace: {
+    ...counted({ kind: "copied", issue: 5487 }, "stopRaised", "drift", "unclassified"),
     ...counted(
       { kind: "unreached" },
       "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",

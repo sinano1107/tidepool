@@ -11,7 +11,7 @@ import { loggedAs, settleFailure } from "./unattended-failure.js";
 const GH_CALLS = new Set<string | symbol>([
   "readPullRequest", "prepareMerge", "getPullRequestState", "findPullRequestByHead", "getIssue", "getIssueWithState",
   "listIssues", "searchIssues", "viewIssue", "addIssueComment", "editIssueComment", "createIssue", "editIssue", "readIssueLabels",
-  "changeIssueLabels", "blockedByEvent", "addBlockedBy", "removeBlockedBy", "repositoryIdAndParent", "forkPrCredentialSettings",
+  "changeIssueLabels", "createLabel", "blockedByEvent", "addBlockedBy", "removeBlockedBy", "repositoryIdAndParent", "forkPrCredentialSettings",
   "readCommitChecks", "readRunAttempt", "rerunFailedJobs",
 ] satisfies Array<keyof GitHubClient>);
 

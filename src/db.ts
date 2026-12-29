@@ -853,6 +853,16 @@ function initializeDb(db: Db): void {
       at           TEXT NOT NULL,
       PRIMARY KEY (issue_repo, issue_number, comment_id)
     );
+    -- ADR 0546 決定5: 盤面が issue に付けた状態の label の記録。付ける前に書き、外した後に消す。applied は GitHub が受けたと確かめた印 ——
+    -- 付けた直後に落ちた盤面にも、付けたかもしれない label の行が残る。issue_repo は tasks.issue_repo と同じ形
+    CREATE TABLE IF NOT EXISTS issue_state_labels (
+      issue_repo   TEXT NOT NULL,
+      issue_number INTEGER NOT NULL,
+      label        TEXT NOT NULL,
+      workspace    TEXT NOT NULL,
+      applied      INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (issue_repo, issue_number, label)
+    );
     -- ADR 0454 決定1・2: 指示の file の版を書いた commit の信頼。保守役の記録はその task と祖先の門、および purely-local の取り込みで効く。
     CREATE TABLE IF NOT EXISTS instruction_trust (
       workspace TEXT NOT NULL,

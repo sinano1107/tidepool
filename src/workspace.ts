@@ -351,6 +351,8 @@ export interface WorkspaceConfig {
   human_merge_paths?: string[];
   /** ADR 0448 決定2: this workspace's declared instruction paths (repository-relative globs). */
   instruction_paths?: string[];
+  /** ADR 0546 決定8: whether the board puts state labels on this workspace's delegated issues. */
+  issue_state_labels?: boolean;
   /** ADR 0453 決定5: the entry's tree-context fields as written —— read them through `declaredTreeContext`. */
   tree_context?: unknown;
   /** ADR 0453 決定5: the form of the entry's PR bodies as written —— read it through `prBodyFormFor`. */
@@ -450,6 +452,7 @@ export function resolveExecutionWorkspace(
     allowed_domains: entry.allowed_domains,
     human_merge_paths: entry.human_merge_paths,
     instruction_paths: entry.instruction_paths,
+    issue_state_labels: entry.issue_state_labels,
     tree_context: entry.tree_context,
     pr_body: entry.pr_body,
     registry_commit: registry.commit,

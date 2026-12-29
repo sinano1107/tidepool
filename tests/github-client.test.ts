@@ -1681,3 +1681,28 @@ it("changeIssueLabels は label を CSV の引用で1つずつ gh issue edit に
   expect(err).toBeInstanceOf(UnknownLabelError);
   expect((err as UnknownLabelError).label).toBe("nope");
 });
+
+// 文言は `addIssueComment` と同じ issue の引き方のもの
+it("changeIssueLabels は issue が無ければ IssueGoneError を投げる", async () => {
+  await fakeGhWrite({ stderr: "GraphQL: Could not resolve to an issue or pull request with the number of 49. (repository.issue)" }, { readsStdin: false });
+  const ref = { workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" };
+  await expect(ghClient(await makeAuth()).changeIssueLabels(ref, "remove", ["bug"])).rejects.toBeInstanceOf(IssueGoneError);
+});
+
+// `already exists` の文言は gh 2.103.3 の実測(spec #5487)
+it("createLabel は宣言の repo に色と説明つきで作り、同じ名前が先にあれば変えずに終わり、他の失敗は投げる", async () => {
+  const label = { name: "🦀 kani · building", color: "1d6a66", description: "An agent is building this issue." };
+  const workspace = await githubCheckout();
+  const logPath = await fakeGhWrite({ stdout: "" }, { readsStdin: false });
+  await ghClient(await makeAuth()).createLabel({ workspace }, label);
+  // fake の log は呼び出しを `--` で閉じるので、`--` を渡すこの呼び出しは生の行で比べる
+  expect((await readFile(logPath, "utf8")).split("\n")).toEqual(
+    ["label", "create", "--color", label.color, "--description", label.description, "-R", "acme/widget", "--", label.name, "--", ""],
+  );
+
+  await fakeGhWrite({ stderr: `label with name "${label.name}" already exists; use \\\`--force\\\` to update its color and description` }, { readsStdin: false });
+  await expect(ghClient(await makeAuth()).createLabel({ workspace }, label)).resolves.toBeUndefined();
+
+  await fakeGhWrite({ stderr: "HTTP 422: name is too long (maximum is 50 characters)" }, { readsStdin: false });
+  await expect(ghClient(await makeAuth()).createLabel({ workspace }, label)).rejects.toThrow();
+});

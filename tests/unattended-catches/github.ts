@@ -16,5 +16,6 @@ export default [
   { fn: "GhCliClient.searchIssues", sites: [".catch rewraps; rethrows"], kind: "agentVerb", reason: "the verb that lists issues" },
   { fn: "GhCliClient.addIssueComment", sites: ["catch rewraps; rethrows"], kind: "typesAtSource", reason: "puts the gone issue's type on gh's `could not resolve`; the rest is rethrown" },
   { fn: "GhCliClient.createIssue", sites: ["catch rewraps; rethrows"], kind: "agentVerb", reason: "the verb that creates an issue" },
-  { fn: "GhCliClient.changeIssueLabels", sites: ["catch rewraps; rethrows"], kind: "agentVerb", reason: "the verb that edits an issue" },
+  { fn: "GhCliClient.changeIssueLabels", sites: ["catch rewraps; rethrows"], kind: "typesAtSource", reason: "puts the unknown label's and the gone issue's types on gh's answers; the rest is rethrown" },
+  { fn: "GhCliClient.createLabel", sites: ["catch folds; rethrows"], kind: "answerOnly", reason: "gh's `already exists` means the repo has the label; the rest is rethrown" },
 ] satisfies Exception[];

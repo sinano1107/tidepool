@@ -455,6 +455,10 @@ it.each<[Stage, string, string, Record<string, string>]>([
     "宣言と実態のずれ": "failureRecorded(写し #5129)",
     "どの族にも属さない失敗": "failureRecorded(写し #5129)",
   }],
+  ["issueStateLabels", "issue の状態の label", "failureRecorded", Object.fromEntries(
+    ["remote の側の失敗", "止まりを立て済みの失敗", "drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "gh の版の不一致", "宣言と実態のずれ", "どの族にも属さない失敗"]
+      .map((family) => [family, "failureRecorded(決定 0546 決定1)"]),
+  )],
   ["convergenceHand", "回を止めない手", "logged", { "どの族にも属さない失敗": "logged(写し #5129)" }],
 ])("%s: 収束の%sが受けた失敗の行き先と出所", (stage, _, rest, reached) => {
   expectColumn(stage, rest, reached);
@@ -880,6 +884,7 @@ it.each<[Declared, string, Record<string, string[]>]>([
     "写し #5112": ["止まりを立て済みの失敗"],
     "写し #5078": [UNCLASSIFIED],
   }],
+  ["stateLabelWorkspace", "状態の label の workspace の読み", { "写し #5487": ["止まりを立て済みの失敗", "drift", UNCLASSIFIED] }],
   ["landingRootWorkspace", "着地の根の workspace の読み", { "写し #5112": ["止まりを立て済みの失敗", "drift"], "写し #5078": [UNCLASSIFIED] }],
   ["landingRootLineage", "着地の根の lineage の読み", {
     "写し #5112": ["git の道具の失敗", "host の失敗", "止まりを立て済みの失敗", "drift", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],

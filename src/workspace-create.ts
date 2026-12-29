@@ -338,6 +338,8 @@ export interface UpdateWorkspaceInput {
   instruction_paths?: string[];
   /** Instruction paths the Settings edit was based on. Kept through the confirmation retry. */
   expected_instruction_paths?: string[];
+  /** ADR 0546 決定8: whether the board puts state labels on the delegated issues. Not a dangerous value: it widens no permission. */
+  issue_state_labels?: boolean;
   /** ADR 0453 決定5: the workspace's tree-context fields. `null` removes the declaration (an empty list is refused, not a removal). */
   tree_context?: unknown;
   /** ADR 0453 決定5: the form of the workspace's PR bodies. `null` removes the declaration. */
@@ -602,6 +604,10 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
   if (input.instruction_paths !== undefined) {
     if (input.instruction_paths.length === 0) delete next.instruction_paths;
     else next.instruction_paths = input.instruction_paths;
+  }
+  if (input.issue_state_labels !== undefined) {
+    if (input.issue_state_labels) next.issue_state_labels = true;
+    else delete next.issue_state_labels;
   }
   if (input.tree_context !== undefined) {
     if (input.tree_context === null) delete next.tree_context;

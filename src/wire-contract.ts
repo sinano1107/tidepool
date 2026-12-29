@@ -621,6 +621,7 @@ export interface WireContract {
       head_repo?: string;
       human_merge_paths?: string[];
       instruction_paths?: string[];
+      issue_state_labels?: boolean;
       /** workspaces.yaml に書かれたまま(ADR 0453 決定5)—— 手で書いた宣言は形が不正なこともある。 */
       tree_context?: unknown;
       pr_body?: unknown;
