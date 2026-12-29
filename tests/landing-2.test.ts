@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, latestEventOfTask, listEvents, listEventsOfKinds } from "../src/events.js";
-import type { PreparePushInput } from "../src/github.js";
+import { GhProcessError, type PreparePushInput } from "../src/github.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import {
   createLanding,
@@ -2569,7 +2569,7 @@ it("merge に失敗した開いたままの PR は、tick を落とさずキュ�
   const github = new FakeGitHubClient();
   queueAutoMerge(db, clock, 1, { workspace, github });
   queueAutoMerge(db, clock, 2, { workspace, github });
-  github.scriptMergeFailure(1, new Error(CONFLICT));
+  github.scriptMergeFailure(1, new GhProcessError(CONFLICT));
 
   const landing = autoMerging(db, clock, workspace, github);
   await expect(landing.tick("auto_merge")).resolves.toBeUndefined();
@@ -2708,7 +2708,7 @@ it("merge が失敗し状態の読み直しも失敗した PR は、tick を落�
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
   const work = queueAutoMerge(db, clock, 1, { workspace, github });
-  github.scriptMergeFailure(1, new Error(CONFLICT));
+  github.scriptMergeFailure(1, new GhProcessError(CONFLICT));
   afterCiRead(github, () => github.scriptUnreadable(1));
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 
@@ -2728,7 +2728,7 @@ it("head が CI を読んだときのまま merge が失敗した PR は、失�
   const github = new FakeGitHubClient();
   queueAutoMerge(db, clock, 1, { workspace, github });
   const headLikeFailure = "Head branch was modified. Review and try the merge again.";
-  github.scriptMergeFailure(1, new Error(headLikeFailure));
+  github.scriptMergeFailure(1, new GhProcessError(headLikeFailure));
 
   const landing = autoMerging(db, clock, workspace, github);
   await landing.tick("auto_merge");

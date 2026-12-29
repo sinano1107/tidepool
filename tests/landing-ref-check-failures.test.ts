@@ -15,6 +15,7 @@ import {
   DeclaredRepoMismatchError,
   holdsBaseline,
   leftoverStateExit,
+  NamedPlaceSideError,
   UnknownWorkspaceError,
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
@@ -26,7 +27,7 @@ import { commitWorkspaceDeletion, makeRegistry, setWorkspaceEntry } from "./regi
 
 // Where the landing's ref check, the confirmation before a first capture and the reads of the ref baseline send a failure (ADR 0522), where no
 // other test says it, or says it without the exact reason and refusal. What a git that cannot read the refs does to a rested place is in
-// landing-3 and landing-4. This pins today's behaviour: #3946, #3993 and #5073 decide the cells that differ from a decision or have none.
+// landing-3 and landing-4. #3993 corrects the cells of the first capture's comparison that still differ from a decision.
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -90,18 +91,16 @@ it("基準の比較が動いた ref を見つければ、その文のまま work
   expect(reasonOf(db, "reef")).toBe(`${reason}.`);
 });
 
-it("基準を持つ workspace の ref が host の失敗で読めなければ、確かめられなかったと言って workspace を止める", async () => {
+it("基準を持つ workspace の ref が host の失敗で読めなければ、どこも止めず、確かめられなかったと言う根の失敗になる(ADR 0545 決定2)", async () => {
   const db = board();
   const reef = await rested(db, "reef");
   await failGit("for-each-ref", NO_SPACE, reef.path);
 
   const { kind, message } = refCheck(db, reef);
 
-  expect(kind).toBe("refused");
-  const reason = message.slice(0, -answerFirst("reef").length);
-  expect(message).toBe(`${reason}${answerFirst("reef")}`);
-  expect(reason.slice(unverified("reef", "").length)).toMatch(/^the host is out of space: Command failed: git for-each-ref /);
-  expect(reasonOf(db, "reef")).toBe(`${reason}${reason.endsWith(".") ? "" : "."}`);
+  expect(kind).toBe("failed");
+  expect(message).toContain(unverified("reef", "the host is out of space: Command failed: git for-each-ref "));
+  expect(openQuarantineValues(db, "workspace")).toEqual([]);
 });
 
 // belonging-mark pins that the workspace stops; this adds which text the question and the refusal carry
@@ -115,11 +114,10 @@ it("基準を持つ workspace の印が別の家を指せば、照合が印の�
   expect(reasonOf(db, "reef")).toBe(message);
 });
 
-/** A mark that cannot be read. The file system's failure has no family on the path with a baseline; on the path without one, the check before the open
- *  gives it the named place's side. */
+/** A mark the file system cannot read: the named place's side, with a baseline or without one (ADR 0545 決定3). */
 const unreadableMark = (place: WorkspaceConfig) => mkdirSync(join(place.path, ".git", "tidepool-board-home"));
 
-it("基準を持つ workspace の印が型の無い失敗で読めなければ、照合は止めず、ref の確認が確かめられなかったと言って止める", async () => {
+it("基準を持つ workspace の印が読めなければ、照合は止めず、ref の確認が確かめられなかったと言って止める", async () => {
   const db = board();
   const reef = await rested(db, "reef");
   unreadableMark(reef);
@@ -139,7 +137,9 @@ it("印の照合は、別の家の印なら workspace を止めてから、読�
   expect(mismatch).toBeInstanceOf(BelongingMarkMismatchError);
   expect(reasonOf(db, "foreign")).toBe(mismatch.message);
 
-  expect(thrownBy(() => assertWorkspaceBelongingMark(db, unreadable, HOME.homeId, NOW))).toMatchObject({ code: "EISDIR" });
+  const unread = thrownBy(() => assertWorkspaceBelongingMark(db, unreadable, HOME.homeId, NOW));
+  expect(unread).toBeInstanceOf(NamedPlaceSideError);
+  expect(unread.message).toBe("EISDIR: illegal operation on a directory, read");
   expect(openQuarantineValues(db, "workspace")).toEqual(["foreign"]);
 });
 
@@ -185,13 +185,16 @@ function failingAt(nth: number, workspace: WorkspaceConfig, failure: Error): Wor
   };
 }
 
-const BARE: [string, Error][] = [
+const MISMATCH: [string, Error] = ["宣言と実態のずれ", new RemoteRepositoryMismatchError("origin points elsewhere")];
+
+/** The failures that say nothing about the named place (ADR 0433 決定2, ADR 0545 決定2). */
+const NOT_THE_PLACE: [string, Error][] = [
   ["drift", new UnknownWorkspaceError("reef")],
-  ["宣言と実態のずれ", new RemoteRepositoryMismatchError("origin points elsewhere")],
   ["型の無い失敗", new TypeError("a board bug")],
+  ["host の失敗", new CheckoutHostError("no checkout")],
 ];
 
-it.each(BARE)("最初の撮りの直前の%sは、包まれずに届き、確かめられなかったと言って workspace を止める", async (_, failure) => {
+it.each([MISMATCH])("最初の撮りの直前の%sは、包まれずに届き、確かめられなかったと言って workspace を止める", async (_, failure) => {
   const db = board();
   const reef = failingAt(3, await makeWorkspace("reef"), failure);
   const reason = unverified("reef", failure.message);
@@ -200,7 +203,7 @@ it.each(BARE)("最初の撮りの直前の%sは、包まれずに届き、確か
   expect(reasonOf(db, "reef")).toBe(`${reason}.`);
 });
 
-it.each<[string, Error]>([["git の道具の失敗", new GitToolError("git failed")], ...BARE])("開く前の項の%sは、包みのまま届き、包みの文で workspace を止める", async (_, failure) => {
+it.each<[string, Error]>([["git の道具の失敗", new GitToolError("git failed")], MISMATCH])("開く前の項の%sは、包みのまま届き、包みの文で workspace を止める", async (_, failure) => {
   const db = board();
   const reef = failingAt(2, await makeWorkspace("reef"), failure);
 
@@ -208,12 +211,14 @@ it.each<[string, Error]>([["git の道具の失敗", new GitToolError("git faile
   expect(reasonOf(db, "reef").startsWith(`${failure.message}\n\nThe check that failed: `)).toBe(true);
 });
 
-it("host の失敗は開く前の項でも包まれず、確かめられなかったと言って workspace を止める(ADR 0433 決定5)", async () => {
+it.each(NOT_THE_PLACE.flatMap(([name, failure]) => [2, 3].map((nth) => [name, nth, failure] as const)))("%s は、%i 回目の宛先の検査から、どこも止めずに、確かめられなかったと言う根の失敗になる", async (_, nth, failure) => {
   const db = board();
-  const reef = failingAt(2, await makeWorkspace("reef"), new CheckoutHostError("no checkout"));
 
-  expect(refCheck(db, reef)).toMatchObject({ kind: "refused", message: `${unverified("reef", "no checkout")}${answerFirst("reef")}` });
-  expect(reasonOf(db, "reef")).toBe(`${unverified("reef", "no checkout")}.`);
+  const { kind, message } = refCheck(db, failingAt(nth, await makeWorkspace("reef"), failure));
+
+  expect(kind).toBe("failed");
+  expect(message).toContain(unverified("reef", failure.message));
+  expect(openQuarantineValues(db, "workspace")).toEqual([]);
 });
 
 const PASSED: [string, Error][] = [
