@@ -17,6 +17,7 @@ const SETTLED_BY_OBSERVATION_COPY = {
   pr_merged: 'board merged · no answer recorded',
   pr_merge_observed: 'observed · PR merged',
   pr_close_observed: 'observed · PR closed',
+  auto_merge_requeued: 'observed · CI reported, so the PR went back to the auto-merge queue',
   pr_promotion_observed: 'observed · PR promoted',
   conflict_settled_outside_observed: 'observed · conflict settled outside the board',
   task_branch_lost_observed: 'observed · task branch lost',

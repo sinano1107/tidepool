@@ -8,19 +8,21 @@ import { appendEvent, listEvents } from "../src/events.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
 import type { PrCheck } from "../src/github.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
-import { blockingRootOf, createLanding, lastPushedHead, registerPrPromotionFailureQuestion, resolverPickupAwaits, rootPrOutcome, settledByObservation } from "../src/landing.js";
+import { blockingRootOf, createLanding, landingState, lastPushedHead, registerPrPromotionFailureQuestion, resolverPickupAwaits, rootPrOutcome, settledByObservation } from "../src/landing.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { mergedPr } from "../src/precedent.js";
 import { openQuarantineQuestion, openQuarantineQuestions, registerResourceStop } from "../src/quarantine.js";
+import type { PrMergeReason } from "../src/question-kind.js";
 import type { AuthorityProfile, MergeDial } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
-import { cancelTaskDirectly, completeTask, getTask, listBoard, nextCatchUpReceiver, nextSlotTask, pickupTask, recordPrOpened, registerResolver, resolverMarkOf, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, completeTask, getTask, listBoard, nextCatchUpReceiver, nextSlotTask, pickupTask, recordPrOpened, registerMergeQuestion, registerResolver, resolverMarkOf, type Task } from "../src/tasks.js";
 import type { StopSession } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import { DeclaredRepoMismatchError, quarantineWorkspace, refreshProtectedBranch, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError } from "../src/workspace.js";
 import { awaitWindow, FakeGitHubClient, heldInPrepareMerge } from "./fakes.js";
 import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, headRepoRecord, makeLandingWorkspace, rememberFixtureHeadRepos, settleReviews, shimGit, WORK_COMPLETION } from "./harness.js";
 import {
+  answerHoldOnPr,
   answerMergeQuestion,
   answerPromotion,
   answerWorkspaceQuarantine,
@@ -31,6 +33,7 @@ import {
   completeResolver,
   completeThroughTaskCheckout,
   convergeOn,
+  failPrepareOnce,
   finish,
   forkHead,
   handOffResolver,
@@ -43,6 +46,7 @@ import {
   profile,
   promotionFailures,
   pushOutsideBoard,
+  readOnNextTick,
   recordPushedHeadRepo,
   resolversOf,
   settleRepairNotMergedBack,
@@ -1447,15 +1451,17 @@ it("根の解き手が託した question が開いている間は、CONFLICTING 
 });
 
 // 作業台に倒れた根は人間の retry を待つ —— tick ごとに収束を回さない
-it("昇格の失敗の question が開いている根の PR は、CONFLICTING と読んでも追いつきへ渡さず、収束を回さない", async () => {
+it.each(["success", "failure"] as const)("昇格の失敗の question が開いている根の PR は、CONFLICTING と読んでも追いつきへ渡さず、収束を回さず、CI が %s でも merge question を重ねない", async (ci) => {
   const c = await prOnMovedProtected("conflicting-with-open-failure", "auto_if_ci_green");
   registerPrPromotionFailureQuestion(c.db, c.work, "push failed", c.clock.now());
   c.github.scriptMergeable(1, "CONFLICTING");
+  c.github.scriptCiStatus(ci);
 
   await c.landing.tick("auto_merge");
 
   expect(c.converged()).toBe(0);
   expect(c.resolvers()).toEqual([]);
+  expect(mergeQuestions(c.db)).toEqual([]);
 });
 
 // ADR 0482 決定4: 外の head の PR には解き手を立てない —— 今の外の head の道が受ける
@@ -1493,6 +1499,320 @@ it("base が保護ブランチでない PR は、CONFLICTING と読んでも走�
 
   expect(c.resolvers()).toEqual([]);
   expect(c.converged()).toBe(0);
+});
+
+// ADR 0482 / ADR 0227 の Status 追記(#5523): conflict は PR の読みの base でなく保護ブランチの今の先端で判じる —— GitHub の返す base は PR への push まで動かない
+const UNREPORTED_GRACE_MS = 5 * 60_000;
+type Unattended = { ci: "unreported" | "failure" | "success"; mergeable: "CONFLICTING" | "UNKNOWN" };
+
+/** 無人 merge のキューの PR。GitHub の返す base は保護ブランチが進む前のままで、未報告の猶予は過ぎている。 */
+async function queuedOnLaggingBase(name: string, { ci, mergeable }: Unattended, { conflict = true } = {}) {
+  const c = await prOnMovedProtected(name, "auto_if_ci_green", { conflict });
+  c.github.scriptPullRequestBaseSha(1, git(c.workspace.path, "rev-parse", "origin/main"));
+  c.github.scriptMergeable(1, mergeable);
+  c.github.scriptCiStatus(ci);
+  await c.clock.advance(UNREPORTED_GRACE_MS);
+  return c;
+}
+/** 開いている merge question の理由。 */
+const askedReasons = ({ db }: Conflicting) =>
+  listBoard(db).filter((q) => q.question_pending_merge_pr === 1 && q.status === "todo").map(({ id }) => getTask(db, id)!.question_pr_merge_reason);
+
+it.each<Unattended>([
+  { ci: "unreported", mergeable: "CONFLICTING" },
+  { ci: "failure", mergeable: "CONFLICTING" },
+  { ci: "unreported", mergeable: "UNKNOWN" },
+])("PR の読みの base が古くても、今の保護ブランチと conflict する PR(CI $ci・$mergeable)は追いつきへ渡って解き手が立ち、merge question は立たない", async (read) => {
+  const c = await queuedOnLaggingBase("lagging-base-conflict", read);
+
+  await c.landing.tick("auto_merge");
+
+  expect(c.resolvers()).toHaveLength(1);
+  expect(mergeQuestions(c.db)).toEqual([]);
+  expect(c.github.merged).toEqual([]);
+});
+
+/** 名前の場所の全 ref・HEAD・index・worktree。 */
+const placeState = ({ workspace: { path } }: Conflicting) => [git(path, "for-each-ref"), git(path, "rev-parse", "HEAD"), git(path, "ls-files", "--stage"), git(path, "status", "--porcelain")];
+
+it("未報告のまま猶予を過ぎた PR は、保護ブランチが進んでいても conflict しなければ push されず、手元の merge の試しは ref も worktree も動かさずに未報告の question に倒れる", async () => {
+  const c = await queuedOnLaggingBase("lagging-base-clean", { ci: "unreported", mergeable: "UNKNOWN" }, { conflict: false });
+  const before = placeState(c);
+
+  await c.landing.tick("auto_merge");
+
+  expect(askedReasons(c)).toEqual(["ci_unreported"]);
+  expect(c.pushes()).toEqual([]);
+  expect(c.converged()).toBe(0);
+  expect(placeState(c)).toEqual(before);
+});
+
+it.each<[string, (c: Conflicting) => unknown]>([
+  ["保護ブランチの先端", (c) => c.github.scriptCommitChecksFailure(new Error("HTTP 502: Bad Gateway"))],
+  ["手元に無い先端の commit", () => shimGit({ fails: ["fetch", "fatal: unable to access the remote"] })],
+  ["祖先関係", () => shimGit({ fails: ["--is-ancestor", "fatal: the object store cannot be read"] })],
+  ["手元の merge", () => shimGit({ fails: ["merge-tree", "fatal: the object store cannot be read"] })],
+])("%sが読めない回は、未報告のまま猶予を過ぎた PR を追いつきにも question にも渡さず、次の tick を待つ", async (_read, fail) => {
+  const c = await queuedOnLaggingBase("lagging-base-unread", { ci: "unreported", mergeable: "UNKNOWN" });
+  await fail(c);
+
+  await c.landing.tick("auto_merge");
+
+  expect(c.converged()).toBe(0);
+  expect(mergeQuestions(c.db)).toEqual([]);
+  expect(await readOnNextTick(c.landing, c.github)).toEqual([1]);
+});
+
+it.each(["unreported", "failure"] as const)("base が保護ブランチでない無人 merge の PR は、保護ブランチと conflict する CONFLICTING でも追いつきへ渡らず、CI %s の question に倒れる", async (ci) => {
+  const c = await queuedOnLaggingBase("queue-retargeted", { ci, mergeable: "CONFLICTING" });
+  c.github.scriptPullRequestBase(1, "release");
+
+  await c.landing.tick("auto_merge");
+
+  expect(c.resolvers()).toEqual([]);
+  expect(c.converged()).toBe(0);
+  expect(askedReasons(c)).toEqual([ci === "failure" ? "ci_red" : "ci_unreported"]);
+});
+
+// ADR 0225: 断念した根には盤面が push しない —— 追いつきへ渡すと、PR が黙って止まる
+it.each<Unattended>([
+  { ci: "unreported", mergeable: "CONFLICTING" },
+  { ci: "unreported", mergeable: "UNKNOWN" },
+  { ci: "failure", mergeable: "CONFLICTING" },
+])("昇格を断念した根の、保護ブランチと conflict する PR(CI $ci・$mergeable)は、追いつきへ渡らず question に倒れる", async (read) => {
+  const c = await queuedOnLaggingBase("abandoned-conflict", read);
+  await abandonPromotion(c, c.work);
+  const converged = c.converged();
+
+  await c.landing.tick("auto_merge");
+
+  expect(askedReasons(c)).toEqual([read.ci === "failure" ? "ci_red" : "ci_unreported"]);
+  expect(c.resolvers()).toEqual([]);
+  expect(c.converged()).toBe(converged);
+});
+
+it.each(["escalate", "external"] as const)("昇格を断念した根の %s の PR は、遅い走査が CONFLICTING と読んでも追いつきへ渡さず、収束を回さない", async (dial) => {
+  const c = await prOnMovedProtected("abandoned-scan", dial);
+  await abandonPromotion(c, c.work);
+  c.github.scriptMergeable(1, "CONFLICTING");
+  const converged = c.converged();
+
+  await c.landing.tick("outside_merge");
+
+  expect(c.converged()).toBe(converged);
+});
+
+it("merge に失敗した PR の追いつきと走らせ直しの決定の先端は、読み直した base が古くても、今の保護ブランチの先端で判じる", async () => {
+  const c = await staleQueue("merge-fails-lagging-base", []);
+  await c.landing.tick("auto_merge");
+  c.github.scriptPullRequestBaseSha(1, git(c.workspace.path, "rev-parse", "origin/main"));
+  c.github.scriptMergeFailure(1, new Error("Base branch was modified. Review and try the merge again."));
+  const window = heldInPrepareMerge(c.github);
+  const merging = c.landing.tick("auto_merge");
+  await window.entered;
+  c.publish("direct.txt", "advanced again\n", "another commit on main");
+  window.open();
+  await merging;
+
+  expect(c.retested()).toEqual([1, 1]);
+  expect(boardEvents(c.db, c.work.id, "ci_pair_stale").at(-1)?.payload).toMatchObject({ tip: git(c.workspace.repo!, "rev-parse", "main") });
+  expect(mergeQuestions(c.db)).toEqual([]);
+});
+
+/** 緑の PR の merge が断られ、その間に保護ブランチの先端が読めなくなる tick を1回まわす。 */
+async function mergeFailsWithTipUnread(c: Conflicting) {
+  c.github.scriptMergeFailure(1, new Error("Base branch was modified. Review and try the merge again."));
+  const window = heldInPrepareMerge(c.github);
+  const merging = c.landing.tick("auto_merge");
+  await window.entered;
+  c.github.scriptCommitChecksFailure(new Error("HTTP 502: Bad Gateway"));
+  window.open();
+  await merging;
+}
+
+it("merge に失敗した後に保護ブランチの先端が読めなければ、追いつきにも question にも渡さず、PR はキューに残る", async () => {
+  const c = await prOnMovedProtected("merge-fails-tip-unread", "auto_if_ci_green");
+  await testedOnTip(c);
+
+  await mergeFailsWithTipUnread(c);
+
+  expect(mergeQuestions(c.db)).toEqual([]);
+  expect(c.converged()).toBe(0);
+  expect(await readOnNextTick(c.landing, c.github)).toEqual([1]);
+});
+
+it("昇格を断念した根の PR の merge が失敗すれば、保護ブランチと conflict していても先端を読まず、追いつきへ渡さずに merge の失敗の question に倒れる", async () => {
+  const c = await prOnMovedProtected("merge-fails-abandoned", "auto_if_ci_green");
+  await testedOnTip(c);
+  await abandonPromotion(c, c.work);
+  const converged = c.converged();
+
+  await mergeFailsWithTipUnread(c);
+
+  expect(askedReasons(c)).toEqual(["merge_failed"]);
+  expect(c.converged()).toBe(converged);
+});
+
+// ADR 0227 / ADR 0217 の Status 追記(#5523): 立った未報告の question は、盤面が最後に push した head に check が報告されれば、盤面が閉じて無人 merge のキューに戻す
+/** 猶予を過ぎて未報告の question が開いている PR。まだ check は報告されていない。 */
+async function askedUnreported(name: string, options: Parameters<typeof prOnMovedProtected>[2] = {}) {
+  const c = await prOnMovedProtected(name, "auto_if_ci_green", { moved: false, ...options });
+  c.github.scriptCiStatus("unreported");
+  await c.clock.advance(UNREPORTED_GRACE_MS);
+  await c.landing.tick("auto_merge");
+  expect(askedReasons(c)).toEqual(["ci_unreported"]);
+  return { ...c, question: openPrMergeQuestion(c.db)!.id };
+}
+const landingOf = (c: Conflicting) => landingState(c.db, getTask(c.db, c.work.id)!);
+
+it("未報告の question は、check が報告された後の走査で回答なしに閉じて PR がキューに戻り、緑なら次の tick で merge され、その後もキューに戻して閉じたと言う", async () => {
+  const c = await askedUnreported("requeue-green");
+  await c.landing.tick("outside_merge");
+  expect(askedReasons(c)).toEqual(["ci_unreported"]);
+
+  c.github.scriptCiStatus("success");
+  await c.landing.tick("outside_merge");
+
+  const settled = () => settledByObservation(c.db, getTask(c.db, c.question)!);
+  expect(askedReasons(c)).toEqual([]);
+  expect(settled()).toBe("auto_merge_requeued");
+  expect(landingOf(c)).toBe("auto_merge_queue");
+
+  await c.landing.tick("auto_merge");
+  expect(c.github.mergedHeads).toEqual([c.pushed]);
+  expect(rootPrOutcome(c.db, c.work.id)).toMatchObject({ state: "MERGED", observed: false });
+  expect(settled()).toBe("auto_merge_requeued");
+});
+
+it("実行中の check でも未報告の question は閉じ、PR はキューで緑を待つ", async () => {
+  const c = await askedUnreported("requeue-running");
+  c.github.scriptCiStatus("pending");
+  await c.landing.tick("outside_merge");
+
+  expect(await readOnNextTick(c.landing, c.github)).toEqual([1]);
+  expect(askedReasons(c)).toEqual([]);
+  expect(c.github.merged).toEqual([]);
+});
+
+it("キューに戻った PR は、戻る前に着地の面が変わっていれば、次の tick で変わった先の面へ渡る", async () => {
+  let dial: MergeDial = "auto_if_ci_green";
+  const c = await askedUnreported("requeue-surface-changed", { authority: () => profile(dial) });
+  dial = "escalate";
+  c.github.scriptCiStatus("success");
+
+  await c.landing.tick("outside_merge");
+  await c.landing.tick("auto_merge");
+
+  expect(askedReasons(c)).toEqual(["surface_changed"]);
+  expect(c.github.merged).toEqual([]);
+});
+
+it("キューに戻す書き込みが落ちれば question も開いたまま残り、次の走査が戻す", async () => {
+  const c = await askedUnreported("requeue-write-fails");
+  c.github.scriptCiStatus("success");
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  failPrepareOnce(c.db, "INSERT INTO pending_auto_merges", "disk I/O error");
+
+  await c.landing.tick("outside_merge");
+  expect(askedReasons(c)).toEqual(["ci_unreported"]);
+
+  await c.landing.tick("outside_merge");
+  expect(landingOf(c)).toBe("auto_merge_queue");
+});
+
+const OUTSIDE = { kind: "not_pushed", sha: "a".repeat(40) } as const;
+it.each<{ reason: PrMergeReason; outside: typeof OUTSIDE | null }>([
+  { reason: "ci_red", outside: null },
+  { reason: "merge_failed", outside: null },
+  { reason: "surface_changed", outside: null },
+  { reason: "commit_references", outside: null },
+  { reason: "pr_opened", outside: null },
+  { reason: "outside_head", outside: OUTSIDE },
+  // 外の head が盤面の push した head へ戻された後も、外の head を問うた question のまま
+  { reason: "ci_unreported", outside: OUTSIDE },
+])("理由が $reason(外の head: $outside.kind)の question は、check が報告されていても走査が閉じない", async ({ reason, outside }) => {
+  const c = await askedUnreported("requeue-other-question");
+  const question = registerMergeQuestion(
+    c.db, c.work, { pr: 1, tip: c.pushed, outside, missingBranches: null, reason }, "merge or hold?", "hold", c.clock.now(), undefined, undefined, { replaceOpen: true },
+  );
+  c.github.scriptCiStatus("success");
+
+  await c.landing.tick("outside_merge");
+
+  expect(openPrMergeQuestion(c.db)?.id).toBe(question);
+  expect(landingOf(c)).toBe("merge_question");
+});
+
+it.each<[string, (c: Conflicting) => unknown]>([
+  ["head が盤面の外で動いた PR", (c) => pushOutsideBoard(c.workspace, c.work.id)],
+  ["回答か merge の処理中の PR", (c) => c.landing.takeInFlightMark(c.work.id)],
+  ["昇格を断念した根の PR", (c) => abandonPromotion(c, c.work)],
+])("%sの未報告の question は、check が報告されても開いたまま残る", async (_pr, arrange) => {
+  const c = await askedUnreported("requeue-refused");
+  await arrange(c);
+  c.github.scriptCiStatus("success");
+
+  await c.landing.tick("outside_merge");
+
+  expect(openPrMergeQuestion(c.db)?.id).toBe(c.question);
+  expect(landingOf(c)).toBe("merge_question");
+});
+
+/** 人間の回答が PR の状態の読みで止まっている間に、遅い走査を1回終える。回答の結果を返す。 */
+async function answerAcrossScan(c: Awaited<ReturnType<typeof askedUnreported>>, answer: () => Promise<unknown>) {
+  const window = awaitWindow();
+  const read = c.github.getPullRequestState.bind(c.github);
+  vi.spyOn(c.github, "getPullRequestState").mockImplementationOnce(async (ref) => {
+    const state = await read(ref);
+    await window.hold();
+    return state;
+  });
+  const answered = answer();
+  answered.catch(() => {});
+  await window.entered;
+  await c.landing.tick("outside_merge");
+  expect(openPrMergeQuestion(c.db)?.id).toBe(c.question);
+  window.open();
+  return answered;
+}
+
+it("hold の回答が PR を読む間に走査が check の報告を読んでも、question を閉じずに hold が記録され、PR はキューに戻らず merge されない", async () => {
+  const c = await askedUnreported("requeue-hold-in-progress");
+  c.github.scriptCiStatus("success");
+
+  await answerAcrossScan(c, () => answerHoldOnPr(c));
+
+  expect(boardEvents(c.db, c.question, "question_answered")).toHaveLength(1);
+  expect(boardEvents(c.db, c.work.id, "landing_declined")).toHaveLength(1);
+  expect(await readOnNextTick(c.landing, c.github)).toEqual([]);
+  expect(c.github.merged).toEqual([]);
+});
+
+it("処理中の merge の回答が拒まれれば question は開いたまま残り、後の走査が PR をキューに戻す", async () => {
+  const c = await askedUnreported("requeue-after-refused-answer");
+  c.github.scriptCiStatus("pending");
+
+  await expect(answerAcrossScan(c, () => answerMergeQuestion(c))).rejects.toThrow(/CI/);
+  expect(landingOf(c)).toBe("merge_question");
+
+  await c.landing.tick("outside_merge");
+  expect(landingOf(c)).toBe("auto_merge_queue");
+});
+
+it("走査が PR を読む間に人間が hold と答えれば、PR はキューに戻らない", async () => {
+  const c = await askedUnreported("requeue-held-while-reading");
+  c.github.scriptCiStatus("success");
+  const read = c.github.getPullRequestState.bind(c.github);
+  vi.spyOn(c.github, "getPullRequestState").mockImplementationOnce(async (ref) => {
+    const state = await read(ref);
+    await answerHoldOnPr(c);
+    return state;
+  });
+
+  await c.landing.tick("outside_merge");
+
+  expect(await readOnNextTick(c.landing, c.github)).toEqual([]);
+  expect(settledByObservation(c.db, getTask(c.db, c.question)!)).toBeNull();
 });
 
 // ADR 0502 決定2・3: 遅い走査は決着を根へ刻み、次に走査を作り直してもその PR を読み直さない

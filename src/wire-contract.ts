@@ -93,6 +93,7 @@ export type AgentTierRow = { agent: string; tier: string };
 /** 観測で閉じた question の印(ADR 0265 決定7): 回答なしで盤面が閉じたときの種類。WebUI の札の文言表がこれで欠けを落とす。 */
 export type SettledByObservation =
   | RootSettledByObservation
+  | "auto_merge_requeued"
   | "pr_promotion_observed"
   | "conflict_settled_outside_observed"
   | "task_branch_lost_observed"

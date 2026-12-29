@@ -127,6 +127,9 @@ export const unusedLanding: Landing = {
   takeInFlightMark() {
     return () => {};
   },
+  beginMergeAnswer() {
+    return () => {};
+  },
   isMarked() {
     return false;
   },
