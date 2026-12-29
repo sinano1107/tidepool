@@ -838,11 +838,12 @@ type Actor = MemoryEntryFields["author"];
  *  一緒に移されない生きた Definition があれば衝突 —— エントリ1件の移動(merge が undefined)は畳むよう促して拒む。枝ごとの移動は
  *  merge なら衝突する各 Definition を置き場の定義の `superseded` にし(複製は作らない)、merge が無ければ衝突の組をすべて名指して
  *  拒み、merge で衝突が無くても拒む(ADR 0177 決定1〜3)。questionId は提案の承認が適用する移動の印(meta-review の産物、ADR 0151 決定3)で、
- *  その時は衝突の組が question の見せた組(onto —— 無ければ移るだけ)と違えば拒む。1 transaction。 */
+ *  その時は衝突の組が question の見せた組(onto —— 無ければ移るだけ)と違えば拒む。`kept` は複製が記録を継ぐ前のエントリ(省略は移される行)で、
+ *  null は人間の引き継ぎ —— 同じ scope でも行き先の今の宣言で記録を付ける(ADR 0435 決定3)。1 transaction。 */
 function moveEntries(
   db: Db,
   declarations: Declarations,
-  moves: Array<{ old: EntryRow; scope: string | null; path: string; kept?: EntryRow; onto?: number }>,
+  moves: Array<{ old: EntryRow; scope: string | null; path: string; kept?: EntryRow | null; onto?: number }>,
   mover: Actor,
   origin: EventOrigin,
   at: Date,
@@ -852,15 +853,17 @@ function moveEntries(
   const question = questionId === undefined ? {} : { question_id: questionId };
   const by = questionId === undefined ? { activity: mover.activity } : { question_id: questionId };
   const moving = new Set(moves.map(({ old }) => old.id));
+  // 衝突の判定と複製が同じ記録を見るよう、継ぐ前のエントリはここで1度だけ決める
+  const planned = moves.map(({ kept, ...move }) => ({ ...move, from: kept === null ? undefined : (kept ?? move.old) }));
   return db.transaction(() => {
     const since = memoryWatermark(db);
     const into = new Map<number, number>();
     const collisions: string[] = [];
     const sight = declaredSight(declarations);
-    for (const { old, scope, path, kept, onto } of moves) {
-      if (old.scope === scope && old.path === path) throw new DomainError(`memory entry ${old.id} is already at ${path} in this scope`);
+    for (const { old, scope, path, from, onto } of planned) {
+      if (from !== undefined && old.scope === scope && old.path === path) throw new DomainError(`memory entry ${old.id} is already at ${path} in this scope`);
       if (old.kind !== "definition") continue;
-      const defined = liveDefinitions(db, sight, { scope, ...stampedRecord(db, declarations, scope, kept ?? old) }, path, old.state).find((id) => !moving.has(id));
+      const defined = liveDefinitions(db, sight, { scope, ...stampedRecord(db, declarations, scope, from) }, path, old.state).find((id) => !moving.has(id));
       if (questionId !== undefined && defined !== onto) {
         throw new DomainError(
           `this question shows definition #${old.id} ${onto === undefined ? "only moving" : `replaced by #${onto}`}, but approving now would ${defined === undefined ? "only move it" : `replace it with #${defined}`}: ` +
@@ -882,11 +885,11 @@ function moveEntries(
       invalidateMemoryEntry(db, { entry_id, reason: "superseded", successor_id }, mover.name, origin, at, by);
       return { entry_id, successor_id };
     });
-    const moved = moves
+    const moved = planned
       .filter(({ old }) => !into.has(old.id))
-      .map(({ old: row, scope, path, kept }) => {
+      .map(({ old: row, scope, path, from }) => {
         const old = rowToEntry(row);
-        const copy = copyBody(db, declarations, old, { scope, path }, kept ?? row, mover, origin, at, { ...question, ...(old.version === null ? {} : { version: old.version }) });
+        const copy = copyBody(db, declarations, old, { scope, path }, from, mover, origin, at, { ...question, ...(old.version === null ? {} : { version: old.version }) });
         invalidateMemoryEntry(db, { entry_id: old.id, reason: "path_moved", successor_id: copy }, mover.name, origin, at, by);
         return { entry_id: old.id, successor_id: copy };
       });
@@ -918,7 +921,7 @@ function copyBody(
   declarations: Declarations,
   old: MemoryEntry,
   place: Pick<MemoryEntryFields, "scope" | "path">,
-  kept: Recorded,
+  kept: Recorded | undefined,
   actor: Actor,
   origin: EventOrigin,
   at: Date,
@@ -1014,30 +1017,48 @@ export function moveMemory(
 /** 枝ごとの移動(ADR 0162 決定4 / ADR 0177 決定1〜5): scope(null = 盤面全体)で path が P か P/… の未無効化エントリすべてを、
  *  to_scope の to_path + 残りの path へ1 transaction で。盤面全体 → 盤面全体なら全 workspace の同じ配下も運び、それぞれ自分の scope に
  *  残す(branchRows —— それ以外は scope の完全一致)。merge は行き先に定義があるという申告で、衝突する定義は行き先の定義へ畳む(moveEntries —— 衝突は scope ごと)。
+ *  record は同じ名前の孤立の名指し(recordedBranchRows)で、運ぶ行は行き先の今の宣言で記録を付け直す(ADR 0435 決定3)。
  *  無効化済みは元の置き場に残る。返り値は旧 id → 複製の id と、畳んだ定義 → 畳み先の定義。 */
 export function moveMemoryBranch(
   db: Db,
   declarations: Declarations,
-  input: { scope: string | null; path: string; to_scope: string | null; to_path: string; merge?: boolean; mover: Actor },
+  input: { scope: string | null; path: string; record?: SourceRecord; to_scope: string | null; to_path: string; merge?: boolean; mover: Actor },
   origin: EventOrigin,
   at: Date,
 ): ReturnType<typeof moveEntries> {
-  const { scope, to_scope, merge, mover } = input;
+  const { scope, record, to_scope, merge, mover } = input;
   const path = checkedPath(input.path);
   const to_path = checkedPath(input.to_path);
-  const rows = movedBranchRows(db, declarations, { scope, path, to_scope });
-  if (rows.length === 0) throw new DomainError(`no live memory entry at ${path} or under it in this scope`);
+  const rows = record ? recordedBranchRows(db, declarations, scope, path, record) : movedBranchRows(db, declarations, { scope, path, to_scope });
+  if (rows.length === 0) throw new DomainError(`no live memory entry at ${path} or under it in this scope${record ? ` with the record ${JSON.stringify(record)}` : ""}`);
   // 盤面全体 → 盤面全体で運ぶ workspace の行は自分の scope に残るので記録もそのまま(stampedRecord)
-  const moves = rows.map((old) => ({ old, scope: old.scope === scope ? to_scope : old.scope, path: to_path + old.path.slice(path.length) }));
+  const moves = rows.map((old) => ({ old, scope: old.scope === scope ? to_scope : old.scope, path: to_path + old.path.slice(path.length), ...(record && { kept: null }) }));
   return moveEntries(db, declarations, moves, mover, origin, at, merge ?? false);
 }
 
 /** 枝ごとの移動が移す行(移動と meta-review の門が同じ集合を見る): branchRows のうち今の宣言で数える行(declaredSight の counted) ——
- *  登録のある名前で記録が食い違う行は残る(ADR 0435 決定1 —— 同じ名前の孤立を移動元に取るのは #3958)。宣言の無い名前の行は名指された
+ *  登録のある名前で記録が食い違う行は残る(ADR 0435 決定1 —— 同じ名前の孤立は人間が記録で名指す、recordedBranchRows)。宣言の無い名前の行は名指された
  *  とおりに移す(ADR 0173 決定2)。 */
 function movedBranchRows(db: Db, declarations: Declarations, branch: Parameters<typeof branchRows>[1]): EntryRow[] {
   const { counted } = declaredSight(declarations);
   return branchRows(db, branch).filter(counted);
+}
+
+/** 移動元の記録の名指し(ADR 0435 決定3): 書いた時点の宣言の repo か、repo の無い宣言なら書いた時点の commit(完全一致)。 */
+type SourceRecord = z.infer<typeof sourceRecordSchema>;
+
+/** 人間が名前と記録の組で名指した枝の行(ADR 0435 決定3): scope の枝のうち記録が record の行だけ。今の登録の行は孤立でないので拒む ——
+ *  記録は引き継ぎ以外で書き換えない(git が答えられない記録も拒む側)。 */
+function recordedBranchRows(db: Db, declarations: Declarations, scope: string | null, path: string, record: SourceRecord): EntryRow[] {
+  if (scope === null) throw new DomainError("whole-board entries carry no record: name a record only with a workspace");
+  const repo = "repo" in record ? recordedForm({ path: "/", repo: record.repo }) : null;
+  const rows = branchRows(db, { scope, path, to_scope: scope }).filter((row) =>
+    "repo" in record ? row.declared_repo === repo : row.declared_repo === null && row.declared_commit === record.commit,
+  );
+  if (declarations(scope) && rows.some(declaredSight(declarations).counted)) {
+    throw new DomainError(`the record ${JSON.stringify(record)} is not known to differ from the current declaration of workspace ${scope}: omit the record to move entries of its current registration`);
+  }
+  return rows;
 }
 
 /** 枝ごとの移動が移す行(移動と meta-review の門が同じ集合を見る): scope(完全一致)で path が P か P/… の未無効化エントリ。
@@ -1084,7 +1105,7 @@ export function moveMemoryByMetaReview(
 export function moveMemoryBranchByMetaReview(
   db: Db,
   declarations: Declarations,
-  input: Parameters<typeof moveMemoryBranch>[2],
+  input: Omit<Parameters<typeof moveMemoryBranch>[2], "record">,
   origin: EventOrigin,
   at: Date,
   writer: string,
@@ -1098,7 +1119,7 @@ export function moveMemoryBranchByMetaReview(
   );
 }
 
-/** 別の登録の記録は meta-review が動かさない(ADR 0435 決定1)—— 盤面全体へ広げればどの workspace にも届く(移すのは人間の扉、#3958)。 */
+/** 別の登録の記録は meta-review が動かさない(ADR 0435 決定1)—— 盤面全体へ広げればどの workspace にも届く(移すのは人間の扉、moveMemoryBranch の record)。 */
 function requireCurrentRegistration(declarations: Declarations, row: EntryRow): void {
   if (!declaredSight(declarations).counted(row)) {
     throw new DomainError(`memory entry ${row.id} was written under an earlier registration of workspace ${row.scope} (its record does not match the current declaration): a meta-review does not move it`);
@@ -1388,11 +1409,13 @@ export const metaReviewInvalidationSchema = z.object({ reason: z.enum(INVALIDATI
  *  提案 question の reject と meta-review の candidate の引退(issue #954)だけが書く。 */
 export const invalidationSchema = metaReviewInvalidationSchema.extend({ reason: metaReviewInvalidationSchema.shape.reason.exclude(["rejected"]) });
 /** 人間の面の移動(ADR 0162 決定4)。workspace null = 盤面全体。エントリ1件は移動先(口が entry_id を足す)、枝ごとは移動元と移動先と
- *  統合の申告 merge(ADR 0177 決定2)。 */
+ *  統合の申告 merge(ADR 0177 決定2)。record は移動元の同じ名前の孤立を名指す記録(ADR 0435 決定3)。 */
 export const memoryMoveSchema = z.object({ workspace: humanEntryFields.workspace, path: requiredTextSchema });
+const sourceRecordSchema = z.union([z.object({ repo: requiredTextSchema }).strict(), z.object({ commit: requiredTextSchema }).strict()]);
 export const memoryBranchMoveSchema = z.object({
   workspace: humanEntryFields.workspace,
   path: requiredTextSchema,
+  record: sourceRecordSchema.optional(),
   to_workspace: humanEntryFields.workspace,
   to_path: requiredTextSchema,
   merge: z.boolean().optional(),

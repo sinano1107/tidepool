@@ -740,6 +740,9 @@ export interface WireContract {
       /** 孤立の印(ADR 0173 決定5): 宛先の agent・scope の workspace のどちらが registry に無いか。registry の無い盤面では欄が無い。 */
       orphaned?: "addressee" | "scope" | "both" | null;
       cause: string | null;
+      /** 書いた時点の記録(ADR 0435 決定1・2)。盤面全体と、記録の無い行はどちらも null。 */
+      declared_repo: string | null;
+      declared_commit: string | null;
       /** 値集合の正本は src/memory.ts の MemorySource。event の ref が自身の id なら出所は作成 event(事例なし)。 */
       source: { kind: "commit"; ref: string; declared_repo?: string | null; declared_commit?: string | null } | { kind: "event" | "decision"; ref: number };
       /** Exemplar のみ(src/memory.ts の ExemplarAnnotation)。 */

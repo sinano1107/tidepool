@@ -904,7 +904,11 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     {
       description:
         withDefinitions("Move a whole branch: every live entry in workspace (null = the whole board) whose path is path or under path/ moves to " +
-        "to_workspace, with path's prefix replaced by to_path, in one step. Invalidated entries stay where they are. Moving a " +
+        "to_workspace, with path's prefix replaced by to_path, in one step. Invalidated entries stay where they are. " +
+        "Entries written under an earlier registration of a workspace that is registered now stay behind unless record names them: " +
+        "{ repo } or { commit }, the declared_repo or (when that is null) the full declared_commit that list_memory_entries shows. " +
+        "With record, only entries carrying it move, and they take to_workspace's current declaration as their record, so such a " +
+        "branch can move to the same workspace and path. A record of workspace's current registration is refused. Moving a " +
         "whole-board branch to another whole-board path also carries every workspace's entries under path, each staying in its " +
         "workspace. When a moved Definition would land on a path already defined in its workspace, the move is refused and names " +
         "every such pair; pass merge: true to fold each of them into the Definition already there (the destination's wording " +

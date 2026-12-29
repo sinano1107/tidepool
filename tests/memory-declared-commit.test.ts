@@ -15,6 +15,7 @@ import {
   listMemoryEntries,
   memoryWriteDeps,
   moveMemory,
+  moveMemoryBranch,
   OneTreeError,
   readMemory,
   rebuildMemoryIndex,
@@ -238,6 +239,20 @@ it("保護ブランチの履歴を書き換えると、書き換えで外れた 
 
   expect(injected(charts)).toEqual([after]);
   expect(before).toBeLessThan(after);
+});
+
+it("repo の無い登録の孤立は書いた時点の commit で名指して今の登録へ移せる —— 今の checkout の履歴にある commit は孤立でないので拒む(ADR 0435 決定3)", async () => {
+  const { db, write, injected } = board();
+  const [first, remade] = [await localCharts(), await localCharts()];
+  const [old, current] = [write(first), write(remade)];
+  const carry = (from: Declaration) =>
+    moveMemoryBranch(db, registered(remade), { scope: "charts", path: "tide", record: { commit: git(from.path, "rev-parse", "main") }, to_scope: "charts", to_path: "tide", mover: HUMAN_AUTHOR }, "webui", at);
+
+  expect(() => carry(remade)).toThrow("is not known to differ from the current declaration of workspace charts");
+  const { moved } = carry(first);
+
+  expect(moved.map((m) => m.entry_id)).toEqual([old]);
+  expect(injected(remade).sort()).toEqual([current, moved[0]!.successor_id].sort());
 });
 
 it("fork 元の履歴が保護ブランチから切れても、commit 出所には解いた checkout の記録が残り、移動でも継ぐ", async () => {

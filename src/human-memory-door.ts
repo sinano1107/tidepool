@@ -56,9 +56,9 @@ export function humanMemoryDoor(deps: HumanMemoryDoorDeps, origin: EventOrigin) 
       return moveMemory(db, declarations(), { entry_id, scope: workspace, path, mover: HUMAN_AUTHOR }, origin, clock.now());
     },
     /** 門は行き先だけ —— 移動元が消えた workspace の孤立を生きた置き場へ移せるように(ADR 0173 決定2)。 */
-    moveBranch: ({ workspace, path, to_workspace, to_path, merge }: z.infer<typeof memoryBranchMoveSchema>) => {
+    moveBranch: ({ workspace, path, record, to_workspace, to_path, merge }: z.infer<typeof memoryBranchMoveSchema>) => {
       assertMemoryReferencesKnown(deps, { workspace: to_workspace });
-      return moveMemoryBranch(db, declarations(), { scope: workspace, path, to_scope: to_workspace, to_path, merge, mover: HUMAN_AUTHOR }, origin, clock.now());
+      return moveMemoryBranch(db, declarations(), { scope: workspace, path, record, to_scope: to_workspace, to_path, merge, mover: HUMAN_AUTHOR }, origin, clock.now());
     },
     /** ADR 0163: 無効化済みのエントリの本文の側を同じ置き場に写す復元。復元した者は作成 event の activity に載る。 */
     restore: ({ entry_id }: { entry_id: number }) => restoreMemoryEntry(db, declarations(), { entry_id, restorer: HUMAN_AUTHOR }, origin, clock.now()),
