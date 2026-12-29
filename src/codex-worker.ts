@@ -54,7 +54,7 @@ import { META_REVIEW_SUBJECTS, WORKER_MEMORY_VERBS } from "./meta-review.js";
 import { roomForkSource } from "./pickup-predicates.js";
 import { markProjectionPending, projectWhenTranscriptCloses } from "./precedent.js";
 import type { ContainerSpawn, ProcessContainers } from "./process-container.js";
-import { type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface, proxiedMcpUrl } from "./proxied-mcp.js";
+import { type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface, proxiedMcpUrl, READ_NEXT_TOOL, upstreamToolLists } from "./proxied-mcp.js";
 import { registerResourceStop, stopInvalidDeclaration, stopMissingSkillPickup } from "./quarantine.js";
 import { prBodyFormFor, type RegistrySource, WORKER_MCP_SERVER } from "./registry.js";
 import { loadRegistryOrStop } from "./registry-unreadable.js";
@@ -1997,12 +1997,8 @@ export class CodexWorker implements WorkerAdapter {
     const withheld: readonly string[] = verbs.withheld;
     // ADR 0450 決定2: MCP の面と同じ材料で引く —— 面に出る verb は enabled_tools に足し、伏せた事実は spawn の記録に残す
     const github = githubVerbSurface(this.options.db, task, { requested: agent.definition.githubOperations, profile: agent.profile, workspace, identity: this.options.githubIdentity === true });
-    const proxied = proxiedMcpSurface(this.options.db, task, {
-      requested: agent.definition.mcp,
-      profile: agent.profile,
-      servers: registry.proxiedServers,
-      endpoints: this.options.proxiedEndpoints?.() ?? {},
-    });
+    const endpoints = this.options.proxiedEndpoints?.() ?? {};
+    const proxied = proxiedMcpSurface(this.options.db, task, { requested: agent.definition.mcp, profile: agent.profile, servers: registry.proxiedServers, endpoints });
     const taskMcpUrl = new URL(this.options.mcpUrl);
     taskMcpUrl.searchParams.set("task", task.id);
     const subagentLedger = codexLedgerPath(this.options.codexHome, task.id, sessionId);
@@ -2031,7 +2027,7 @@ export class CodexWorker implements WorkerAdapter {
         ...verbs.added,
         ...github.verbs,
       ],
-      proxied: proxied.map((grant) => ({ ...grant, url: proxiedMcpUrl(this.options.mcpUrl, grant.server, task.id) })),
+      proxied: proxied.map((grant) => ({ server: grant.server, tools: [...grant.tools, READ_NEXT_TOOL.name], url: proxiedMcpUrl(this.options.mcpUrl, grant.server, task.id) })),
       workspace: workspacePath,
       allowedDomains: workspace.allowed_domains ?? [],
       readPaths: runPlaceReadPaths(place),
@@ -2133,8 +2129,9 @@ export class CodexWorker implements WorkerAdapter {
       });
     return (async () => {
       let checked: Awaited<ReturnType<typeof codexWorkspaceContainment>>;
+      let proxiedTools: Awaited<ReturnType<typeof upstreamToolLists>>;
       try {
-        checked = await containmentAt(workspacePath);
+        [checked, proxiedTools] = await Promise.all([containmentAt(workspacePath), upstreamToolLists(proxied, endpoints)]);
       } catch (error) {
         settleFailure("codexSkillCheck", error, {
           spawnFailed: () => {
@@ -2234,6 +2231,7 @@ export class CodexWorker implements WorkerAdapter {
             ...(injection.unlockDroppedKeys.length > 0 && { unlock_dropped_keys: injection.unlockDroppedKeys }),
             ...(github.hidden && { github_operations_hidden: github.hidden }),
             ...(fromWriteTarget.length > 0 && { write_target_instructions: fromWriteTarget }),
+            proxied_tools: proxiedTools,
           },
           at: this.options.clock.now(),
         });

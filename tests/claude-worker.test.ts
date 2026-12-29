@@ -988,7 +988,7 @@ describe("ClaudeCodeWorker", () => {
     "proxied-servers/blender.yaml": "operator: self\ntools:\n  render: read\n  save_file:\n",
     "agents/navigator.md": NAVIGATOR_MD.replace("description: Navigation specialist\n", "description: Navigation specialist\nmcp:\n  blender:\n    - render\n    - save_file\n"),
   };
-  const BLENDER_ENDPOINTS = { proxiedEndpoints: () => ({ blender: { url: "http://host.lima.internal:4591/blender", token: "upstream-secret" } }) };
+  const BLENDER_ENDPOINTS = { proxiedEndpoints: () => ({ blender: { url: "http://127.0.0.1:1/upstream-blender", token: "upstream-secret" } }) };
 
   it("代理サーバを付与された agent の spawn は、mcp-config に tidepool と代理の URL を並べ、strict のまま両方を allow し、上流の URL と資格情報をどこにも渡さない(ADR 0327 決定1)", async () => {
     const { start, calls, logDir } = await makeWorker(BLENDER_FILES, BLENDER_ENDPOINTS);
@@ -1008,7 +1008,7 @@ describe("ClaudeCodeWorker", () => {
     expect(systemText(args)).toContain("`blender` (`render`)");
     const handed = [config, JSON.stringify(args), JSON.stringify(env), systemText(args), readFileSync(join(logDir, "task-proxied.sandbox.json"), "utf8")].join("\n");
     expect(handed).not.toContain("upstream-secret");
-    expect(handed).not.toContain("host.lima.internal");
+    expect(handed).not.toContain("upstream-blender");
   });
 
   it("エージェント定義の本文と authority guidance をシステムプロンプトへ注入する", async () => {

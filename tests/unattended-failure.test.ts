@@ -951,6 +951,7 @@ it.each<[Declared, string]>([
   ["boardCgroup", "決定 0099 決定5"],
   ["containerEmpty", "決定 0099 決定3"],
   ["leftoverContainers", "遅れ 0109 決定5 #5128"],
+  ["upstreamToolList", "遅れ 0327 決定7 #5524"],
   ["containerCreation", "決定 0099 決定5"],
   ["workerShare", "決定 0477 決定7"],
   ["allotmentCounts", "写し #5078"],

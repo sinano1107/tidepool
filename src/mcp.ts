@@ -62,7 +62,7 @@ import {
 } from "./memory.js";
 import { injectedMaterial, type MetaReviewSubject, PROMOTION_RULE, TIER_DEFINITION_RULE } from "./meta-review.js";
 import type { ProcessContainers } from "./process-container.js";
-import { callUpstreamTool, listUpstreamTools, type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface } from "./proxied-mcp.js";
+import { callUpstreamTool, listUpstreamTools, type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface, READ_NEXT_TOOL, readRestOfResponse } from "./proxied-mcp.js";
 import { quarantineAgent } from "./quarantine.js";
 import {
   type AuthorityProfile,
@@ -2498,8 +2498,8 @@ function proxiedGrant(deps: McpDeps, task: Task, server: string, endpoints: Reco
   return proxiedMcpSurface(deps.db, task, { requested, profile, servers: deps.proxiedServers?.() ?? {}, endpoints }).find((grant) => grant.server === server);
 }
 
-/** 代理 MCP の扉(ADR 0327): `/<server>?task=<id>`。`tools/list` は上流の列を付与で絞り、`tools/call` は照合 → 記録 → 転送。帰属の門は
- *  Worker MCP と同じ。 */
+/** 代理 MCP の扉(ADR 0327): `/<server>?task=<id>`。`tools/list` は上流の列を付与で絞って続きを読む盤面の tool を足し、`tools/call` は
+ *  照合 → 記録 → 転送 → 予算まで切る。帰属の門は Worker MCP と同じ。 */
 export function createProxiedMcpRouter(deps: McpDeps): Router {
   return createStatelessMcpRouter((req) => {
     const name = String(req.params.server);
@@ -2511,12 +2511,13 @@ export function createProxiedMcpRouter(deps: McpDeps): Router {
       const endpoints = deps.proxiedEndpoints?.() ?? {};
       const grant = proxiedGrant(deps, resolved.task, name, endpoints, attributedProfile(deps, resolved.task));
       if (!grant) return { tools: [] };
-      return { tools: (await listUpstreamTools(ownEntry(endpoints, name)!, signal)).filter((tool) => grant.tools.includes(tool.name)) };
+      return { tools: [...(await listUpstreamTools(ownEntry(endpoints, name)!, signal)).filter((tool) => grant.tools.includes(tool.name)), READ_NEXT_TOOL] };
     });
     server.server.setRequestHandler(CallToolRequestSchema, ({ params }, { signal }) =>
       runAttributed(deps, taskId, `mcp__${name}__${params.name}`, async (task) => {
         const endpoints = deps.proxiedEndpoints?.() ?? {};
         const grant = proxiedGrant(deps, task, name, endpoints, attributedProfileOrQuarantine(deps, task));
+        if (grant && params.name === READ_NEXT_TOOL.name) return readRestOfResponse(deps.db, task.id, grant, params.arguments?.next);
         if (!grant?.tools.includes(params.name)) throw new DomainError(`the tool ${JSON.stringify(params.name)} of the MCP server ${JSON.stringify(name)} is not granted to this session`);
         return callUpstreamTool(
           deps.db,
