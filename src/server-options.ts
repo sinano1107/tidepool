@@ -61,7 +61,6 @@ import { executionSettingsFor } from "./execution-setting.js";
 import { withGhVersionQuarantine } from "./gh-version-signal.js";
 import { GhCliClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
-import type { ProcessContainers } from "./process-container.js";
 import {
   createProfile,
   deleteProfile,
@@ -93,17 +92,19 @@ import { checkSandboxCapability } from "./sandbox.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
 import type { BoardCallers, ServerOptions, WorkerFactory } from "./server.js";
 import { claudeSubagents, codexSubagents } from "./subagent-ledger.js";
-import { type PickupStopped, resolveTaskAgent, type Task, type TaskType } from "./tasks.js";
-import { type RecordContainerError, TranscriptStore } from "./transcript-store.js";
+import { resolveTaskAgent, type Task, type TaskType } from "./tasks.js";
+import { TranscriptStore } from "./transcript-store.js";
 import type { TranslationClient } from "./translate.js";
 import { tryRead } from "./unattended-failure.js";
 import type { WatchdogConfig } from "./watchdog.js";
-import { CanonicalWorkerRouter, type SpawnFailure, type WorkerAdapter, type WorkerExit, type WorkerExitClassification } from "./worker.js";
+import type { WorkerAdapter } from "./worker.js";
 import { workerArea } from "./worker-area.js";
+import { type WorkerSessionOptions, WorkerSessions } from "./worker-session.js";
 import {
   entryCheckoutPath,
   listRegisteredWorkspaces,
   resolveExecutionWorkspace,
+  resolveWorkspacesBaseDir,
   type WorkspaceConfig,
   type WorkspacesBaseDirSource,
   withRememberedRepoCheck,
@@ -258,97 +259,77 @@ export class LoggingWorker implements WorkerAdapter {
   }
 }
 
-/** 実 CLI worker 1台ぶんの `ClaudeWorkerOptions`。**口の一覧を持つ唯一の場所**で
- *  あり、`buildServerOptions` と同じ理由でここに在る(ADR 0043 / issue #33)。
+/** worker session の module の `WorkerSessionOptions`。盤面へ戻す5つの口の配線はここ1か所(ADR 0544 決定1・2)。
  *
+ *  口の一覧を持つ場所は、この関数と下の adapter 2つぶんの関数だけで、`buildServerOptions` と同じ理由でここに在る(ADR 0043 / issue #33)。
  *  ADR 0041 はこの層を「#172 の類ではない」と除外していた。その根拠は当時の任意
  *  フィールドが `spawn` / `pty` / `enumerateSkills` —— **不在 = 実物を使う**という
- *  テスト用の注入 seam —— だけだったことにある。`moonshotApiKeyFile` などはその類では
- *  ない: 機能そのものであり、渡し忘れても盤面の検査は設定された path の鍵を見て
+ *  テスト用の注入 seam —— だけだったことにある。`boardState` や adapter の `moonshotApiKeyFile` などはその類では
+ *  ない: 機能そのものであり、例えば鍵の path を渡し忘れても盤面の検査は設定された path の鍵を見て
  *  健康と答え、spawn だけが既定の path を読む。したがって網羅の観測をこの層まで
  *  伸ばす —— 一覧をここへ出さなければ、テストが見るのはテスト自身が書いた複製に
  *  しかならない(ADR 0041 §1 / §4)。
  *
- *  `db` / `clock` は WorkerFactory がスケジューラから受け取る実行時の依存なので
- *  合成の入力とは別に取る。 */
-export function buildWorkerOptions(
+ *  `session` は盤面の起動が `WorkerFactory` に渡す実行時の依存なので合成の入力とは別に取る。 */
+export function buildWorkerSessionOptions(
   board: BoardComposition & { registryDir: string },
-  session: {
-    db: Db;
-    clock: Clock;
-    reclaimTimeout: number;
-    containers: ProcessContainers;
-    boardCall: BoardCall;
-    /** ADR 0450 決定2: 盤面の GitHub 身元(MCP と同じ client の有無)。 */
-    githubIdentity?: boolean;
-    onSpawnFailed: (taskId: string, sessionId: number, failure: SpawnFailure, record?: () => void) => void;
-    onRecordContainerFailed: (taskId: string, sessionId: number, err: RecordContainerError) => void;
-    onPickupStopped: (taskId: string, sessionId: number, payload: PickupStopped) => void;
-    onWorkerExited: (taskId: string, exit: WorkerExit, facts: WorkerExitClassification) => void;
-    /** ADR 0344 決定1: transcript の close から投影の同期の手を session の runner で撃つ。 */
-    onSessionCloseStep: (taskId: string, spawnId: number, step: () => void) => unknown;
-    transcripts: TranscriptStore;
-  },
-): ClaudeWorkerOptions {
+  session: Parameters<WorkerFactory>[0],
+): WorkerSessionOptions {
   return {
     db: session.db,
     clock: session.clock,
-    githubIdentity: session.githubIdentity,
-    proxiedEndpoints: board.proxiedEndpoints,
-    // ADR 0201 決定2: 読み切りの上限は watchdog の回収 timeout と同じ値
-    reclaimTimeout: session.reclaimTimeout,
-    // ADR 0099 決定2: 盤面が1つだけ持つ容器の supervisor。`WorkerSessions` は
-    // その中へ spawn し、watchdog は同じ帳簿へ force / reclaimed を撃つ。
-    containers: session.containers,
-    // ADR 0136: skill 列挙が通る Board call の口。容器・上限・force・回収済み観測は
-    // 口の側にあり、adapter は注文するだけである。
-    boardCall: session.boardCall,
     // ADR 0052 決定1: spawn がどの ref を読むか。ここに載っていなければ worker は
     // 既定へ落ちるしかなく、盤面側の resolver だけをリモートへ移しても
     // 「人間の merge を通った内容が spawn に効く」は成立しない。
-    // 組を書き下す2箇所目(3箇所目にして最後は `buildCodexWorkerOptions`。理由は `registrySource` の doc comment)
+    // 組を書き下す2箇所目にして最後(理由は `registrySource` の doc comment)
     registry: { dir: board.registryDir, mode: board.registryMode, homeId: board.boardHomeId },
     agent: board.defaultAgentName,
     auditorName: board.auditorName,
     interviewerName: board.interviewerName,
     workspace: board.workspaceName,
-    workspacesDir: board.workspacesDir,
-    mcpUrl: `http://127.0.0.1:${board.mcpPort}/mcp`,
-    logDir: board.logDir,
-    cliVersion: claudeCliVersion,
+    workspacesDir: resolveWorkspacesBaseDir(board.workspacesDir),
+    // ADR 0450 決定2: 盤面の GitHub 身元(MCP と同じ client の有無)
+    githubIdentity: session.githubIdentity,
+    proxiedEndpoints: board.proxiedEndpoints,
     // ADR 0040: 床そのもの — 重なっている workspace では spawn せず quarantine
     boardState: board.boardState,
-    // ADR 0097 決定4: Moonshot キーの置き場。アダプタが spawn 時にだけ読む
-    moonshotApiKeyFile: board.moonshotApiKeyFile,
+    // ADR 0099 決定2: 盤面が1つだけ持つ容器の supervisor。`WorkerSessions` は
+    // その中へ spawn し、watchdog は同じ帳簿へ force / reclaimed を撃つ。
+    containers: session.containers,
+    // ADR 0149: transcript は盤面側の器が開く
+    transcripts: session.transcripts,
+    // ADR 0201 決定2: 読み切りの上限は watchdog の回収 timeout と同じ値
+    reclaimTimeout: session.reclaimTimeout,
     onSpawnFailed: session.onSpawnFailed,
     onRecordContainerFailed: session.onRecordContainerFailed,
     onPickupStopped: session.onPickupStopped,
     // ADR 0338 決定1: 行の拒否と0ターンの資源の停止もこの束に乗る
     onWorkerExited: session.onWorkerExited,
     onSessionCloseStep: session.onSessionCloseStep,
-    // ADR 0149: transcript は盤面側の器が開く
-    transcripts: session.transcripts,
   };
 }
 
-/** `CodexWorkerOptions` の口の一覧を持つ唯一の場所 —— `buildWorkerOptions` と同じ理由(ADR 0043)。 */
-export function buildCodexWorkerOptions(
-  board: BoardComposition & { registryDir: string },
-  session: Parameters<WorkerFactory>[0],
-): CodexWorkerOptions {
+/** Claude の adapter の `ClaudeWorkerOptions`(`buildWorkerSessionOptions`)。 */
+export function buildWorkerOptions(board: BoardComposition, session: Parameters<WorkerFactory>[0]): ClaudeWorkerOptions {
   return {
     db: session.db,
     clock: session.clock,
-    githubIdentity: session.githubIdentity,
-    proxiedEndpoints: board.proxiedEndpoints,
-    reclaimTimeout: session.reclaimTimeout,
-    containers: session.containers,
-    registry: { dir: board.registryDir, mode: board.registryMode, homeId: board.boardHomeId },
-    agent: board.defaultAgentName,
-    auditorName: board.auditorName,
-    interviewerName: board.interviewerName,
-    workspace: board.workspaceName,
-    workspacesDir: board.workspacesDir,
+    // ADR 0136: skill 列挙が通る Board call の口。容器・上限・force・回収済み観測は
+    // 口の側にあり、adapter は注文するだけである。
+    boardCall: session.boardCall,
+    mcpUrl: `http://127.0.0.1:${board.mcpPort}/mcp`,
+    logDir: board.logDir,
+    cliVersion: claudeCliVersion,
+    // ADR 0097 決定4: Moonshot キーの置き場。アダプタが spawn 時にだけ読む
+    moonshotApiKeyFile: board.moonshotApiKeyFile,
+  };
+}
+
+/** Codex の adapter の `CodexWorkerOptions`(`buildWorkerSessionOptions`)。 */
+export function buildCodexWorkerOptions(board: BoardComposition, session: Parameters<WorkerFactory>[0]): CodexWorkerOptions {
+  return {
+    db: session.db,
+    clock: session.clock,
     mcpUrl: `http://127.0.0.1:${board.mcpPort}/mcp`,
     transcripts: session.transcripts,
     codexHome: board.codexHome,
@@ -357,12 +338,6 @@ export function buildCodexWorkerOptions(
     cliVersion: CODEX_CLI_VERSION,
     // ADR 0259 決定2・3: 起動時の skill の列挙と観測が通る口
     boardCall: session.boardCall,
-    boardState: board.boardState,
-    onSpawnFailed: session.onSpawnFailed,
-    onRecordContainerFailed: session.onRecordContainerFailed,
-    onPickupStopped: session.onPickupStopped,
-    onWorkerExited: session.onWorkerExited,
-    onSessionCloseStep: session.onSessionCloseStep,
     // ADR 0261 決定1・3: 渡し忘れは「Codex の上限到達による exit が報告なき exit の failure question になる」形で静かに fail する。
     // pickup の観測と同じ instance —— 互換の検査の済みを共有し、exit のたびに検査し直さない
     usageProbe: session.openaiUsage,
@@ -376,13 +351,10 @@ export function buildWorkerFactory(board: BoardComposition): WorkerFactory {
   const { registryDir } = board;
   if (!registryDir) return () => new LoggingWorker();
   return (session) =>
-    new CanonicalWorkerRouter({
-      id: board.defaultAgentName,
-      adapters: {
-        "claude-code": new ClaudeCodeWorker(buildWorkerOptions({ ...board, registryDir }, session)),
-        codex: new CodexWorker(buildCodexWorkerOptions({ ...board, registryDir }, session)),
-      },
-    });
+    new WorkerSessions(buildWorkerSessionOptions({ ...board, registryDir }, session), () => ({
+      "claude-code": new ClaudeCodeWorker(buildWorkerOptions(board, session)),
+      codex: new CodexWorker(buildCodexWorkerOptions(board, session)),
+    }));
 }
 
 /** pickup の除外判定と queue の skipped 表示が共有する口。ここで選ばれた設定が
@@ -486,8 +458,8 @@ export function declaredRegistryMode(registryDir: string | undefined): RegistryM
  *  無ければ registry という概念自体が無い盤面なので undefined —— 呼び出し側の
  *  `registryDir` ゲートはこの不在の検査そのものに置き換わる。
  *
- *  `buildWorkerOptions` と `buildCodexWorkerOptions` だけはここを通らない: あちらの `board` は型で
- *  `registryDir: string` に絞られており、両 adapter の `registry` は任意では
+ *  `buildWorkerSessionOptions` だけはここを通らない: あちらの `board` は型で
+ *  `registryDir: string` に絞られており、module の `registry` は任意では
  *  ない口なので、undefined を許す面と噛み合わない。 */
 function registrySource(board: BoardComposition): RegistrySource | undefined {
   return board.registryDir ? { dir: board.registryDir, mode: board.registryMode, homeId: board.boardHomeId } : undefined;

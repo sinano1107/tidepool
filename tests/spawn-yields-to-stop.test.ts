@@ -1,8 +1,6 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
-import type { ClaudeCodeWorker } from "../src/claude-worker.js";
-import type { CodexWorker } from "../src/codex-worker.js";
 import { openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
@@ -15,6 +13,7 @@ import { Slot } from "../src/slot.js";
 import { answerQuestion, cancelTaskDirectly, getTask, listBoard, listChildren, pickupTask, registerTask, returnToQueue } from "../src/tasks.js";
 import { liveSession, markTeardown, sessionInTeardown } from "../src/teardown.js";
 import { recordHumanStop, spawnFailureHandler } from "../src/watchdog.js";
+import type { WorkerSessions } from "../src/worker-session.js";
 
 import type { WorkspaceConfig } from "../src/workspace.js";
 import {
@@ -176,7 +175,7 @@ function holdNth(nth = 1) {
 type CheckoutAt = { dir: string; workspace: string; workspacesDir?: string };
 
 async function bootWithAdapter(
-  build: (deps: Parameters<WorkerFactory>[0]) => ClaudeCodeWorker | CodexWorker,
+  build: (deps: Parameters<WorkerFactory>[0]) => WorkerSessions,
   provider: Provider,
   at: CheckoutAt,
   board: { workspace?: WorkspaceConfig; dir?: string } = {},
@@ -264,7 +263,7 @@ async function bootCodexHeldAt(holdAt: 1 | 2) {
     "openai",
     { dir: registryDir, workspace: "work", workspacesDir: tmpdir() },
   );
-  return { proc, release: hold.release, boardCalls: hold.calls };
+  return { proc, release: hold.release, boardCalls: hold.calls, codexHomesDir };
 }
 
 const WINDOWS = [
@@ -293,6 +292,8 @@ for (const [window, boot, boardCallsAtStop] of WINDOWS) {
 
     expect(proc.calls).toHaveLength(0);
     if ("boardCalls" in booted) expect(booted.boardCalls()).toBe(boardCallsAtStop);
+    // adapter が検査の間に作った一時 dir も残らない
+    expect([t.areaPath, ...("codexHomesDir" in booted ? [booted.codexHomesDir] : [])].flatMap((dir) => readdirSync(dir)).filter((name) => name.startsWith(task.id))).toEqual([]);
     const kinds = (await events(task.id)).map((e) => e.kind);
     expect(kinds).not.toContain("worker_spawned");
     expect(kinds).not.toContain("spawn_failed");

@@ -2,13 +2,12 @@ import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import type { ClaudeCodeWorker } from "../src/claude-worker.js";
-import type { CodexWorker } from "../src/codex-worker.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
 import type { Provider } from "../src/provider.js";
 import { UNCLOSED_SESSION_QUESTION_TITLE } from "../src/quarantine.js";
 import type { WorkerFactory } from "../src/server.js";
 import { moveTask, registerTask } from "../src/tasks.js";
+import type { WorkerSessions } from "../src/worker-session.js";
 
 import { cliFailureStream, closedCodexSkillsCall, FakeContainerRuntime, healthyOpenai, noSkillPings, recordingSpawn, withHealthyUsage } from "./fakes.js";
 import {
@@ -486,7 +485,7 @@ type CheckoutAt = { dir: string; workspace: string; workspacesDir?: string };
 
 /** 実 adapter を盤面に載せる。checkUsage だけは健全な固定値にする(pty を起こさない)。 */
 async function bootWithAdapter(
-  build: (deps: Parameters<WorkerFactory>[0]) => ClaudeCodeWorker | CodexWorker,
+  build: (deps: Parameters<WorkerFactory>[0]) => WorkerSessions,
   at: CheckoutAt,
   provider: Provider = "anthropic",
 ) {

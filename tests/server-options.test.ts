@@ -7,20 +7,20 @@ import { expect, it, vi } from "vitest";
 import type { CreateAgentInput } from "../src/agent-create.js";
 import { writeRegistryMark } from "../src/belonging-mark.js";
 import type { CodexAppServerProbe } from "../src/codex-app-server.js";
-import { CodexWorker } from "../src/codex-worker.js";
 import { openDb } from "../src/db.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
 import { GitHubAuth } from "../src/github-auth.js";
 import { openQuarantineValues, QUARANTINES } from "../src/quarantine.js";
 import { InvalidAgentDefinitionError, UnknownAgentError } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable.js";
-import type { ServerOptions } from "../src/server.js";
+import type { ServerOptions, WorkerFactory } from "../src/server.js";
 import {
   type BoardComposition,
   buildCodexWorkerOptions,
   buildServerOptions,
   buildWorkerFactory,
   buildWorkerOptions,
+  buildWorkerSessionOptions,
   declaredRegistryMode,
   WATCHDOG,
 } from "../src/server-options.js";
@@ -36,8 +36,8 @@ import { tempDir } from "./temp-dir.js";
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 /** 盤面1台ぶんの入力。渡すのは env 由来のスカラと、合成 root でしか作れない
- *  部品だけで、**口の一覧はここには無い** —— 一覧を持つのは `buildServerOptions`
- *  と `buildWorkerOptions` だけである。
+ *  部品だけで、**口の一覧はここには無い** —— 一覧を持つのは `buildServerOptions` と
+ *  `buildWorkerSessionOptions` / `buildWorkerOptions` / `buildCodexWorkerOptions` だけである。
  *
  *  ADR 0041 §1 はこれを「`ServerOptions` のキーを1つも含まない」と書き、再演は
  *  **構造的に**不可能だとしていたが、**それは文字通りには成立していない**
@@ -53,6 +53,23 @@ vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 function buildOptions(board: BoardComposition) {
   return buildServerOptions(board, openDb(":memory:"));
 }
+
+/** 盤面の起動が `WorkerFactory` に渡すもの。口の一覧を見る検査だけが使い、中身は動かさない。 */
+const bootDeps = (over: Partial<Parameters<WorkerFactory>[0]> = {}): Parameters<WorkerFactory>[0] => ({
+  db: openDb(":memory:"),
+  clock: new FakeClock(),
+  reclaimTimeout: 1,
+  ...containerHarness(fakeContainers()),
+  githubIdentity: false,
+  openaiUsage: undefined,
+  onSpawnFailed: () => {},
+  onRecordContainerFailed: () => {},
+  onPickupStopped: () => {},
+  onWorkerExited: () => {},
+  onSessionCloseStep: () => {},
+  transcripts: new TranscriptStore("/nonexistent/worker-logs"),
+  ...over,
+});
 
 // ADR 0512 決定2: 起動時の復旧が Codex の spawn ごとの HOME の置き場を task の接頭辞で掃く —— 合成はその置き場を盤面へ渡す
 it("合成は盤面の家の Codex の HOME の置き場を盤面の復旧へ渡す", async () => {
@@ -74,7 +91,7 @@ it("Codex の実測した required MCP 起動失敗は合成された口を通�
     openaiUsage: healthyOpenai,
     taskExecutionCandidates: (task) => executionSettingsFor(t.db, { provider: ["openai"] }, task),
     workerAdapter: (deps) => {
-      const worker = new CodexWorker({ ...buildCodexWorkerOptions(board, deps), boardCall: closedCodexSkillsCall() });
+      const worker = buildWorkerFactory(board)({ ...deps, boardCall: closedCodexSkillsCall() });
       // scheduler の準備は task の checkout を開いてから spawn する(ADR 0356 決定2)。この盤面は workspace を追跡しないので、
       // 開いた event だけを registry の workspace の在り処で先に置く
       const start = worker.start.bind(worker);
@@ -142,12 +159,8 @@ Codex agent.
 // 盤面側の resolver だけが remote を読む——という ADR 0052 が直した壊れ方に戻る。
 it("worker options は宣言された registryMode を運ぶ(ADR 0052 / ADR 0043)", async () => {
   const registryDir = await makeRegistry();
-  const clock = new FakeClock();
 
-  const options = buildWorkerOptions(
-    { ...composition(), registryDir, registryMode: "remote-backed", workspaceName: "tidepool" },
-    { db: openDb(":memory:"), clock, reclaimTimeout: 1, ...containerHarness(fakeContainers()), onSpawnFailed: () => {}, onRecordContainerFailed: () => {}, onPickupStopped: () => {}, onWorkerExited: () => {}, onSessionCloseStep: () => {}, transcripts: new TranscriptStore("/nonexistent/worker-logs") },
-  );
+  const options = buildWorkerSessionOptions({ ...composition(), registryDir, registryMode: "remote-backed", workspaceName: "tidepool" }, bootDeps());
 
   expect(options.registry.mode).toBe("remote-backed");
 });
@@ -498,37 +511,45 @@ it("main.ts は buildServerOptions が組み立てたオプションで盤面を
  *  鍵が無ければ moonshot の worker だけが起動に失敗し、別の鍵があれば黙ってそれで走る。
  *  除外一覧をテスト側に置くのは ADR 0041 §3 と同じ理由 —— 除外を1つ増やすことは
  *  「その口は本番で永久に立たない」という宣言だからである。 */
-it("ClaudeWorkerOptions の任意フィールドは、テスト用の注入 seam を除いて全て組み立てられる(ADR 0043)", async () => {
+it("ClaudeWorkerOptions の任意フィールドは、テスト用の注入 seam を除いて全て組み立てられる(ADR 0043)", () => {
   const optional = optionalFields("claude-worker.ts", "ClaudeWorkerOptions");
   // 走査が壊れていないことの control(server 側の網羅テストと同じ形)
-  expect(optional).toEqual(expect.arrayContaining(["moonshotApiKeyFile", "pty", "boardState"]));
+  expect(optional).toEqual(expect.arrayContaining(["moonshotApiKeyFile", "pty", "cliVersion"]));
 
-  const registryDir = await makeRegistry();
   const emitted = new Set(
-    Object.keys(buildWorkerOptions({ ...composition(), registryDir }, { db: openDb(":memory:"), clock: new FakeClock(), reclaimTimeout: 1, ...containerHarness(fakeContainers()), onSpawnFailed: () => {}, onRecordContainerFailed: () => {}, onPickupStopped: () => {}, onWorkerExited: () => {}, onSessionCloseStep: () => {}, transcripts: new TranscriptStore("/nonexistent/worker-logs") })),
+    Object.keys(buildWorkerOptions(composition(), bootDeps())),
   );
   // 不在が正当なのは注入 seam の3つだけ(同梱集合の ping は ADR 0335 決定2)—— そこでの不在は「機能が静かに切れる」
   // ではなく「実プロセスを使う」を意味する(ADR 0027 の fake 注入の形)。#463 で
-  // `spawn` はここから消えた: worker session の process 境界は容器機構(必須の
+  // `spawn` はここから消えた: worker session の process 境界は容器機構(module の必須の
   // `containers`)の側にあり、adapter がそれを迂回して spawn する口はもう無い。
   expect(optional.filter((key) => !emitted.has(key))).toEqual(["pty", "enumerateSkills", "enumerateHostSkills"]);
 });
 
 /** 同じ網羅を `CodexWorkerOptions` にも掛ける(ADR 0261)。使用量の読み口は、渡し忘れれば
  *  「Codex の上限到達による exit が報告なき exit の failure question に落ちる」形で静かに壊れる。 */
-it("CodexWorkerOptions の任意フィールドは全て組み立てられ、使用量の読み口は盤面の openaiUsage と同じ probe である(ADR 0043 / ADR 0261)", async () => {
+it("CodexWorkerOptions の任意フィールドは全て組み立てられ、使用量の読み口は盤面の openaiUsage と同じ probe である(ADR 0043 / ADR 0261)", () => {
   const optional = optionalFields("codex-worker.ts", "CodexWorkerOptions");
   // 走査が壊れていないことの control
-  expect(optional).toEqual(expect.arrayContaining(["usageProbe", "reclaimTimeout"]));
+  expect(optional).toEqual(expect.arrayContaining(["usageProbe"]));
+
+  const openaiUsage: CodexAppServerProbe = async () => ({ status: "unobservable", provider: "openai", cliVersion: null, reason: "fake" });
+  const options = buildCodexWorkerOptions(composition(), bootDeps({ openaiUsage }));
+  expect(optional.filter((key) => !Object.keys(options).includes(key))).toEqual([]);
+  expect(options.usageProbe).toBe(openaiUsage);
+});
+
+/** 同じ網羅を worker session の module にも掛ける(ADR 0544 決定2: 盤面へ戻す口と、どの Harness でも同じ材料は module が持つ)。 */
+it("WorkerSessionOptions の任意フィールドは全て組み立てられ、exit の口は盤面が渡したものである(ADR 0043)", async () => {
+  const optional = optionalFields("worker-session.ts", "WorkerSessionOptions");
+  // 走査が壊れていないことの control
+  expect(optional).toEqual(expect.arrayContaining(["boardState", "reclaimTimeout"]));
 
   const registryDir = await makeRegistry();
-  const harness = containerHarness(fakeContainers());
   const onWorkerExited = () => {};
-  const openaiUsage: CodexAppServerProbe = async () => ({ status: "unobservable", provider: "openai", cliVersion: null, reason: "fake" });
-  const options = buildCodexWorkerOptions({ ...composition(), registryDir }, { db: openDb(":memory:"), clock: new FakeClock(), reclaimTimeout: 1, ...harness, githubIdentity: false, openaiUsage, onSpawnFailed: () => {}, onRecordContainerFailed: () => {}, onPickupStopped: () => {}, onWorkerExited, onSessionCloseStep: () => {}, transcripts: new TranscriptStore("/nonexistent/worker-logs") });
+  const options = buildWorkerSessionOptions({ ...composition(), registryDir }, bootDeps({ onWorkerExited }));
   expect(optional.filter((key) => !Object.keys(options).includes(key))).toEqual([]);
   expect(options.onWorkerExited).toBe(onWorkerExited);
-  expect(options.usageProbe).toBe(openaiUsage);
 });
 
 /** 上の網羅は `buildWorkerOptions` の戻り値を見ている。本番の worker がその
@@ -546,6 +567,7 @@ it("worker options の口の一覧は main.ts に戻っていない(ADR 0043)", 
   // 本番の合成が実際にその一覧を使っていること(呼び出しの**形**は主張しない)
   expect(source("server-options.ts")).toMatch(/new ClaudeCodeWorker\(\s*buildWorkerOptions\(/);
   expect(source("server-options.ts")).toMatch(/new CodexWorker\(\s*buildCodexWorkerOptions\(/);
+  expect(source("server-options.ts")).toMatch(/new WorkerSessions\(\s*buildWorkerSessionOptions\(/);
 });
 
 /** `quarantineResolvers` の2つの写像を実 registry から撃つ(#1013)。手書きの lambda で

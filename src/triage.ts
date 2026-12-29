@@ -375,7 +375,7 @@ export function registerRcaReview(
  *    a value baked here at commit time — and, unlike an unset work
  *    assignee, pickup leaves it unset too (ADR 0233 決定3). This relies on the
  *    agent-quarantine gate (`typeAwareDefaultAgentSql`, `nextSlotTask`/
- *    `listQueue`), claude-worker.ts's spawn resolution, and mcp.ts's
+ *    `listQueue`), worker-session.ts's spawn resolution, and mcp.ts's
  *    attribution all being type-aware — a `review` task's unset `assignee`
  *    falls back to the Auditor pointer, never `defaultAgentName` (issue #42).
  */

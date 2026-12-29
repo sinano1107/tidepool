@@ -100,12 +100,14 @@ import type {
   StopAttributionInput,
   StopBehaviorDraftInput,
 } from "../src/retrospective.js";
+import { taskTempPrefix } from "../src/session-close.js";
 import type { Task } from "../src/tasks.js";
 import { recordSession, TranscriptStore, workerPromptRecord } from "../src/transcript-store.js";
 import type { TranslationClient, TranslationResult } from "../src/translate.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
 import type { WorkerAdapter, WorkerExit } from "../src/worker.js";
 import type { AreaAmounts, WorkerArea } from "../src/worker-area.js";
+import type { HarnessAdapter, HarnessSession, SessionPickup } from "../src/worker-session.js";
 import { protectedBranch, type WorkspaceConfig } from "../src/workspace.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -375,6 +377,59 @@ export class ScriptedWorker implements WorkerAdapter {
   scriptUsage(resultText: string | null): void {
     this.usageText = resultText;
   }
+}
+
+/** 台本どおりに答える偽の Harness(ADR 0544)。`WorkerSessions` に差すと、記録・容器・片付けは本物のまま走る。既定の検査は本物と同じく一時 dir を
+ *  1つ作ってから「走らせてよい」と答える。process は `FakeContainerRuntime` に渡した口が作る。 */
+export class ScriptedHarness implements HarnessAdapter {
+  /** 検査に渡された材料を、呼ばれた順に。 */
+  readonly checked: SessionPickup[] = [];
+  /** 検査の答え。dir はもう載っている。同期で投げるか答えれば、検査の同期の部分になる。 */
+  answer: (pickup: SessionPickup) => ReturnType<HarnessAdapter["check"]> = async (pickup) => ({ run: this.session(pickup) });
+
+  constructor(private readonly harness: Harness, private readonly clock: Clock) {}
+
+  check(pickup: SessionPickup): ReturnType<HarnessAdapter["check"]> {
+    this.checked.push(pickup);
+    pickup.sessionDirs.push(mkdtempSync(join(pickup.areaPath, taskTempPrefix(pickup.task.id))));
+    return this.answer(pickup);
+  }
+
+  session(pickup: SessionPickup): HarnessSession {
+    return {
+      facts: {
+        harness: this.harness,
+        cli_version: "scripted 1.0",
+        skills: { workspace: [], host: [], permitted: [], withheld: [] },
+        unlock_missing: [],
+        unlock_dropped_keys: [],
+        write_target_instructions: [],
+      },
+      injection: { injected: [], prBodyForm: undefined, missing: undefined, carried: new Set(), fromWriteTarget: [], skillCallNames: new Map(), unlockMissing: [], unlockDroppedKeys: [], copyDir: undefined },
+      doctrine: "scripted doctrine",
+      launchForm: ({ spawnedEventId, prompt }) => ({
+        command: "/opt/scripted",
+        args: [String(spawnedEventId)],
+        env: { TMPDIR: pickup.sessionDirs[0] },
+        cwd: pickup.place.path,
+        prompt: prompt.user,
+        ledgers: {},
+      }),
+      readLine: () => undefined,
+      exit: () => ({
+        fields: { usage: null, reported_error: null, last_message: null, model_swaps: [], refusals: [], turn_ran: true, allowlist_refusals: {} },
+        cap: { capInterrupted: false },
+      }),
+      foldUp: { signal: "SIGINT" },
+    };
+  }
+
+  /** その task の検査が作った一時 dir のうち、まだ在るもの。 */
+  leftDirs(taskId: string): string[] {
+    return this.checked.flatMap(({ task, sessionDirs }) => (task.id === taskId ? sessionDirs : [])).filter((dir) => existsSync(dir));
+  }
+
+  checkUsage = async () => healthyUsageText(this.clock.now());
 }
 
 /** Scripted stand-in at the PTY boundary (issue #81 / ADR 0028): the test

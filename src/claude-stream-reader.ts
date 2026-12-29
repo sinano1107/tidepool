@@ -48,8 +48,9 @@ function isModelUsageEntry(value: unknown): value is ModelUsageEntry {
   return [entry.inputTokens, entry.outputTokens, entry.cacheReadInputTokens, entry.cacheCreationInputTokens, entry.costUSD].every((field) => typeof field === "number");
 }
 
-/** Fail-closed like the adapter's vendor-shape handling (claude-worker.ts:
- *  `checkUsage`'s try/catch, the quarantine-on-drift paths in `start()`): a
+/** Fail-closed like the adapter's vendor-shape handling (`checkUsage`'s
+ *  try/catch in claude-worker.ts) and the quarantine-on-drift paths in
+ *  `WorkerSessions` (worker-session.ts): a
  *  `result` line whose `usage`/`total_cost_usd` don't match the expected
  *  shape is treated as no result at all, never cast through blind and left
  *  to throw later inside a stdout "data" handler. */

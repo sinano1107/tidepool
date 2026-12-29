@@ -109,6 +109,7 @@ import { startWatchdog, type WatchdogConfig } from "../src/watchdog.js";
 import type { WorkerAdapter, WorkerExit, WorkerExitClassification } from "../src/worker.js";
 import { homeWorkerArea } from "../src/worker-area.js";
 import type { WorkerMcpReachabilityProbe } from "../src/worker-mcp-reachability.js";
+import { type WorkerSessionOptions, WorkerSessions } from "../src/worker-session.js";
 import {
   acceptWorkerTip,
   announceHeadRepo,
@@ -610,11 +611,15 @@ export function apiRouterForRoutes(db: Db): ReturnType<typeof createApiRouter> {
   );
 }
 
-/** adapter が盤面へ戻す5つの口(#5446)。 */
-type BoardCallbacks = Pick<CodexWorkerOptions, "onSpawnFailed" | "onRecordContainerFailed" | "onPickupStopped" | "onWorkerExited" | "onSessionCloseStep">;
+/** module が盤面へ戻す5つの口(#5446)。 */
+type BoardCallbacks = Pick<WorkerSessionOptions, "onSpawnFailed" | "onRecordContainerFailed" | "onPickupStopped" | "onWorkerExited" | "onSessionCloseStep">;
 type WithoutBoard<Options> = Omit<Options, keyof BoardCallbacks> & Partial<BoardCallbacks>;
 type BoardDeps = Parameters<WorkerFactory>[0];
 type OnBoard<Options> = Omit<Options, keyof BoardDeps> & { boardCall?: BoardCall };
+/** module と adapter 1つの option を1つに平らにしたもの。基点は渡さなければ既定。 */
+type SessionOptions<Adapter> = Omit<WorkerSessionOptions, "workspacesDir"> & { workspacesDir?: string } & Adapter;
+export type ClaudeSessionOptions = SessionOptions<ClaudeWorkerOptions>;
+export type CodexSessionOptions = SessionOptions<CodexWorkerOptions>;
 
 /** 盤面の無いテストが渡さなかった口の代わり: 記録の手と step はその場で撃ち、exit の `writes` は分類が Promise なら解決を待って撃つ。
  *  撃つものを渡されない2つ(記録の器の失敗・pickup の停止)は何もしない。明示の `undefined` も渡さなかったものに数える。 */
@@ -626,13 +631,24 @@ const boardCallbacks = (given: Partial<BoardCallbacks>): BoardCallbacks => ({
   onSessionCloseStep: given.onSessionCloseStep ?? ((_taskId, _spawnId, step) => step()),
 });
 
-/** テストが adapter を作る場所はここだけ(#5446)。盤面に載せないものは `claudeWorker` / `codexWorker`、盤面に載せるものは盤面の `deps` を
- *  丸ごと受ける `…OnBoard` で作る。例外は合成の option を検査する `server-options.test.ts`。 */
-export const claudeWorker = (options: WithoutBoard<ClaudeWorkerOptions>) => new ClaudeCodeWorker({ ...options, ...boardCallbacks(options) });
-export const codexWorker = (options: WithoutBoard<CodexWorkerOptions>) => new CodexWorker({ ...options, ...boardCallbacks(options) });
-export const claudeWorkerOnBoard = (deps: BoardDeps, options: OnBoard<ClaudeWorkerOptions>) => claudeWorker({ ...deps, ...options });
+/** worker session の module に `harnesses` を差す。テストが module を作る場所はここだけ(#5446)で、例外は合成の option を検査する
+ *  `server-options.test.ts`。 */
+export const workerSessions = (options: WithoutBoard<SessionOptions<unknown>>, harnesses: ReturnType<ConstructorParameters<typeof WorkerSessions>[1]>) =>
+  new WorkerSessions({ ...options, ...boardCallbacks(options), workspacesDir: resolveWorkspacesBaseDir(options.workspacesDir) }, () => harnesses);
+
+/** 実物の adapter を1つだけ差した module。どの Provider の実行設定もその adapter に届く —— 正準でない Provider を断るのは adapter 自身である。
+ *  盤面に載せないものは `claudeWorker` / `codexWorker`、盤面に載せるものは盤面の `deps` を丸ごと受ける `…OnBoard` で作る。 */
+export const claudeWorker = (options: WithoutBoard<ClaudeSessionOptions>) => {
+  const claude = new ClaudeCodeWorker(options);
+  return workerSessions(options, { "claude-code": claude, codex: claude });
+};
+export const codexWorker = (options: WithoutBoard<CodexSessionOptions>) => {
+  const codex = new CodexWorker(options);
+  return workerSessions(options, { "claude-code": Object.assign(codex, { checkUsage: async () => null }), codex });
+};
+export const claudeWorkerOnBoard = (deps: BoardDeps, options: OnBoard<ClaudeSessionOptions>) => claudeWorker({ ...deps, ...options });
 // 使用量の口は盤面と adapter で名前が違う —— `buildCodexWorkerOptions` と同じ対応で渡す
-export const codexWorkerOnBoard = (deps: BoardDeps, options: OnBoard<CodexWorkerOptions>) => codexWorker({ ...deps, usageProbe: deps.openaiUsage, ...options });
+export const codexWorkerOnBoard = (deps: BoardDeps, options: OnBoard<CodexSessionOptions>) => codexWorker({ ...deps, usageProbe: deps.openaiUsage, ...options });
 
 /** 実物の Claude adapter で `workspace` を追跡する盤面を起こす(spawn は `proc` が記録するだけ)。`beforeStart` は pickup の準備の後・
  *  adapter の start の前に撃つ。 */

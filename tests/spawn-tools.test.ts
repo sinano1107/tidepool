@@ -8,7 +8,7 @@ import { spawnTools } from "../src/claude-worker.js";
  *  なく向きを反転させた allowlist で閉じる。
  *
  *  `spawnAllowedTools` / `reviewToolDenials` と同じ「組み立ては純関数、配線は
- *  launch() 側」の分離。**期待値はこのファイル側の独立した literal** で書く —
+ *  session() 側」の分離。**期待値はこのファイル側の独立した literal** で書く —
  *  実装を import して組み立て直すとコードが計算する通りに期待値も計算する
  *  トートロジーになる(tests/review-tool-denials.test.ts の線)。review の13本も
  *  「work から3本引いた」ではなく手で全量を綴る。 */

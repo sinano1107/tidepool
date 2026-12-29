@@ -272,7 +272,7 @@ function rosterLine(agent: RosterAgent): string {
  *  `human` (never a registry agent) draws `HUMAN_ROSTER_AGENT` only when
  *  explicitly listed. Absent/empty `assignable_to` → undefined (nothing to
  *  push). Names drifted out of the registry are silently skipped, same
- *  fail-closed spirit as the adapters' registry-drift handling — and so are
+ *  fail-closed spirit as `WorkerSessions`' registry-drift handling — and so are
  *  names resolving to the built-in agent, which never runs delegated work
  *  (ADR 0235; a shadowing entry is an ordinary agent and stays). */
 function buildRoster(

@@ -334,8 +334,8 @@ const REPAIR_GUIDANCE = {
   },
 } satisfies Record<string, Column>;
 
-/** The worker's preparation, in both adapters. `passOn` ends in the scheduler's outer catch (`pickupNeverRan`), or, in the Codex adapter's
- *  asynchronous part, in `codexNeverRan`. */
+/** The worker's preparation. `passOn` ends in the scheduler's outer catch (`pickupNeverRan`), or, once `start` has returned, in
+ *  `workerNeverRan`. */
 const WORKER_PREPARATION = {
   /** Resolving the agent. */
   agentResolution: {
@@ -373,18 +373,6 @@ const WORKER_PREPARATION = {
     host: decided("passOn", "0433 決定5"),
     unclassified: decided("passOn", "0433 決定2"),
   },
-  /** Claude: everything after `start` returned, up to the wiring of the spawned child. */
-  claudeNeverRan: {
-    ...cells(
-      unreached("spawnFailed"),
-      // `stopRaised`: nothing after `start` returned loads the registry; `launch` is handed the one `start` loaded (#5074)
-      "stopRaised",
-      "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion",
-      "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
-    ),
-    recordContainer: decided("recordContainerHalt", "0266 決定4"),
-    unclassified: decided("spawnFailed", "0149 決定6"),
-  },
   /** Codex: the skill check of the task checkout. */
   codexSkillCheck: allButUnclassified(unreached("spawnFailed"), decided("spawnFailed", "0259 決定6")),
   /** Codex: opening the throwaway checkout of the protected branch's tip, for the second skill check. */
@@ -411,8 +399,8 @@ const WORKER_PREPARATION = {
     // Nothing here loads the registry, so none arrives; today's catch rethrows one all the same
     stopRaised: decided("passOn", "0444 決定3"),
   },
-  /** Codex: everything after `start` returned its promise, up to the wiring of the spawned child. */
-  codexNeverRan: {
+  /** `WorkerSessions`, for both Harnesses: everything after `start` returned its promise, up to the wiring of the spawned child. */
+  workerNeverRan: {
     ...cells(
       unreached("spawnFailed"),
       "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion",
@@ -751,7 +739,7 @@ const nameLookup = {
 /** The teardown and the release it runs. Human doors share parts of the release: the answer to the allotment's stop runs all of it, the answer that
  *  accepts a workspace's repair runs `taskCheckoutCarry` and what is under it, and the answer to a held checkout runs `worktreeSetAside`. */
 const TEARDOWN = {
-  /** Shared by the pickup, the adapters, landing and the door that starts human work (`resolveOrQuarantine`). `passOn` goes to the caller. */
+  /** Shared by the pickup, `WorkerSessions`, landing and the door that starts human work (`resolveOrQuarantine`). `passOn` goes to the caller. */
   workspaceLookup: nameLookup,
   /** The place the teardown releases. The hand also removes the checkouts that need no place. `passOn` goes to `teardownHand`, or refuses the
    *  answer that ran the teardown or the release again. */
@@ -760,7 +748,7 @@ const TEARDOWN = {
   sessionCloseHand: allButUnclassified(unreached("unclosedSession"), decided("unclosedSession", "0344 決定1")),
   /** The start-up's recovery of a session the last board left unclosed. The catch also ends the scan (ADR 0344 決定2): the next start closes the rest. */
   unclosedSessionRecovery: allButUnclassified(unreached("unclosedSession"), decided("unclosedSession", "0344 決定2")),
-  /** Removing a directory of a session, shared by the adapters and that recovery. Its failure must not stop the closing. */
+  /** Removing a directory of a session, shared by `WorkerSessions` and that recovery. Its failure must not stop the closing. */
   sessionDirRemoval: allButUnclassified(unreached("logged"), copied("logged", 5129)),
   /** Every other hand of the teardown, while its session holds the slot. `holdForRegistry` asks nothing: the answer to the registry's stop runs the
    *  hand again. */
@@ -1297,7 +1285,7 @@ const PICKUP_READS = {
   },
 } satisfies Record<string, ReadDeclaration>;
 
-/** The adapters' reads. The answers to a Quarantine read the Claude CLI's version and the Codex capability too. `unclassified` is decided only
+/** The reads of the worker's preparation. The answers to a Quarantine read the Claude CLI's version and the Codex capability too. `unclassified` is decided only
  *  where the decision settles the whole row, a board bug included; where a board bug would go elsewhere (ADR 0433 決定2), #5078 decides. */
 const WORKER_PREPARATION_READS = {
   /** The two pings that enumerate the skills and subagents. Unreadable ends as `spawn_failed`, where a board bug goes too. */

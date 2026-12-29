@@ -4,7 +4,6 @@ import { AGENT_EMAIL_DOMAIN } from "./commit-references.js";
 import type { EventPayload, ModelSwap, RowRefusal } from "./events.js";
 import type { ExecutionSetting } from "./execution-setting.js";
 import type { InjectionQuery } from "./memory.js";
-import { canonicalHarness, type Harness } from "./registry.js";
 import type { SessionStoppedByResource, Task } from "./tasks.js";
 import type { TeardownAction } from "./teardown.js";
 
@@ -110,10 +109,10 @@ export interface WorkerExitClassification {
 }
 
 /** Boundary between the board and whatever executes tasks (design principle 7:
- *  the board speaks tasks; adapters speak vendors). The real adapters run
- *  their CLI through `WorkerSessions`; tests substitute a scripted fake here.
+ *  the board speaks tasks; adapters speak vendors). The real one is
+ *  `WorkerSessions`, which asks the vendors' `HarnessAdapter`s; tests substitute a scripted fake here.
  *
- *  終了の語彙のうち adapter が持つのは**畳み込み停止だけ**である(ADR 0099
+ *  終了の語彙のうちこの口が持つのは**畳み込み停止だけ**である(ADR 0099
  *  決定1/2): 強制回収と回収済み観測は worker 容器への操作であり、盤面側の
  *  supervisor(`ProcessContainers`)が1度だけ書く。 */
 export interface WorkerAdapter {
@@ -150,37 +149,4 @@ export interface WorkerAdapter {
    *  failed (spawn error, non-zero exit, unparseable JSON). The scheduler
    *  treats a null the same as an unrecognized snapshot — fail-closed. */
   checkUsage(): Promise<string | null>;
-}
-
-/** The board-facing adapter that selects the one canonical Harness for a
- *  picked task. Each vendor adapter has its own `WorkerSessions`, which keeps the live root children; broadcasting
- *  graceful stop is safe because unknown task ids are no-ops and avoids a
- *  second routing table that could drift from process reality. */
-export class CanonicalWorkerRouter implements WorkerAdapter {
-  readonly id: string;
-  private readonly adapters: Record<Harness, WorkerAdapter>;
-
-  constructor(options: {
-    id: string;
-    adapters: Record<Harness, WorkerAdapter>;
-  }) {
-    this.id = options.id;
-    this.adapters = options.adapters;
-  }
-
-  start(task: Task, sessionId: number, setting: ExecutionSetting, query?: InjectionQuery): void {
-    // 選ばれた実行設定の Provider の正準経路へ出す —— 「どの Harness で
-    // 走るか」を Provider と別に解決すると、選択と dispatch がずれる(ADR 0098)。
-    this.adapters[canonicalHarness(setting.provider)].start(task, sessionId, setting, query);
-  }
-
-  gracefulStop(taskId: string): void {
-    for (const adapter of Object.values(this.adapters)) adapter.gracefulStop(taskId);
-  }
-
-  /** Provider-specific usage selection belongs to #454. Until that slice,
-   *  preserve the existing Claude board usage observation unchanged. */
-  checkUsage(): Promise<string | null> {
-    return this.adapters["claude-code"].checkUsage();
-  }
 }

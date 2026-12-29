@@ -6,7 +6,7 @@ import { spawnAllowedTools } from "../src/claude-worker.js";
  *  走る。どちらも「非許可は全部拒否」ではなく「ルールが何も言っていない操作は
  *  承認要求 → headless では誰も承認できないので拒否」という形なので、盤面が
  *  明示的に開ける必要があるものだけをこの関数が組み立てる。
- *  `reviewToolDenials` と同じ「組み立ては純関数、配線は launch() 側」の分離。
+ *  `reviewToolDenials` と同じ「組み立ては純関数、配線は session() 側」の分離。
  *  期待値はこのファイル側の独立した literal で書く(実装を import して
  *  組み立て直すとトートロジーになる)。 */
 describe("spawnAllowedTools", () => {

@@ -2,17 +2,17 @@ import { mkdir, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import type { ClaudeCodeWorker, ClaudeWorkerOptions } from "../src/claude-worker.js";
-import type { CodexWorker } from "../src/codex-worker.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
 import type { Provider } from "../src/provider.js";
 import type { WorkerFactory } from "../src/server.js";
 import { type PromptRecord, RecordContainerError, type Transcript, TranscriptStore } from "../src/transcript-store.js";
+import type { WorkerSessions } from "../src/worker-session.js";
 
 import { closedCodexSkillsCall, FakeContainerRuntime, healthyOpenai, noSkillPings, recordingSpawn, SettlingTranscripts, withHealthyUsage } from "./fakes.js";
 import {
   api,
   bootTidepool,
+  type ClaudeSessionOptions,
   claudeWorkerOnBoard,
   codexWorkerOnBoard,
   git,
@@ -62,7 +62,7 @@ type CheckoutAt = { dir: string; workspace: string; workspacesDir?: string };
 
 /** 実 adapter を盤面に載せる。transcript の器の dir は adapter が `deps.transcripts.dir` で引ける。 */
 async function bootWithAdapter(
-  build: (deps: Parameters<WorkerFactory>[0]) => ClaudeCodeWorker | CodexWorker,
+  build: (deps: Parameters<WorkerFactory>[0]) => WorkerSessions,
   provider: Provider,
   at: CheckoutAt,
 ) {
@@ -82,7 +82,7 @@ async function bootWithAdapter(
 }
 
 /** 本番の形(`server-options.ts`)と同じく、Claude adapter の logDir(spawn の入力の置き場)は transcript の器と同じ dir。 */
-async function bootClaude(registryFiles: Record<string, string> = {}, extra: Partial<ClaudeWorkerOptions> = {}) {
+async function bootClaude(registryFiles: Record<string, string> = {}, extra: Partial<ClaudeSessionOptions> = {}) {
   const registryDir = await makeRegistry(registryFiles);
   return bootWithAdapter(
     (deps) =>

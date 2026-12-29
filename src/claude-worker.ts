@@ -3,11 +3,9 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { type ResolvedAgent, resolveAgentOrQuarantine, resolveExecutionAgent } from "./agent.js";
 import { type BoardCall, type BoardCallSpec, NO_PLACE_IN_AREA, readOutput } from "./board-call.js";
 import { BOARD_NODE_DIR } from "./board-node.js";
 import { boardDoctrine } from "./board-prose.js";
-import { type BoardStatePath, boardStateOverlap } from "./board-state.js";
 import { readLines } from "./child-stream.js";
 import { claudeBoardCallSpec, configDirEnv, POSTURE_FLAGS } from "./claude-board-call-spec.js";
 import { CLAUDE_CLI_VERSION } from "./claude-cli-version.js";
@@ -16,26 +14,19 @@ import { cliAuthStop } from "./cli-auth.js";
 import type { Clock } from "./clock.js";
 import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
-import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import type { ResourceStop } from "./events.js";
 import { type ExecutionSetting, MOONSHOT_DEFAULT_MODEL } from "./execution-setting.js";
 import { exactRefSha } from "./git.js";
-import { githubVerbSurface } from "./github-verbs.js";
 import { claudeWorkspaceContainment, pairStopReason, rereadsProtectedTip, UnhideableTaskSettingsError } from "./harness-containment.js";
 import { INSTRUCTION_ROOT_PATHS } from "./instruction-files.js";
-import type { InjectionQuery } from "./memory.js";
-import type { ProcessContainers, PtyFn, PtyProcess } from "./process-container.js";
-import { type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface, proxiedMcpUrl, type UpstreamToolList, upstreamToolLists } from "./proxied-mcp.js";
-import { stopInvalidDeclaration, stopMissingSkillPickup } from "./quarantine.js";
+import type { PtyFn, PtyProcess } from "./process-container.js";
+import { proxiedMcpUrl } from "./proxied-mcp.js";
 import {
   normalizeCheckoutFrontmatter,
   prBodyFormFor,
-  type Registry,
-  type RegistrySource,
   splitFrontmatter,
   WORKER_MCP_SERVER,
 } from "./registry.js";
-import { loadRegistryOrStop, RegistryUnreadableError } from "./registry-unreadable.js";
 import { REVIEW_BASH_WRITE_DENIALS } from "./review-bash-denials.js";
 import {
   AUTO_MEMORY_CLOSED,
@@ -46,7 +37,7 @@ import {
   type WorkerSessionSettings,
   type WorkerSessionSettingsInput,
 } from "./sandbox.js";
-import { removeSessionDir, taskTempPrefix } from "./session-close.js";
+import { taskTempPrefix } from "./session-close.js";
 import { shellWord } from "./shell-command.js";
 import { type CheckoutSkills, resolveSkillAllowlist } from "./skill-allowlist.js";
 import { claudeWithheldSkills, type WithheldSkill } from "./skill-frontmatter.js";
@@ -56,33 +47,20 @@ import {
   carriesReadOnly,
   inInterviewRoomTree,
   opensReviewCommandAllowlist,
-  type PickupStopped,
-  resolveTaskAgent,
   type Task,
-  taskVerbSwap,
 } from "./tasks.js";
-import { liveSession } from "./teardown.js";
-import type { RecordContainerError, TranscriptStore } from "./transcript-store.js";
 import { settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import { NoAnswerError, versionAnswer } from "./unobserved.js";
 import { composeTerminalScreen } from "./usage.js";
-import { boardEnvByName, makeCommandHome, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
-import { type LaunchingSession, WorkerSessions } from "./worker-session.js";
+import { boardEnvByName, makeCommandHome, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
+import type { CheckAnswer, HarnessAdapter, HarnessSession, SessionPickup } from "./worker-session.js";
 import {
   excludeWorkspaceProjectSettings,
   openedCheckoutTree,
-  quarantineWorkspace,
-  type RunPlace,
-  resolveExecutionWorkspace,
-  resolveOrQuarantine,
-  resolveWorkspacesBaseDir,
   runPlaceReadPaths,
   SettingsNotHiddenError,
   spawnSkillInjection,
-  stopContainmentPair,
   taskBranch,
-  taskRunPlace,
-  type WorkspaceConfig,
   withheldSettingsDisposition,
   withRememberedRepoCheck,
 } from "./workspace.js";
@@ -94,7 +72,7 @@ import {
  *  MCP verb 層(decompose/list_agents の assignable_to)の強制は role.ts の役の上限(ADR 0450 決定5)で、
  *  ここはその追記が狙う CLI ツール層の強制 — 両方とも「read-only は task type の性質」という
  *  ADR 0013 の同じ原則の別レイヤーでの実装。issue #56 の
- *  resolveSkillAllowlist と同じ「組み立ては純関数、配線は launch() 側」という
+ *  resolveSkillAllowlist と同じ「組み立ては純関数、配線は `session()` 側」という
  *  分離だが、CLI 側の列挙が要らない(Edit/Write/NotebookEdit とパターンは
  *  task.type だけで決まる固定集合)ぶん同期・ping 不要。*/
 export function reviewToolDenials(taskType: Task["type"]): string[] {
@@ -169,7 +147,7 @@ const REVIEW_REMOVED_TOOLS: readonly string[] = ["Write", "Edit", "NotebookEdit"
 
 /** spawn の `--tools`(ADR 0039 決定1): そのセッションの面に現れる組み込み
  *  ツールの全量。`spawnAllowedTools` / `reviewToolDenials` と同じ「組み立ては
- *  純関数、配線は `launch()`」の分離。
+ *  純関数、配線は `session()`」の分離。
  *
  *  read-only 保証を運ぶ type(review / memory_repair / routing_repair)以外はすべて
  *  work と同じ面である — read-only は task type の性質であって実行エージェントの性質
@@ -596,7 +574,7 @@ const STREAM_IDLE_TIMEOUT_MS = 600_000;
  *  execution setting — which provider the session speaks and what it runs
  *  there, pinned in that provider's own notation (ADR 0005) — and, moonshot
  *  only, the credential read from the key file. Derived **once per pickup** in
- *  `start()` and carried to `launch()` and `workerSpawnEnv` as one value: the
+ *  `check()` and carried to `session()` and `workerSpawnEnv` as one value: the
  *  provider cast, the setting resolution, and the key read each have exactly
  *  one spelling, so the spawn path consumes them rather than re-deriving any. */
 export interface ProviderRouting extends ExecutionSetting {
@@ -710,7 +688,7 @@ export function workerSpawnEnv(
   };
   if (routing.provider !== "moonshot") return { ...env, ...anthropicAuthEnv() };
   if (routing.moonshotApiKey === undefined) {
-    // start() resolves the key before launch and refuses the pickup without
+    // check() resolves the key before the spawn and refuses the pickup without
     // one — reaching this branch keyless is an adapter bug, not an
     // operational state
     throw new Error("moonshot spawn without its API key");
@@ -863,87 +841,25 @@ export function moonshotCliAuthEnv(keyFile: string | undefined): NodeJS.ProcessE
 export interface ClaudeWorkerOptions {
   db: Db;
   clock: Clock;
-  /** 盤面に GitHub 身元があるか(ADR 0093)—— 無ければ GitHub の verb を伏せる(ADR 0450 決定2)。不在は無い。 */
-  githubIdentity?: boolean;
-  /** この盤面の代理 MCP の上流(ADR 0327 決定4)。spawn は名前の有無で面を決め、面に出るサーバには URL と資格情報で
-   *  繋いで、上流の `tools/list` を spawn の記録に読む(決定5)。不在はどのサーバも未設定。 */
-  proxiedEndpoints?: () => Record<string, ProxiedEndpoint>;
-  /** ADR 0201 決定2: root の exit から出力の読み切りを待つ上限。watchdog の回収 timeout と同じ値を
-   *  盤面が渡す(新しい設定値ではない)。不在は watchdog と同じ既定。 */
-  reclaimTimeout?: number;
-  /** どの registry clone を spawn が読むか、そのクローンが remote 正本を持つか
-   *  (ADR 0052 決定1)の組 — 必ず一緒に運ばれるので1つの型にした(issue #210
-   *  レビュー — AgentAdminDeps / ProfileAdminDeps / WorkspaceAdminDeps と共有
-   *  する Data Clumps だった)。**spawn がここを読む** — 盤面側の resolver だけ
-   *  をリモートへ移しても、worker が local main を読む限り「人間の merge を
-   *  通った内容が spawn に効く」は成立しない。ADR 0052 決定2 の「観測点と
-   *  refresh 点は同じでなければならない」は、pickup 直前の fetch とこの読み取り
-   *  が同じ ref を指して初めて満たされる。 */
-  registry: RegistrySource;
-  /** Agent name in the registry (`agents/<name>.md`). */
-  agent: string;
-  /** The board's Auditor pointer (GLOSSARY.md / issue #15 layer 2), same shape
-   *  as `agent` above — the fallback a `review` task's unset `assignee`
-   *  resolves to at spawn (issue #42), instead of `agent`. Absent →
-   *  `DEFAULT_AUDITOR_NAME` (the pointer always resolves — GLOSSARY.md's
-   *  Auditor). */
-  auditorName?: string;
-  /** The board's Interviewer pointer (ADR 0269 決定2): what an Interview
-   *  root's unset `assignee` resolves to at spawn, instead of `auditorName`.
-   *  Absent → `DEFAULT_INTERVIEWER_NAME`. */
-  interviewerName?: string;
-  /** Workspace name in the registry's workspaces.yaml — where tasks run. */
-  workspace: string;
-  /** ADR 0018: base directory a workspace entry's path derives from when the
-   *  entry omits `path`. Absent → `resolveWorkspacesBaseDir`'s own fallback
-   *  (`~/tidepool-workspaces`). */
-  workspacesDir?: string;
   /** The board's MCP endpoint, e.g. http://127.0.0.1:4589/mcp. */
   mcpUrl: string;
-  /** Where stream-json transcripts and spawn-time MCP configs land. */
+  /** Where the spawn-time MCP and sandbox configs land — the same dir as the transcripts. */
   logDir: string;
   /** CLI version established by production composition and recorded on every attempt. */
   cliVersion?: string | (() => string);
-  /** 盤面側 supervisor(ADR 0099 決定2): worker session の spawn はここが作る
-   *  容器の中で起き、force / reclaimed もここを通る。**省略できない** — adapter が
-   *  自前の既定容器を持つと、そこだけ回収の弱い経路が生える(ADR 0027 の fake
-   *  注入は容器機構の側でやる)。 */
-  containers: ProcessContainers;
   /** Board call の口(ADR 0136 決定2/4)。skill 列挙はこの中で起き、容器・時間上限・
-   *  強制回収・回収済み観測は口の側にある。`containers` と同じく**省略できない** ——
+   *  強制回収・回収済み観測は口の側にある。**省略できない** ——
    *  既定を持たせると、配線を1本忘れた盤面の Board call だけが容器の外で起きる。 */
   boardCall: BoardCall;
   /** issue #81 / ADR 0028: the PTY boundary checkUsage scrapes /usage at.
    *  Injected so the scrape orchestration runs without a real PTY in tests. */
   pty?: PtyFn;
-  /** ADR 0040 / issue #149: the board's own state paths, fixed for the whole
-   *  process (`boardStatePaths`, built at the composition root). A task whose
-   *  workspace intersects one of them is refused here — the write radius of a
-   *  `work` session is its workspace (ADR 0033), so the board's own state
-   *  would be inside it. Absent → the board has no state paths to protect
-   *  (a worker constructed outside main.ts, e.g. in tests). */
-  boardState?: BoardStatePath[];
   /** issue #56 / ADR 0025 / ADR 0354 決定2: the enumeration boundary the skill closing and subagent deny
    *  ping runs at. Injected so that plumbing is tested without a real CLI. */
   enumerateSkills?: EnumerateSkillsFn;
   /** ADR 0335 決定2: the bundled-set ping, the same one the skills picker reads. Absent → `enumerateBundledSet`
    *  over `boardCall`; injected for the same reason as `enumerateSkills`. */
   enumerateHostSkills?: () => Promise<InitEnumeration | null>;
-  /** worker が1度も走らなかった pickup(ADR 0118)の盤面側の一撃 —— `spawnFailureHandler` 製。
-   *  `record` は観測点の spawn_failed の書き込みで、一撃が同じ tx で撃つ(ADR 0342 決定6)。 */
-  onSpawnFailed: (taskId: string, sessionId: number, failure: { error_code: string | null; message: string }, record: () => void) => void;
-  /** transcript の open が記録の器に書けなかった pickup(ADR 0266 決定4)の盤面側の一撃 —— `recordContainerHaltHandler` 製。
-   *  観測するのは scheduler の catch の外(skill 列挙の continuation)だけで、同期の経路は scheduler が受ける。 */
-  onRecordContainerFailed: (taskId: string, sessionId: number, err: RecordContainerError) => void;
-  /** 資源の Quarantine が spawn の前に pickup を止めた(ADR 0274)盤面側の一撃 —— `queueReturnHandler` 製。 */
-  onPickupStopped: (taskId: string, sessionId: number, payload: PickupStopped) => void;
-  /** root process の exit を受ける盤面側の一撃(ADR 0145)—— watchdog の `onWorkerExited`。
-   *  帰結に要る事実の束も同じ通知で渡す(ADR 0309 / ADR 0338 決定1)。報告なき exit かどうかの判定は盤面側が持つ。 */
-  onWorkerExited: (taskId: string, exit: WorkerExit, facts: WorkerExitClassification) => void;
-  /** ADR 0344 決定1: transcript の close から投影の同期の手を session の runner で撃つ。 */
-  onSessionCloseStep: (taskId: string, spawnId: number, step: () => void) => unknown;
-  /** ADR 0149: session ごとの transcript を開く盤面側の器。`containers` と同じく**省略できない**。 */
-  transcripts: TranscriptStore;
   /** ADR 0097 決定4 / issue #445: where the Moonshot Platform key lives —
    *  a mode-600 state file, never the board's env. Read fresh at each spawn, only for
    *  `provider: moonshot` agents. A functional field, not a
@@ -1542,7 +1458,7 @@ export type SpawnEnforcement = {
 };
 
 /** The spawn's skill closing and subagent deny list off the two enumeration pings (ADR 0025 / ADR 0335 決定1 / ADR 0354 決定2) and the
- *  checkout's frontmatter key check (ADR 0472 決定2・4), plus the skill sets the spawn record carries (ADR 0335 決定3). start() and the
+ *  checkout's frontmatter key check (ADR 0472 決定2・4), plus the skill sets the spawn record carries (ADR 0335 決定3). check() and the
  *  skill-floor canary (#4423) share it, so the canary measures the closing the board builds. `skillCallNames` maps each name this
  *  spawn delivers a copy for (ADR 0448 決定7) to its call name. */
 export function resolveSpawnClosing(
@@ -1759,89 +1675,30 @@ const defaultPty: PtyFn = (command, args, opts) => {
   });
 };
 
-/** The real WorkerAdapter: spawns a headless Claude Code session per task.
+/** The Anthropic vendor adapter: runs a headless Claude Code session per task.
  *  Vendor knowledge (spawn recipe, stream-json, agent definition format) stays
- *  inside this module — the board only sees the WorkerAdapter seam. */
-export class ClaudeCodeWorker implements WorkerAdapter {
-  readonly id: string;
-  private readonly options: ClaudeWorkerOptions;
-  private readonly containers: ProcessContainers;
+ *  inside this module — `WorkerSessions` only sees the `HarnessAdapter` seam. */
+export class ClaudeCodeWorker implements HarnessAdapter {
   private readonly pty: PtyFn;
   private readonly enumerateSkills: EnumerateSkillsFn;
   private readonly enumerateHostSkills: () => Promise<InitEnumeration | null>;
   /** logDir pinned to an absolute path: the spawned CLI resolves relative
    *  paths against its own cwd (the workspace), not against the board. */
   private readonly logDir: string;
-  private readonly sessions: WorkerSessions;
-  /** ADR 0018: resolved once at construction, same "config edge" posture as
-   *  the rest of `options` — env access itself stays in main.ts. */
-  private readonly workspacesDir: string;
 
-  constructor(options: ClaudeWorkerOptions) {
-    this.id = options.agent;
-    this.options = options;
-    this.containers = options.containers;
-    this.workspacesDir = resolveWorkspacesBaseDir(options.workspacesDir);
-    this.sessions = new WorkerSessions({ ...options, workspacesDir: this.workspacesDir });
+  constructor(private readonly options: ClaudeWorkerOptions) {
     this.pty = options.pty ?? defaultPty;
     this.enumerateSkills =
       options.enumerateSkills ??
       enumerateWorkspaceSkills(options.boardCall);
     this.enumerateHostSkills = options.enumerateHostSkills ?? (() => enumerateBundledSet(options.boardCall));
     this.logDir = resolve(options.logDir);
-    // fail at boot, not at first pickup: misconfigured defaults must refuse
-    // to start the board rather than wedge the first task
-    let registry: Registry | undefined;
-    try {
-      registry = loadRegistryOrStop(options.db, options.registry, options.clock);
-    } catch (err) {
-      // ADR 0052 決定4: 読めない registry は騒ぐだけで起動を拒まない —— 止まりは読み込みの1点が立て済み(ADR 0403 決定5)
-      if (!(err instanceof RegistryUnreadableError)) throw err;
-      console.error(`[registry] the worker's defaults could not be checked at startup; the board is starting anyway: ${err.reason}`);
-    }
-    if (registry) this.validateDefaults(registry);
   }
 
-  /** Boot-time validation only: the configured default workspace/agent/
-   *  authority must all resolve against the registry, or the
-   *  misconfiguration is thrown by name — a board must refuse to start
-   *  rather than wedge the first task. Per-task resolution (task.workspace,
-   *  task.assignee) happens fresh in `start()` below (issue #26 / ADR 0009,
-   *  ADR 0012 / issue #36) — drift there quarantines instead of throwing. */
-  private validateDefaults(registry: Registry): void {
-    resolveExecutionWorkspace(registry, this.options.workspace, null, this.workspacesDir);
-    // 既定 agent は work を走らせる —— 組み込みに解決されるなら起動しない(ADR 0228 決定1)
-    resolveExecutionAgent(registry, this.options.agent, null, "work");
-  }
-
-  start(task: Task, sessionId: number, setting: ExecutionSetting, query?: InjectionQuery): void {
-    // loaded per pickup so a registry update takes effect on the next task —
-    // remote-backed 盤面では、直前の pickup ゲートが撃った fetch で更新された
-    // `origin/main` を読む(ADR 0052 決定2: 観測点と refresh 点は同じ ref)
-    const registry = loadRegistryOrStop(this.options.db, this.options.registry, this.options.clock);
-    // task.workspace (issue #26 / ADR 0009) and task.assignee (ADR 0012 /
-    // issue #36) both take precedence over this worker's configured
-    // defaults. Pickup has already written the defaults' names onto empty
-    // columns (ADR 0233) — except a review's empty assignee, which stays the
-    // reference to the Auditor pointer; the names are resolved fresh against
-    // the registry here, never pinned to a path. An unknown name in either is registry drift, not a config
-    // mistake: resolveOrQuarantine/resolveAgentOrQuarantine fail it closed
-    // into quarantine rather than throwing out of start() — defense in depth
-    // alongside the scheduler's own pre-pickup gate, which is what
-    // ordinarily catches this before start() is ever called.
-    // ADR 0274: 資源の Quarantine で spawn まで届かなかった pickup は盤面が `todo` へ戻す
-    const stopped = (stop: ResourceStop) => this.options.onPickupStopped(task.id, sessionId, { kind: "pickup_stopped", ...stop });
-    const workspace = resolveOrQuarantine(
-      this.options.db,
-      (taskWorkspace) =>
-        resolveExecutionWorkspace(registry, this.options.workspace, taskWorkspace, this.workspacesDir),
-      task.workspace,
-      this.options.clock.now(),
-      stopped,
-    );
-    if (!workspace) return;
-    // 走る場所(ADR 0356 決定1): task の checkout —— interview の root と受験者は面接室から開いたもの。下の検査・cwd・封じ込めの組はこちら、層と記憶は実環境
-    const place = taskRunPlace(this.options.db, task, workspace);
+  check(pickup: SessionPickup): ReturnType<HarnessAdapter["check"]> {
+    const { task, place, workspace, agent, setting, areaPath, sessionDirs } = pickup;
+    const { db, clock } = this.options;
+    const stopPlace = (error: unknown) => ({ stop: { workspace: place.name, error } });
     // issue #60 / ADR 0033 (+ #144 / ADR 0035): the CLI merges the *workspace's*
     // own `.claude/settings.json` with the per-task `--settings` floor below, and
     // the board wants no key of it in the worker's process (measured — see
@@ -1851,255 +1708,144 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     // (ADR 0360 決定1): every settings entry in it is hidden for the session, whatever it
     // holds. An unhideable `.claude` stops the task or pair according to who can
     // write the tree (ADR 0360 決定3).
-    // issue #149 / ADR 0040: 盤面自身の状態(DB・worker-logs・token ファイル・
-    // 実行 checkout)が workspace と交差していたら、この workspace で走る worker は
-    // 人間面に到達せずに盤面の状態を書き換えられる(ADR 0034/0036 の不変条件の
-    // 迂回)。危険なのはその workspace で走る worker だけなので、封じ込め能力の
-    // ような盤面全体停止ではなく workspace quarantine。Harness に依らず盤面を
-    // 損なうので、直下の settings の組の停止のような (Harness, workspace) の組には
-    // 狭めない(ADR 0259)。
-    //
-    // **settings の判定より先に見る**: この罠が現実に当たるのは「盤面自身の
-    // checkout を workspace 登録した」瞬間である。後ろに置くと、記録の読めなさや
-    // 隠せない `.claude` の組の停止、隠しの guard の quarantine といった真だが的外れな
-    // 診断が先に立ち、人間は settings を直して回ることになる。
-    const overlap = this.options.boardState && boardStateOverlap(place.path, this.options.boardState);
-    if (overlap) {
-      stopped(quarantineWorkspace(this.options.db, place.name, new Error(overlap.reason), this.options.clock.now()));
-      return;
-    }
-    // a review task's unset assignee resolves to the Auditor pointer, not
-    // this worker's configured default agent (issue #42 / GLOSSARY.md's
-    // Auditor: independent review's value is its distance from the original
-    // judgment, so it must never fall back to the same agent that did the
-    // work) — work keeps resolving to `this.options.agent`; questions have no
-    // execution agent and must never reach this worker path. Resolved before the
-    // Harness's own checks, which start at the settings below (ADR 0544 決定3).
-    const taskAgent = resolveTaskAgent(
-      task,
-      this.options.agent,
-      this.options.auditorName ?? DEFAULT_AUDITOR_NAME,
-      this.options.interviewerName ?? DEFAULT_INTERVIEWER_NAME,
-    );
-    const agent = resolveAgentOrQuarantine(
-      this.options.db,
-      (taskAssignee) =>
-        resolveExecutionAgent(registry, this.options.agent, taskAssignee, task.type),
-      taskAgent,
-      this.options.clock.now(),
-      stopped,
-    );
-    if (!agent) return;
-    const invalidDeclaration = stopInvalidDeclaration(this.options.db, agent.name, workspace, this.options.clock.now());
-    if (invalidDeclaration) {
-      stopped(invalidDeclaration);
-      return;
-    }
     const branch = taskBranch(task.id);
     let recorded: RecordedSettings;
     let judgedTree = `the recorded tree of ${branch}`;
     let protectedContainment: ContainmentCapability | undefined;
     try {
       const tip = exactRefSha(place.namedPlace.path, `refs/heads/${branch}`);
-      const { tree } = openedCheckoutTree(this.options.db, place.namedPlace, task.id, tip);
+      const { tree } = openedCheckoutTree(db, place.namedPlace, task.id, tip);
       if (tree !== tip) judgedTree = "the merge result the board opened in the task checkout";
       recorded = recordedSettingsDisposition(place.namedPlace.path, tree);
       // ADR 0360 決定3: 面接室には人間の書き手がいないので、root と受験者は保護ブランチを読まない。
       if (recorded.unhideable && rereadsProtectedTip(task)) {
-        protectedContainment = claudeWorkspaceContainment(withRememberedRepoCheck(this.options.db, place.namedPlace, () => this.options.clock.now()));
+        protectedContainment = claudeWorkspaceContainment(withRememberedRepoCheck(db, place.namedPlace, () => clock.now()));
       }
     } catch (err) {
-      settleFailure("claudeSettings", err, {
+      return settleFailure("claudeSettings", err, {
         // 判定の入力が読めない名前の場所は、pickup の準備の失敗と同じく workspace の quarantine(ADR 0360 決定1)
-        placeQuarantine: ({ error }) => stopped(quarantineWorkspace(this.options.db, place.name, error, this.options.clock.now())),
+        placeQuarantine: ({ error }) => stopPlace(error),
       });
-      return;
     }
     // Claude にしか効かない settings なので、止めるのは (claude-code, workspace) の組だけ(ADR 0259 決定1)
     const pairStop = pairStopReason(protectedContainment);
-    if (pairStop !== undefined) {
-      stopped(stopContainmentPair(this.options.db, "claude-code", place.namedPlace, pairStop, this.workspacesDir, this.options.clock.now()));
-      return;
-    }
+    if (pairStop !== undefined) return { stop: { pair: place.namedPlace, reason: pairStop } };
     if (recorded.unhideable) {
       const { path, type } = recorded.unhideable;
       throw new UnhideableTaskSettingsError(`${judgedTree} has ${path} as a ${type}, so the board cannot hide the Claude settings behind it`);
     }
     try {
-      const withheld = withheldSettingsDisposition(this.options.db, task.id, place.path);
+      const withheld = withheldSettingsDisposition(db, task.id, place.path);
       excludeWorkspaceProjectSettings(place, task.id, recorded.hide, withheld.paths, { reapplied: withheld.reapplied });
     } catch (err) {
-      // ADR 0477 決定6: 区画が尽きて隠せなかったのは workspace の性質ではない —— scheduler の catch が取り分の停止にする
-      if (err instanceof SettingsNotHiddenError && !this.containers.observeAllotmentHit(String(sessionId), err)) {
-        // ADR 0360 決定2: 隠したはずの settings が残るのは、今日どおり workspace の quarantine
-        stopped(quarantineWorkspace(this.options.db, place.name, err, this.options.clock.now()));
-        return;
-      }
-      settleFailure("claudeSettingsHiding", err, {});
-      return;
+      // ADR 0360 決定2: 隠したはずの settings が残るのは、今日どおり workspace の quarantine。区画が尽きて隠せなかったのは workspace の性質ではない(ADR 0477 決定6)
+      if (err instanceof SettingsNotHiddenError) return { ...stopPlace(err), cause: err };
+      return settleFailure("claudeSettingsHiding", err, {});
     }
-    // The session's dirs: the plugin dir below (ADR 0448 決定7), and the task temp (ADR 0257 決定2), config dir (ADR 0354 決定1) and git
-    // identity dir (ADR 0515 決定1) `launch` makes. Removed at settle, or at whatever ends the pickup before that; a failed removal only
-    // logs, never stopping the rest of the cleanup (issue #705).
-    const sessionDirs: string[] = [];
-    const removeSessionDirs = () => {
-      for (const dir of sessionDirs) removeSessionDir(dir);
-    };
-    const session = { taskId: task.id, sessionId, agent: agent.name, removeDirs: removeSessionDirs };
-    const spawnFailed = this.sessions.spawnFailureRecorder(session);
     // ADR 0448 決定7: 解錠の列の写しの置き場。写しを1つ置くときに作る、task temp の兄弟で sandbox の書き込みの外の dir で、task の
     // prefix で起動時の回収も届く
     const makePluginDir = () => {
-      const pluginDir = mkdtempSync(join(this.containers.areaPath, `${taskTempPrefix(task.id)}plugin-`));
+      const pluginDir = mkdtempSync(join(areaPath, `${taskTempPrefix(task.id)}plugin-`));
       sessionDirs.push(pluginDir);
       return pluginDir;
     };
-    try {
-      const injection = spawnSkillInjection(this.options.db, place, task, this.containers.areaPath, "claude-code", { ...agent.definition, prBody: prBodyFormFor(task, workspace) }, makePluginDir);
-      if (injection.missing) {
-        stopped(stopMissingSkillPickup(this.options.db, task, agent.name, workspace, injection.missing, sessionId, this.options.clock.now()));
-        return;
-      }
-      // ADR 0097 決定4 / issue #445: the provider routing is derived once, here
-      // — registry 側が resolveExecutionAgent で検証済み(ADR 0097 決定1)なので、
-      // provider の値は PROVIDER_VALUES に閉じており、値が意味するもの(URL・env
-      // 名)はアダプタの定数側(ADR 0005)。The Moonshot key read is synchronous
-      // and happens before the async skill-enumeration branch below could strand
-      // a missing-key failure inside a promise; its absence refuses the pickup
-      // (MoonshotApiKeyMissingError, a failed start) rather than spawning a
-      // worker that can only 401.
-      // ADR 0110 決定3: pickup の瞬間に盤面が選んだ実行設定をそのまま使う(#544):
-      // ここで解決し直すと、除外の文脈を持たない再解決が scheduler と違う entry
-      // —— 温存中の Provider —— を選びうる。provider の綴りもここから1つだけ取る
-      // (上の「derived once」の線)。
-      if (setting.provider === "openai") {
-        // provider は正準の harness を1つ選ぶ —— openai は codex 経路だけ(ADR 0098)
-        throw new Error('canonical route "openai -> codex" cannot run through Claude Code');
-      }
-      const routing: ProviderRouting = {
-        ...setting,
-        moonshotApiKey:
-          setting.provider === "moonshot"
-            ? readMoonshotApiKey(resolveMoonshotApiKeyFile(this.options.moonshotApiKeyFile))
-            : undefined,
-      };
-      // ADR 0025 / ADR 0335 決定1: skill access is the agent's frontmatter allowlist, enforced here by closing the
-      // complement of the CLI-enumerated set with `skillOverrides` `off` (ADR 0501 決定1), resolved against the two positively known sets. ADR 0354 決定2: the
-      // checkout's subagent definitions are closed by name off the same two pings, so every allowlist (`[]` included)
-      // runs both ~2s zero-token /usage pings first — the enumeration at the workspace cwd and the bundled set at a
-      // neutral cwd. Either failing fails the spawn closed — never run without the closing (no fail-open, ADR 0025
-      // 決定6). `[]` keeps its one-flag skill shape: `--disable-slash-commands` closes every skill.
-      const skills = agent.definition.skills;
-      const checkout = scanWorkspaceSkills(place.path);
-      // ping の間に session が終わったら(停止・解放・再 pickup)、継続は何も書かずに終わる —— 記録は停止の側が持つ(#1973)
-      const live = liveSession(this.options.db, task.id);
-      const endpoints = this.options.proxiedEndpoints?.() ?? {};
-      const proxied = proxiedMcpSurface(this.options.db, task, { requested: agent.definition.mcp, profile: agent.profile, servers: registry.proxiedServers, endpoints });
-      // a rejected probe is the same "could not enumerate" as null — never the old wedge
-      void Promise.all([
-        tryReadAsync("skillEnumeration", () => this.enumerateSkills(place.path, injection.copyDir)),
-        tryReadAsync("skillEnumeration", () => this.enumerateHostSkills()),
-        upstreamToolLists(proxied, endpoints),
-      ])
-        .then(([workspaceRead, bundledRead, proxiedTools]) => {
-          if (!live()) return removeSessionDirs();
-          const enumerated = workspaceRead.ok ? workspaceRead.value : null;
-          const bundled = bundledRead.ok ? bundledRead.value : null;
-          if (enumerated === null || bundled === null) {
-            // spawn failure with no fail-open (ADR 0025 決定6): the skills to
-            // close and the subagent deny list could not be resolved, so no process starts and the allowlist is
-            // never bypassed. This is the third observation point of ADR 0118's
-            // family (a pickup whose worker never ran): record spawn_failed now
-            // and hand the pickup to the board's one-shot, which raises the
-            // failure question and tears the session down — same shape as the
-            // Node spawn() "error" point in `WorkerSessions`. Deliberately NOT degraded into a
-            // --disable-slash-commands spawn: that would silently drop the
-            // equipment the agent was promised and make the failure unobservable.
-            // ADR 0335 決定2: a failed bundled ping is this spawn's failure only, not the harness's containment.
-            spawnFailed({
-              error_code: null,
-              message:
-                `${[enumerated === null && "skill enumeration", bundled === null && "bundled skill enumeration"].filter(Boolean).join(" and ")} ` +
-                "failed, so the skills to close and the agent deny list " +
-                "could not be resolved and the worker was not spawned (no fail-open)",
-            });
-            return;
-          }
-          const enforcement = resolveSpawnClosing(skills, enumerated, bundled, checkout, place.path, injection.skillCallNames);
-          // the CLI splits `--disallowedTools` on commas and whitespace outside parens and a `)` ends the paren, so such a
-          // name would deny something else and leave itself open — fail closed instead (ADR 0025 決定6). Skills are settings keys
-          // now (ADR 0501 決定1), which any name can be
-          const unspellable = enforcement.subagentDeny.find((name) => /[(),\\\s]/.test(name));
-          if (unspellable !== undefined) {
-            spawnFailed({
-              error_code: null,
-              message:
-                `the subagent deny name ${JSON.stringify(unspellable)} cannot be spelled as a --disallowedTools token, so the ` +
-                "agent deny list could not be resolved and the worker was not spawned (no fail-open)",
-            });
-            return;
-          }
-          this.launch(task, sessionId, workspace, place, agent, registry, enforcement, routing, query, injection, proxied, proxiedTools, sessionDirs, { ...session, spawnFailed });
-        })
-        .catch((err) => {
-          // ADR 0544 決定3: `start` が返った後は scheduler の catch の外なので、どこで投げてもここが `spawn_failed` に落とす(ADR 0149 決定6)——
-          // 列挙の継続、launch、spawn の後の配線。transcript が開けない器の失敗だけは盤面全体の停止へ渡す(ADR 0266 決定4)。
-          // 列挙の読みは失敗を値で返すので、来るのは `live()` を通った後の同期の throw だけで、走行中の印はこの session のものである
-          this.sessions.forget(task.id);
-          settleFailure("claudeNeverRan", err, {
-            recordContainerHalt: ({ cause }) => {
-              removeSessionDirs();
-              this.options.onRecordContainerFailed(task.id, sessionId, cause as RecordContainerError);
-            },
-            spawnFailed: () => {
-              this.containers.observeAllotmentHit(String(sessionId), err); // 区画が尽きていれば、盤面の一撃が失敗でなく停止にする
-              spawnFailed({
-                error_code: (err as NodeJS.ErrnoException).code ?? null,
-                message: err instanceof Error ? err.message : String(err),
-              });
-            },
-          });
-        });
-    } catch (error) {
-      removeSessionDirs();
-      throw error;
+    const injection = spawnSkillInjection(db, place, task, areaPath, "claude-code", { ...agent.definition, prBody: prBodyFormFor(task, workspace) }, makePluginDir);
+    if (injection.missing) return { stop: { missingSkills: injection.missing } };
+    // ADR 0097 決定4 / issue #445: the provider routing is derived once, here
+    // — registry 側が resolveExecutionAgent で検証済み(ADR 0097 決定1)なので、
+    // provider の値は PROVIDER_VALUES に閉じており、値が意味するもの(URL・env
+    // 名)はアダプタの定数側(ADR 0005)。The Moonshot key read is synchronous:
+    // its absence refuses the pickup (MoonshotApiKeyMissingError, a failed
+    // start) rather than spawning a worker that can only 401.
+    // ADR 0110 決定3: pickup の瞬間に盤面が選んだ実行設定をそのまま使う(#544):
+    // ここで解決し直すと、除外の文脈を持たない再解決が scheduler と違う entry
+    // —— 温存中の Provider —— を選びうる。provider の綴りもここから1つだけ取る
+    // (上の「derived once」の線)。
+    if (setting.provider === "openai") {
+      // provider は正準の harness を1つ選ぶ —— openai は codex 経路だけ(ADR 0098)
+      throw new Error('canonical route "openai -> codex" cannot run through Claude Code');
     }
+    const routing: ProviderRouting = {
+      ...setting,
+      moonshotApiKey:
+        setting.provider === "moonshot"
+          ? readMoonshotApiKey(resolveMoonshotApiKeyFile(this.options.moonshotApiKeyFile))
+          : undefined,
+    };
+    // ADR 0025 / ADR 0335 決定1: skill access is the agent's frontmatter allowlist, enforced here by closing the
+    // complement of the CLI-enumerated set with `skillOverrides` `off` (ADR 0501 決定1), resolved against the two positively known sets. ADR 0354 決定2: the
+    // checkout's subagent definitions are closed by name off the same two pings, so every allowlist (`[]` included)
+    // runs both ~2s zero-token /usage pings first — the enumeration at the workspace cwd and the bundled set at a
+    // neutral cwd. Either failing fails the spawn closed — never run without the closing (no fail-open, ADR 0025
+    // 決定6). `[]` keeps its one-flag skill shape: `--disable-slash-commands` closes every skill.
+    const checkout = scanWorkspaceSkills(place.path);
+    // a rejected probe is the same "could not enumerate" as null — never the old wedge
+    return Promise.all([
+      tryReadAsync("skillEnumeration", () => this.enumerateSkills(place.path, injection.copyDir)),
+      tryReadAsync("skillEnumeration", () => this.enumerateHostSkills()),
+    ]).then(([workspaceRead, bundledRead]): CheckAnswer => {
+      if (!pickup.live()) throw new Error("the session ended during the skill enumeration");
+      const enumerated = workspaceRead.ok ? workspaceRead.value : null;
+      const bundled = bundledRead.ok ? bundledRead.value : null;
+      if (enumerated === null || bundled === null) {
+        // spawn failure with no fail-open (ADR 0025 決定6): the skills to
+        // close and the subagent deny list could not be resolved, so no process starts and the allowlist is
+        // never bypassed. This is the third observation point of ADR 0118's
+        // family (a pickup whose worker never ran). Deliberately NOT degraded into a
+        // --disable-slash-commands spawn: that would silently drop the
+        // equipment the agent was promised and make the failure unobservable.
+        // ADR 0335 決定2: a failed bundled ping is this spawn's failure only, not the harness's containment.
+        return {
+          cannotRun: {
+            error_code: null,
+            message:
+              `${[enumerated === null && "skill enumeration", bundled === null && "bundled skill enumeration"].filter(Boolean).join(" and ")} ` +
+              "failed, so the skills to close and the agent deny list " +
+              "could not be resolved and the worker was not spawned (no fail-open)",
+          },
+        };
+      }
+      const enforcement = resolveSpawnClosing(agent.definition.skills, enumerated, bundled, checkout, place.path, injection.skillCallNames);
+      // the CLI splits `--disallowedTools` on commas and whitespace outside parens and a `)` ends the paren, so such a
+      // name would deny something else and leave itself open — fail closed instead (ADR 0025 決定6). Skills are settings keys
+      // now (ADR 0501 決定1), which any name can be
+      const unspellable = enforcement.subagentDeny.find((name) => /[(),\\\s]/.test(name));
+      if (unspellable !== undefined) {
+        return {
+          cannotRun: {
+            error_code: null,
+            message:
+              `the subagent deny name ${JSON.stringify(unspellable)} cannot be spelled as a --disallowedTools token, so the ` +
+              "agent deny list could not be resolved and the worker was not spawned (no fail-open)",
+          },
+        };
+      }
+      return { run: this.session(pickup, enforcement, routing, injection) };
+    });
   }
 
-  /** The vendor spawn recipe, run once the skills to close and the agent deny list are resolved (ADR
-   *  0025 / ADR 0354 決定2): makes the session's dirs and answers `WorkerSessions`, which records the spawn, opens the
-   *  transcript and runs the headless `claude` invocation built here. `enforcement` carries the skills closed `off` (written into the
+  /** The vendor spawn recipe, answered once the skills to close and the agent deny list are resolved (ADR
+   *  0025 / ADR 0354 決定2): makes the session's dirs and answers what `WorkerSessions` asks while it runs the headless
+   *  `claude` invocation built here. `enforcement` carries the skills closed `off` (written into the
    *  per-task settings file), the per-subagent denies (folded into --disallowedTools alongside the
    *  always-present Workflow ban) and whether to --disable-slash-commands (the empty-allowlist shape), plus
    *  the three skill sets the spawn record carries (ADR 0335 決定3).
-   *  `routing` is the provider routing start() derived once for this pickup —
+   *  `routing` is the provider routing check() derived once for this pickup —
    *  carried, never re-derived here, so the key is read and the model fallback
    *  is spelled exactly once per pickup. */
-  private launch(
-    task: Task,
-    sessionId: number,
-    workspace: WorkspaceConfig,
-    /** 走る場所(`taskRunPlace`): cwd と sandbox の書きと読み。`workspace` は層・許可ドメイン・記憶の実環境 */
-    place: RunPlace,
-    agent: ResolvedAgent,
-    registry: Registry,
+  private session(
+    { task, sessionId, workspace, place, agent, verbs, proxied, areaPath, sessionDirs }: SessionPickup,
     enforcement: SpawnEnforcement,
     routing: ProviderRouting,
-    query: InjectionQuery | undefined,
-    injection: ReturnType<typeof spawnSkillInjection>,
-    proxied: readonly ProxiedGrant[],
-    proxiedTools: Record<string, UpstreamToolList> | null,
-    /** The dirs go into the caller's list, and a throw from here reaches the caller's catch, which removes them. */
-    sessionDirs: string[],
-    session: LaunchingSession,
-  ): void {
-    const { definition, profile } = agent;
+    injection: HarnessSession["injection"],
+  ): HarnessSession {
+    const { definition } = agent;
     // ADR 0448 決定7: 解錠の列の写しを置いた plugin の dir
     const { copyDir: pluginDir } = injection;
     // sandbox settings と cwd を実体の綴りで書く(issue #1954、Codex 側は #864)。無い checkout は
     // 何も作る前にここで投げ、spawn_failed に落ちる(ADR 0149 決定6)
     const workspacePath = realpathSync(place.path);
-    const taskTemp = realpathSync(mkdtempSync(join(this.containers.areaPath, taskTempPrefix(task.id))));
+    const taskTemp = realpathSync(mkdtempSync(join(areaPath, taskTempPrefix(task.id))));
     sessionDirs.push(taskTemp);
     const mcpServers = Object.fromEntries([
       // the ?task= param is the attribution the MCP router checks against the
@@ -2110,24 +1856,21 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     const subagentLedger = claudeLedgerPath(this.logDir, task.id, sessionId);
     // ADR 0354 決定1: the session's CLI state dir. A sibling of the task temp, not inside it (the task temp is in the sandbox's
     // allowWrite); the task's prefix lets the startup recovery's task-temp sweep reach it too
-    const configDir = mkdtempSync(join(this.containers.areaPath, `${taskTempPrefix(task.id)}config-`));
+    const configDir = mkdtempSync(join(areaPath, `${taskTempPrefix(task.id)}config-`));
     sessionDirs.push(configDir);
     const commandEnvFile = prepareClaudeCommandHome(taskTemp, configDir);
     // ADR 0515 決定1: agent の身元の global config。task temp の兄弟で、sandbox には読みだけ開ける(下の readPaths)
-    const gitConfigDir = realpathSync(mkdtempSync(join(this.containers.areaPath, `${taskTempPrefix(task.id)}git-`)));
+    const gitConfigDir = realpathSync(mkdtempSync(join(areaPath, `${taskTempPrefix(task.id)}git-`)));
     sessionDirs.push(gitConfigDir);
     const gitConfig = writeAgentGitConfig(gitConfigDir, agent.name);
     const cliVersion = typeof this.options.cliVersion === "function"
       ? this.options.cliVersion()
       : (this.options.cliVersion ?? CLAUDE_CLI_VERSION);
-    const verbs = taskVerbSwap(this.options.db, task.id);
-    // ADR 0450 決定2: MCP の面と同じ材料で引き、伏せた事実だけを spawn の記録に残す(Claude は MCP の server 丸ごとを許すので面は MCP が決める)
-    const github = githubVerbSurface(this.options.db, task, { requested: definition.githubOperations, profile, workspace, identity: this.options.githubIdentity === true });
     // the one reader (ADR 0316 決定1) collects what worker_exited needs without re-reading the transcript off disk
     const streamObserved = claudeStreamObservation({ commandFloor: opensReviewCommandAllowlist(task.type) });
     // init 行の照合は init 行1本で答えが出る。undefined は init 行をまだ見ていない
     let initStop: ResourceStop | null | undefined;
-    this.sessions.launch(session, { task, registry, workspace, place, agent, injection, setting: routing, query, verbs, github, proxied, proxiedTools }, {
+    return {
       facts: {
         harness: "claude-code",
         cli_version: cliVersion,
@@ -2137,6 +1880,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         unlock_dropped_keys: injection.unlockDroppedKeys,
         write_target_instructions: injection.fromWriteTarget,
       },
+      injection,
       // ADR 0157 決定2: 委譲先は Agent tool、Workflow tool も実在するので禁止の段落が出る。decompose を伏せた task は分けない(ADR 0247 決定3)
       doctrine: boardDoctrine({ delegate: "the Agent tool", workflow: true }, verbs),
       reviewAllowedCommands: opensReviewCommandAllowlist(task.type) ? (workspace.review_allowed_commands ?? []) : undefined,
@@ -2234,7 +1978,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         cap: { capInterrupted: streamObserved.capInterrupted },
       }),
       foldUp: { signal: "SIGTERM" },
-    });
+    };
   }
 
   /** ADR 0039 決定3 の**深層防御側**: 走っているセッション自身の init 行の `tools`
@@ -2327,10 +2071,6 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     return unreachable === null ? null : { quarantine: "workerMcpReachability", value: "claude-code", reason: unreachable };
   }
 
-  gracefulStop(taskId: string): void {
-    this.sessions.gracefulStop(taskId);
-  }
-
   /** 使用量画面の読み取り(`checkUsageThrough`)を、この adapter の Board call の口・ログ dir・PTY で撃つ。 */
   checkUsage(): Promise<string | null> {
     return checkUsageThrough(this.options.boardCall, this.logDir, this.pty);
@@ -2341,7 +2081,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
  *  The panel renders only under a TTY, and only the interactive session
  *  keeps the OAuth subscription auth that draws the % figures (`--bare`
  *  drops to API billing and the panel disappears). Runs in the board's own
- *  cwd (unlike start(), which pins cwd to the task's workspace) under the
+ *  cwd (unlike a worker session, which pins cwd to the task's workspace) under the
  *  `ambient` posture (--safe-mode) so the board repo's CLAUDE.md/skills/MCP never
  *  leak into the probe. Auth/tokens are never touched — refresh is left to the CLI's own
  *  startup (ADR 0028's core constraint). Returns the composed terminal

@@ -9,7 +9,7 @@ import type { AgentView } from "../src/agent-create.js";
 import { boardDoctrine } from "../src/board-prose.js";
 import { BOARD_TERMS } from "../src/board-terms.js";
 import type { CodexAppServerProbe } from "../src/codex-app-server.js";
-import { CODEX_FEATURE_SNAPSHOT, type CodexWorkerOptions, checkoutRootReads, closedSurfaceConfig, configArgs, createCodexWorkspaceCheck, exposedToolsConfig, listedSkillPaths, permissionConfig, resolveCodexExecutable } from "../src/codex-worker.js";
+import { CODEX_FEATURE_SNAPSHOT, checkoutRootReads, closedSurfaceConfig, configArgs, createCodexWorkspaceCheck, exposedToolsConfig, listedSkillPaths, permissionConfig, resolveCodexExecutable } from "../src/codex-worker.js";
 import { openDb } from "../src/db.js";
 import { appendEvent, type EventPayload, listEvents, listEventsOfKinds, type TaskDiffRecord } from "../src/events.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
@@ -59,6 +59,7 @@ import {
 import {
   api,
   bootTidepool,
+  type CodexSessionOptions,
   callAsTask,
   checkoutOf,
   checkoutTaskBranch,
@@ -731,7 +732,7 @@ const cappedTools = (args: string[]) =>
 async function fixture(
   onSpawnFailed?: (taskId: string, sessionId: number, failure: { error_code: string | null; message: string }) => void,
   allowedDomains = "\n  allowed_domains:\n    - api.github.com",
-  onWorkerExited?: CodexWorkerOptions["onWorkerExited"],
+  onWorkerExited?: CodexSessionOptions["onWorkerExited"],
   spawn?: ContainerSpawn,
   {
     registryFiles = {},
@@ -752,7 +753,7 @@ async function fixture(
     proxiedEndpoints,
   }: {
     /** 代理 MCP の上流(ADR 0327 決定4)。 */
-    proxiedEndpoints?: CodexWorkerOptions["proxiedEndpoints"];
+    proxiedEndpoints?: CodexSessionOptions["proxiedEndpoints"];
     /** 盤面に GitHub 身元があるか(ADR 0450 決定2)。 */
     githubIdentity?: boolean;
     /** registry が `work` に宣言する repo。workspace の記憶は宣言の repo の記録で効く(ADR 0435 決定1)ので、記憶の注入を見るテストが渡す。 */
@@ -762,18 +763,18 @@ async function fixture(
     /** `taskCheckout` を開いた event が記録する、差分を読む task(ADR 0457 決定3)。 */
     taskDiff?: TaskDiffRecord;
     /** 盤面の本物の一撃をそのまま繋ぐ(spawn_failed の書き込みを一撃に渡す形)。無ければ `onSpawnFailed` は書き込みの後に呼ぶ観測。 */
-    board?: CodexWorkerOptions["onSpawnFailed"];
+    board?: CodexSessionOptions["onSpawnFailed"];
     /** 本物の watchdog の exit の一撃をそのまま繋ぐ(束の書く step は watchdog が撃つ)。無ければ `onWorkerExited` は step を撃ってから呼ぶ観測。 */
-    exitBoard?: CodexWorkerOptions["onWorkerExited"];
+    exitBoard?: CodexSessionOptions["onWorkerExited"];
     auditorName?: string;
     registryFiles?: Record<string, string>;
     linkWorkspace?: boolean;
     appServer?: Parameters<typeof fakeAppServerCall>[0];
     usageProbe?: CodexAppServerProbe;
     containers?: ProcessContainers;
-    onPickupStopped?: CodexWorkerOptions["onPickupStopped"];
-    onRecordContainerFailed?: CodexWorkerOptions["onRecordContainerFailed"];
-    boardState?: (workspace: string) => CodexWorkerOptions["boardState"];
+    onPickupStopped?: CodexSessionOptions["onPickupStopped"];
+    onRecordContainerFailed?: CodexSessionOptions["onRecordContainerFailed"];
+    boardState?: (workspace: string) => CodexSessionOptions["boardState"];
   } = {},
 ) {
   // 実体のパスで持つ —— spawn は登録 path を realpath する(issue #864)ので、macOS の tmpdir の /var でも assert がそのまま読める
@@ -1600,8 +1601,8 @@ describe("CodexWorker (ADR 0098)", () => {
     async function onBoard(options: NonNullable<Parameters<typeof fixture>[4]>, pick: (db: ReturnType<typeof openDb>) => Task = task) {
       const slot = new Slot();
       const failures: unknown[] = [];
-      let handler: CodexWorkerOptions["onSpawnFailed"] = () => {};
-      let returned: CodexWorkerOptions["onPickupStopped"] = () => {};
+      let handler: CodexSessionOptions["onSpawnFailed"] = () => {};
+      let returned: CodexSessionOptions["onPickupStopped"] = () => {};
       const f = await fixture(undefined, undefined, undefined, undefined, {
         onPickupStopped: (...args) => returned(...args),
         ...options,
@@ -2074,7 +2075,7 @@ describe("CodexWorker (ADR 0098)", () => {
   async function skillCheckFailsOnBoard(wrap: (db: ReturnType<typeof openDb>) => void = () => {}) {
     const slot = new Slot();
     const calls: string[] = [];
-    let handler: CodexWorkerOptions["onSpawnFailed"] = () => {};
+    let handler: CodexSessionOptions["onSpawnFailed"] = () => {};
     const f = await fixture(undefined, undefined, undefined, undefined, {
       appServer: () => null,
       board: (taskId, _sessionId, failure, record) => {
@@ -3750,7 +3751,7 @@ describe("Codex の分類待ちを停止の梯子が追い越さない(ADR 0309)
     const containers = new ProcessContainers(runtime, new FakeWorkerArea());
     let release!: () => void;
     const pending = new Promise<void>((resolve) => { release = resolve; });
-    let notify!: CodexWorkerOptions["onWorkerExited"];
+    let notify!: CodexSessionOptions["onWorkerExited"];
     const f = await fixture(undefined, undefined, undefined, process.spawn, {
       exitBoard: (...args) => notify(...args),
       containers,
@@ -3800,7 +3801,7 @@ describe("Codex の書く step を本物の watchdog の runner が撃つ(ADR 03
     const process = recordingSpawn();
     const containers = new ProcessContainers(new FakeContainerRuntime(process.spawn), new FakeWorkerArea());
     const after: Array<{ exited: number; temp: boolean; episodes: number }> = [];
-    let notify!: CodexWorkerOptions["onWorkerExited"];
+    let notify!: CodexSessionOptions["onWorkerExited"];
     const f = await fixture(undefined, undefined, undefined, process.spawn, {
       containers,
       exitBoard: (taskId, exit, facts) =>

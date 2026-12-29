@@ -450,7 +450,7 @@ export function isFunction(node: ts.Node): node is ts.FunctionLikeDeclaration {
   );
 }
 
-/** The named functions around `node` and `node` itself, outermost first: `createLanding>landRoot`, `CodexWorker.start`. An unnamed one is left out. */
+/** The named functions around `node` and `node` itself, outermost first: `createLanding>landRoot`, `WorkerSessions.launchChecked`. An unnamed one is left out. */
 export function pathOf(node: ts.Node): string {
   const names: string[] = [];
   for (let at = node; at; at = at.parent) {
