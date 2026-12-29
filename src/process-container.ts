@@ -216,6 +216,11 @@ export class ProcessContainers {
     if (entry) entry.checkIngest = check;
   }
 
+  /** その単位の、まだ空を観測していない容器がこの run の帳簿に在るか。強制回収を撃ったかは問わない(それは `pendingReclaim`)。 */
+  has(id: string): boolean {
+    return this.live.has(id);
+  }
+
   /** その単位の容器の中の process の一覧(ADR 0452 決定2)。容器を作らない —— 帳簿に無い id は undefined。 */
   processes(id: string): ContainerProcess[] | undefined {
     return this.live.get(id)?.container.processes();
