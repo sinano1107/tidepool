@@ -2399,7 +2399,7 @@ it("収束が根の PR を作っている間(push から記録まで)は処理�
   await c.landing.converge();
 
   expect(outcome()).toBeInstanceOf(DomainError);
-  expect(String(outcome())).toContain(`the board is opening the PR of task ${root.id} right now — answer again in a moment`);
+  expect(String(outcome())).toContain(`the board is looking for or opening the PR of task ${root.id} right now — answer again in a moment`);
   expect(lostEvents(c.db)).toEqual([]);
   expect(quarantineQuestion(c.db, "workspace", c.workspace.name)).toBeDefined();
 

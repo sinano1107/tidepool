@@ -4230,7 +4230,21 @@ function lineageForkSource(db: Db, workspace: WorkspaceConfig, task: Task, now: 
   const lineage = resolveTaskBranchLineage(db, workspace, task, base, { beforeFixing });
   // ADR 0380 決定3: 帰り先なしの task の fork 元は問われない(spec #3273 group H)—— 保護ブランチから切らない
   if (lineage.noReturn) throw new NoReturnLineageError(task, noReturnAncestor(db, workspace, task, { beforeFixing: beforeFixing !== undefined })!);
+  if (beforeFixing) refuseForkSourceOfAnotherRepo(db, workspace, task, lineage.branch, base);
   return { branch: lineage.branch ?? protectedBranch(checked), sha: git(workspace.path, "rev-parse", `${lineage.branch ?? base}^{commit}`), ...(lineage.missingTips && { missingTips: lineage.missingTips }) };
+}
+
+/** ADR 0419 決定5: ブランチを初めて切る task は、分かれる元の祖先のブランチ `branch` の宣言の repo の記録を今の宣言と比べ、食い違えば投げる。
+ *  内容が今の保護ブランチに在れば止めない —— 疑い(実測していない、issue #5621): squash 着地の後に保護ブランチが同じ行を直すと、
+ *  同じ履歴の repo でも「無い」と答えて止まりうる。同じ瞬間に固定される祖先は、まだタスクブランチの記録を持たないので比べない。面接の task の
+ *  ブランチは面接室にだけ在り、ここで読む名前の場所では分かれる元にならない。 */
+function refuseForkSourceOfAnotherRepo(db: Db, workspace: WorkspaceConfig, task: Task, branch: string | undefined, protectedRef: string): void {
+  if (branch === undefined || hasTaskBranch(db, task.id) || !hasTaskBranchInForce(db, taskIdOfBranch(branch))) return;
+  const disagreement = declaredRepoHalfDisagreement(db, taskIdOfBranch(branch), workspace);
+  if (disagreement === undefined) return;
+  // 履歴を共有しない repo には `merge-tree` が答えない —— その内容は保護ブランチに無い
+  const related = gitAnswers(() => git(workspace.path, "merge-base", protectedRef, branch));
+  if (!related || branchMergeEffect(workspace, protectedRef, branch).changesCandidate) throw new DeclaredRepoMismatchError(disagreement);
 }
 
 /** ADR 0414 決定2: 固定より前に作る複製(作業台・task の checkout)の元 `source` —— タスクブランチを持つ task はそのブランチ、無ければ固定より
@@ -4249,6 +4263,11 @@ function roomCopySource(db: Db, room: WorkspaceConfig, task: Task): Omit<CopySou
 function copySourceBeforeFixing(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, defaultWorkspaceName: string | undefined): CopySource {
   const own = taskBranch(task.id);
   if (taskBranchExists(named, task.id)) {
+    // ADR 0419 決定5 / ADR 0428 決定1: 在る ref を固定が採る場合も、初めて切る task である
+    if (!hasTaskBranch(db, task.id)) {
+      const base = exactProtectedBranchRef(withRememberedRepoCheck(db, named, now));
+      refuseForkSourceOfAnotherRepo(db, named, task, resolveTaskBranchLineage(db, named, task, base, { beforeFixing: { defaultWorkspaceName } }).branch, base);
+    }
     // ADR 0457 決定3: 見届けの HEAD は修理子の tip —— checkout の `task/<review>` に引くが、解放は名前の場所の `task/<review>` を動かさない
     const repair = inspectedRepair(db, named, task);
     const branch = repair ? taskBranch(repair.id) : own;
@@ -5103,7 +5122,7 @@ function pickupRepoCheck(db: Db, task: Task, now: () => Date, resolveRegistered:
   return (workspace: WorkspaceConfig) => withDeclaredRepoCheck(db, withRememberedRepoCheck(db, workspace, now, resolveRegistered), task.id);
 }
 
-/** The pickup entrance's outcome: the task is not compared (Interview tasks, a task without a task branch —— the first cut is #3924), it
+/** The pickup entrance's outcome: the task is not compared (Interview tasks, a task without a task branch —— its fork source is compared after the fetch, `refuseForkSourceOfAnotherRepo`), it
  *  is compared (`entered` holds the comparison), or it stopped —— its disagreement question was written, or its name drifted. */
 export type PickupEntrance = { outcome: "not compared" } | { outcome: "compared"; entered: EnteredPlace } | { outcome: "stopped" };
 /** The entrance's comparison, carried to each place a pickup uses (`enteredAt`). */

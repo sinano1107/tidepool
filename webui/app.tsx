@@ -40,7 +40,7 @@ const LANDING_STATE_COPY = {
   branch_lost: 'landing · ended — the task branch was lost',
   // ADR 0421 決定2: PR を持つ task は、行の写しが PR が残ることを足す
   workspace_deleted: 'landing · ended — the workspace registration was deleted',
-  pr_left: 'landing · ended by a human — the PR was left as it is',
+  pr_left: 'landing · ended by a human — its branch and any PR were left as they are',
 } satisfies Record<import('../src/wire-contract').LandingState, string>;
 type WaitedFor = import('../src/wire-contract').WaitedFor;
 type WaitedRoot = Extract<WaitedFor, { kind: 'root' }>;
@@ -134,7 +134,7 @@ const waitedRootText = (waited: WaitedRoot): string => {
 const waitedRootDetail = (waited: WaitedRoot, root: React.ReactNode): React.JSX.Element => {
   switch (waited.reason) {
     case 'pr_closed': return <>Will not run: PR #{waited.pr_number} of {root} was closed outside the board. Reopen the PR on GitHub and merge it — once its content reaches the protected branch, this task runs and lands as a root of its own. Or cancel this task.</>;
-    case 'landing_ended': return <>Will not run: landing of {root} was ended with PR #{waited.pr_number} left as it was. Cancel this task; register the work again if it is still wanted.</>;
+    case 'landing_ended': return <>Will not run: landing of {root} was ended with {waited.pr_number === null ? 'the branch it pushed' : `PR #${waited.pr_number}`} left as it was. Cancel this task; register the work again if it is still wanted.</>;
     case 'overlap_landing': return <>Waits for PR #{waited.pr_number} of {root}: it changes some of the same files and lands first.</>;
     case 'overlap_resolver': return <>Waits for {root}: it resolves a conflict over some of the same files and goes first.</>;
   }

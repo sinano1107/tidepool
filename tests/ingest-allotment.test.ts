@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -8,7 +8,7 @@ import { enumerateHostSkills } from "../src/claude-worker.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
 import { codexLedgerPath } from "../src/subagent-ledger.js";
 import { closedCodexSkillsCall, FakeContainerRuntime, healthyOpenai, recordingSpawn, withHealthyUsage } from "./fakes.js";
-import { api, type BootOptions, bootClaudeOn, bootTidepool, callAsTask, checkoutOf, claudeSpawnOf, codexWorkerOnBoard, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, QUIET_EXIT, questions, queueWork, sessionId, shimGit, type Tidepool, WORK_COMPLETION } from "./harness.js";
+import { api, type BootOptions, bootClaudeOn, bootScriptedHarnesses, bootTidepool, callAsTask, checkoutOf, claudeSpawnOf, codexWorkerOnBoard, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, QUIET_EXIT, questions, queueWork, sessionId, shimGit, type Tidepool, until, WORK_COMPLETION } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -45,10 +45,9 @@ const open = async () => (await questions(t)).filter((q) => q.status === "todo")
 const answer = (question: { id: string }, text: string) => api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: [text] });
 const released = () => vi.waitFor(async () => expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined(), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
 
-/** 走っている session: 偽の子と、台帳の path。 */
+/** 走っている session と、その hook が書く台帳の path。 */
 interface Running {
   task: { id: string };
-  child: ReturnType<typeof recordingSpawn>["processes"][number];
   exit: () => void;
   ledgers: { subagent_ledger: string; hook_ledger?: string };
 }
@@ -65,7 +64,6 @@ async function runClaude(): Promise<Running> {
   const command: string = settings.hooks.SubagentStart[0].hooks[0].command;
   return {
     task,
-    child: proc.processes[proc.calls.indexOf(call)]!,
     exit: () => proc.emitExitAt(proc.calls.indexOf(call), null, "SIGKILL"),
     ledgers: { subagent_ledger: /'([^']+\.subagents\.jsonl)'/.exec(command)![1]! },
   };
@@ -109,7 +107,6 @@ async function runCodex(): Promise<Running> {
   const spawned = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json.find((e: any) => e.kind === "worker_spawned").id;
   return {
     task,
-    child: proc.processes[0]!,
     exit: () => proc.emitExit(null, "SIGKILL"),
     ledgers: { subagent_ledger: codexLedgerPath(codexHome, task.id, sessionId(t.db, task.id)), hook_ledger: join(t.dir, `${task.id}.${spawned}.hooks.jsonl`) },
   };
@@ -118,38 +115,53 @@ async function runCodex(): Promise<Running> {
 const FLOOD = `${"x".repeat(MIB)}\n`;
 const CUT = /\{"type":"tidepool_record_cut"[^\n]*\}\n$/;
 
-it.each([
-  ["Claude", "transcript", "1 MiB of transcript", runClaude],
-  ["Claude", "stderr", "1 MiB of stderr output", runClaude],
-  ["Claude", "subagent_ledger", "1 MiB of subagent ledger", runClaude],
-  ["Codex", "transcript", "1 MiB of transcript", runCodex],
-  ["Codex", "stderr", "1 MiB of stderr output", runCodex],
-  ["Codex", "subagent_ledger", "1 MiB of subagent ledger", runCodex],
-  ["Codex", "hook_ledger", "1 MiB of hook ledger", runCodex],
-] as const)("%s の session の %s が上限に届くと、session は回収され、その資源を名指す停止が立ち、記録に切れた印が残る", async (_harness, resource, named, run) => {
-  fsHook.free = SMALL_DISK;
-  const { task, child, exit, ledgers } = await run();
-  const session = String(sessionId(t.db, task.id));
+/** 記録の file を session の上限まで太らせる。台帳を書くのは hook で、子の出力が無くても tick が観測する。 */
+async function floodLedger(ledger: string) {
+  appendFileSync(ledger, FLOOD);
+  await t.clock.advance(MIN);
+}
 
-  let file: string;
-  if (resource === "transcript" || resource === "stderr") {
-    child[resource === "transcript" ? "stdout" : "stderr"].write(FLOOD);
-    file = join(t.dir, readdirSync(t.dir).find((name) => name.startsWith(task.id) && name.endsWith(resource === "transcript" ? ".stream.jsonl" : ".stderr.log"))!);
-  } else {
-    // 台帳を書くのは hook で、子の出力が無くても tick が観測する
-    file = ledgers[resource]!;
-    appendFileSync(file, FLOOD);
-    expect(t.containers.forceReclaims).not.toContain(session);
-    await t.clock.advance(MIN);
-  }
-  await vi.waitFor(() => expect(t.containers.forceReclaims).toContain(session));
-  exit();
-  await vi.waitFor(async () => expect((await open()).map((q) => q.question_quarantine_kind)).toEqual(["workerAllotment"]), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+it.each([
+  ["transcript", "1 MiB of transcript"],
+  ["stderr", "1 MiB of stderr output"],
+  ["subagent_ledger", "1 MiB of subagent ledger"],
+  ["hook_ledger", "1 MiB of hook ledger"],
+] as const)("%s が上限に届いた session は、どの Harness でも回収され、その資源を名指す停止が立ち、記録に切れた印が残る", async (resource, named) => {
+  fsHook.free = SMALL_DISK;
+  const { claude, proc, running, session, ...booted } = await bootScriptedHarnesses();
+  t = booted.t;
+  const ledgers = { subagent_ledger: join(t.dir, "scripted.subagents.jsonl"), hook_ledger: join(t.dir, "scripted.hooks.jsonl") };
+  claude.ledgers = ledgers;
+  const task = await running("floods the record");
+  const container = await session(task.id);
+  const [spawned] = await booted.event(task.id, "worker_spawned");
+  const file = { ...ledgers, transcript: join(t.dir, `${task.id}.${spawned.id}.stream.jsonl`), stderr: join(t.dir, `${task.id}.${spawned.id}.stderr.log`) }[resource];
+
+  if (resource === "transcript") proc.processes[0]!.stdout.write(FLOOD);
+  else if (resource === "stderr") proc.processes[0]!.stderr.write(FLOOD);
+  else await floodLedger(file);
+  await until(() => expect(t.containers.forceReclaims).toContain(container));
+  proc.emitExit(null, "SIGKILL");
+  await until(async () => expect((await open()).map((q) => q.question_quarantine_kind)).toEqual(["workerAllotment"]));
 
   const [stop] = await open();
   expect(stop.purpose).toContain(named);
   expect(stop.purpose).toContain(task.id);
   expect(readFileSync(file, "utf8")).toMatch(CUT);
+});
+
+it.each([
+  ["Claude の subagent", "subagent_ledger", "1 MiB of subagent ledger", runClaude],
+  ["Codex の subagent", "subagent_ledger", "1 MiB of subagent ledger", runCodex],
+  ["Codex の hook", "hook_ledger", "1 MiB of hook ledger", runCodex],
+] as const)("%s の台帳は、hook が書くその file が起動の形に載っている", async (_name, resource, named, run) => {
+  fsHook.free = SMALL_DISK;
+  const { exit, ledgers } = await run();
+
+  await floodLedger(ledgers[resource]!);
+  exit();
+
+  await until(async () => expect((await open()).map((q) => q.purpose)).toEqual([expect.stringContaining(named)]));
 });
 
 it("subagent の台帳が上限に届いた session の完了は、次の tick を待たずに通らない —— 以後の subagent を数えられない成果を記録せず、停止が立つ", async () => {

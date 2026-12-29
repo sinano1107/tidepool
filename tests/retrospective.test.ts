@@ -208,6 +208,11 @@ it.each(["capability", "task_ambiguity", "missing_information"] as const)(
     'objections raised against decisions fake-worker made on "mixed":\n\n' +
       `> entry ${entries[1].id}: skipped the fixtures\n- bring the fixtures back` + `\n\n${BOARD_TERMS.objection.definition}.`,
   );
+  for (const rca of kids.filter((x: any) => x.title.startsWith("rca "))) {
+    expect(rca.completion_criteria).toBe(
+      "Every item of material this review was opened on has its root cause found, and if an act open to you would keep that cause from recurring, it has been taken.",
+    );
+  }
   expect(kids.find((x: any) => x.title === "rca (auditor): mixed").purpose).toBe(
     'objections raised against decisions of "mixed":\n\n' +
       `> entry ${entries[1].id}: skipped the fixtures\n- bring the fixtures back` + `\n\n${BOARD_TERMS.objection.definition}.`,
