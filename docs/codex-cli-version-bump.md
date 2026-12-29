@@ -328,7 +328,7 @@ board from step 5, register two work tasks:
    environment of its `bwrap`:
 
 ```bash
-limactl shell tidepool -- bash -lc 'D=$(find /sys/fs/cgroup -maxdepth 9 -type d -name "container-[0-9]*" | tail -1); ps -o pid,ppid,args -p "$(paste -sd, "$D/cgroup.procs")"; for p in $(pgrep -x bwrap); do tr "\0" "\n" < /proc/$p/environ | grep ^CODEX_; done'
+limactl shell tidepool -- bash -lc 'D=$(find /sys/fs/cgroup -maxdepth 9 -type d -regextype posix-extended -regex ".*/container-[0-9a-f-]{36}-[0-9]+" | tail -1); ps -o pid,ppid,args -p "$(paste -sd, "$D/cgroup.procs")"; for p in $(pgrep -x bwrap); do tr "\0" "\n" < /proc/$p/environ | grep ^CODEX_; done'
 ```
 
 The chain should still be `codex-linux-sandbox` ×2 → `bwrap` → `codex-linux-sandbox` → `sleep`, with
