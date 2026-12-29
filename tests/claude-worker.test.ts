@@ -50,7 +50,7 @@ import { RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { Slot } from "../src/slot.js";
 import { claudeLedgerPath } from "../src/subagent-ledger.js";
 import { getTask, HUMAN_ROSTER_AGENT, interviewRoomPath, listBoard, nextSlotTask, pickupTask, poseProbe, registerTask, resolveTaskAgent, sessionReadCheckoutOf, sessionRealEnvironmentCheckout, type Task } from "../src/tasks.js";
-import { acceptTeardownQuarantine, sessionInTeardown } from "../src/teardown.js";
+import { acceptTeardownQuarantine, markTeardown, sessionInTeardown } from "../src/teardown.js";
 import { getProviderUsage, reportProviderUsage } from "../src/throttle.js";
 import { TranscriptStore } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT, spawnFailureHandler, startWatchdog } from "../src/watchdog.js";
@@ -78,7 +78,7 @@ import {
   specRecordingCall,
   syntheticRefusalLine,
 } from "./fakes.js";
-import { claudeWorker, commitWork, failEventInsert, failTeardownMark, failWorkerExited, fireWrites, GIT_FIXTURE_TEST_TIMEOUT, git, HOST_ENV_DECOYS, HUMAN_WEBUI, leaveReadOnlyFixture, makeWorkspace, opensCheckoutAtWorkspace, openTestInterviewCheckout, openTestInterviewRoom, POSED_HEAD, poseAccepted, prepareAtPickup, quarantineQuestion, recordCheckoutAtWorkspace, sessionId, shimGit, stubHostEnvDecoys, WORKER_SPAWNED, whenPrepared } from "./harness.js";
+import { claudeWorker, commitWork, failEventInsert, failQuarantineQuestion, failTeardownMark, failWorkerExited, fireWrites, GIT_FIXTURE_TEST_TIMEOUT, git, HOST_ENV_DECOYS, HUMAN_WEBUI, leaveReadOnlyFixture, makeWorkspace, opensCheckoutAtWorkspace, openTestInterviewCheckout, openTestInterviewRoom, POSED_HEAD, poseAccepted, prepareAtPickup, quarantineQuestion, recordCheckoutAtWorkspace, sessionId, shimGit, stubHostEnvDecoys, unhandledRejectionsDuring, WORKER_SPAWNED, whenPrepared } from "./harness.js";
 import { breakRegistry, FIXTURE_WORKSPACE, makeRegistry, makeRemoteBackedRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -2742,6 +2742,20 @@ describe("ClaudeCodeWorker", () => {
       return q!;
     });
     expect(question.purpose).toContain("/home/pi/.claude/projects/x/memory");
+  });
+
+  it("init 行の後に見つけた停止は、Quarantine の登録が投げても worker を強制回収する(ADR 0544 決定3)", async () => {
+    const { start, processes, db, killed } = await makeWorker();
+    start("task-mid-session-stop", null, "deckhand", "work");
+    await vi.waitFor(() => expect(processes).toHaveLength(1));
+    failQuarantineQuestion(db);
+    const { stdout } = processes[0]!;
+    stdout.emit("data", Buffer.from(initLine(WORK_SURFACE)));
+    expect(killed).toEqual([]);
+
+    expect(() => stdout.emit("data", Buffer.from(`${JSON.stringify({ type: "system", subtype: "commands_changed", commands: [] })}\n`))).toThrow("quarantine write failed");
+
+    expect(killed).toEqual(["SIGKILL"]);
   });
 
   it("セッションの stream-json を全量ファイルに記録する(監査性)", async () => {
@@ -5726,13 +5740,94 @@ describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
     await vi.waitFor(() => expect(existsSync(made[0]!)).toBe(false));
     expect(calls).toEqual([]);
   });
+
+  /** 解錠の写しの置き場を持つ worker に `task-start-failed` を渡す。`failures` は盤面側の一撃が書いた失敗。 */
+  async function startFailing(extra: Parameters<typeof makeWorker>[1]) {
+    const failures: Array<{ error_code: string | null; message: string }> = [];
+    const worker = await unlockWorker("guide", {
+      onSpawnFailed: (_taskId, _sessionId, failure, record) => {
+        record();
+        failures.push(failure);
+      },
+      ...extra,
+    });
+    const recorded = () => listEvents(worker.db, "task-start-failed").filter((e) => e.kind === "spawn_failed").map((e) => e.payload);
+    return { ...worker, failures, recorded, begin: () => worker.start("task-start-failed"), sessionDirs: () => readdirSync(worker.containers.areaPath) };
+  }
+
+  it("列挙の後・起動の手前の失敗は spawn_failed になり、session の dir を残さない(ADR 0544 決定3 / #5138)", async () => {
+    const f = await startFailing({
+      enumerateSkills: async () => ({ agents: [], slashCommands: [], get skills(): string[] { throw new TypeError("a board bug"); } }),
+    });
+
+    expect(await unhandledRejectionsDuring(async () => {
+      f.begin();
+      await vi.waitFor(() => expect(f.failures).toHaveLength(1));
+    })).toEqual([]);
+
+    expect(f.recorded()).toEqual([{ kind: "spawn_failed", error_code: null, message: "a board bug" }]);
+    expect(f.sessionDirs()).toEqual([]);
+    expect(f.calls).toEqual([]);
+  });
+
+  it("列挙の間に終わった session は、session の dir だけを片付けて何も書かない(#1973)", async () => {
+    let answer!: (read: null) => void;
+    const f = await startFailing({ enumerateSkills: () => new Promise((resolve) => { answer = resolve; }) });
+    const task = f.begin();
+    expect(f.sessionDirs()).toHaveLength(1);
+
+    markTeardown(f.db, task.id, f.clock.now());
+    answer(null);
+
+    await vi.waitFor(() => expect(f.sessionDirs()).toEqual([]));
+    expect(f.recorded()).toEqual([]);
+  });
+
+  /** adapter が `exit` を聞く配線だけが投げる子 —— 1つ目の `exit` は容器の器が聞く。 */
+  function brokenWiring() {
+    const recorder = recordingSpawn();
+    const containers = passthroughContainers((command, args, opts) => {
+      const child = recorder.spawn(command, args, opts);
+      let exits = 0;
+      return { ...child, on: (event: string, listener: never) => { if (event === "exit" && exits++ > 0) throw new Error("the wiring blew up"); child.on(event as never, listener); } } as typeof child;
+    });
+    return { ...recorder, containers };
+  }
+
+  it("spawn の後の配線の失敗は spawn_failed になり、session の dir と走行中の印を残さず、続く spawn の error は2行目を書かない(ADR 0544 決定3 / #5139 / #5059)", async () => {
+    const child = brokenWiring();
+    const f = await startFailing({ containers: child.containers });
+    f.begin();
+    await vi.waitFor(() => expect(f.failures).toHaveLength(1));
+
+    expect(f.sessionDirs()).toEqual([]);
+    f.worker.gracefulStop("task-start-failed");
+    expect(child.killed).toEqual([]);
+
+    child.emitError(Object.assign(new Error("spawn claude ENOENT"), { code: "ENOENT", syscall: "spawn claude" }));
+    expect(f.recorded()).toEqual([{ kind: "spawn_failed", error_code: null, message: "the wiring blew up" }]);
+  });
+
+  it("spawn_failed の書き込みが巻き戻ったら記録済みと読まず、同じ経路がもう1度来れば書き直す(ADR 0342 決定5)", async () => {
+    const f = await startFailing({});
+    f.begin();
+    await vi.waitFor(() => expect(f.calls).toHaveLength(1));
+    const enoent = () => Object.assign(new Error("spawn claude ENOENT"), { code: "ENOENT", syscall: "spawn claude" });
+    const repair = failEventInsert(f.db, "spawn_failed");
+
+    expect(() => f.emitError(enoent())).toThrow("spawn_failed write failed");
+    repair();
+    f.emitError(enoent());
+
+    expect(f.recorded()).toEqual([{ kind: "spawn_failed", error_code: "ENOENT", message: "spawn claude ENOENT" }]);
+  });
 });
 
 // Where the preparation sends the failures no other test covers (ADR 0522).
 describe("worker の準備が受けた失敗の行き先", () => {
   /** A named place whose recorded `.claude/settings.json` the board hides, or whose `.claude` is a symlink it cannot hide. The task checkout is
    *  open; `start` hands the task to the adapter. */
-  async function preparedPlace(claude: "settings" | "unhideable") {
+  async function preparedPlace(claude: "settings" | "unhideable", { assignee = "deckhand", entry = "" } = {}) {
     const ws = await makeWorkspace("preparation-failure");
     if (claude === "settings") {
       await mkdir(join(ws.path, ".claude"));
@@ -5740,8 +5835,8 @@ describe("worker の準備が受けた失敗の行き先", () => {
     } else await symlink("shared", join(ws.path, ".claude"));
     git(ws.path, "add", "-A");
     git(ws.path, "commit", "-m", "track .claude");
-    const f = await makeWorker({ "workspaces.yaml": `tidepool:\n  path: ${ws.path}\n` });
-    const task = makeTask("task-preparation-failure");
+    const f = await makeWorker({ "workspaces.yaml": `tidepool:\n  path: ${ws.path}\n${entry}` }, { workspacesDir: await tempDir("tidepool-claude-workbenches-") });
+    const task = makeTask("task-preparation-failure", null, assignee);
     insertTask(f.db, task);
     await prepareAtPickup(f.db, { name: "tidepool", path: ws.path }, task);
     return { ...f, task, start: () => f.worker.start(task, sessionId(f.db, task.id), f.setting(task)) };
@@ -5763,6 +5858,20 @@ describe("worker の準備が受けた失敗の行き先", () => {
     expect(openQuarantineValues(db, "workspace")).toEqual([]);
     expect(calls).toEqual([]);
   }
+
+  it.each([
+    ["registry に無い agent", { assignee: "ghost" }, "agent", "ghost"],
+    ["workspace の不正な宣言", { entry: "  pr_body: 1\n" }, "workspaceDeclaration", JSON.stringify(["deckhand", "tidepool"])],
+  ] as const)("%s は settings の判定より先に止める —— 保護ブランチの .claude が隠せない形でも組は止めない(ADR 0544 決定3)", async (_case, given, quarantine, value) => {
+    const f = await preparedPlace("unhideable", given);
+
+    f.start();
+
+    expect(f.stops).toEqual([[f.task.id, expect.objectContaining({ quarantine, value })]]);
+    expect(openQuarantineValues(f.db, quarantine)).toEqual([value]);
+    expect(openQuarantineValues(f.db, "workspaceContainment")).toEqual([]);
+    expect(f.calls).toEqual([]);
+  });
 
   it("settings の判定が名前の場所の tree を git の道具の失敗で読めなければ、その workspace の Quarantine で止まる", async () => {
     const f = await preparedPlace("settings");

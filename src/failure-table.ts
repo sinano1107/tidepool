@@ -377,7 +377,7 @@ const WORKER_PREPARATION = {
   claudeNeverRan: {
     ...cells(
       unreached("spawnFailed"),
-      // `stopRaised`: `launch` is handed the registry `start` loaded and loads none itself (#5074)
+      // `stopRaised`: nothing after `start` returned loads the registry; `launch` is handed the one `start` loaded (#5074)
       "stopRaised",
       "namedPlaceSide", "gitTool", "remoteSide", "host", "copyOverLimit", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion",
       "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
