@@ -3124,7 +3124,7 @@ export async function quarantineWithRepoAccessGuidance(
 /** text C1a: `prepare`(pickup と同じ準備)の失敗を pickup と同じ workspace の Quarantine にして、止めた Quarantine を名指して拒む。
  *  基準の違反と、その場で直す故障(`isLocalRepair`)は落ちた場所の名前で止め、ほかは repo アクセスの修復案内を添える。pickup と違い、名前の場所の側の残りの失敗と
  *  型の無い失敗にも案内を添える(pickup は前者を案内なしで止め、後者では止めない)。registry が読めない落ち方は
- *  Quarantine を立てずにその理由を、盤面の側の checkout が作れない落ち方は名前の場所を止めずにその理由を言う。 */
+ *  Quarantine を立てずにその理由を、盤面の側の checkout が作れない落ち方と、task の記録と宣言の食い違いは名前の場所を止めずにその理由を言う。 */
 async function preparedOrRefused(
   db: Db,
   workspace: WorkspaceConfig,
@@ -3138,12 +3138,17 @@ async function preparedOrRefused(
   } catch (err) {
     if (err instanceof FirstCaptureRefusedError) throw stopped(err.stop);
     if (err instanceof FirstCaptureRegistryReadError || err instanceof RegistryUnreadableError) throw new DomainError(`cannot ${verb}: the board could not read the registry (${err.message}).`);
-    if (err instanceof CheckoutHostError) throw new DomainError(`cannot ${verb}: ${err.message}`);
+    // ADR 0419 決定2・4: 記録と宣言の食い違いは名前の場所の故障ではない —— 入口で読んでも準備の await の間に起きても、何も書かずに拒む
+    if (err instanceof CheckoutHostError || err instanceof DeclaredRepoMismatchError) throw new DomainError(`cannot ${verb}: ${err.message}`);
     const place = err instanceof PickupGateError ? err.place : workspace;
     if (err instanceof RefsMovedError || (err instanceof PickupGateError && err.cause instanceof RefsMovedError) || isLocalRepair(err)) {
       throw stopped(quarantineWorkspace(db, place.name, err, board.now()));
     }
-    throw stopped((await quarantineWithRepoAccessGuidance(db, board.github, place, err, board.now))!);
+    // ADR 0419 決定2・4: 別の失敗(token の取得など)で落ちても、案内の宛先の読みが食い違いを見つければ同じ拒否を言う
+    const stop = await quarantineWithRepoAccessGuidance(db, board.github, place, err, board.now).catch((cause: unknown) => {
+      throw cause instanceof DeclaredRepoMismatchError ? new DomainError(`cannot ${verb}: ${cause.message}`) : cause;
+    });
+    throw stopped(stop!);
   }
 }
 
@@ -3151,12 +3156,15 @@ async function preparedOrRefused(
 export type HumanWorkPreparation = Omit<PickupPreparation, "reads" | "live"> & { boardState?: BoardState; github?: GitHubClient };
 
 /** ADR 0374 決定2・6: `start_work` と、タスクブランチを持つ人間担当の work の完了の準備 —— その workspace の Quarantine の間は拒み、
- *  pickup と同じ門・fetch・基準の比較か最初の撮りを通す。落ちれば pickup と同じ Quarantine を立てて text C1a で拒む。 */
+ *  pickup と同じ門・fetch・基準の比較か最初の撮りを通す。落ちれば pickup と同じ Quarantine を立てて text C1a で拒む。
+ *  ADR 0419 決定1・4: タスクブランチを持つ task は、pickup の入口と同じ順(門の開く前の項の後、網と基準の行より前)で記録を今の宣言と比べる。 */
 export async function prepareHumanWork(db: Db, workspace: WorkspaceConfig, task: Task, verb: string, board: HumanWorkPreparation): Promise<void> {
   refuseWhileHeld(db, workspace.name, verb);
   await preparedOrRefused(db, workspace, verb, board, async () => {
     const reads = await pickupGate(db, workspace, task, board.workspacesBaseDir, board.now, board.boardState);
-    await preparePickupPlace(db, workspace, task, { ...board, reads });
+    const entered = pickupRepoCheck(db, task, board.now, board.resolveRegistered)?.(workspace);
+    entered?.checkDeclaredRepo({ ...entered.checkRememberedRepo(entered), name: entered.name });
+    await preparePickupPlace(db, entered ?? workspace, task, { ...board, reads });
   });
 }
 

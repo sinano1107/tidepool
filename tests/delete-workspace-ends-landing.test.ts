@@ -286,6 +286,25 @@ it("registry の refresh を待つ間に着地の執行が始まれば、扉は�
   expect(landingState(c.db, getTask(c.db, c.root.id)!)).toBe("workspace_deleted");
 });
 
+it("registry の refresh を待つ間に未決着の work が登録されれば、扉は何も書かずに投げる —— その間に立った、扉が閉じる着地の question は数えない(#3372)", async () => {
+  const c = await reefAwaitingRegistry();
+  let added!: Task;
+  let question!: string;
+
+  await expect(
+    c.deleteAround(() => {
+      registerPrPromotionFailureQuestion(c.db, c.root, "push rejected", c.clock.now());
+      question = promotionFailures(c.db, c.root.id)[0]!.id;
+      added = landingWork(c.db, c.clock, "reef");
+    }),
+  ).rejects.toMatchObject({ reasons: [{ code: "unsettled_tasks", count: 1 }] });
+
+  expect(c.registered()).toBe(true);
+  expect(holdsBaseline(c.db, "reef")).toBe(true);
+  expect(landingState(c.db, getTask(c.db, c.root.id)!)).not.toBe("workspace_deleted");
+  expect([added.id, question].map((id) => getTask(c.db, id)!.status)).toEqual(["todo", "todo"]);
+});
+
 it("registry の refresh を待つ間に盤面が PR の merge を観測すれば、扉は何も書かずに投げる(ADR 0434 決定2)", async () => {
   const c = await reefAwaitingRegistry();
 

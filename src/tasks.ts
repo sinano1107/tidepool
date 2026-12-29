@@ -1158,6 +1158,9 @@ export function assertNoUnsettledIssueRef(db: Db, workspace: string, issueNumber
   }
 }
 
+/** `leftByDeletion` は、削除の扉が自分で閉じる着地の question(`endLandingOnWorkspaceDeletion`、ADR 0421 決定1)を数えない —— 扉が await の後に数え直すとき。 */
+export type UnsettledCountOptions = { leftByDeletion?: boolean };
+
 /** ADR 0087 決定2 の参照検査が数えるもの: この名前を参照する未決着(done/cancelled でない)
  *  タスクの件数。agent は `assignee` に加えて、将来の review assignee を予約する `review_by` も
  *  同じ参照として数える。workspace は自身の列や祖先から導出した名前(ADR 0290 決定5)に加えて、
@@ -1167,8 +1170,9 @@ export function countUnsettledTasksReferencing(
   db: Db,
   column: "assignee" | "workspace",
   name: string,
+  options?: UnsettledCountOptions,
 ): number {
-  if (column === "workspace") return countUnsettledTasksReferencingWorkspace(db, name);
+  if (column === "workspace") return countUnsettledTasksReferencingWorkspace(db, name, options);
   const row = db
     .prepare(
       `SELECT COUNT(*) AS n FROM tasks
@@ -1509,9 +1513,13 @@ export function fillEmptyWorkspace(db: Db, taskId: string, name: string): void {
   db.prepare("UPDATE tasks SET workspace = ? WHERE id = ? AND workspace IS NULL").run(name, taskId);
 }
 
+/** 着地の question(merge・昇格失敗・local 着地)が指す task の列。`rowRef` は tasks の行の SQL 別名。 */
+const landingQuestionTargetsSql = (rowRef: string) =>
+  `${rowRef}.question_pending_merge_task_id, ${rowRef}.question_pending_pr_promotion_task_id, ${rowRef}.question_pending_local_merge_task_id`;
+
 /** ADR 0234 決定1: 未決着タスクは自身の workspace に加えて、決着したときに着地し直す(収束 —— ADR 0241)
  *  完了した work の祖先の workspace も参照する。着地しない受験者(pin を持つ work)は祖先に数えない(ADR 0199)。その祖先すべてから一度に子孫をたどり、各タスクを一度だけ数える。 */
-function countUnsettledTasksReferencingWorkspace(db: Db, name: string): number {
+function countUnsettledTasksReferencingWorkspace(db: Db, name: string, { leftByDeletion = false }: UnsettledCountOptions = {}): number {
   const row = db
     .prepare(
       `WITH RECURSIVE under_relanding(id) AS (
@@ -1522,7 +1530,8 @@ function countUnsettledTasksReferencingWorkspace(db: Db, name: string): number {
          UNION
          SELECT c.id FROM tasks c JOIN under_relanding r ON c.parent_id = r.id)
        SELECT COUNT(*) AS n FROM tasks
-        WHERE (${derivedWorkspaceSql("tasks")} = @name OR id IN (SELECT id FROM under_relanding)) AND ${unsettledSql("status")}`,
+        WHERE (${derivedWorkspaceSql("tasks")} = @name OR id IN (SELECT id FROM under_relanding)) AND ${unsettledSql("status")}
+          ${leftByDeletion ? `AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id IN (${landingQuestionTargetsSql("tasks")}) AND ${landingUnendedSql("t")} AND ${derivedWorkspaceSql("t")} = @name)` : ""}`,
     )
     .get({ name }) as { n: number };
   return row.n;
@@ -4193,7 +4202,7 @@ export function retireLandingDecisions(db: Db, taskId: string, now: Date, { answ
   const open = db
     .prepare(
       `SELECT id FROM tasks WHERE type = 'question' AND status = 'todo' AND id IS NOT @answering
-          AND @task IN (question_pending_merge_task_id, question_pending_pr_promotion_task_id, question_pending_local_merge_task_id)
+          AND @task IN (${landingQuestionTargetsSql("tasks")})
         ORDER BY rowid`,
     )
     .pluck()

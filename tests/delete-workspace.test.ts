@@ -12,7 +12,7 @@ import { openQuarantineQuestion, registerQuarantine, workspaceContainmentValue }
 import { loadRegistry } from "../src/registry.js";
 import { DeletionConfirmationRequiredError } from "../src/registry-write.js";
 import { Slot } from "../src/slot.js";
-import { cancelTaskDirectly, countUnsettledTasksReferencing, getTask, registerTask } from "../src/tasks.js";
+import { cancelTaskDirectly, countUnsettledTasksReferencing, getTask, registerTask, type UnsettledCountOptions } from "../src/tasks.js";
 import { acceptTeardownQuarantine, markTeardown, runTeardown, type TeardownDeps, teardownStep } from "../src/teardown.js";
 import { workbenchPath } from "../src/workbench.js";
 import { holdsBaseline, openHumanContentWorkbench, openIntakeQuestionId, quarantineWorkspace, releaseWorkspace, resolveExecutionWorkspace, type WorkspaceConfig } from "../src/workspace.js";
@@ -79,7 +79,7 @@ function deletionDeps(db: Db, dir: string, workspacesBaseDir = "/workspaces") {
   const resolveIn = (name: string) => (taskWorkspace: string | null) => resolveExecutionWorkspace(loadRegistry(dir, registry.mode), name, taskWorkspace, workspacesBaseDir);
   return {
     db, clock: new FakeClock(), registry, workspacesBaseDir,
-    countUnsettledTasks: (name: string) => countUnsettledTasksReferencing(db, "workspace", name),
+    countUnsettledTasks: (name: string, options?: UnsettledCountOptions) => countUnsettledTasksReferencing(db, "workspace", name, options),
     listAwaitingLandingTaskIds: (name: string) => taskIdsAwaitingLandingInWorkspace(db, resolveIn(name), name),
     listUnpushedPrRootIds: (name: string) => prRootIdsWithUnpushedContentInWorkspace(db, resolveIn(name), name),
     listLandingInProgressTaskIds: () => [],
