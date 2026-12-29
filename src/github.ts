@@ -293,6 +293,18 @@ function prCheck({ name, context, conclusion, state, detailsUrl }: RollupEntry):
   return { name: name ?? context ?? "", verdict: conclusion || state || null, ...(runId && { runId }), ...(jobId && { jobId }) };
 }
 
+/** A `gh` child that failed: it exited non-zero, could not be started, or ran out of time. The landing alone tells it from what failed before the
+ *  start (ADR 0545 決定4), and it has no family on purpose (ADR 0522 決定8): the reads that count failures of no family count it. */
+export class GhProcessError extends Error {
+  code?: number | string | null;
+  stderr?: Buffer | string;
+  stdout?: Buffer | string;
+  constructor(message: string, cause?: unknown) {
+    super(message, { cause });
+    this.name = "GhProcessError";
+  }
+}
+
 /** GitHub answered that it will not rerun this run, or that it no longer has it —— unlike a call that did not get through (ADR 0535 決定3). */
 export class RunRerunRefusedError extends Error {
   constructor(runId: string, answer: string, cause?: unknown) {
@@ -793,8 +805,8 @@ export class GhCliClient implements GitHubClient {
 
   /** ADR 0330 決定1・4 / ADR 0399 決定3: recheck the destination in the same synchronous section as spawning `gh` — nothing
    *  here awaits before the spawn. `gh` を非同期の子として撃つ —— 待つ間も盤面の実行の糸は止まらない(決定1)。上限はこの1箇所で効く
-   *  (決定4)。上限超過は untyped の一時的失敗で、どの呼び出しが何 ms で切れたかを人間が読める文で持つ(決定2)。それ以外の失敗は
-   *  `stderr` を持ったまま投げ直す(not-found の判定が読む)。 */
+   *  (決定4)。上限超過は一時的失敗で、どの呼び出しが何 ms で切れたかを人間が読める文で持つ(決定2)。それ以外の失敗は元の文と
+   *  `code`・`stderr`・`stdout` を持つ(not-found の判定が読む)。どちらも `GhProcessError` で、撃つ前の失敗はこの型にしない。 */
   private spawn(args: string[], repo: string, workspace?: WorkspaceConfig, issue?: IssueReadRef, { stdin, maxBuffer }: GhIo = {}): Promise<string> {
     const destination = workspace && workspaceNetworkDestination(workspace);
     // ADR 0430 決定2: the recorded repo is compared with the live destination first, so a re-registration before or during the
@@ -803,7 +815,19 @@ export class GhCliClient implements GitHubClient {
     if (refusal) throw refusal;
     if (workspace && destination?.key !== repo) throw new Error(`workspace ${workspace.name}'s GitHub destination changed while acquiring its token`);
     const cwd = workspace?.path;
-    const running = execFileAsync("gh", args, { cwd, env: this.auth.env(repo), timeout: this.timeoutMs, ...(maxBuffer && { maxBuffer }) });
+    const env = this.auth.env(repo);
+    const failed = (err: unknown) => {
+      const { message, code, stderr, stdout } = err as GhProcessError;
+      return Object.assign(new GhProcessError(message, err), { code, stderr, stdout });
+    };
+    const start = () => execFileAsync("gh", args, { cwd, env, timeout: this.timeoutMs, ...(maxBuffer && { maxBuffer }) });
+    let running: ReturnType<typeof start>;
+    try {
+      running = start();
+    } catch (err) {
+      // Node throws here, not in the promise, when the OS refuses the start itself (E2BIG); an argument Node refuses names no syscall
+      throw (err as NodeJS.ErrnoException).syscall === undefined ? err : failed(err);
+    }
     if (stdin !== undefined) {
       // gh が読まずに終われば書き込みは EPIPE で落ちる —— 結末は gh の終了が言うので、ここでは飲み込む
       running.child.stdin?.on("error", (error) => settleFailure("quietHand", error, QUIETLY));
@@ -814,9 +838,9 @@ export class GhCliClient implements GitHubClient {
       (err: unknown) => {
         // `killed` は Node 自身が上限で殺したときだけ立つ —— 非ゼロ終了・maxBuffer 超過・外からの signal では立たない
         if ((err as { killed?: boolean }).killed) {
-          throw new Error(`\`gh ${args[0]} ${args[1]}\` timed out after ${this.timeoutMs} ms${cwd === undefined ? "" : ` (in ${cwd})`}`, { cause: err });
+          throw new GhProcessError(`\`gh ${args[0]} ${args[1]}\` timed out after ${this.timeoutMs} ms${cwd === undefined ? "" : ` (in ${cwd})`}`, err);
         }
-        throw err;
+        throw failed(err);
       },
     );
   }

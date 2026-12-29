@@ -65,7 +65,7 @@ import type {
   RepoSlug,
   WaitingOn,
 } from "../src/github.js";
-import { BOARD_APP_LOGIN, ciRepairVerdict, IssueGoneError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
+import { BOARD_APP_LOGIN, ciRepairVerdict, GhProcessError, IssueGoneError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
 import { comparedRepo, headRepoId, headRepoRecordRef, landingHeadRepo, leaseCheckedPushArgs, networkDestination, workspaceHeadRepoDestination, workspaceNetworkDestination } from "../src/github-auth.js";
 import type { HarnessContainmentCheck } from "../src/harness-containment.js";
 import type { DeliveredIssue } from "../src/issue-trust.js";
@@ -824,11 +824,11 @@ export class FakeGitHubClient implements GitHubClient {
       // too, or the poll's retry hole (ADR 0079 決定3 / ADR 0229) can't be reproduced here
       const state = this.stateOf(ref.workspace, ref.number);
       if (state !== "OPEN") {
-        throw new Error(`PR #${ref.number} is ${state.toLowerCase()}`);
+        throw new GhProcessError(`PR #${ref.number} is ${state.toLowerCase()}`);
       }
       // --match-head-commit: GitHub refuses a head that is no longer the PR's (ADR 0231 決定1)
       if (head !== this.headOf(ref.workspace, ref.number)) {
-        throw new Error("Head branch was modified. Review and try the merge again.");
+        throw new GhProcessError("Head branch was modified. Review and try the merge again.");
       }
       const failure = this.field(ref.workspace, ref.number, "mergeFailure");
       if (failure) throw failure;
@@ -1072,7 +1072,8 @@ export class FakeGitHubClient implements GitHubClient {
     this.scripted(number).mergeable = mergeable;
   }
 
-  /** Makes merging one still-open PR fail — a conflict, a protection refusal. */
+  /** Makes merging one still-open PR fail — with a `GhProcessError`, gh's own failure (a conflict, a protection refusal); with any other, what the
+   *  real client throws before it starts gh. */
   scriptMergeFailure(number: number, err: Error): void {
     this.scripted(number).mergeFailure = err;
   }

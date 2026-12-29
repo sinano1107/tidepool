@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
-import { forkPrCredentialRefusal, GhCliClient, IssueGoneError, IssueRepoMismatchError, PullRequestSearchError, RunRerunRefusedError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
+import { forkPrCredentialRefusal, GhCliClient, GhProcessError, IssueGoneError, IssueRepoMismatchError, PullRequestSearchError, RunRerunRefusedError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
 import { GitHubAuth, headRepoRecordRef } from "../src/github-auth.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
@@ -891,6 +891,34 @@ it("prepareMerge が返った後に宛先が変われば、返した関数は gh
 
   await expect(merge("abc123")).rejects.toThrow("workspace widget's GitHub destination changed while acquiring its token");
   await expect(readFile(logPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+// ADR 0545 決定4
+it.each<[string, string, string, { timeoutMs?: number }, RegExp]>([
+  ["非零の終了", "echo 'not mergeable' >&2; exit 1", "abc123", {}, /^Command failed: gh pr merge 7 [\s\S]*not mergeable/],
+  ["時間切れ", "exec sleep 5", "abc123", { timeoutMs: 200 }, /^`gh pr merge` timed out after 200 ms/],
+  ["OS が断った起動", "exit 0", "a".repeat(200_000), {}, /^spawn E2BIG$/],
+])("prepareMerge が返した関数は、gh の%sを、gh の子プロセスの失敗として返す", async (_, script, head, options, message) => {
+  const dir = await tempDir("tidepool-fakebin-");
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+  const merge = await ghClient(await makeAuth(), options).prepareMerge({ workspace: await githubCheckout(), number: 7 });
+
+  const failure = await Promise.resolve().then(() => merge(head)).catch((error: unknown) => error);
+
+  expect(failure).toBeInstanceOf(GhProcessError);
+  expect((failure as Error).message).toMatch(message);
+});
+
+it("prepareMerge が返した関数は、gh を起動する前の宛先の確認の失敗を、gh の子プロセスの失敗にしない", async () => {
+  const workspace = await githubCheckout();
+  const merge = await ghClient(await makeAuth()).prepareMerge({ workspace, number: 7 });
+  const bug = new TypeError("a board bug");
+
+  workspace.checkRememberedRepo = () => { throw bug; };
+
+  await expect(merge("abc123")).rejects.toBe(bug);
 });
 
 it("prepareMerge が返した関数は、呼んだ同期区間のうちに gh を撃つ", async () => {

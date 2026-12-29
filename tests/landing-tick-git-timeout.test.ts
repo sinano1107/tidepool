@@ -13,7 +13,7 @@ vi.mock("../src/worker-tree-git-timeout.js", async (importOriginal) => ({
 }));
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
-// Copied behaviour: #3946 decides the cell (src/failure-table.ts)
+// ADR 0545 決定1
 it("merge の直前の履歴の検査が git の上限を超えれば、昇格失敗の question を1枚だけ立て、merge せずキューに残す", async () => {
   const { db, clock, work, landing, github } = await openPushedPr("references-timeout", "auto_if_ci_green");
   finish(db, clock, work);

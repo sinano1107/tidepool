@@ -17,7 +17,7 @@ import {
 } from "./events.js";
 import { type ConflictedPath, diffTreeEntries, git, isAncestor, keepAroundRef, overlapsAnyOf, refsOrAbsent, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
 import {
-  cancelledChecks, ciRepairVerdict, codeFailures, commitCiVerdict, forkPrCredentialRefusal, type GitHubClient, isPursuedCiRed, type PrCheck, type PrHeadRef, 
+  cancelledChecks, ciRepairVerdict, codeFailures, commitCiVerdict, forkPrCredentialRefusal, GhProcessError, type GitHubClient, isPursuedCiRed, type PrCheck, type PrHeadRef, 
   type ProtectedBranchWaitReason, type PrStateRead, RunRerunRefusedError, UnreadCommentIdError,
 } from "./github.js";
 import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
@@ -371,16 +371,18 @@ function workspaceQuarantinedMessage(name: string): string {
 /** ADR 0370 決定1: 基準と違う ref は着地を止め、workspace の Quarantine を立てる。最初の撮りを待つ場合は、すでに止めている
  *  Quarantine の question を名指す(ADR 0373 決定13 追記)。最初の撮りの前の開く前の項(固定点との交差と所属の印を含む)に落ちた名前も
  *  workspace の Quarantine を立てる(ADR 0399 決定7)。git の失敗で ref が読めない checkout も同じく Quarantine を立てる(ADR 0403 決定4)。
+ *  host の失敗と盤面のバグはどこも止めない(ADR 0545 決定2)—— どの根の話かが決まる前の確認(`rootlessRefCheck`)だけは止める(決定5)。
  *  ADR 0399 決定3・5: 比べる前に、渡された workspace が持つ確かめで登録を確かめ直す(素の workspace は確かめを持たない)—— 呼び手が
  *  await の後かを覚えなくても、その間の登録し直しを古い宣言で名前の場所を比べた workspace の Quarantine にせず、根の止まりにする。
  *  項が根の記録と宣言の食い違いに落ちたときも立てず、`DeclaredRepoMismatchError` のまま投げる(ADR 0399 決定5)。どの失敗がどこへ行くかは
- *  表の `landingRefCheck`。 */
+ *  表の `stage` の列。 */
 export function assertLandingRefs(
   db: Db,
   workspace: WorkspaceConfig,
   resolveRegistered: WorkspaceResolver | undefined,
   boardState: BoardState | undefined,
   now: Date,
+  stage: "landingRefCheck" | "rootlessRefCheck" = "landingRefCheck",
 ): void {
   // ADR 0399 追記(#3699): 下の catch の外 —— 中に置くと、根だけを止める食い違いが workspace の Quarantine になる
   workspaceNetworkDestination(workspace);
@@ -391,7 +393,7 @@ export function assertLandingRefs(
     // `place`: 開く前の項の失敗は門の包みで来る —— 理由と落ちた項は question が持つので、着地には止まっていることだけを返す
     const refusedAfterStop = (place: WorkspaceConfig | undefined, reason: string) =>
       new LandingRefsRefusedError(place ? workspaceQuarantinedMessage(workspace.name) : `${reason}; answer the quarantine question of workspace "${workspace.name}" before landing`);
-    settleFailure("landingRefCheck", error, {
+    settleFailure(stage, error, {
       raisedStop: ({ cause }) => {
         const { quarantine, value } = (cause as FirstCaptureRefusedError).stop;
         if (quarantine === "workspaceContainment") {
@@ -2144,9 +2146,9 @@ export function createLanding(deps: LandingDeps): Landing {
     return resolved.ok ? resolved.value : undefined;
   };
   // ADR 0241 決定6: Quarantine が抱える根に着地の失敗 question を重ねない。
-  const stopRootIfRefsMoved = (workspace: WorkspaceConfig) => {
+  const stopRootIfRefsMoved = (workspace: WorkspaceConfig, stage?: "rootlessRefCheck") => {
     try {
-      assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now());
+      assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now(), stage);
     } catch (error) {
       if (error instanceof LandingRefsRefusedError) throw new RootStopped({ kind: "quarantined", error: error.message });
       throw error;
@@ -3218,9 +3220,11 @@ export function createLanding(deps: LandingDeps): Landing {
       }
     }
   };
+  /** ADR 0545 決定5: どの根の話かが決まる前の比較 —— 書く先の pass の前と、候補の lineage を読む前。 */
+  const compareBeforeRootIsKnown = (workspace: WorkspaceConfig) => stopRootIfRefsMoved(workspace, "rootlessRefCheck");
   /** 書く先の pass の前の比較(ADR 0370 決定1)—— Quarantine に落とすものは比較自身が落とし、根ごとの食い違いは根の pass が名指す。比べられなければ false。 */
   const refsAsRecorded = (workspace: WorkspaceConfig, before: string) => {
-    const compared = tryRead("writeTargetRefs", () => stopRootIfRefsMoved(workspace));
+    const compared = tryRead("writeTargetRefs", () => compareBeforeRootIsKnown(workspace));
     if (!compared.ok && !(compared.reason instanceof RootStopped)) console.error(`[landing] could not compare the refs of workspace ${workspace.name} before ${before}:`, compared.reason);
     return compared.ok;
   };
@@ -3229,7 +3233,7 @@ export function createLanding(deps: LandingDeps): Landing {
   /** ADR 0492 決定4: 書く先の pass —— 根の pass より前に、根の止め(開いている PR、failure question、後始末中の根、registry)を当てずに走る。
    *  名前の場所の故障が人間に出ている workspace には書かない。ref が基準から動いていれば比較がその workspace を Quarantine に落とし、資源の故障で
    *  運べなければ workspace の Quarantine(決定1)。merge back の盤面のバグはその書く先への配達だけを止める question になる(決定9)。
-   *  候補の読みで投げられた盤面のバグはここへ届き、workspace の Quarantine になる(#3946)。 */
+   *  候補の読みで投げられた盤面のバグはここへ届き、workspace の Quarantine になる(#5458)。 */
   const deliverToWriteTargets = () => {
     const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
     if (!resolve) return;
@@ -3281,7 +3285,7 @@ export function createLanding(deps: LandingDeps): Landing {
           ...(outcome.reraised && { reraised: true as const }),
         });
       try {
-        const root = landingRootOf(deps.db, resolve, id, (workspace) => protectedBranchRef(checked(workspace)), stopRootIfRefsMoved, deps.clock.now());
+        const root = landingRootOf(deps.db, resolve, id, (workspace) => protectedBranchRef(checked(workspace)), compareBeforeRootIsKnown, deps.clock.now());
         // ADR 0407 決定2 追記(#3732): 根ごとの着地の入口から出口まで、根の workspace を着地中と持つ —— 印の無い await の間の give-up を拒む
         const landingWorkspace = root && quietlyResolved(root.task)?.name;
         if (landingWorkspace) landingIn.set(landingWorkspace, id);
@@ -3785,6 +3789,12 @@ export function createLanding(deps: LandingDeps): Landing {
             // merge は CI を読んだ head に固定する(ADR 0231 決定1)
             const stoppedBeforeMerge = Symbol("stopped before merge");
             const inspected = tryCheckMergeReferences(workspace, pr);
+            /** ADR 0433 決定8 / ADR 0403 決定3: gh の merge を撃つ前に落ちた —— 昇格失敗の question を重ねずに1枚立て、PR はキューに残す。 */
+            const askUnfired = (error: unknown, purposeOf?: (reason: string) => string) => {
+              if (openPrPromotionQuestionIds(deps.db, task_id).length > 0) return;
+              const reason = error instanceof Error ? error.message : String(error);
+              stopOrAsk(task_id, workspace.name, false, () => registerPrPromotionFailureQuestion(deps.db, task, reason, deps.clock.now(), purposeOf?.(reason)));
+            };
             const gate = () => {
               // ADR 0330 決定1・4: token と版を待つ間の変化は、gh の起動と同じ同期区間のこの1箇所で読む
               assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now());
@@ -3794,13 +3804,8 @@ export function createLanding(deps: LandingDeps): Landing {
                 ({ warning } = checkMergeReferences(workspace, pr, inspected));
               } catch (error) {
                 settleFailure("mergeReferenceCheck", error, {
-                  // ADR 0433 決定8 / ADR 0403 決定3: 履歴の検査が落ちたのであり、gh の merge はまだ撃っていない。
-                  promotionFailure: () => {
-                    if (openPrPromotionQuestionIds(deps.db, task_id).length > 0) return;
-                    const reason = error instanceof Error ? error.message : String(error);
-                    const purpose = `Could not inspect PR #${pr_number}'s head ${head} for unwrapped GitHub references in its commits: ${reason}`;
-                    stopOrAsk(task_id, workspace.name, false, () => registerPrPromotionFailureQuestion(deps.db, task, reason, deps.clock.now(), purpose));
-                  },
+                  promotionFailure: () =>
+                    askUnfired(error, (reason) => `Could not inspect PR #${pr_number}'s head ${head} for unwrapped GitHub references in its commits: ${reason}`),
                 });
                 return stoppedBeforeMerge;
               }
@@ -3813,7 +3818,16 @@ export function createLanding(deps: LandingDeps): Landing {
               (merge) => actIfGateOpen<null, typeof stoppedBeforeMerge>(gate, () => merge(head).then(() => null)),
             ).catch((error: unknown) => {
               if (error instanceof LandingRefCheckError) throw error;
-              return settleFailure("autoMergeFire", error, { mergeFailed: () => (error instanceof Error ? error.message : String(error)) });
+              // ADR 0545 決定4: gh の merge そのものの失敗。族ではない(ADR 0522 決定8: 着地だけが見る型)
+              if (error instanceof GhProcessError) return error.message;
+              return settleFailure<"autoMergeFire", string | typeof stoppedBeforeMerge>("autoMergeFire", error, {
+                mergeFailed: () => (error as Error).message,
+                promotionFailure: () => {
+                  // token を待つ間にキューを外れた PR には問わない(ADR 0394 決定2)
+                  if (isQueuedForAutoMerge(deps.db, task_id)) askUnfired(error);
+                  return stoppedBeforeMerge;
+                },
+              });
             });
             if (failure === stoppedBeforeMerge) return;
             if (failure === null) {

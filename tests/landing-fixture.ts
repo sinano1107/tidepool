@@ -1,7 +1,7 @@
 
 import { appendFileSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, vi } from "vitest";
+import { afterEach, expect, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import type { AssigneeDeps } from "../src/assignee.js";
 import { type Db, openDb } from "../src/db.js";
@@ -72,6 +72,7 @@ import {
   rememberFixtureHeadRepos,
   SETUP_REF_WRITE,
   settleReviews,
+  shimGit,
   squashTaskIntoOrigin,
 } from "./harness.js";
 import { commitWorkspaceDeletion, makeRegistry, setWorkspaceEntry, TEST_BOARD_HOME } from "./registry-fixture.js";
@@ -836,6 +837,20 @@ export function failPrepareOnce(db: Db, fragment: string, message: string): void
     throw new Error(message);
   }) as typeof db.prepare);
 }
+
+/** What keeps the board from verifying the refs of a place that is not broken (ADR 0433 決定2, ADR 0545 決定2): from `arrange` to the end of the test,
+ *  every comparison with the baseline fails for a reason that holds the last word. */
+export const UNVERIFIED_REFS: [name: string, arrange: (db: Db) => unknown, reason: string][] = [
+  ["型の無い失敗", (db) => {
+    const prepare = db.prepare.bind(db);
+    const spy = vi.spyOn(db, "prepare").mockImplementation(((sql: string) => {
+      if (sql === "SELECT ref_snapshot FROM workspace_state WHERE name = ?") throw new TypeError("a board bug");
+      return prepare(sql);
+    }) as typeof db.prepare);
+    onTestFinished(() => void spy.mockRestore());
+  }, "a board bug"],
+  ["host の失敗", () => shimGit({ fails: ["for-each-ref --format=%(if)%(symref)%(then)symref=%(symref)%(else)%(objectname)%(end) %(refname)", "fatal: write error: No space left on device"] }), "the host is out of space"],
+];
 
 /** `breakPackedRefs` の checkout に当たった着地の拒否文 —— 読めない ref を言い、workspace の Quarantine を名指す(ADR 0403 決定4)。 */
 export const unreadableRefsRefusal = (workspace: Pick<WorkspaceConfig, "name">) =>

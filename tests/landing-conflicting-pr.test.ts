@@ -6,7 +6,7 @@ import type { AssigneeDeps } from "../src/assignee.js";
 import { AGENT_EMAIL_DOMAIN } from "../src/commit-references.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
-import type { PrCheck } from "../src/github.js";
+import { GhProcessError, type PrCheck } from "../src/github.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { blockingRootOf, createLanding, landingState, lastPushedHead, registerPrPromotionFailureQuestion, resolverPickupAwaits, rootPrOutcome, settledByObservation } from "../src/landing.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
@@ -477,7 +477,7 @@ it("緑の PR の merge が一時的に失敗しても順番は残り、別の P
       c.github.readPullRequest = readPullRequest;
       return { ci: "pending", state: "unreadable" };
     };
-    throw new Error("HTTP 502: Bad Gateway");
+    throw new GhProcessError("HTTP 502: Bad Gateway");
   };
 
   await c.landing.tick("auto_merge");
@@ -640,7 +640,7 @@ it.each<[string, (c: Conflicting) => unknown]>([
 it("緑の PR の merge が保護ブランチの前進で断られれば、順番を持ったまま追いつき、別の PR を待たせる", async () => {
   const c = await staleQueue("green-base-moves", []);
   await c.landing.tick("auto_merge");
-  c.github.scriptMergeFailure(1, new Error("Base branch was modified. Review and try the merge again."));
+  c.github.scriptMergeFailure(1, new GhProcessError("Base branch was modified. Review and try the merge again."));
   const window = heldInPrepareMerge(c.github);
   const merging = c.landing.tick("auto_merge");
   await window.entered;
@@ -1034,7 +1034,7 @@ it("conflict と読んだ external の PR が収束の読みまでに外で merg
 it("merge に失敗した PR は、GitHub の保護ブランチが head に無く追いつきが clean なら、question を立てずに盤面が push する", async () => {
   const c = await prOnMovedProtected("merge-fails-clean-catch-up", "auto_if_ci_green", { conflict: false });
   await testedOnTip(c);
-  c.github.scriptMergeFailure(1, new Error("Head branch is out of date"));
+  c.github.scriptMergeFailure(1, new GhProcessError("Head branch is out of date"));
 
   await c.landing.tick("auto_merge");
 
@@ -1047,7 +1047,7 @@ it("merge に失敗した PR は、GitHub の保護ブランチが head に無�
 it("merge に失敗した PR は、追いつきが conflict すれば解き手が立ち、hold の question を立てない", async () => {
   const c = await prOnMovedProtected("merge-fails-conflicting-catch-up", "auto_if_ci_green");
   await testedOnTip(c);
-  c.github.scriptMergeFailure(1, new Error(CONFLICT));
+  c.github.scriptMergeFailure(1, new GhProcessError(CONFLICT));
 
   await c.landing.tick("auto_merge");
 
@@ -1411,7 +1411,7 @@ it("merge の失敗の間に保護ブランチが進んだ PR は、失敗の後
   const c = await prOnMovedProtected("merge-fails-base-moved", "auto_if_ci_green", { moved: false });
   vi.spyOn(c.github, "prepareMerge").mockImplementationOnce(async () => async () => {
     c.publish("other.txt", "protected version\n", "move main while merging");
-    throw new Error("Base branch was modified. Review and try the merge again.");
+    throw new GhProcessError("Base branch was modified. Review and try the merge again.");
   });
 
   await c.landing.tick("auto_merge");
@@ -1606,7 +1606,7 @@ it("merge に失敗した PR の追いつきと走らせ直しの決定の先端
   const c = await staleQueue("merge-fails-lagging-base", []);
   await c.landing.tick("auto_merge");
   c.github.scriptPullRequestBaseSha(1, git(c.workspace.path, "rev-parse", "origin/main"));
-  c.github.scriptMergeFailure(1, new Error("Base branch was modified. Review and try the merge again."));
+  c.github.scriptMergeFailure(1, new GhProcessError("Base branch was modified. Review and try the merge again."));
   const window = heldInPrepareMerge(c.github);
   const merging = c.landing.tick("auto_merge");
   await window.entered;
@@ -1621,7 +1621,7 @@ it("merge に失敗した PR の追いつきと走らせ直しの決定の先端
 
 /** 緑の PR の merge が断られ、その間に保護ブランチの先端が読めなくなる tick を1回まわす。 */
 async function mergeFailsWithTipUnread(c: Conflicting) {
-  c.github.scriptMergeFailure(1, new Error("Base branch was modified. Review and try the merge again."));
+  c.github.scriptMergeFailure(1, new GhProcessError("Base branch was modified. Review and try the merge again."));
   const window = heldInPrepareMerge(c.github);
   const merging = c.landing.tick("auto_merge");
   await window.entered;

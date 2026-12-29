@@ -1,16 +1,17 @@
 import { expect, it, vi } from "vitest";
 import { GhVersionError } from "../src/gh-cli-version.js";
 import { CheckoutHostError, GitToolError } from "../src/git.js";
+import { RemoteSideError } from "../src/github-auth.js";
 import { createLanding, LandingRefCheckError } from "../src/landing.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { openQuarantineValues } from "../src/quarantine.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { DeclaredRepoMismatchError, UnknownWorkspaceError, WorkspaceRepoMismatchError } from "../src/workspace.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, shimGit, whenPrepared } from "./harness.js";
-import { breakPackedRefs, finish, mergeQuestions, openPushedPr, profile, promotionFailures, pushOutsideBoard, readOnNextTick } from "./landing-fixture.js";
+import { breakPackedRefs, finish, mergeQuestions, openPushedPr, profile, promotionFailures, pushOutsideBoard, readOnNextTick, UNVERIFIED_REFS } from "./landing-fixture.js";
 
-// Where the auto-merge tick sends the failures it catches, for the families no other test covers (ADR 0522). This pins today's behaviour: the
-// issues named in the table (src/failure-table.ts) decide the cells marked "copied" and "lagging".
+// Where the auto-merge tick sends the failures it catches, for the families no other test covers (ADR 0522). The issues
+// named in the table (src/failure-table.ts) decide the cells marked "copied".
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -72,6 +73,20 @@ it("ref の比較が workspace を止めた PR は、log にも出さずにキ�
   expect(asked()).toEqual({ merge: 0, promotion: 0 });
 });
 
+// ADR 0545 決定2. The convergence, which checks the same root, asks (landing-convergence-failures.test.ts).
+it.each(UNVERIFIED_REFS)("ref の確認が%sに落ちた PR は、workspace を止めず、question も立てず、log に出てキューに残る", async (_, arrange, reason) => {
+  const { db, landing, github, logged, asked } = await queuedPr("tick-refs-unverified");
+  await arrange(db);
+
+  await landing.tick("auto_merge");
+
+  expect(openQuarantineValues(db, "workspace")).toEqual([]);
+  expect(asked()).toEqual({ merge: 0, promotion: 0 });
+  expect(logged.mock.calls).toEqual([[STAYS_QUEUED, expect.objectContaining({ message: expect.stringContaining(reason) })]]);
+  expect(github.merged).toEqual([]);
+  expect(await readOnNextTick(landing, github)).toEqual([1]);
+});
+
 it("食い違いの question を立てられなくても、tick は落ちずに理由を log に出し、次の tick が立てる", async () => {
   const { db, work, landing, github, logged, asked } = await queuedPr("tick-mismatch-unasked");
   vi.spyOn(github, "readPullRequest").mockRejectedValueOnce(DECLARED).mockRejectedValueOnce(DECLARED);
@@ -118,19 +133,34 @@ it.each([
   expect(logged.mock.calls).toEqual(Array.from({ length: logs }, () => [STAYS_QUEUED, failure]));
 });
 
-// #3946 decides these. gh's own failure is in landing-2.test.ts.
-it.each(named(DRIFT, REMOTE_MISMATCH))("merge を撃つ手が %s で落ちれば、merge の失敗として merge question になる", async (_, failure) => {
-  const { db, landing, github, logged } = await queuedPr("merge-failed");
-  github.scriptMergeFailure(1, failure);
+// ADR 0545 決定4. gh's own failure to merge is in landing-2.test.ts.
+it("merge の token が取れなければ、merge の失敗として merge question になる", async () => {
+  const { db, landing, github, logged, asked } = await queuedPr("merge-token");
+  vi.spyOn(github, "prepareMerge").mockRejectedValueOnce(new RemoteSideError("the broker refused a token"));
 
   await landing.tick("auto_merge");
 
-  expect(mergeQuestions(db).map(({ purpose }) => purpose)).toEqual([expect.stringContaining(`could not merge PR #1: ${failure.message}`)]);
+  expect(asked()).toEqual({ merge: 1, promotion: 0 });
+  expect(mergeQuestions(db)[0]!.purpose).toContain("could not merge PR #1: the broker refused a token");
   expect(logged).not.toHaveBeenCalled();
 });
 
-// Behind ADR 0433 決定8: #3946 turns this one around
-it("無人 merge の最後の同期区間の盤面のバグも、merge の失敗として merge question になる", async () => {
+// ADR 0545 決定4 / ADR 0433 決定8: the client checks the destination once more right before it starts gh
+it.each(named(DRIFT, REMOTE_MISMATCH, BUG))("merge を撃つ手が gh を起動する前に %s で落ちれば、merge の失敗でなく昇格失敗の question を1枚だけ立て、merge せずキューに残す", async (_, failure) => {
+  const { db, work, landing, github, logged, asked } = await queuedPr("merge-not-fired");
+  github.scriptMergeFailure(1, failure);
+
+  await landing.tick("auto_merge");
+  expect(await readOnNextTick(landing, github)).toEqual([1]);
+
+  expect(asked()).toEqual({ merge: 0, promotion: 1 });
+  expect(promotionFailures(db, work.id)[0]!.purpose).toContain(failure.message);
+  expect(github.merged).toEqual([]);
+  expect(logged).not.toHaveBeenCalled();
+});
+
+// ADR 0433 決定8
+it("無人 merge の最後の同期区間の盤面のバグは、昇格失敗の question になり、merge しない", async () => {
   const { db, clock, workspace, github, work } = await queuedPr("merge-section-bug");
   let armed = false;
   const landing = createLanding({
@@ -150,8 +180,8 @@ it("無人 merge の最後の同期区間の盤面のバグも、merge の失敗
   await landing.tick("auto_merge");
 
   expect(github.merged).toEqual([]);
-  expect(mergeQuestions(db).map(({ purpose }) => purpose)).toEqual([expect.stringContaining("could not merge PR #1: a board bug")]);
-  expect(promotionFailures(db, work.id)).toEqual([]);
+  expect(mergeQuestions(db)).toEqual([]);
+  expect(promotionFailures(db, work.id).map(({ purpose }) => purpose)).toEqual([expect.stringContaining("a board bug")]);
 });
 
 // ADR 0444 決定4 / ADR 0378 決定8 / ADR 0402 決定3. The repo mismatch is in landing-pr-repo.test.ts.
