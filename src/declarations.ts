@@ -1,5 +1,5 @@
 import type { Db } from "./db.js";
-import { gitWithoutHistoryOverrides, resolvedCommit } from "./git.js";
+import { gitAnswers, gitWithoutHistoryOverrides, resolvedCommit } from "./git.js";
 import { recordMatcher } from "./github-auth.js";
 import { exactProtectedBranchRef } from "./pickup-predicates.js";
 import { isSettled } from "./task-status.js";
@@ -69,19 +69,11 @@ export function releaseMayCarry(db: Db, declarations: Declarations): (task: Task
  *  tip (ADR 0053), so the merge-base with the protected branch rather than the fork 元 itself. Otherwise (no fork, or a fork 元 the checkout
  *  does not hold —— an Interview root's branch is cut in its room, ADR 0273 決定8) the protected branch's tip. Git only, no board write.
  *  undefined when the protected branch does not resolve (each writer decides what that means); null when the fork 元 has no history left on
- *  the protected branch, which matches nothing. A pickup calls it outside a transaction; a memory write calls it in its own, sometimes after
- *  its first write, so the two reads keep their own catches; `FAILED_READS.standingCommit` says what they count. */
+ *  the protected branch, which matches nothing. It throws when git cannot read either (ADR 0427 決定1); each writer decides that too. */
 export function standingCommit(declaration: Declaration, fork: string | undefined): string | null | undefined {
-  let tip: string | undefined;
-  try {
-    tip = resolvedCommit(declaration, exactProtectedBranchRef(declaration), gitWithoutHistoryOverrides);
-  } catch {
-    return undefined;
-  }
-  if (tip === undefined || fork === undefined) return tip;
-  try {
-    return resolvedCommit(declaration, fork, gitWithoutHistoryOverrides) === undefined ? tip : gitWithoutHistoryOverrides(declaration.path, "merge-base", fork, tip);
-  } catch {
-    return null;
-  }
+  const tip = resolvedCommit(declaration, exactProtectedBranchRef(declaration), gitWithoutHistoryOverrides);
+  if (tip === undefined || fork === undefined || resolvedCommit(declaration, fork, gitWithoutHistoryOverrides) === undefined) return tip;
+  let base: string | null = null;
+  gitAnswers(() => (base = gitWithoutHistoryOverrides(declaration.path, "merge-base", fork, tip)));
+  return base;
 }

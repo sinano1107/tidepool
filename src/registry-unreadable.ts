@@ -1,7 +1,7 @@
 import { assertRegistryBelongs } from "./belonging-mark.js";
 import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
-import { git } from "./git.js";
+import { requiredRef } from "./git.js";
 import { openQuarantineQuestion, quarantineUnlessClear, registerResourceStop } from "./quarantine.js";
 import { loadRegistry, type Registry, type RegistryAvailabilityCheck, type RegistrySource, registryRef } from "./registry.js";
 import { RegistryUnreadableError } from "./registry-unreadable-error.js";
@@ -45,7 +45,7 @@ export function registryUnreadableOpen(db: Db): boolean {
 export function loadRegistryForVerb(source: RegistrySource): Registry {
   try {
     // ADR 0436 決定3・4: 印を中身より先に照合し、両方を同じ1つの commit から読む —— 別の家の registry は中身が壊れていても印で止まる
-    const commit = git(source.dir, "rev-parse", registryRef(source.mode));
+    const commit = requiredRef(source.dir, registryRef(source.mode));
     assertRegistryBelongs(source.dir, commit, source.homeId);
     return loadRegistry(source.dir, source.mode, commit);
   } catch (err) {

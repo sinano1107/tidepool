@@ -4,7 +4,9 @@ import { expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import type { Declaration, Declarations } from "../src/declarations.js";
 import { DomainError } from "../src/domain-error.js";
+import { humanMemoryDoor } from "../src/human-memory-door.js";
 import {
+  approveMemoryProposal,
   browseMemory,
   buildMemoryInjection,
   currentDeclarations,
@@ -23,10 +25,12 @@ import {
   restoreMemoryEntry,
   searchMemory,
 } from "../src/memory.js";
-import { registerTask, type Task } from "../src/tasks.js";
+import { type MemoryProposal, registerTask, type Task } from "../src/tasks.js";
 import { createWorkspace, deleteWorkspace } from "../src/workspace-create.js";
+import { FORMS } from "./broken-refs.js";
 import { fixtureMemoryWrites } from "./declared.js";
-import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeShallowWorkspace, makeWorkspace, recordTaskBranchCreated, seedOtherTaskBranch, seedTaskBranch } from "./harness.js";
+import { FakeClock } from "./fakes.js";
+import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeShallowWorkspace, makeWorkspace, recordTaskBranchCreated, seedOtherTaskBranch, seedTaskBranch, shimGit } from "./harness.js";
 import { deletionReaders, openBoard, type RegisteredReef, registeredReef, reRegister } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -81,6 +85,20 @@ const workerNote = (db: Db, declaration: Declaration, taskId: string) =>
     at,
     taskId,
   ).entry_id;
+
+/** 人間の記憶の扉(settings の HTTP と管理MCP が通る)。 */
+const doorOf = (db: Db, declaration: Declaration) =>
+  humanMemoryDoor({ db, clock: new FakeClock(), resolveWorkspace: (name) => ({ ...declaration, name: name! }) }, "webui");
+const humanWrite = (db: Db, declaration: Declaration) => doorOf(db, declaration).recordKnowledge({ workspace: declaration.name, path: "tide", title: "t", text: "x" });
+
+function thrownBy(run: () => unknown): Error {
+  try {
+    run();
+  } catch (err) {
+    return err as Error;
+  }
+  throw new Error("did not throw");
+}
 
 function board() {
   const db = openDb(":memory:");
@@ -330,15 +348,94 @@ it("視界の外の commit の記録の Definition は、どの commit で書い
 });
 
 it("保護ブランチが引けない repo の無い宣言の下の書き込みは、記録を付けられないので workspace と保護ブランチを名指して拒む", async () => {
-  const { write, injected } = board();
+  const { db, write, injected } = board();
   const charts = await localCharts();
   const gone = await copied(charts);
   rmSync(gone.path, { recursive: true, force: true });
 
   expect(() => write({ ...charts, branch: "trunk" })).toThrow(DomainError);
   expect(() => write({ ...charts, branch: "trunk" })).toThrow("workspace charts's protected branch trunk");
-  expect(() => write(gone)).toThrow("workspace charts's protected branch main");
+  expect(() => humanWrite(db, gone)).toThrow(DomainError);
+  expect(() => humanWrite(db, gone)).toThrow(`the directory ${gone.path} does not exist`);
   expect(injected(charts)).toEqual([]);
+});
+
+it.each(FORMS)("保護ブランチが%sなら、repo の無い宣言の下の worker の書き込みは `DomainError` でない失敗で ref を名指して落ち、何も残さず、直した後は通る(ADR 0424 決定2)", async (_, breaks) => {
+  const { db, task } = board();
+  const charts = await localCharts();
+  const repair = breaks(charts, "refs/heads/main");
+
+  const failure = thrownBy(() => workerNote(db, charts, task.id));
+  expect(failure).not.toBeInstanceOf(DomainError);
+  expect(failure.message).toMatch(/git could not read .*refs\/heads\/main/s);
+  expect(listMemoryEntries(db, {})).toEqual([]);
+
+  repair();
+  expect(() => workerNote(db, charts, task.id)).not.toThrow();
+});
+
+it.each(FORMS)("保護ブランチが%sなら、人間の扉の記録と移動は ref を名指して手で直すよう拒み、何も残さず、直した後は通る(ADR 0427 決定3)", async (_, breaks) => {
+  const { db } = board();
+  const charts = await localCharts();
+  const door = doorOf(db, charts);
+  const whole = door.recordKnowledge({ workspace: null, path: "tide", title: "Whole-board tide note", text: "x" }).entry_id;
+  const before = listMemoryEntries(db, {});
+  const repair = breaks(charts, "refs/heads/main");
+  const writes: Array<() => unknown> = [
+    () => humanWrite(db, charts),
+    () => door.defineBranch({ workspace: "charts", path: "rocks", text: "Rocks." }),
+    () => door.recordBehavior({ workspace: "charts", path: "tide", title: "t", text: "x", addressee: null }),
+    () => door.move({ entry_id: whole, workspace: "charts", path: "moved" }),
+    () => door.moveBranch({ workspace: null, path: "tide", to_workspace: "charts", to_path: "carried" }),
+  ];
+
+  for (const refused of writes) {
+    expect(refused).toThrow(DomainError);
+    expect(refused).toThrow(/git could not read .*refs\/heads\/main.*Repair it by hand/s);
+  }
+  expect(listMemoryEntries(db, {})).toEqual(before);
+
+  repair();
+  expect(writes[0]).not.toThrow();
+});
+
+it("保護ブランチの読みが host の失敗で落ちれば、人間の扉は壊れた ref と言わずに拒む", async () => {
+  const { db } = board();
+  const charts = await localCharts();
+  await shimGit({ fails: ["rev-parse", "fatal: write error: No space left on device", charts.path] });
+
+  const refusal = thrownBy(() => humanWrite(db, charts));
+  expect(refusal).toBeInstanceOf(DomainError);
+  expect(refusal.message).toContain("the host is out of space");
+  expect(refusal.message).not.toMatch(/could not read|Repair it by hand/);
+  expect(listMemoryEntries(db, {})).toEqual([]);
+});
+
+it("保護ブランチが読めなくても、提案の承認は通る —— 修正値つきの承認は candidate の記録を継ぎ、盤面全体への移動は記録を持たないので、どちらも読まない", async () => {
+  const { db, task, write } = board();
+  const charts = await localCharts();
+  const moved = write(charts);
+  const candidate = workerNote(db, charts, task.id);
+  FORMS[0]![1](charts, "refs/heads/main");
+  const approve = (proposal: MemoryProposal, amendment?: { text: string }) => approveMemoryProposal(db, registered(charts), proposal, "question-1", "webui", at, amendment);
+
+  const amended = approve({ kind: "memory", op: "approve", candidate_id: candidate, replaces: [] }, { text: "The worker read tides.csv twice." });
+  approve({ kind: "memory", op: "move", moves: [{ id: moved, version: moved, path: "tide" }], replaces: [] });
+
+  const entries = listMemoryEntries(db, {});
+  expect(entries.find((e) => e.id === amended)?.text).toBe("The worker read tides.csv twice.");
+  expect(entries.filter((e) => e.scope === null).map((e) => e.title)).toEqual(["Tide chart source"]);
+});
+
+it("fork 元と保護ブランチの比較が git の失敗で落ちれば、worker の書き込みは「共通の履歴が無い」と記録せずに拒む", async () => {
+  const { db } = board();
+  const charts = await localCharts();
+  const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  recordTaskBranchCreated(db, task.id, git(charts.path, "rev-parse", "main"), "charts");
+  await shimGit({ fails: ["merge-base", "fatal: the object store cannot be read", charts.path] });
+
+  expect(() => workerNote(db, charts, task.id)).toThrow("the object store cannot be read");
+  expect(listMemoryEntries(db, {})).toEqual([]);
 });
 
 it("shallow な checkout でも、書いた時点の commit は今の保護ブランチの履歴で読める", async () => {

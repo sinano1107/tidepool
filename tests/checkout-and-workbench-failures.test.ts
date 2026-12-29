@@ -283,7 +283,8 @@ it.each<[string, (target: string) => string, string]>([
   const tip = git(workbench, "rev-parse", c.target);
   const taken = join(c.base, "taken-in");
   eventHook.onTakenIn = () => writeFileSync(taken, "");
-  await interceptGit(`if [ -e "${taken}" ] && [ "$*" = "${failing(c.target)}" ]; then echo '${stderr}' >&2; exit 128; fi`);
+  // The advance of the workbench asks the same of its own branch
+  await interceptGit(`if [ -e "${taken}" ] && [ "$PWD" != "${workbench}" ] && [ "$*" = "${failing(c.target)}" ]; then echo '${stderr}' >&2; exit 128; fi`);
 
   const { notice } = await answer(c);
 

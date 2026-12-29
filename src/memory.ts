@@ -152,7 +152,8 @@ function stampedRecord(db: Db, declarations: Declarations, scope: string | null,
 }
 
 /** ADR 0435 決定2: a write under a repo-less `declaration` records the commit it stands on (standingCommit) —— from the fork 元 of the
- *  writer's task branch when that branch was cut in this workspace. A protected branch that does not resolve refuses the write. */
+ *  writer's task branch when that branch was cut in this workspace. A protected branch that does not resolve refuses the write. One that git
+ *  cannot read throws as it is: an agent's session is reclaimed (ADR 0424 決定2), and `humanMemoryDoor` refuses (ADR 0427 決定3). */
 function writtenAt(db: Db, declaration: Declaration, writer: string | undefined): string | null {
   const fork = writer === undefined ? undefined : latestEventOfTask(db, writer, "task_branch_created")?.payload;
   const commit = standingCommit(declaration, fork?.workspace === declaration.name ? fork.sha : undefined);

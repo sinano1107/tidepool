@@ -2,10 +2,11 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { CheckoutHostError, GitOutOfSpaceError, GitToolError, git, gitReporting, isAncestor, overlapsAnyOf, readCheckoutRemote, stashEntries, UnreadableRefError, withBoardGit, workerRepoGit } from "../src/git.js";
+import { CheckoutHostError, exactRefSha, GitOutOfSpaceError, GitToolError, git, gitReporting, isAncestor, overlapsAnyOf, readCheckoutRemote, stashEntries, UnreadableRefError, withBoardGit, workerRepoGit } from "../src/git.js";
 import { authedFetch, GIT_NETWORK_TIMEOUT_MS, RemoteSideError } from "../src/github-auth.js";
 import { loadRegistry } from "../src/registry.js";
 import { recordedSettingsDisposition } from "../src/sandbox.js";
+import { DANGLING, FORMS } from "./broken-refs.js";
 import { humanAskpass, startDenyingHttpRemote } from "./git-http-remote.js";
 import { git as fixtureGit, GIT_FIXTURE_TEST_TIMEOUT, makeWorkspace, shimGit } from "./harness.js";
 import { makeRegistry } from "./registry-fixture.js";
@@ -241,6 +242,30 @@ it("部分 clone の記録の settings.json は blob を読まず(`recordedSetti
 
   expect(recordedSettingsDisposition(dir, "HEAD")).toEqual({ hide: [".claude/settings.json"] });
   expect(offNetwork()).toEqual(STAYED_OFF_THE_NETWORK);
+});
+
+const BRANCH = "refs/heads/reef";
+it.each([...FORMS, ["行き先の無い symref", DANGLING[2]] as const])("ちょうどその ref の読み(`exactRefSha`)は、ref が%sなら読めない ref として名指して投げる(ADR 0427 決定2)", async (_, breaks) => {
+  const { path } = await makeWorkspace("exact-ref");
+  fixtureGit(path, "branch", "reef");
+  expect(exactRefSha(path, BRANCH)).toBe(fixtureGit(path, "rev-parse", "main"));
+  breaks({ path }, BRANCH);
+
+  const failure = thrown(() => exactRefSha(path, BRANCH));
+
+  expect(failure).toBeInstanceOf(UnreadableRefError);
+  expect(failure.message).toContain(BRANCH);
+});
+
+it("ちょうどその ref の読みは、ref が無ければ同じ綴りの tag に落ちず、git の文のまま投げる", async () => {
+  const { path } = await makeWorkspace("exact-ref-absent");
+  fixtureGit(path, "update-ref", `refs/tags/${BRANCH}`, "main");
+  expect(fixtureGit(path, "rev-parse", "--verify", BRANCH)).toBe(fixtureGit(path, "rev-parse", "main"));
+
+  const failure = thrown(() => exactRefSha(path, BRANCH));
+
+  expect(failure).toBeInstanceOf(GitToolError);
+  expect(failure.message).toContain(`'${BRANCH}' - not a valid ref`);
 });
 
 it("部分 clone の `loadRegistry` の blob 読みは網に出ず `transport 'http' not allowed` で落ちる", async () => {

@@ -26,7 +26,7 @@ import {
   selectable,
   windowMatchesModel,
 } from "./execution-setting.js";
-import { gitWithoutHistoryOverrides } from "./git.js";
+import { gitWithoutHistoryOverrides, requiredRef } from "./git.js";
 import { type GitHubClient, type Issue, IssueGoneError, type IssueReadRef, IssueRepoMismatchError, type WaitingOn } from "./github.js";
 import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import { type HarnessContainmentCheck, harnessContainmentPickupBlocked, UnhideableTaskSettingsError } from "./harness-containment.js";
@@ -840,7 +840,7 @@ export function startScheduler(deps: {
             line = { checkout, tip: judged.tip, passed: { base: judged.base, approvals: judged.approvals } };
           }
         } else {
-          instructionTree = gitWithoutHistoryOverrides(checkout, "rev-parse", "--verify", "HEAD^{commit}");
+          instructionTree = requiredRef(checkout, "HEAD^{commit}", gitWithoutHistoryOverrides);
         }
         // ADR 0493 決定4・5: 置き換え後の版から節を落とす。受験者は自分の branch が進んでも出題の head を元にする。
         // ADR 0498 決定4: ここで宣言が合わなければ task の失敗(`TASK_FAILURES`)で、workspace は止めない
@@ -860,7 +860,7 @@ export function startScheduler(deps: {
       if (!live()) return;
       // ADR 0405 決定3(a): 線が信頼した版 —— worker_spawned と同じく試みの記録で、spawn が続かなくても真
       if (line) {
-        if (gitWithoutHistoryOverrides(line.checkout, "rev-parse", "--verify", "HEAD^{commit}") !== line.tip) {
+        if (requiredRef(line.checkout, "HEAD^{commit}", gitWithoutHistoryOverrides) !== line.tip) {
           throw new Error(`task ${picked.id} checkout changed after the instruction line checked ${line.tip}`);
         }
         appendEvent(db, { taskId: picked.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "instruction_line_passed", ...line.passed }, at: clock.now() });

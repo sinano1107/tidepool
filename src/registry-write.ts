@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertRegistryBelongs } from "./belonging-mark.js";
-import { git, gitAnswers, gitStatus } from "./git.js";
+import { git, gitStatus, requiredRef, symrefTargetOf } from "./git.js";
 import { authedPush, GIT_NETWORK_TIMEOUT_MS, type GitHubAuth } from "./github-auth.js";
 import { REGISTRY_BRANCH, type RegistrySource, refreshRegistry, registryRef } from "./registry.js";
 import { type AsksConfirmation, type Confirmation, REGISTRY_DOOR_REFUSAL, type RegistryDoorRefusalKind } from "./registry-door-refusal.js";
@@ -178,7 +178,7 @@ export function commitToRegistry(
   // 掃除してから add しないと、同じパスが使用中と誤認されることがある
   git(registry.dir, "worktree", "prune");
   const base = registryRef(registry.mode);
-  const baseSha = git(registry.dir, "rev-parse", base);
+  const baseSha = requiredRef(registry.dir, base);
   // ADR 0436 決定3・4: 別の家の registry(印が無いものも)には着地しない。扉の読みの後に base が動いても(create / clone の await)ここで止まる
   try {
     assertRegistryBelongs(registry.dir, baseSha, registry.homeId);
@@ -193,7 +193,7 @@ export function commitToRegistry(
     git(worktreeDir, "add", "-A");
     git(worktreeDir, "commit", "-m", message);
     land(registry, worktreeDir, baseSha, auth);
-    return git(worktreeDir, "rev-parse", "HEAD");
+    return requiredRef(worktreeDir, "HEAD");
   } finally {
     // ベストエフォート: ここで投げると、push/CAS が投げた本当の失敗を隠してしまう。
     // 消し損ねた分は次回の呼び出しの冒頭の `worktree prune` が拾う。
@@ -207,7 +207,7 @@ export function commitToRegistry(
 
 function land(registry: RegistrySource, worktreeDir: string, baseSha: string, auth: GitHubAuth | undefined): void {
   try {
-    const newSha = git(worktreeDir, "rev-parse", "HEAD");
+    const newSha = requiredRef(worktreeDir, "HEAD");
     if (registry.mode === "remote-backed") {
       // 同期のまま撃てるのは、同じ verb の入口の `refreshRegistryForWrite` が
       // 既にこの repo の installation token を温めているからである(ADR 0066
@@ -246,10 +246,8 @@ function land(registry: RegistrySource, worktreeDir: string, baseSha: string, au
  *  HEAD をこの関数が detached にすることはない。 */
 function syncCheckoutIfOnBranch(registryDir: string, branch: string, baseSha: string, newSha: string): void {
   try {
-    let head: string | undefined;
     // ADR 0427 決定1: detached の「no」だけを黙って飛ばす —— 読めない HEAD は下の警告に出る
-    gitAnswers(() => (head = git(registryDir, "symbolic-ref", "--quiet", "HEAD")));
-    if (head !== `refs/heads/${branch}`) return;
+    if (symrefTargetOf(registryDir, "HEAD") !== `refs/heads/${branch}`) return;
     git(registryDir, "read-tree", "-m", "-u", baseSha, newSha);
   } catch (err) {
     console.warn(`[registry-write] checkout sync skipped (non-fatal): ${registryDir}`, err);

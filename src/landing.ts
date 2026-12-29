@@ -15,7 +15,7 @@ import {
   appendEvent, type CiPursuitStop, type EventOrigin, type EventRowOf, latestEventOfTask, listEvents, listEventsOfKinds, type PrOutsideChange, parseEventRow, type ResolverBoardCancel, type ResourceStop,
   type TaskScopedPayload, type UncheckedProtectedBranch,
 } from "./events.js";
-import { type ConflictedPath, diffTreeEntries, git, isAncestor, keepAroundRef, overlapsAnyOf, refsOrAbsent, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
+import { type ConflictedPath, diffTreeEntries, git, isAncestor, keepAroundRef, overlapsAnyOf, refsOrAbsent, requiredRef, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
 import {
   cancelledChecks, ciRepairVerdict, ciStatusOf, codeFailures, commitCiVerdict, type FoundPr, forkPrCredentialRefusal, GhProcessError, type GitHubClient, isPursuedCiRed, type PrCheck, type PrHeadRef, 
   type ProtectedBranchWaitReason, type PrStateRead, RunRerunRefusedError, UnreadCommentIdError,
@@ -1626,7 +1626,7 @@ function checkMergeReferences(workspace: WorkspaceConfig, pr: PrDiff, previous?:
   if (!COMMIT_OID.test(head)) throw new Error("the PR head is not a commit SHA");
   // ADR 0395 決定4: PR の保護ブランチの値は、改名直後など名前の場所の追跡 ref にまだ無いことがある。
   const protectedBase = protectedPrBaseSha(workspace, pr) ?? exactProtectedBranchRef(workspace);
-  const base = workerRepoGitWithoutHistoryOverrides(workspace.path, "rev-parse", "--verify", `${protectedBase}^{commit}`);
+  const base = requiredRef(workspace.path, `${protectedBase}^{commit}`, workerRepoGitWithoutHistoryOverrides, true);
   if (previous?.head === head && previous.base === base) return previous;
   // ADR 0471 決定2: 盤面の退避コミットも agent の題を件名に持つので、merge の直前は盤面の身元も数える
   const commits = commitsWithUnwrappedReferences(workspace.path, head, [base], ["agent", "board"]);

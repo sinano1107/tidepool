@@ -1,7 +1,7 @@
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { type BeyondBranchItem, beyondBranch, bringOntoIt, type CheckoutOrigins, describeBeyondBranch } from "./beyond-branch.js";
-import { boardViewStatus, CheckoutUnreadableError, everyRef, gitAnswers, gitListing, isAncestor, stashEntries, taskBranchesHolding, UnreadableRefError, workerRepoGit, workerRepoGitUntil } from "./git.js";
+import { boardViewStatus, CheckoutUnreadableError, everyRef, gitAnswers, isAncestor, refsOrAbsent, refsWithObjectsUnder, shortRef, stashEntries, symrefTargetOf, taskBranchesHolding, UnreadableRefError, workerRepoGit, workerRepoGitUntil } from "./git.js";
 import { asUntrustedFailure, readCheckoutOrigins, type UntrustedRead, untrustedEntry, untrustedRead } from "./untrusted-checkout.js";
 
 // 作業台(Workbench)の鍵・持ち主・寿命の判定を1か所に置く(ADR 0382、#3352 の追記 1〜3)。入口は判定を自分で書かず、これを呼ぶ。
@@ -175,19 +175,13 @@ function objectTypes(repo: string, shas: string[], deadline: number): Map<string
  *  `board/*` 以外の branch と stash のどの段かにある人間の commit を数える。 */
 function unfinishedWorkLeft(read: WorkbenchRead): string[] {
   const { at, target } = read;
-  const left = workbenchAnswer(at, "rev-parse", "--quiet", "--verify", "MERGE_HEAD") === undefined ? [] : [mergeLeft(target)];
-  // #3826: for-each-ref は壊れた packed-refs の行を、探す範囲の頭にあると何も言わずに飛ばす(2.47.0 で測った)。show-ref はどの位置でも
-  // 落ちる —— パターンは名前の末尾で照合するので付けずに全部を並べる。壊れた tag や remote の ref、object の無い sha を指す ref でも
-  // exit 128 で落ち、読めない作業台として拒む(ADR 0382 決定2)。show-ref の exit 1 は「ref が1つも無い」(作りかけ)なので `gitAnswers` で受ける
-  let refs = "";
-  onWorkbench(at, () => gitAnswers(() => (refs = gitListing(at, ["show-ref"], true))));
-  const strays = refs
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => line.split(" ") as [string, string])
-    .filter(([, ref]) => ref.startsWith("refs/heads/") && !ref.startsWith(`refs/heads/${BOARD_BRANCHES}/`))
-    .filter(([sha]) => !inTarget(read, sha))
-    .map(([, ref]) => ref.slice("refs/heads/".length));
+  // 壊れた tag や remote の ref、object の無い sha を指す ref でも、読めない作業台として拒む(ADR 0382 決定2)
+  const strays = [...onWorkbench(at, () => refsWithObjectsUnder(at, "refs/heads/", true))]
+    .filter(([ref, sha]) => !ref.startsWith(`refs/heads/${BOARD_BRANCHES}/`) && !inTarget(read, sha))
+    .map(([ref]) => shortRef(ref));
+  // 印の file で読む —— 壊れた `MERGE_HEAD` に git は「merge は無い」と同じ答えを返す(ADR 0427 決定1)
+  const merging = originsOf(untrustedRead({ path: at, noun: "the workbench" })).operations.some(({ operation }) => operation === "merge");
+  const left = merging ? [mergeLeft(target)] : [];
   // stash は reflog の段ごとに1つ —— `refs/stash` は一番上の段しか指さず、壊れていれば show-ref に出ない
   if (onWorkbench(at, () => stashEntries(at, true)).some((commit) => !inTarget(read, commit))) strays.push("the stash");
   return [...left, ...straysLeft(strays, target)];
@@ -211,13 +205,12 @@ export function foreignTaskBranches(verified: string, named: string, tip: string
 const inTarget = ({ verified, targetSha }: WorkbenchRead, sha: string): boolean =>
   gitAnswers(() => workerRepoGit(verified, "cat-file", "-e", sha)) && isAncestor({ path: verified }, sha, targetSha, workerRepoGit);
 
-/** 作業台に撃つ述語の git の答え: 出力、「no」(終了コード 1)なら undefined。壊れた ref にも git は「no」と言うので、作業台の全 ref が読めるときだけ
- *  「no」と答える(ADR 0526 決定2)。 */
-export function workbenchAnswer(at: string, ...args: string[]): string | undefined {
-  let out: string | undefined;
-  if (!onWorkbench(at, () => gitAnswers(() => (out = gitListing(at, args, true))))) assertWorkbenchRefsRead(at);
-  return out;
-}
+/** 作業台の ref の値、無ければ undefined —— 「無い」は、作業台の全 ref が読めるときだけの答え(ADR 0526 決定2)。 */
+export const workbenchRef = (at: string, ref: string): string | undefined =>
+  onWorkbench(at, () => refsOrAbsent(at, [ref], true).get(ref)) || undefined;
+
+/** 作業台の HEAD が指す branch の完全な名前、detached なら undefined。 */
+export const workbenchHeadBranch = (at: string): string | undefined => onWorkbench(at, () => symrefTargetOf(at, "HEAD", true));
 
 /** 作業台の全 ref が読めることを確かめる —— 読めない ref があれば、それを名指す読めない作業台(ADR 0427 決定2)。 */
 export function assertWorkbenchRefsRead(at: string): void {

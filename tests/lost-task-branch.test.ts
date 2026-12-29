@@ -49,6 +49,12 @@ vi.mock("../src/git.js", async (importOriginal) => {
       afterGit.run?.(call[0], ["for-each-ref", call[1] ?? ""]);
       return result;
     },
+    // The fixing-time comparison also asks for the objects of the refs.
+    refsWithObjectsUnder: (...call: Parameters<typeof actual.refsWithObjectsUnder>) => {
+      const result = actual.refsWithObjectsUnder(...call);
+      afterGit.run?.(call[0], ["show-ref"]);
+      return result;
+    },
   };
 });
 /** `run` の間に、`taskIds` のどれかの `task/<id>` を名指した git の呼び出し。 */
@@ -1927,6 +1933,24 @@ it.each([
   }
   expect(createdShas(b, child)).toEqual([main]);
   expect(existsSync(join(b.base, child.id, String(latestEventOfTask(b.db, child.id, "task_picked_up")!.id)))).toBe(false);
+});
+
+it.each([{ change: "appears", present: false }, { change: "moves", present: true }])("pickup refuses a task branch that $change between the git calls of the fixing-time read, and adopts no sha (ADR 0414 decision 9 / ADR 0428 decision 2)", async ({ present }) => {
+  const b = await board("changed-within-fixing-read");
+  const task = work(b, "root");
+  const ref = `refs/heads/task/${task.id}`;
+  const main = git(b.ws.path, "rev-parse", "main");
+  // The first capture records the ref, but there is no task_branch_created yet.
+  if (present) git(b.ws.path, "update-ref", ref, main);
+  await leaveBaseline(b.db, b.ws);
+  let moved: string | undefined;
+  afterTaskCopy(b, () => afterGitOperation((cwd, args) => cwd === b.ws.path && ["for-each-ref", "show-ref"].includes(args[0]!), () => { moved = humanMoves(b, task.id); }));
+
+  const pickup = pickUp(b, task);
+  await expect(pickup).rejects.toBeInstanceOf(RefsMovedError);
+  await expect(pickup).rejects.toThrow(`before the task branch was fixed — was: ${present ? main : "absent"} ${ref}, now: ${moved} ${ref}`);
+
+  expect(createdShas(b, task)).toEqual([]);
 });
 
 it.each([
