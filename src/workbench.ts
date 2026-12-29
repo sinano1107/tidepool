@@ -12,7 +12,7 @@ const WORKBENCH_SEGMENT = "@workbench";
 /** 作業台で盤面が名前の場所の branch を引き直す名前空間 `refs/heads/board/*`(ADR 0371 決定7)—— 保護ブランチはここと重ならない。 */
 export const BOARD_BRANCHES = "board";
 
-/** 盤面が作業台を開いたときに書く先へ置いた、解き手の途中の merge の commit の印。 */
+/** 盤面が作業台を開いたときに書く先へ置いた、解き手が託した merge(途中のことも、解き終えたこともある)の commit の印。 */
 export const HANDOFF_SEED_REF = "refs/board/handoff-seed";
 
 /** 引き直しが名前の場所から受け取る、盤面だけが使う名前空間 —— `board/*` へ移し、どの出口でも消す。 */
