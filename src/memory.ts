@@ -1856,13 +1856,25 @@ const PROPOSAL_FIELDS = {
   move: ["move"],
 } as const;
 
-/** 提案 question の detail の Exemplar の本文(issue #954): 注釈と、worker の read_memory と同じ case 描画。 */
-function exemplarDetail(db: Db, row: EntryRow): string[] {
-  const { annotations, source } = rowToEntry(row);
-  const rendered = renderCase(db, source)!;
+/** 提案 question の detail の出所の行(ADR 0449 決定8): 値と種別と、commit なら解いた記録。 */
+const sourceLines = (row: EntryRow): string[] => [
+  `Source: ${row.source_type} ${row.source_ref} (${row.source_kind})`,
+  ...(row.source_declared_repo === null ? [] : [`Source repository: ${row.source_declared_repo}`]),
+  ...(row.source_declared_commit === null ? [] : [`Source workspace record: ${row.source_declared_commit}`]),
+];
+
+/** 提案 question の detail の Exemplar の注釈(issue #954)。 */
+const annotationLines = (row: EntryRow): string[] => [
+  "Annotations:",
+  ...rowToEntry(row).annotations!.map(({ anchor, polarity, text }) => `- ${polarity} (${anchor === "whole" ? "whole" : `${anchor.field}: ${JSON.stringify(anchor.quote)}`}): ${text}`),
+];
+
+/** 提案 question の detail の Behavior と Exemplar の case(issue #954 / ADR 0449 決定8): worker の read_memory と同じ case 描画。
+ *  出所が事例に辿れない Behavior は、読み手も case を受け取らないので行を持たない。 */
+function caseLines(db: Db, row: EntryRow): string[] {
+  const rendered = caseForKind(db, row.kind, rowToEntry(row).source);
+  if (!rendered) return [];
   return [
-    "Annotations:",
-    ...annotations!.map(({ anchor, polarity, text }) => `- ${polarity} (${anchor === "whole" ? "whole" : `${anchor.field}: ${JSON.stringify(anchor.quote)}`}): ${text}`),
     "Case:",
     ...("decisions" in rendered
       ? ["Decisions:", ...rendered.decisions.map((decision) => `- ${decision}`)]
@@ -1905,10 +1917,15 @@ function wideningOf(db: Db, declarations: Declarations, writer: string, input: W
   const pins = moves.map(({ old, path }) => ({ id: old.id, version: old.version, path, ...(into.has(old.id) && { onto: into.get(old.id)!.id }) }));
   const proposal: MemoryProposal = { kind: "memory", op: "move", moves: pins, ...(flag !== undefined && { merge: flag }), replaces: [] };
   if (entry) return { proposal, heading: [`Widen ${entry.state} ${entry.kind} #${entry.id} from ${scopeText(from)} to the whole board, at ${to_path}. Its text and state stay the same.`], shown: entry };
-  const lines = moves.map(({ old, path }) => {
+  const lines = moves.flatMap(({ old, path }) => {
     const kept = into.get(old.id);
     const wording = old.kind === "definition" ? old.text : `${old.title}: ${old.text}`;
-    return `#${old.id} (${old.state} ${old.kind}, addressee: ${old.addressee ?? "every agent"}) ${kept ? `at ${old.path} is replaced by whole-board definition #${kept.id} (${kept.text})` : `${old.path} → ${path}`}: ${wording}`;
+    return [
+      `#${old.id} (${old.state} ${old.kind}, addressee: ${old.addressee ?? "every agent"}) ${kept ? `at ${old.path} is replaced by whole-board definition #${kept.id} (${kept.text})` : `${old.path} → ${path}`}: ${wording}`,
+      // ADR 0449 決定8 が出すのは承認後に読み手が受け取るもの —— 畳まれる定義は届かないので持たない。Exemplar の detail は
+      // issue #4068 が今どおりと決め、もっと出すかは issue #5558 で未決
+      ...(kept || old.kind === "exemplar" ? [] : [...sourceLines(old), ...caseLines(db, old)]),
+    ];
   });
   return { proposal, heading: [`Widen branch ${path} from ${scopeText(from)} to the whole board, at ${to_path}. Texts and states stay the same:`, ...lines], shown: null, subject: path };
 }
@@ -1953,18 +1970,13 @@ function raiseProposal(db: Db, metaReviewId: string, draft: ProposalDraft, ratio
   for (const id of pinnedIds(proposal, false)) {
     if (openProposalsPinning(db, id, false).length > 0) throw new DomainError(`memory entry ${id} is already in an open proposal question`);
   }
-  const source = shown?.source_type === "commit" ? [
-    `Source: commit ${shown.source_ref} (${shown.source_kind})`,
-    ...(shown.source_declared_repo === null ? [] : [`Source repository: ${shown.source_declared_repo}`]),
-    ...(shown.source_declared_commit === null ? [] : [`Source workspace record: ${shown.source_declared_commit}`]),
-  ] : [];
   const body = shown === null ? [] : [
     `Scope: ${shown.scope ?? "whole board"}`,
     `Path: ${shown.path}`,
     `Addressee: ${shown.addressee ?? "every agent"}`,
     `Title: ${shown.title}`,
-    ...source,
-    ...(shown.kind === "exemplar" ? exemplarDetail(db, shown) : ["candidate_id" in proposal ? "New text:" : "Text:", shown.text]),
+    ...(shown.kind === "exemplar" ? annotationLines(shown) : [...sourceLines(shown), "candidate_id" in proposal ? "New text:" : "Text:", shown.text]),
+    ...caseLines(db, shown),
   ];
   const detail = [
     ...heading,
@@ -2915,6 +2927,11 @@ function renderCase(db: Db, source: MemorySource): MemoryCase | null {
   return renderCaseWithLineIds(db, source)?.rendered ?? null;
 }
 
+/** case を持つ kind なら renderCase、ほかは null。提案 question は読み手が受け取る case を出す(ADR 0449 決定8)ので、条件はここだけに置く。 */
+function caseForKind(db: Db, kind: EntryRow["kind"], source: MemorySource): MemoryCase | null {
+  return kind === "behavior" || kind === "exemplar" ? renderCase(db, source) : null;
+}
+
 /** renderCase に、steering か decisions の各行の event id(`decision_logged` か `objection_raised`)を同じ順で添える。 */
 function renderCaseWithLineIds(db: Db, source: MemorySource): { rendered: MemoryCase; lineIds: number[] } | null {
   if (source.kind !== "event") return null;
@@ -3042,7 +3059,7 @@ export function readMemory(
           text,
           source,
           source_kind: row.source_kind,
-          case: kind === "behavior" || kind === "exemplar" ? renderCase(db, source) : null,
+          case: caseForKind(db, kind, source),
           // 原文は人間の面のもの —— worker には英語の正文だけ(ADR 0015)
           annotations: annotations?.map(withoutOriginal),
           approval: sight.unapproved(row),
@@ -3091,7 +3108,7 @@ export function readMemoryEntries(db: Db, reader: Pick<MemoryReader, "taskId" | 
       .sort(([a], [b]) => a - b)
       .map(([id, requested_id]) => {
         const entry = listed.get(id)!;
-        return { ...metaReviewRow(entry), requested_id, case: entry.kind === "behavior" || entry.kind === "exemplar" ? renderCase(db, entry.source) : null };
+        return { ...metaReviewRow(entry), requested_id, case: caseForKind(db, entry.kind, entry.source) };
       });
     const packed = packItems(read, "entries", entries, { missing }, { every: PENDING_EVENT_ID }) as Packed<{ entries: typeof entries; event_id: number }, { missing: number[] }>;
     return recordPull(db, reader, { verb: "read_memory_entries", input: read.args, returned_ids: packed.entries.map((e) => e.id) }, packed, at);
