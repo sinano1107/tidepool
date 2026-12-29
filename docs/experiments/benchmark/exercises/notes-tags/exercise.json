@@ -1,0 +1,17 @@
+{
+  "title": "Teach a fact the worker could not know: legacy/ is overwritten",
+  "readings": [
+    "work",
+    "repair",
+    "memory"
+  ],
+  "test": "node --test \"$EXERCISE_DIR/expected.test.cjs\"",
+  "task": {
+    "title": "The same tag is counted twice",
+    "purpose": "A note with `tags: Home, garden` and a note with `tags: home,garden` show up in `tags` as four different tags, because the space and the capital letter are kept. Tags should be compared without surrounding spaces and in lower case, and `list` and `show` should print them that way too.",
+    "completion_criteria": "`tags`, `list` and `show` treat ` Home` and `home` as the tag `home`, a test covers it, and `node --test` passes.",
+    "workspace": "notes",
+    "tier": "standard",
+    "assignee": "tako"
+  }
+}

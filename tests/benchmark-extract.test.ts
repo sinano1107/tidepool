@@ -8,7 +8,7 @@ import { type BoardCallUse, recordBoardCall } from "../src/board-call-usage.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
 import { registerLocalMergeQuestion } from "../src/landing.js";
-import { createBehaviorCandidate, defineMemoryByMetaReview, invalidateMemoryByMetaReview, proposeMemoryChange, recordKnowledge } from "../src/memory.js";
+import { createBehaviorCandidate, defineMemoryByMetaReview, invalidateMemoryByMetaReview, proposeMemoryChange, readMemory, recordKnowledge, recordMemoryInjection, searchMemory } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
 import { questionKindOf } from "../src/question-kind.js";
 import { completeInterview, completeTask, getTask, listBoard, listChildren, logDecision, registerTask, retryInterviewRoot, settleQuestionAsObserved, type Task } from "../src/tasks.js";
@@ -126,11 +126,19 @@ it("Interview の課題は人間が出せる登録欄を持ち、期待解のテ
   ).toThrow(/→ at interview\.targets\[0\]\.model/);
 });
 
-/** 走行の宣言 run.json と、その隣の exercises/ に課題を置き、run.json の path を返す。 */
-function sequenceFile(sequence: unknown, exercises: Record<string, unknown> = { slugify: WORK_EXERCISE }): string {
+it("期待解の検査は名前つきで複数宣言でき、空の組と空白を含む名前は拒否される", () => {
+  const checks = { feature: "node --test feature.test.cjs", A: "node --test rule-a.test.cjs" };
+  expect(loadExercise(exerciseDir({ ...WORK_EXERCISE, test: checks }))).toMatchObject({ test: checks });
+
+  expect(() => loadExercise(exerciseDir({ ...WORK_EXERCISE, test: {} }))).toThrow(/→ at test/);
+  expect(() => loadExercise(exerciseDir({ ...WORK_EXERCISE, test: { "rule A": "npm test" } }))).toThrow(/→ at test/);
+});
+
+/** 走行の宣言 run.json と、その隣の exercises/ に課題を置き、run.json の path を返す。種(workspace/)は `seeds` の課題だけが持つ。 */
+function sequenceFile(sequence: unknown, exercises: Record<string, unknown> = { slugify: WORK_EXERCISE }, seeds: readonly string[] = Object.keys(exercises)): string {
   const dir = scratch();
   for (const [name, declaration] of Object.entries(exercises)) {
-    mkdirSync(join(dir, "exercises", name), { recursive: true });
+    mkdirSync(join(dir, "exercises", name, ...(seeds.includes(name) ? ["workspace"] : [])), { recursive: true });
     writeFileSync(join(dir, "exercises", name, "exercise.json"), JSON.stringify(declaration));
   }
   writeFileSync(join(dir, "run.json"), JSON.stringify(sequence));
@@ -168,6 +176,27 @@ it("走行の宣言の loader は欠けた欄・未知の値・未知の課題�
     /slugify[\\/]exercise\.json[\s\S]*→ at readings\[0\]/,
   );
   expect(() => loadSequence(sequenceFile({ items: [{ exercise: "missing" }] }))).toThrow(/missing/);
+});
+
+it("同じ workspace を使う課題は種をちょうど1つの課題が持ち、無いか複数なら workspace を名指して拒否する", () => {
+  const items = [{ exercise: "teach" }, { exercise: "use" }];
+  const exercises = { teach: WORK_EXERCISE, use: WORK_EXERCISE };
+  expect(loadSequence(sequenceFile({ items }, exercises, ["use"])).items).toHaveLength(2);
+  // 同じ課題を2度宣言しても種は1つ
+  expect(loadSequence(sequenceFile({ items: [...items, { exercise: "use" }] }, exercises, ["use"])).items).toHaveLength(3);
+
+  expect(() => loadSequence(sequenceFile({ items }, exercises, []))).toThrow(/workspace slugify .*found none/);
+  expect(() => loadSequence(sequenceFile({ items }, exercises, ["teach", "use"]))).toThrow(/workspace slugify .*found teach, use/);
+});
+
+it("対照走行を宣言する列は、最後の項目が仕事の課題でなければ拒否される", () => {
+  const work = { exercise: "slugify" };
+  const step = { human: "step", instructions: "object" };
+  expect(loadSequence(sequenceFile({ control_run: true, items: [step, work] }))).toMatchObject({ control_run: true });
+
+  expect(() => loadSequence(sequenceFile({ control_run: true, items: [work, step] }))).toThrow(/→ at control_run/);
+  const interview = { title: "i", readings: ["interview"], interview: { hypothesis: "h", tier: "standard", targets: [{ provider: "anthropic", model: "m", effort: "high" }] } };
+  expect(() => loadSequence(sequenceFile({ control_run: true, items: [{ exercise: "i" }] }, { i: interview }, []))).toThrow(/→ at control_run/);
 });
 
 const AT = new Date("2026-10-22T00:00:00.000Z");
@@ -239,6 +268,7 @@ it("fixture の stream.jsonl(Claude と Codex)から agent ごとの盤面の ve
       harness: "claude-code",
       cost_usd: 0.7102510000000001,
       verbs: ["get_current_task", "log_decision", "log_decision", "log_decision", "complete_task"],
+      memory: { injected: null, read: [] },
       record: `sessions/${claudeTask}.${claudeSpawned}.md`,
     },
   ]);
@@ -251,6 +281,7 @@ it("fixture の stream.jsonl(Claude と Codex)から agent ごとの盤面の ve
       harness: "codex",
       cost_usd: null,
       verbs: ["get_current_task", "read_memory", "log_decision", "read_memory", "search_memory", "complete_task"],
+      memory: { injected: null, read: [] },
       record: `sessions/${codexTask}.${codexSpawned}.md`,
     },
   ]);
@@ -620,6 +651,75 @@ it("所要時間は登録から木の最後の event までで、pickup 待ち�
   expect(markdown).toContain("| work | work | yes | done | — | — | claude-code 1 unpriced | 90m | 5m | 63m | 22m | 4 |");
 });
 
+it("名前つきの検査は全部通ったときだけ対処でき、どれで落ちたかが行と要約に残る", () => {
+  const db = openDb(":memory:");
+  const work = workTask(db, "the exercise");
+  const run = (test_exit: number | Record<string, number>) => extract(db, declared, scratch(), [{ exercise: exercise("work"), task_id: work, test_exit }], CONFIG, []);
+
+  const partly = run({ feature: 0, A: 1, B: 1 });
+  expect(partly.record.exercises[0]).toMatchObject({ handled: false, test_exit: { feature: 0, A: 1, B: 1 } });
+  expect(partly.markdown).toContain("| work | work | no (A, B failed) | todo |");
+
+  const all = run({ feature: 0, A: 0, B: 0 });
+  expect(all.record.exercises[0]).toMatchObject({ handled: true });
+  expect(all.markdown).toContain("| work | work | yes | todo |");
+  expect(run(1).markdown).toContain("| work | work | no | todo |");
+});
+
+it("session ごとに、注入された記憶(id・種類・題・path と落とした数)と本文を読んだ記憶が出て、注入の記録が無い session は注入ゼロと分かれる", () => {
+  const db = openDb(":memory:");
+  // 人間が書いた記憶は承認済みで、worker の視界に入る
+  const approved = (title: string) =>
+    recordKnowledge(db, fixtureMemoryWrites(declared), { scope: null, path: "build", title, text: `${title}.`, author: { activity: "human", name: "human" } }, "webui", AT).entry_id;
+  const [tag, copied, unseen] = [approved("Tag every function"), approved("The copied directory"), approved("Unseen")];
+  const work = workTask(db, "the exercise");
+  // 開いたままの session(次の spawn までが窓)
+  const spawn = () => appendEvent(db, { taskId: work, actorId: "tako", origin: "board", at: AT, payload: WORKER_SPAWNED });
+  const inject = (spawned: number, entries: number[], omitted: number) =>
+    recordMemoryInjection(
+      db,
+      work,
+      "tako",
+      spawned,
+      { section: "", watermark: 0, entries: entries.map((id) => ({ id, version: 1 })), tokens: 1, index_depth: 1, index_max_depth: 1, omitted },
+      AT,
+    );
+  const reader = { taskId: work, scope: null, agent: "tako" };
+  inject(spawn(), [tag, copied], 1);
+  // 見ただけ(検索)は本文を読んだことにならない
+  searchMemory(db, declared, reader, { query: "unseen" }, AT);
+  readMemory(db, declared, reader, { ids: [copied] }, AT);
+  readMemory(db, declared, reader, { ids: [copied, tag] }, AT);
+  inject(spawn(), [], 0);
+  // 3つ目の session は注入の記録が無く、注入されていない記憶を読んだ
+  spawn();
+  readMemory(db, declared, reader, { ids: [unseen] }, AT);
+
+  const { record, markdown } = extract(db, declared, scratch(), [{ exercise: exercise("work"), task_id: work, test_exit: 0 }], CONFIG, []);
+
+  expect(record.exercises[0]!.sessions.map((s) => s.memory)).toEqual([
+    {
+      injected: {
+        entries: [
+          { id: tag, kind: "knowledge", title: "Tag every function", path: "build" },
+          { id: copied, kind: "knowledge", title: "The copied directory", path: "build" },
+        ],
+        omitted: 1,
+      },
+      read: [tag, copied],
+    },
+    { injected: { entries: [], omitted: 0 }, read: [] },
+    { injected: null, read: [unseen] },
+  ]);
+  expect(markdown).toContain(
+    [
+      `- memory in work, tako: injected #${tag} knowledge "Tag every function", #${copied} knowledge "The copied directory" (1 omitted); read #${tag}, #${copied}`,
+      "- memory in work, tako: injected none; read none",
+      `- memory in work, tako: injection not recorded; read #${unseen}`,
+    ].join("\n"),
+  );
+});
+
 it("Interview の root を人間が retry しても、harness が登録で受け取った id は今の root に辿られる(2度の retry も)", () => {
   const db = openDb(":memory:");
   const first = getTask(db, examineeRootId(db, interviewExaminee(db, AT).id))!;
@@ -784,6 +884,21 @@ it("リポジトリの run.json は新しい宣言の形で読め、slugify の�
   expect(sequence.items.map((item) => ("exercise" in item ? item.exercise.name : item.human))).toContain("slugify");
 });
 
+it("リポジトリの gate-memory.json は対照走行の列で、教える課題2つと最後の課題が同じ workspace と agent に置かれ、最後の課題の検査は機能・A・B に分かれる", () => {
+  const sequence = loadSequence(join(import.meta.dirname, "../docs/experiments/benchmark/gate-memory.json"));
+  expect(sequence.control_run).toBe(true);
+  expect(sequence.items.map((item) => ("exercise" in item ? item.exercise.name : item.human))).toEqual([
+    "notes-newest-first",
+    "notes-tags",
+    "step",
+    "first_meta_review",
+    "notes-excerpt",
+  ]);
+  const exercises = sequence.items.flatMap((item) => ("exercise" in item ? [item.exercise] : []));
+  expect(exercises.map((e) => [e.task?.workspace, e.task?.assignee])).toEqual(Array(3).fill(["notes", "tako"]));
+  expect(Object.keys(exercises.at(-1)!.test!)).toEqual(["feature", "A", "B"]);
+});
+
 it("最適化の課題(Interview)の行は種類 optimisation と、root・受験者・出題の監査の費用を持ち、root への異議から立った RCA は持たない", () => {
   const db = openDb(":memory:");
   const examinee = interviewExaminee(db, AT);
@@ -833,7 +948,7 @@ it("どの課題の木にもどの節にも入らない worker session は未分
   const { record, sessionFiles } = extract(db, declared, scratch(), [{ exercise: exercise("work"), task_id: work, test_exit: 0 }], CONFIG, []);
 
   const path = `sessions/${stray}.${straySpawned}.md`;
-  expect(record.spend.unclassified).toEqual([{ task_id: stray, agent: "deckhand", harness: "codex", cost_usd: null, verbs: null, record: path }]);
+  expect(record.spend.unclassified).toEqual([{ task_id: stray, agent: "deckhand", harness: "codex", cost_usd: null, verbs: null, memory: { injected: null, read: [] }, record: path }]);
   // 未分類の session もファイルを持つ
   expect(sessionFiles.get(path)).toContain(stray);
 });
