@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { listEvents } from "../src/events.js";
-import type { GitHubAuth } from "../src/github-auth.js";
+import { type GitHubAuth, RemoteSideError } from "../src/github-auth.js";
 import { completeThroughHumanDoor, startWorkThroughHumanDoor, takeInWorkThroughHumanDoor } from "../src/human-verbs.js";
 import { openQuarantineQuestion } from "../src/quarantine.js";
 import { getTask, listBoard } from "../src/tasks.js";
@@ -91,7 +91,7 @@ it("token を待つ間に別の repo で登録し直し、その token の取得
   const { window } = fetchHeldAtToken();
   const ensureToken = async () => {
     await window.hold();
-    throw new Error("no token");
+    throw new RemoteSideError("no token");
   };
 
   const entering = c.doors["start work"]({ ensureToken, env: () => process.env } as unknown as GitHubAuth);

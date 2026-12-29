@@ -296,6 +296,18 @@ it("最初の撮りの確認が registry を読めなければ、open_workbench 
   expect(openIntakeQuestionId(u.db, u.ws.name)).toBeUndefined();
 });
 
+// ADR 0427 決定3 / ADR 0433 決定1: 盤面のバグはどの名前の場所の故障でもない —— 扉は拒むだけ
+it("最初の撮りの前の基準の比較が型の無い失敗で落ちれば、open_workbench はどの名前の Quarantine も立てずにその理由を言い、何も開かない", async () => {
+  const u = await untouched();
+  await u.captureOther();
+  const broken: WorkspaceConfig = { name: u.other.name, get path(): string { throw new TypeError("a board bug"); } };
+
+  await expect(u.open(() => broken)).rejects.toThrow(new DomainError("cannot open a workbench: a board bug"));
+  expect(listBoard(u.db).filter((task) => task.question_quarantine_kind !== null)).toEqual([]);
+  expect(existsSync(workbenchPath(u.base, { workspace: u.ws.name }))).toBe(false);
+  expect(openIntakeQuestionId(u.db, u.ws.name)).toBeUndefined();
+});
+
 // ADR 0444 決定4: 止まりを立て済みの型は包みを越えて届くが、人間の扉は同じ文で理由を返す
 it("最初の撮りの確認の中で盤面の registry の読み込みが止まりを立てて投げても、open_workbench はその理由を言って拒み、workspace の Quarantine を立てない", async () => {
   const u = await untouched();
