@@ -1,7 +1,7 @@
 import { copyFileSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { git, gitReporting, isAncestor, keepAroundRef, resolvedCommit } from "./git.js";
+import { git, gitReporting, isAncestor, keepAroundRef, requiredRef, resolvedCommit } from "./git.js";
 import { removeTree } from "./remove-tree.js";
 
 /** 盤面の版(ADR 0476 決定1・2): 盤面の実行 checkout の HEAD の commit。dirty なら追跡済みの変更の snapshot と、未追跡のパスの一覧(中身は持たない)。 */
@@ -25,7 +25,7 @@ export function captureBoardRevision(checkout: string, revisionKeepRepo: string)
     // rev-parse は上の dir へ repo を探す —— .git の無い dir が別の repo の中にあれば、外側の repo の commit を版にしてしまう
     const top = git(checkout, "rev-parse", "--show-toplevel");
     if (realpathSync(top) !== realpathSync(checkout)) throw new Error(`${checkout} is not the top level of a repository (${top} is)`);
-    const commit = git(checkout, "rev-parse", "--verify", "HEAD^{commit}");
+    const commit = requiredRef(checkout, "HEAD^{commit}");
     // origin の main の ref が無い clone は、辿れる分が無い(全部を留める)。ネットワークには出ない
     return { commit, onMain: resolvedCommit(checkoutRepo, ORIGIN_MAIN) !== undefined && isAncestor(checkoutRepo, commit, ORIGIN_MAIN) };
   });

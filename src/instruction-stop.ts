@@ -2,7 +2,7 @@ import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { CompletionRecords } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { latestEventOfTask, listEvents } from "./events.js";
-import { boardGit, diffTreeEntries, entryAt, type InstructionPlace, instructionTreeAt, isAncestor, resolvedCommit, type TreeDeltaEntry, taskBranchesHolding, withBoardGit, workerRepoGitUntil, writeTreeWithInstructionVersions } from "./git.js";
+import { boardGit, diffTreeEntries, entryAt, type InstructionPlace, instructionTreeAt, isAncestor, requiredRef, resolvedCommit, type TreeDeltaEntry, taskBranchesHolding, withBoardGit, workerRepoGitUntil, writeTreeWithInstructionVersions } from "./git.js";
 import {
   INSTRUCTION_APPROVAL_OPTIONS,
   INSTRUCTION_STOP_POLICY,
@@ -278,7 +278,7 @@ export function recordHumanTaskInstructions(db: Db, place: Place, taskId: string
     const writer = writerOf(write);
     return writer.kind === "human" || (writer.kind === "task" && writer.id === taskId);
   };
-  recordHumanInstructionChanges(db, place, fork, boardGit(place.path, "rev-parse", "--verify", `refs/heads/task/${taskId}`), taskId, now, humanWrote);
+  recordHumanInstructionChanges(db, place, fork, requiredRef(place.path, `refs/heads/task/${taskId}`, boardGit), taskId, now, humanWrote);
 }
 
 /** registry の agent 一覧から指示の保守役の名前(ADR 0448 決定3)。 */
@@ -375,8 +375,8 @@ export function judgeOwnInstructionChanges(
  *  信頼できる書き手の版かで判じる。止まりは、止めた変更のどれかが task の分かれた sha に届いていれば祖先のブランチのもの(③)、
  *  そうでなければ task のブランチのもの(②)—— 両方なら③で、選択肢は少ない側(戻す対象が task のブランチに無い変更を含む)。 */
 export function judgeSpawnLine(db: Db, place: WorkspaceConfig, checkout: string, task: Task, agent: string, maintainers: () => ReadonlySet<string>) {
-  const tip = boardGit(checkout, "rev-parse", "--verify", "HEAD^{commit}");
-  const namedTip = boardGit(place.path, "rev-parse", "--verify", `refs/heads/task/${task.id}^{commit}`);
+  const tip = requiredRef(checkout, "HEAD^{commit}", boardGit);
+  const namedTip = requiredRef(place.path, `refs/heads/task/${task.id}^{commit}`, boardGit);
   // ADR 0448 決定1: 承認と記録は、この pickup が開いた checkout に対するもの。
   if (tip !== namedTip) throw new Error(`task ${task.id} checkout is at ${tip}, but its recorded branch is at ${namedTip}`);
   const judged = judgeOwnInstructionChanges(db, place, task, agent, judgedTip(place, exactProtectedBranchRef(place), tip), maintainers, false);

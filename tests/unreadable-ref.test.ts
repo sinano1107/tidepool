@@ -4,7 +4,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { listEventsOfKinds } from "../src/events.js";
-import { CheckoutUnreadableError } from "../src/git.js";
+import { CheckoutUnreadableError, GitToolError, UnreadableRefError } from "../src/git.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { judgedTip, judgeIntakeInstructions } from "../src/instruction-stop.js";
 import { assertLandingRefs } from "../src/landing.js";
@@ -15,9 +15,9 @@ import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
 import { getTask, registerTask, type Task } from "../src/tasks.js";
 import { queueReturnHandler } from "../src/watchdog.js";
-import { foreignTaskBranches, WorkbenchGitError, workbenchPath } from "../src/workbench.js";
-import { acceptWorkerTip, boardRefWriter, commitRoomCopy, holdsBaseline, openInterviewRoom, quarantineWorkspace, refusedOnceHead, releaseWorkspace, restoreBaseline, stopContainmentPair, type WorkspaceConfig } from "../src/workspace.js";
-import { BROKEN, DANGLING, FORMS, KEEP } from "./broken-refs.js";
+import { foreignTaskBranches, humanWorkLeft, WorkbenchGitError, workbenchPath } from "../src/workbench.js";
+import { acceptWorkerTip, boardRefWriter, commitRoomCopy, holdsBaseline, openInterviewRoom, quarantineWorkspace, refusedOnceHead, releaseWorkspace, restoreBaseline, stopContainmentPair, taskBranchTip, type WorkspaceConfig, withProtectedTipCheckout } from "../src/workspace.js";
+import { BROKEN, DANGLING, FORMS, KEEP, looseHolding } from "./broken-refs.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, pickedInterviewRoot, prepareAtPickup, quarantineQuestion, restedInterviewRoom, SETUP_REF_WRITE } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
@@ -653,4 +653,52 @@ it("取り込みの拒否でも、作業台の別の読めない ref を名指�
   repair();
   b.commit();
   await b.takeIn();
+});
+
+it.each(OWN_BRANCH)("タスクブランチの tip の読みは、ブランチが%sなら ref を名指して投げ、無いだけなら git の失敗のまま投げる", async (_, breaks) => {
+  const reef = await place();
+  git(reef.path, "branch", "task/t1");
+  const tip = git(reef.path, "rev-parse", "task/t1");
+  const repair = breaks(reef, "refs/heads/task/t1");
+
+  const unreadable = thrownBy(() => taskBranchTip(reef, "t1"));
+  repair();
+
+  expect(unreadable).toBeInstanceOf(UnreadableRefError);
+  expect(unreadable.message).toMatch(/^git could not read .*refs\/heads\/task\/t1/s);
+  expect(taskBranchTip(reef, "t1")).toBe(tip);
+  expect(thrownBy(() => taskBranchTip(reef, "t2"))).toBeInstanceOf(GitToolError);
+});
+
+it("別の ref が壊れていても、在って読めるタスクブランチの tip は今どおり答える(ADR 0526 決定2)", async () => {
+  const reef = await place();
+  git(reef.path, "branch", "task/t1");
+  const tip = git(reef.path, "rev-parse", "task/t1");
+  looseHolding("garbage\n")(reef, KEEP);
+
+  expect(taskBranchTip(reef, "t1")).toBe(tip);
+});
+
+it.each(OWN_BRANCH)("保護ブランチが%sなら、その tip の使い捨ての checkout は「名前の場所に無い」と読まずに ref を名指して投げる", async (_, breaks) => {
+  const reef = await place();
+  git(reef.path, "checkout", "--quiet", "--detach");
+  breaks(reef, "refs/heads/main");
+  const area = await tempDir("tidepool-area-");
+
+  const failure = thrownBy(() => withProtectedTipCheckout(reef, area, async () => {}));
+
+  expect(failure).toBeInstanceOf(UnreadableRefError);
+  expect(failure.message).toContain("refs/heads/main");
+});
+
+it("書く先の branch の無い作業台で `MERGE_HEAD` が壊れていれば、「merge は無い」と読まずに読めない作業台として拒む", async () => {
+  const reef = await place();
+  const at = await tempDir("tidepool-unfinished-workbench-");
+  git(at, "init", "--quiet", "--initial-branch=main");
+  writeFileSync(join(at, ".git", "MERGE_HEAD"), "garbage\n");
+
+  const failure = thrownBy(() => humanWorkLeft({ at, target: "main", targetSha: git(reef.path, "rev-parse", "main"), tip: undefined, verified: reef.path }));
+
+  expect(failure).toBeInstanceOf(WorkbenchGitError);
+  expect(failure.message).toContain("MERGE_HEAD");
 });

@@ -1376,6 +1376,18 @@ export function refValues(snapshot: string): Map<string, string> {
   );
 }
 
+/** ADR 0081: a ref's value as the baseline holds it: a symref's target (`symref=<target>`), any other ref's sha. HEAD is in no listing. */
+export const REF_SNAPSHOT_FORMAT = "--format=%(if)%(symref)%(then)symref=%(symref)%(else)%(objectname)%(end) %(refname)";
+
+/** One ref's value in `REF_SNAPSHOT_FORMAT`'s spelling, `""` for an absent one; an unreadable ref throws (ADR 0526 決定2・3). */
+export function refSnapshotValue(cwd: string, ref: string): string {
+  const value = readingRefs(cwd, ref, () => refValues(git(cwd, "for-each-ref", "--count=1", REF_SNAPSHOT_FORMAT, ref)).get(ref));
+  if (value !== undefined) return value;
+  everyRef(cwd);
+  throwIfDangling(cwd, ref);
+  return "";
+}
+
 /** The refs of a place whose full name starts with `prefix`, name → sha. It narrows `everyRef`, so it throws when any ref there is unreadable. */
 export function refsUnder(cwd: string, prefix: string, bounded = false): Map<string, string> {
   return new Map([...refValues(everyRef(cwd, "--format=%(objectname) %(refname)", bounded))].filter(([ref]) => ref.startsWith(prefix)));
@@ -1389,24 +1401,78 @@ export function taskBranchesHolding(cwd: string, commits: readonly string[], rea
 }
 
 /** The value of each of `refs` in a named place, `""` for an absent one. ADR 0526 決定2: "absent" is answered only when every ref of the place
- *  reads, which is asked once for all of `refs`; a ref that reads is answered as it is. An unborn HEAD is absent (決定3). */
-export function refsOrAbsent(cwd: string, refs: readonly string[]): Map<string, string> {
+ *  reads, which is asked once for all of `refs`; a ref that reads is answered as it is. An unborn HEAD is absent (決定3). `bounded` is `everyRef`'s. */
+export function refsOrAbsent(cwd: string, refs: readonly string[], bounded = false): Map<string, string> {
   let confirmed = false;
   return new Map(refs.map((ref) => {
     let value = "";
-    if (!readingRefs(cwd, ref, () => gitAnswers(() => (value = git(cwd, "rev-parse", "--verify", "--quiet", ref))))) {
-      if (!confirmed) everyRef(cwd);
+    if (!readingRefs(cwd, ref, () => gitAnswers(() => (value = placeGit(bounded)(cwd, "rev-parse", "--verify", "--quiet", ref))))) {
+      if (!confirmed) everyRef(cwd, undefined, bounded);
       confirmed = true;
-      if (ref !== "HEAD") throwIfDangling(cwd, ref);
+      if (ref !== "HEAD") throwIfDangling(cwd, ref, bounded);
     }
     return [ref, value];
   }));
 }
 
+/** ADR 0357 決定1: a workbench is read within the time limit, a named place without one. */
+const placeGit = (bounded: boolean) => (bounded ? workerRepoGit : git);
+
+/** The value of a ref that has to be there, as git resolves `rev` (`<ref>` or `<ref>^{commit}`; a sha passes through). ADR 0427 決定2: when git
+ *  fails and the place holds a ref it cannot read, the throw names that ref; an absent ref fails in git's own words. */
+export function requiredRef(cwd: string, rev: string, readGit = git, bounded = false): string {
+  try {
+    return readGit(cwd, "rev-parse", "--verify", rev);
+  } catch (err) {
+    // ADR 0526 決定2: a sha asks no ref
+    const unreadable = err instanceof GitToolError && !/^[0-9a-f]{40,64}\b/.test(rev) ? unreadableRefIn(cwd, [rev], bounded) : undefined;
+    throw unreadable ?? err;
+  }
+}
+
+/** The failure that names a ref the place cannot read, or undefined when every ref there reads. ADR 0526 決定3: a symref to nowhere is in no
+ *  listing, so the refs that `args`, a failed git's arguments, name (a full name, `task/<id>`, either side of `a..b`) are asked themselves; any
+ *  other dangling symref does not count. A failure to ask leaves the caller with the failure it had. */
+export function unreadableRefIn(cwd: string, args: readonly string[] = [], bounded = false): UnreadableRefError | undefined {
+  try {
+    everyRef(cwd, undefined, bounded);
+    for (const name of args.flatMap((arg) => arg.split("..")).map((rev) => rev.replace(/\^\{.*$/, ""))) {
+      if (/^(refs|task)\//.test(name)) throwIfDangling(cwd, name.startsWith("task/") ? `refs/heads/${name}` : name, bounded);
+    }
+  } catch (err) {
+    if (err instanceof UnreadableRefError) return err;
+  }
+  return undefined;
+}
+
+/** Where the symref `ref` points, or undefined when it is not one: a detached HEAD, a plain ref, an absent ref. git also says "no" for a ref it
+ *  cannot read, so a "no" is answered only once `ref` reads, or is absent while every ref does (ADR 0526 決定2). */
+export function symrefTargetOf(cwd: string, ref: string, bounded = false): string | undefined {
+  let target: string | undefined;
+  if (!readingRefs(cwd, ref, () => gitAnswers(() => (target = placeGit(bounded)(cwd, "symbolic-ref", "-q", ref))))) refsOrAbsent(cwd, [ref], bounded);
+  return target;
+}
+
+/** The refs whose full name starts with `prefix`, name → sha, where a ref whose object is missing is unreadable too: `show-ref` over every ref
+ *  stops on one, and `everyRef` does not (#3826). No pattern: `show-ref` matches one against the end of a name. */
+export function refsWithObjectsUnder(cwd: string, prefix: string, bounded = false): Map<string, string> {
+  let refs = "";
+  // exit 1: the place has no ref
+  readingRefs(cwd, "a ref", () => gitAnswers(() => (refs = gitListing(cwd, ["show-ref"], bounded))));
+  return new Map([...refValues(refs)].filter(([ref]) => ref.startsWith(prefix)));
+}
+
+/** ADR 0427 決定1: fetches every ref of `source` under `from` to the same name under `to`. A wildcard refspec passes over a ref git cannot read
+ *  with exit 0, so every ref of `source` is read first. `fetch` is the command up to the source; `refspecs` go along. `bounded` is `everyRef`'s. */
+export function fetchRefsUnder(cwd: string, fetch: readonly string[], source: string, { from, to, refspecs = [], bounded = false }: { from: string; to: string; refspecs?: readonly string[]; bounded?: boolean }): void {
+  everyRef(resolve(cwd, source), undefined, bounded);
+  git(cwd, ...fetch, source, `+${from}*:${to}*`, ...refspecs);
+}
+
 /** ADR 0526 決定3: a symref to nowhere is unreadable, not absent, when it is the ref being read. */
-export function throwIfDangling(cwd: string, ref: string): void {
+export function throwIfDangling(cwd: string, ref: string, bounded = false): void {
   let target = "";
-  if (readingRefs(cwd, ref, () => gitAnswers(() => (target = git(cwd, "symbolic-ref", "--quiet", "--no-recurse", ref))))) {
+  if (readingRefs(cwd, ref, () => gitAnswers(() => (target = placeGit(bounded)(cwd, "symbolic-ref", "--quiet", "--no-recurse", ref))))) {
     throw new UnreadableRefError(`git could not read ${ref} in ${cwd} (it is a symbolic ref to ${target}, which does not resolve: point it at a ref that exists, or delete it)`);
   }
 }

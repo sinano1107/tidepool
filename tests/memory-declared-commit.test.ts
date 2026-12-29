@@ -25,8 +25,9 @@ import {
 } from "../src/memory.js";
 import { registerTask, type Task } from "../src/tasks.js";
 import { createWorkspace, deleteWorkspace } from "../src/workspace-create.js";
+import { FORMS } from "./broken-refs.js";
 import { fixtureMemoryWrites } from "./declared.js";
-import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeShallowWorkspace, makeWorkspace, recordTaskBranchCreated, seedOtherTaskBranch, seedTaskBranch } from "./harness.js";
+import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeShallowWorkspace, makeWorkspace, recordTaskBranchCreated, seedOtherTaskBranch, seedTaskBranch, shimGit } from "./harness.js";
 import { deletionReaders, openBoard, type RegisteredReef, registeredReef, reRegister } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -339,6 +340,29 @@ it("保護ブランチが引けない repo の無い宣言の下の書き込み�
   expect(() => write({ ...charts, branch: "trunk" })).toThrow("workspace charts's protected branch trunk");
   expect(() => write(gone)).toThrow("workspace charts's protected branch main");
   expect(injected(charts)).toEqual([]);
+});
+
+it.each(FORMS)("保護ブランチが%sなら、repo の無い宣言の下の書き込みは「引けない」と言わずに ref を名指して拒み、直した後は通る", async (_, breaks) => {
+  const { write } = board();
+  const charts = await localCharts();
+  const repair = breaks(charts, "refs/heads/main");
+
+  expect(() => write(charts)).toThrow(DomainError);
+  expect(() => write(charts)).toThrow(/protected branch main cannot be read.*git could not read .*refs\/heads\/main/s);
+
+  repair();
+  expect(() => write(charts)).not.toThrow();
+});
+
+it("fork 元と保護ブランチの比較が git の失敗で落ちれば、worker の書き込みは「共通の履歴が無い」と記録せずに拒む", async () => {
+  const { db } = board();
+  const charts = await localCharts();
+  const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  recordTaskBranchCreated(db, task.id, git(charts.path, "rev-parse", "main"), "charts");
+  await shimGit({ fails: ["merge-base", "fatal: the object store cannot be read", charts.path] });
+
+  expect(() => workerNote(db, charts, task.id)).toThrow("the object store cannot be read");
+  expect(listMemoryEntries(db, {})).toEqual([]);
 });
 
 it("shallow な checkout でも、書いた時点の commit は今の保護ブランチの履歴で読める", async () => {

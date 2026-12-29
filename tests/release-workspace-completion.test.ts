@@ -307,7 +307,7 @@ it("基準比較の直後に人間がタスクブランチを動かしても、�
     writeFileSync(join(bin, "git"), [
       "#!/bin/sh",
       '{ IFS= read -r git; IFS= read -r ref; IFS= read -r tip; IFS= read -r target; } < "${0%/*}/move-ref"',
-      'if [ "$1" = rev-parse ] && [ "$2" = "$target" ]; then',
+      'if [ "$1 $2" = "rev-parse --verify" ] && [ "$3" = "$target" ]; then',
       '  "$git" update-ref "$ref" "$tip" || exit',
       "fi",
       'exec "$git" "$@"',

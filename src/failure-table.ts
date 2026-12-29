@@ -1281,11 +1281,11 @@ const PICKUP_READS = {
   },
   /** A path's real spelling. */
   realPath: untypedOnly({ kind: "copied", issue: 5078 }),
-  /** `standingCommit`'s two reads. A memory write runs them in its transaction after its first write, which `tryRead` must not, so the
-   *  function keeps its own catches and this only says what they count. */
+  /** The commit a record of a repo-less declaration stands on. Unreadable, a pickup records none, which matches nothing, and a memory write is
+   *  refused: neither takes it for an absent branch. */
   standingCommit: {
-    ...counted({ kind: "lagging", adr: "0427 決定1", issue: 3910 }, "gitTool"),
-    ...counted({ kind: "copied", issue: 3910 }, "host"),
+    ...counted({ kind: "decided", adr: "0427 決定1" }, "gitTool"),
+    ...counted({ kind: "copied", issue: 5112 }, "host"),
     ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
     ...counted(
       { kind: "unreached" },
@@ -1368,7 +1368,7 @@ const REF_BASELINE_READS = {
    *  stands without it. */
   stalledCheckoutMove: {
     ...untypedOnly({ kind: "copied", issue: 5078 }),
-    ...counted({ kind: "copied", issue: 3913 }, "gitTool", "host"),
+    ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host"),
   },
   /** The task branch of another stop that an `approve` lets through, read once that answer is committed. Unreadable, that stop's question stays open,
    *  and the answer stands. */
@@ -1471,7 +1471,7 @@ const NETWORK_AND_REGISTRY_READS = {
   /** The protected branch's history, which a record without a repo is compared with. Unreadable, no such record is known to match. A git failure gets here
    *  without its type: `protectedHistory` throws it again with the ref and the place named. A memory write compares records in its transaction after
    *  its first write, where `tryRead` must not run, so `recordMatcher` keeps its own catch and this only says what it counts. */
-  protectedHistory: untypedOnly({ kind: "copied", issue: 3910 }),
+  protectedHistory: untypedOnly({ kind: "copied", issue: 5078 }),
   /** Refreshing the registry clone from its remote. Unreadable stops the whole board at the pickup, and refuses a write at the human doors. */
   registryRefresh: {
     ...untypedOnly({ kind: "copied", issue: 5078 }),

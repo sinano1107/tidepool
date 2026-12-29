@@ -1,0 +1,43 @@
+language js
+
+// ADR 0427 決定6: ref は git の module(src/git.ts)の共通の読み口だけが読む —— 素の git は、読めなかった ref に「無い」と同じ答えを返すことがある。
+// どの口の呼び出しでも、引数か引数の配列にある subcommand の文字列で当てる(口の名前は見ない)。落とすのは `for-each-ref` / `show-ref` / `reflog`、
+// 書き込み(`symbolic-ref <名前> <指し先>`)でない `symbolic-ref`、`rev-parse`、wildcard refspec の文字列。語が git 以外でも使われる `branch` /
+// `tag` / `stash` / `name-rev` / `describe` は、名前に git を持つ口の第2引数のときだけ。
+// `rev-parse` のうち ref を読まない問い合わせは通す: path と repo の性質(`--git-path`、`--show-toplevel`、`--is-shallow-repository` など)、
+// object の形式、sha の前方一致(`--disambiguate`)、tree(`^{tree}`)と親(`^1`)を引くもの。
+// 当てない場所は biome.json の override の `includes` が外す(共通の読み口を定義する src/git.ts)。tests/ は fixture を作り壊すために素の git で読む。
+// 見えない形: subcommand を変数に組んだ引数(`const args = [sub, ref]`)、別名の引数で渡した読み手に subcommand も変数で渡す呼び出し
+// (`readGit(path, sub, ref)`)、実行時に組む refspec(`from + ":" + to`)、通す綴りを同じ呼び出しに混ぜた読み。ref を revision として受け取る
+// subcommand(`merge-base`、`rev-list --all`、`log -g` など)は ref を読む subcommand に数えない —— 読めない ref では git が落ちるか、review が見る。
+pattern asks_no_ref() {
+  r"[\s\S]*(?:--show-|--git-path|--git-dir|--git-common-dir|--is-|--disambiguate|\^\{tree\}|\^\d)[\s\S]*"
+}
+
+or {
+  or { JsStringLiteralExpression(), JsTemplateExpression() } as $asked where {
+    $asked <: or { r"[\"'`](?:for-each-ref|show-ref|reflog)[\"'`]", r"[\"'`]\+?[^\s:]*\*:[^\s:]*\*[\"'`]" }
+  },
+  JsCallArguments(args=$list) where {
+    $list <: some $asked where { $asked <: r"[\"'`]rev-parse[\"'`]" },
+    $list <: not asks_no_ref()
+  },
+  JsArrayExpression(elements=$list) where {
+    $list <: some $asked where { $asked <: r"[\"'`]rev-parse[\"'`]" },
+    $list <: not asks_no_ref()
+  },
+  JsCallArguments(args=$list) where {
+    $list <: some $asked where { $asked <: r"[\"'`]symbolic-ref[\"'`]" },
+    $list <: not r"[\s\S]*symbolic-ref[\"'`],\s*(?:[^-\s,\"'`]|[\"'`][^-])[^,]*,[\s\S]+"
+  },
+  JsArrayExpression(elements=$list) where {
+    $list <: some $asked where { $asked <: r"[\"'`]symbolic-ref[\"'`]" },
+    $list <: not r"[\s\S]*symbolic-ref[\"'`],\s*(?:[^-\s,\"'`]|[\"'`][^-])[^,]*,[\s\S]+"
+  },
+  JsCallExpression(callee=$fn, arguments=JsCallArguments(args=[$_, $asked, ...])) where {
+    $fn <: r"[\s\S]*[gG]it[^.]*",
+    $asked <: r"[\"'`](?:branch|tag|stash|name-rev|describe)[\"'`]"
+  }
+} where {
+  register_diagnostic(span=$asked, message="Read refs through the git module's shared readers (ADR 0427 decision 6): plain git can answer that a ref it could not read is absent.", severity="error")
+}

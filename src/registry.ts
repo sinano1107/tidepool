@@ -9,7 +9,7 @@ import { withDefinitions } from "./board-terms.js";
 import { type PrBodyDeclaration, TREE_CONTEXT_FIELDS, type TreeContextDeclaration } from "./completion-records.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
-import { everyRef, git, gitAnswers, gitBytesWithInput, readingRefs, splitCatFileBatch } from "./git.js";
+import { git, gitBytesWithInput, requiredRef, splitCatFileBatch, symrefTargetOf } from "./git.js";
 import {
   authedFetch,
   authedLsRemote,
@@ -922,11 +922,7 @@ export async function refreshRegistry(
  *  ADR 0427 決定1・2: 読めなければ「無い」と読まずに止める。 */
 function registryDefaultBranchCheck(dir: string): RegistryAvailability {
   const ref = "refs/remotes/origin/HEAD";
-  const read = tryRead("registryDefaultBranch", () => {
-    let target: string | undefined;
-    if (!readingRefs(dir, ref, () => gitAnswers(() => (target = git(dir, "symbolic-ref", "--quiet", ref))))) everyRef(dir);
-    return target;
-  });
+  const read = tryRead("registryDefaultBranch", () => symrefTargetOf(dir, ref));
   if (!read.ok) {
     const why = read.reason instanceof Error ? read.reason.message : String(read.reason);
     return { available: false, reason: `the board cannot tell where the registry clone's origin/HEAD points: ${why}. Repair it by hand.` };
@@ -1228,7 +1224,7 @@ export function workspaceEntryAt(dir: string, commit: string, name: string): Wor
  *  (containment.ts の「省略 = 無制限という footgun は作らない」と同じ線)。 */
 export function loadRegistry(dir: string, mode: RegistryMode, at?: string): Registry {
   // ref を先に1つの commit へ解決し、以降はその commit だけを読む(`at`: 呼び手が解決済みの commit)
-  const commit = at ?? git(dir, "rev-parse", registryRef(mode));
+  const commit = at ?? requiredRef(dir, registryRef(mode));
   const files = readRegistryFiles(dir, commit);
   const agents: Record<string, AgentDefinition> = {};
   const authority: Record<string, AuthorityProfile> = {};

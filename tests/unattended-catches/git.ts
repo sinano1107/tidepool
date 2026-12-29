@@ -26,5 +26,7 @@ export default [
   { fn: "boardViewStatus", sites: ["catch reads WorkerTreeGitTimeoutError; rewraps; rethrows"], kind: "typesAtSource", reason: "puts the unreadable status's type on the view; the time limit keeps its own (ADR 0357 決定3)" },
   { fn: "startGit", sites: ["catch rewraps"], kind: "typesAtSource", reason: "the one place a failed git child is typed" },
   { fn: "readingRefs", sites: ["catch reads GitToolError; rethrows"], kind: "typesAtSource", reason: "puts the unreadable ref's type on a git that ended with an exit code, to name the ref and the place; the rest is rethrown (ADR 0526 決定1)" },
+  { fn: "requiredRef", sites: ["catch reads GitToolError; rewraps; rethrows"], kind: "typesAtSource", reason: "puts the unreadable ref's type on a git that failed on a ref, when the place holds one it cannot read; the rest is rethrown (ADR 0427 決定2)" },
+  { fn: "unreadableRefIn", sites: ["catch reads UnreadableRefError; folds"], kind: "typesAtSource", reason: "`requiredRef` and `orHumanWorkRefusal` ask it which ref a failed git met; without one, the failure they hold goes on" },
   { fn: "gitListing", sites: ["catch rewraps; rethrows"], kind: "typesAtSource", reason: "puts the unreadable listing's type on an exit 1 that says why; the rest is rethrown" },
 ] satisfies Exception[];

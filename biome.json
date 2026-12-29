@@ -45,7 +45,7 @@
 		},
 		{
 			"includes": ["src/**", "!src/git.ts"],
-			"plugins": ["./no-git-child-outside-git-module.grit"]
+			"plugins": ["./no-git-child-outside-git-module.grit", "./no-plain-git-ref-read.grit"]
 		},
 		{
 			"includes": ["src/**", "!src/git.ts", "!src/github-auth.ts"],

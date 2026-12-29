@@ -8,7 +8,7 @@ import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import type { EventOrigin } from "./events.js";
 import { GhVersionError } from "./gh-cli-version.js";
-import { git, readCheckoutRemote, refsOrAbsent, refsUnder, shortRef, UnreadableRefError } from "./git.js";
+import { git, readCheckoutRemote, refsOrAbsent, refsUnder, requiredRef, shortRef, symrefTargetOf, UnreadableRefError } from "./git.js";
 import { forkPrCredentialRefusal, type GitHubClient, type RepoSlug } from "./github.js";
 import {
   authedClone,
@@ -1318,7 +1318,8 @@ function cloneAndDescribe(name: string, repo: string, deps: WorkspaceGitHubDeps)
   // a fresh clone's HEAD is the upstream default branch — recorded when it
   // isn't "main" so branch discipline and the PR base start out right
   // (issue #27); "main" stays implicit (protectedBranch's default)
-  const defaultBranch = git(dir, "rev-parse", "--abbrev-ref", "HEAD");
+  requiredRef(dir, "HEAD"); // an upstream with no commit leaves no branch to protect
+  const defaultBranch = shortRef(symrefTargetOf(dir, "HEAD") ?? "HEAD");
   return defaultBranch === "main" ? { repo } : { repo, branch: defaultBranch };
 }
 

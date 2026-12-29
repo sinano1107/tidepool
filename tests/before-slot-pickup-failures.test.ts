@@ -12,7 +12,7 @@ import { startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
 import { issueRepoOf, listChildren, pickupTask, type RegisterTaskInput, registerTask, type Task } from "../src/tasks.js";
-import { DeclaredRepoMismatchError, RefsMovedError, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError } from "../src/workspace.js";
+import { DeclaredRepoMismatchError, RefsMovedError, taskRecordStamp, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError } from "../src/workspace.js";
 import { BoardStateOverlapError } from "../src/workspace-create.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
 import { completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, humanDecomposeTaskViaWebui, makeRemoteBackedWorkspace, quarantineQuestion, seedTaskBranch, shimGit } from "./harness.js";
@@ -247,17 +247,20 @@ it("自分の `.git` を持たず、git がどの repo も見つけられない 
 });
 
 // git that dies on a full disk is the host's failure (ADR 0433 決定5), and these reads count it as their answer too
-it("disk の満杯で落ちた git も、外側の repo が見つからないことと、記録の立つ commit が引けないことに数える", async () => {
+it("disk の満杯で落ちた git も、外側の repo が見つからないことに数え、task の記録は立つ commit を持たずに済ませる", async () => {
   const { workspace } = await makeRemoteBackedWorkspace("reef");
   const outside = await tempDir("no-repository-");
   const head = git(workspace.path, "rev-parse", "HEAD");
   const full = "fatal: write error: No space left on device";
+  const local = { name: workspace.name, path: workspace.path };
 
   await shimGit({ fails: ["merge-base", full] });
-  expect(standingCommit(workspace, head)).toBeNull();
+  expect(() => standingCommit(local, head)).toThrow(GitOutOfSpaceError);
+  expect(() => taskRecordStamp(local, head)).not.toThrow();
   await shimGit({ fails: ["rev-parse", full] });
   expect(() => boardGit(workspace.path, "rev-parse", "HEAD")).toThrow(GitOutOfSpaceError);
-  expect(standingCommit(workspace, head)).toBeUndefined();
+  expect(() => standingCommit(local, head)).toThrow(GitOutOfSpaceError);
+  expect(() => taskRecordStamp(local, head)).not.toThrow();
   expect(() => assertOwnGitDirectory(outside)).not.toThrow();
 });
 
