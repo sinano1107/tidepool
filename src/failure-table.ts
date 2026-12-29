@@ -524,15 +524,17 @@ const REF_BASELINE = {
       "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
     ),
   },
-  /** Before a first capture: comparing each of those places with its baseline. */
+  /** Before a first capture: comparing each of those places with its baseline. `passOn` goes to the entrance that came to capture. */
   firstCaptureComparison: {
+    // Not known to reach here; not `unreached`, because the place compared is the one to repair
+    namedPlaceSide: decided("placeQuarantine", "0433 決定4"),
     gitTool: decided("placeQuarantine", "0433 決定3"),
-    host: lagging("placeQuarantine", "0433 決定5", 3993),
+    host: decided("passOn", "0433 決定5"),
     refsMoved: decided("placeQuarantine", "0373 決定13"),
-    unclassified: lagging("placeQuarantine", "0433 決定2", 3993),
+    unclassified: decided("passOn", "0433 決定2"),
     ...cells(
-      unreached("placeQuarantine"),
-      "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      unreached("passOn"),
+      "remoteSide", "copyOverLimit", "stopRaised", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
       "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
     ),
   },

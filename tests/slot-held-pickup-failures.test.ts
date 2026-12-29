@@ -18,7 +18,7 @@ import { WithheldSectionsMismatchError } from "../src/withheld-sections.js";
 import { NamedPlaceFetchError, NamedPlaceSideError, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError } from "../src/workspace.js";
 import { BoardStateOverlapError } from "../src/workspace-create.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, quarantineQuestion, shimGit } from "./harness.js";
+import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeRemoteBackedWorkspace, makeWorkspace, quarantineQuestion, shimGit } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // Where the slot-held pickup's stages (gate, interview room, preparation, outer catch) send the failures no other test covers. #5099
@@ -28,9 +28,12 @@ vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 const REPO = "https://github.com/acme/widget.git";
 
+type InjectionPoint = "gate" | "readPlace" | "firstCapture" | "preparation";
+
 /** A directly built scheduler. Once the slot is held, a gate predicate (`checkRememberedRepo`) or the preparation (`listAgents`, read by the
- *  skill check before the branch is fixed) or, for an Interview root, the comparison of the real environment it reads throws `failure`. `lasting` keeps throwing: a name gone from the registry stays gone. */
-async function board(workspace: WorkspaceConfig, inject: { at?: "gate" | "readPlace" | "preparation"; failure?: Error; lasting?: boolean } = {}) {
+ *  skill check before the branch is fixed) or, for an Interview root, the comparison of the real environment it reads throws `failure`.
+ *  So does the comparison of `held`, a name the test gave a baseline, before the workspace's first capture (`firstCapture`). `lasting` keeps throwing: a name gone from the registry stays gone. */
+async function board(workspace: WorkspaceConfig, inject: { at?: InjectionPoint; failure?: Error; lasting?: boolean } = {}) {
   const db = openDb(":memory:");
   onTestFinished(() => void db.close());
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -41,13 +44,20 @@ async function board(workspace: WorkspaceConfig, inject: { at?: "gate" | "readPl
   const containers = fakeContainers();
   const github = new FakeGitHubClient();
   let thrown = false;
-  const failAt = (at: "gate" | "readPlace" | "preparation") => {
+  const failAt = (at: InjectionPoint) => {
     if (slot.currentTaskId === null || !inject.failure) return;
     if (thrown ? !inject.lasting : inject.at !== at) return;
     thrown = true;
     throw inject.failure;
   };
-  const resolveWorkspace = (): WorkspaceConfig => ({
+  const held: WorkspaceConfig = {
+    name: "held",
+    get path(): string {
+      failAt("firstCapture");
+      return workspace.path;
+    },
+  };
+  const resolveWorkspace = (name?: string | null): WorkspaceConfig => name === "held" ? held : ({
     ...workspace,
     checkRememberedRepo: (place) => {
       // the room opens after the gate and before the places the root reads are compared
@@ -135,6 +145,13 @@ it.each([
   const b = await board(await gitHubWorkspace(), { at: "preparation", failure: failure() });
 
   expect(await b.pickUp(b.register())).toEqual(outcome);
+});
+
+it("最初の撮りの前の基準の比較が型の無い失敗で落ちれば、どの名前も止めず、走らなかった pickup の失敗になる(ADR 0433 決定2)", async () => {
+  const b = await board(await makeWorkspace("reef"), { at: "firstCapture", failure: new TypeError("a board bug") });
+  await leaveBaseline(b.db, await makeWorkspace("held"));
+
+  expect(await b.pickUp(b.register())).toEqual(spawnFailed);
 });
 
 it.each(["gate", "preparation"] as const)("slot を握った後の %s で workspace の名前が registry から消えていれば、名前の Quarantine でなく走らなかった pickup の失敗になる", async (at) => {

@@ -27,7 +27,7 @@ import { commitWorkspaceDeletion, makeRegistry, setWorkspaceEntry } from "./regi
 
 // Where the landing's ref check, the confirmation before a first capture and the reads of the ref baseline send a failure (ADR 0522), where no
 // other test says it, or says it without the exact reason and refusal. What a git that cannot read the refs does to a rested place is in
-// landing-3 and landing-4. #3993 corrects the cells of the first capture's comparison that still differ from a decision.
+// landing-3 and landing-4.
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -261,8 +261,6 @@ it.each<[string, (held: WorkspaceConfig) => unknown, RegExp]>([
   ["引けない名前", () => new UnknownWorkspaceError("held"), /^unknown workspace: held\. The board holds a baseline for "held"/],
   ["動いた ref", (held) => (git(held.path, "tag", "intruder"), held), /^workspace held: refs changed while the checkout rested since the last session — now: \S+ refs\/tags\/intruder\.$/],
   ["git の道具の失敗", (held) => (breakPackedRefs(held), held), /^git could not read a ref in \S+ \(fatal: .*not a packed ref/s],
-  ["host の失敗", (held) => failGit("for-each-ref", NO_SPACE, held.path).then(() => held), /^the host is out of space: Command failed: git for-each-ref /],
-  ["型の無い失敗", () => ({ name: "held", get path(): string { throw new TypeError("a board bug"); } }), /^a board bug\.$/],
 ])("最初の撮りの前の確認が%sに落ちれば、落ちた名前だけを止め、着地にはその question を名指す", async (_, arrange, why) => {
   const { db, held, fresh } = await freshBesideHeld();
   const resolve = holding((await arrange(held)) as WorkspaceConfig | Error);
@@ -270,6 +268,20 @@ it.each<[string, (held: WorkspaceConfig) => unknown, RegExp]>([
   expect(refCheck(db, fresh, { resolve })).toMatchObject({ kind: "refused", message: isQuarantined("held") });
   expect(openQuarantineValues(db, "workspace")).toEqual(["held"]);
   expect(reasonOf(db, "held")).toMatch(why);
+  expect(holdsBaseline(db, "fresh")).toBe(false);
+});
+
+it.each<[string, (held: WorkspaceConfig) => WorkspaceConfig | Promise<WorkspaceConfig>, string]>([
+  ["host の失敗", (held) => failGit("for-each-ref", NO_SPACE, held.path).then(() => held), "the host is out of space: Command failed: git for-each-ref "],
+  ["型の無い失敗", () => ({ name: "held", get path(): string { throw new TypeError("a board bug"); } }), "a board bug"],
+])("最初の撮りの前の確認の比較が%sに落ちれば、どの名前も止めず、着地には根の失敗を返す(ADR 0433 決定2・5)", async (_, arrange, why) => {
+  const { db, held, fresh } = await freshBesideHeld();
+
+  const { kind, message } = refCheck(db, fresh, { resolve: holding(await arrange(held)) });
+
+  expect(kind).toBe("failed");
+  expect(message).toContain(unverified("fresh", why));
+  expect(openQuarantineValues(db, "workspace")).toEqual([]);
   expect(holdsBaseline(db, "fresh")).toBe(false);
 });
 

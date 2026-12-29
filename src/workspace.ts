@@ -3122,9 +3122,9 @@ export async function quarantineWithRepoAccessGuidance(
 }
 
 /** text C1a: `prepare`(pickup と同じ準備)の失敗を pickup と同じ workspace の Quarantine にして、止めた Quarantine を名指して拒む。
- *  基準の違反と、その場で直す故障(`isLocalRepair`)は落ちた場所の名前で止め、ほかは repo アクセスの修復案内を添える。pickup と違い、名前の場所の側の残りの失敗と
- *  型の無い失敗にも案内を添える(pickup は前者を案内なしで止め、後者では止めない)。registry が読めない落ち方は
- *  Quarantine を立てずにその理由を、盤面の側の checkout が作れない落ち方と、task の記録と宣言の食い違いは名前の場所を止めずにその理由を言う。 */
+ *  基準の違反と、その場で直す故障(`isLocalRepair`)は落ちた場所の名前で止め、ほかは repo アクセスの修復案内を添える。pickup と違い、名前の場所の側の残りの失敗にも
+ *  案内を添える(pickup は案内なしで止める)。registry が読めない落ち方は Quarantine を立てずにその理由を、盤面の側の checkout が作れない落ち方と、
+ *  task の記録と宣言の食い違いと、型の無い失敗は、名前の場所を止めずにその理由を言う。 */
 async function preparedOrRefused(
   db: Db,
   workspace: WorkspaceConfig,
@@ -3140,6 +3140,8 @@ async function preparedOrRefused(
     if (err instanceof FirstCaptureRegistryReadError || err instanceof RegistryUnreadableError) throw new DomainError(`cannot ${verb}: the board could not read the registry (${err.message}).`);
     // ADR 0419 決定2・4: 記録と宣言の食い違いは名前の場所の故障ではない —— 入口で読んでも準備の await の間に起きても、何も書かずに拒む
     if (err instanceof CheckoutHostError || err instanceof DeclaredRepoMismatchError) throw new DomainError(`cannot ${verb}: ${err.message}`);
+    // ADR 0427 決定3 / ADR 0433 決定1: 盤面のバグはどの名前の場所の故障でもない —— 落ちたのは開こうとした場所とも限らない
+    if (failureFamilyOf(err) === "unclassified") throw new DomainError(`cannot ${verb}: ${err instanceof Error ? err.message : String(err)}`);
     const place = err instanceof PickupGateError ? err.place : workspace;
     if (err instanceof RefsMovedError || (err instanceof PickupGateError && err.cause instanceof RefsMovedError) || isLocalRepair(err)) {
       throw stopped(quarantineWorkspace(db, place.name, err, board.now()));
@@ -3197,7 +3199,7 @@ export async function startHumanWork(
   let workbench: { path: string; opened: boolean } | undefined;
   let missingTips: CopySource["missingTips"];
   await preparedOrRefused(db, workspace, verb, board, async () => {
-    // ADR 0390 決定2: 固定の瞬間(`fixTaskAndUnstartedAncestors`)まで await は無い。系譜を読む git の失敗は Quarantine に畳み、拒否はこの外で投げる(中で投げても畳まれる)
+    // ADR 0390 決定2: 固定の瞬間(`fixTaskAndUnstartedAncestors`)まで await は無い。系譜を読む git の失敗は Quarantine に畳み、拒否はこの外で投げる(中で投げると盤面のバグとして言い直される)
     const copy = readBeforeFixing(db, workspace, task, board.defaultWorkspaceName, "before the copy was made", () => {
       refusal = returnOwnerRefusal(db, workspace, lineageTaskBranch(db, workspace, task, board.now), verb);
       return refusal ? undefined : copySourceBeforeFixing(db, workspace, task, board.now, board.defaultWorkspaceName);
@@ -4784,7 +4786,8 @@ function isInterviewRoomName(db: Db, name: string): boolean {
 
 /** ADR 0373 決定13: registry の名前の最初の撮りの前に、基準の行を持つ workspace(面接室を除く)が全部引けて基準どおりであることを
  *  確かめる —— `workspaces.yaml` の手編集の改名が比べずに基準をやり直さない。比較はいつもの比較器で、通れば2値行を畳む。引けないのは
- *  registry に名前が無いときだけで、それ以外の失敗は `FirstCaptureRegistryReadError` で、registry の止まりを立て済みの失敗は素で投げる(数えない)。落ちた名前の Quarantine を立てて投げる。 */
+ *  registry に名前が無いときだけで、それ以外の失敗は `FirstCaptureRegistryReadError` で、registry の止まりを立て済みの失敗は素で投げる(数えない)。落ちた名前の Quarantine を立てて投げる。
+ *  比較で起きた host の失敗と型の無い失敗は、どの名前も止めずに素で投げる(ADR 0433 決定2・5)。 */
 function confirmBaselinesBeforeFirstCapture(db: Db, resolveRegistered: WorkspaceResolver, now: Date): void {
   const names = db.prepare("SELECT name FROM workspace_state WHERE ref_snapshot <> '' ORDER BY name").pluck().all() as string[];
   for (const name of names.filter((name) => !isInterviewRoomName(db, name))) {

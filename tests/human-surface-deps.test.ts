@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { appendEvent } from "../src/events.js";
-import type { GitHubAuth } from "../src/github-auth.js";
+import { type GitHubAuth, RemoteSideError } from "../src/github-auth.js";
 import { registerQuarantine } from "../src/quarantine.js";
 import { decomposeTask, getTask, pickupTask, poseProbe, type RegisterTaskInput, registerResolver, registerTask } from "../src/tasks.js";
 import {
@@ -272,7 +272,7 @@ it("人間担当の work の扉は、registry が解決した workspace を盤�
 });
 
 it.each(HUMAN_WORK_DOORS)("%s の準備の失敗が立てる workspace の停止は、盤面が token を求めた repo の修復案内を運ぶ", async (door) => {
-  const githubAuth = { ensureToken: async () => { throw new Error("no token"); }, env: () => process.env } as unknown as GitHubAuth;
+  const githubAuth = { ensureToken: async () => { throw new RemoteSideError("no token"); }, env: () => process.env } as unknown as GitHubAuth;
   const { task } = await startedWork({ githubAuth }, "https://github.com/acme/registered");
   t.github.scriptUnreachable("acme/registered");
   expect((await post(`/${task.id}/${door}`, door === "complete" ? WORK_COMPLETION : {})).status).toBe(409);

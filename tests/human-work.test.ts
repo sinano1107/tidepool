@@ -14,6 +14,7 @@ import { type GitHubAuth, networkDestination } from "../src/github-auth.js";
 import { completeThroughHumanDoor, decomposeThroughHumanDoor, type HumanCompletionInput, startWorkThroughHumanDoor, submitAnswer, takeInWorkThroughHumanDoor } from "../src/human-verbs.js";
 import { createLanding, landingBlock } from "../src/landing.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
+import { openQuarantineValues } from "../src/quarantine.js";
 import { REVIEWER_AUTHORITY_PROFILE, UnknownAgentError } from "../src/registry.js";
 import { startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
@@ -38,6 +39,7 @@ import {
   recordPublishedDeclaredRepo,
   refreshProtectedBranch,
   releaseWorkspace,
+  startHumanWork,
   takeInHumanWork,
   takeWorkspaceInFlightKey,
   UnknownWorkspaceError,
@@ -450,10 +452,9 @@ async function doorPreparationFails(failure: Error, { lasting = false } = {}) {
 }
 
 // ADR 0067 決定2 / ADR 0378 決定3・8 / ADR 0436 決定4: the door asks for repo access unless the repair is local. The pickup asks for less: not for
-// the rest of the named place's side, nor for a failure with no type
+// the rest of the named place's side
 it.each([
   ["git の道具の失敗", new GitToolError("Command failed: git rev-list"), 1],
-  ["型の無い失敗", new TypeError("a board bug"), 1],
   ["宣言が覚えた repo と違う失敗", new WorkspaceRepoMismatchError("workspace reef remembers another repo."), 0],
   ["宣言と実態のずれ", new RemoteRepositoryMismatchError("the registered checkout path changed"), 0],
   ["所属の印の食い違い", new BelongingMarkMismatchError("/reef", "home-b", "home-a"), 0],
@@ -466,6 +467,29 @@ it.each([
   expect(door.question?.purpose).toContain(failure.message);
   expect(door.refusal?.message).toBe(`cannot start work: workspace ${door.b.ws.name} is quarantined — answer question ${door.question!.id} first.`);
   expect(door.asked).toBe(asked);
+});
+
+// ADR 0427 決定3 / ADR 0433 決定1: a board bug says nothing about a named place, so the door only refuses
+it("人間担当の work の準備が型の無い失敗で落ちれば、Quarantine を立てず、repo アクセスも訊かずに、その理由を言って拒む", async () => {
+  const door = await doorPreparationFails(new TypeError("a board bug"));
+
+  expect(door).toMatchObject({ asked: 0, question: undefined });
+  expect(door.refusal).toBeInstanceOf(DomainError);
+  expect(door.refusal?.message).toMatch(/^cannot start work: a board bug/);
+});
+
+it("最初の撮りの前の基準の比較が型の無い失敗で落ちれば、start_work はどの名前の Quarantine も立てずに拒む", async () => {
+  const b = await board("start-work-comparison-bug");
+  await leaveBaseline(b.db, await makeWorkspace("held"));
+  const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
+  const held: WorkspaceConfig = { name: "held", get path(): string { throw new TypeError("a board bug"); } };
+  const preparation = { workspacesBaseDir: b.base, now: () => b.clock.now(), resolveRegistered: () => held, defaultWorkspaceName: b.ws.name };
+
+  const start = startHumanWork(b.db, b.ws, h, { actorId: HUMAN_ACTOR_ID, origin: "webui" }, preparation, () => h);
+
+  await expect(start).rejects.toThrow(new DomainError("cannot start work: a board bug"));
+  expect(openQuarantineValues(b.db, "workspace")).toEqual([]);
+  expect(kinds(b.db, h.id)).toEqual(["task_registered"]);
 });
 
 it("人間担当の work の準備の間に名前が registry から消えていれば、Quarantine を立てずにその失敗のまま投げる", async () => {
@@ -1792,10 +1816,11 @@ it.each([
   if (!existing) rmSync(path, { recursive: true, force: true });
   const allowInsert = failEventInsert(b.db, "task_branch_created");
 
-  expect(await startWork(b, h)).toEqual(refused(expect.stringContaining(`workspace ${b.ws.name} is quarantined`)));
+  // ADR 0433 決定1: the board's own write failed, not the named place, so the door only refuses
+  expect(await startWork(b, h)).toEqual(refused("cannot start work: task_branch_created write failed"));
   allowInsert();
 
-  expect(quarantineQuestion(b.db, "workspace", b.ws.name)!.purpose).toContain("task_branch_created write failed");
+  expect(openQuarantineValues(b.db, "workspace")).toEqual([]);
   if (existing) expect(git(path, "rev-parse", "HEAD")).toBe(tip);
   else expect(existsSync(path)).toBe(false);
 });

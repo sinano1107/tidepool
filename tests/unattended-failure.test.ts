@@ -341,11 +341,12 @@ it.each<[Stage, string, string, Record<string, string>]>([
     "drift": "placeQuarantine(決定 0373 決定13)",
     "どの族にも属さない失敗": "unresolvedName(決定 0373 決定13)",
   }],
-  ["firstCaptureComparison", "最初の撮りの前の確認の比較", "placeQuarantine", {
+  ["firstCaptureComparison", "最初の撮りの前の確認の比較", "passOn", {
+    "名前の場所の側の失敗": "placeQuarantine(決定 0433 決定4)",
     "git の道具の失敗": "placeQuarantine(決定 0433 決定3)",
-    "host の失敗": "placeQuarantine(遅れ 0433 決定5 #3993)",
+    "host の失敗": "passOn(決定 0433 決定5)",
     "動いた ref": "placeQuarantine(決定 0373 決定13)",
-    "どの族にも属さない失敗": "placeQuarantine(遅れ 0433 決定2 #3993)",
+    "どの族にも属さない失敗": "passOn(決定 0433 決定2)",
   }],
   ["belongingMarkCheck", "所属の印の照合", "passOn", {
     "名前の場所の側の失敗": "passOn(決定 0545 決定3)",
