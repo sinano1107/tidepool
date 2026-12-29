@@ -1913,17 +1913,19 @@ function wideningOf(db: Db, declarations: Declarations, writer: string, input: W
   return { proposal, heading: [`Widen branch ${path} from ${scopeText(from)} to the whole board, at ${to_path}. Texts and states stay the same:`, ...lines], shown: null, subject: path };
 }
 
+/** rolledBack が transaction を巻き戻すためだけに投げる合図。 */
+class RollBackSignal extends Error {}
+
 /** 書き込みを1度適用した結果を読み、何も残さず巻き戻す。 */
 function rolledBack<T>(db: Db, write: () => T): T {
-  const undo = new Error("rolled back");
   let result: T;
   try {
     db.transaction(() => {
       result = write();
-      throw undo;
+      throw new RollBackSignal();
     })();
   } catch (err) {
-    if (err !== undo) throw err;
+    if (!(err instanceof RollBackSignal)) throw err;
   }
   return result!;
 }
