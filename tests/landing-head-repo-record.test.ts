@@ -9,12 +9,12 @@ import { openQuarantineQuestion } from "../src/quarantine.js";
 import type { MergeDial } from "../src/registry.js";
 import { loadRegistry } from "../src/registry.js";
 import { getTask, listBoard, nextSlotTask, recordPrOpened } from "../src/tasks.js";
-import { declaredRepoDisagreement, resolveExecutionWorkspace, withDeclaredRepoCheck } from "../src/workspace.js";
+import { declaredRepoDisagreement, resolveExecutionWorkspace } from "../src/workspace.js";
 import { createWorkspace, deleteWorkspace, HeadRepoTaskBranchesNotSentError, publishWorkspace, updateWorkspace } from "../src/workspace-create.js";
 import { issuedToken, startFakeBroker } from "./fake-broker.js";
 import { awaitWindow, FakeGitHubClient } from "./fakes.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, git, makeRemoteBackedWorkspace, makeWorkspace, shimGit } from "./harness.js";
-import { attachUnsettledChild, boardEvents, commitThroughTaskCheckout, convergeOn, deletionReaders, finish, landingWork, openBoard, profile, promotionFailures, reDeclareOutsideDoor } from "./landing-fixture.js";
+import { attachUnsettledChild, boardEvents, commitThroughTaskCheckout, convergeOn, deletionReaders, finish, landingWork, openBoard, profile, promotionFailures, reDeclareOutsideDoor, UNVERIFIED_REFS } from "./landing-fixture.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -263,6 +263,79 @@ it("収束が出元 repo の食い違いで止めた PR の根の question も�
 
   expectStoppedNamingBoth(db, root.id);
   expect(promotionFailures(db, root.id)[0]?.question_items?.[0]?.options).toEqual(["retry", "end landing"]);
+});
+
+/** hold した PR #1 を持ち、出元 repo を acme/fork から another/fork へ差し替えた根 —— 収束は食い違いを問うかを、hold した内容と比べて決める。 */
+async function heldPrOnReplacedFork() {
+  const board = await lagoonWithDoneRoot("escalate");
+  await board.setHeadRepo("acme/fork");
+  await expect(convergeOn(board.landing, board.root.id)).resolves.toMatchObject({ prNumber: 1 });
+  await board.answer("hold");
+  await board.setHeadRepo("another/fork");
+  return board;
+}
+
+// ADR 0419 決定6: することの無い根に問わない —— PR の hold が効き、盤面が運ぶ内容が変わっていなければ、食い違っていても収束は黙って通り過ぎる
+it("hold した PR の根は、出元 repo を差し替えても内容が hold の時のままなら収束に問われず、修理が載れば断念を出さずに止まる", async () => {
+  const { db, clock, landing, resolve, root } = await heldPrOnReplacedFork();
+
+  await expect(landing.converge()).resolves.toEqual([]);
+
+  expect(promotionFailures(db, root.id)).toEqual([]);
+
+  await commitThroughTaskCheckout(db, clock, resolve(), root, "repair.txt", "repair\n");
+  await landing.converge();
+
+  expectStoppedNamingBoth(db, root.id);
+  expect(promotionFailures(db, root.id)[0]?.question_items?.[0]?.options).toEqual(["retry", "end landing"]);
+});
+
+// ADR 0419 決定1 / ADR 0545 決定2
+it.each(UNVERIFIED_REFS)("hold した PR の根の食い違いは、ref が%sで比べられなくても、両方の repo を名指し、断念を出さない1枚の question で止まる", async (_, arrange) => {
+  const { db, landing, root } = await heldPrOnReplacedFork();
+  await arrange(db);
+
+  await convergeOn(landing, root.id);
+
+  expectStoppedNamingBoth(db, root.id);
+  expect(promotionFailures(db, root.id)).toEqual([expect.objectContaining({ question_pr_promotion_repo_mismatch: 1 })]);
+  expect(promotionFailures(db, root.id)[0]?.question_items?.[0]?.options).toEqual(["retry", "end landing"]);
+  expect(openQuarantineQuestion(db, "workspace", "lagoon")).toBeUndefined();
+});
+
+// ADR 0241 決定6
+it("hold した PR の根の食い違いは、ref の比較が workspace を止めれば、その Quarantine に任せて question を立てない", async () => {
+  const { db, landing, resolve, root } = await heldPrOnReplacedFork();
+  git(resolve().path, "tag", "intruder");
+
+  await expect(convergeOn(landing, root.id)).resolves.toMatchObject({ kind: "quarantined" });
+
+  expect(promotionFailures(db, root.id)).toEqual([]);
+  expect(openQuarantineQuestion(db, "workspace", "lagoon")).toBeDefined();
+});
+
+it("昇格を断念した PR の根は、出元 repo を差し替えても内容が断念の時のままなら収束に問われず、修理が載れば断念を出さずに止まる", async () => {
+  const { db, clock, github, landing, resolve, root, setHeadRepo } = await lagoonWithDoneRoot("escalate");
+  await setHeadRepo("acme/fork");
+  await expect(convergeOn(landing, root.id)).resolves.toMatchObject({ prNumber: 1 });
+  await commitThroughTaskCheckout(db, clock, resolve(), root, "first.txt", "first\n");
+  vi.spyOn(github, "preparePush").mockRejectedValueOnce(new Error("push refused"));
+  await landing.converge();
+  const [failure] = promotionFailures(db, root.id);
+  await submitAnswer({ db, pollNow: () => {}, landing, resolveWorkspace: resolve, github }, getTask(db, failure!.id)!, ["abandon promotion"], undefined, () => clock.now(), "webui");
+  await setHeadRepo("another/fork");
+
+  await expect(landing.converge()).resolves.toEqual([]);
+
+  expect(promotionFailures(db, root.id).filter(({ status }) => status === "todo")).toEqual([]);
+
+  await commitThroughTaskCheckout(db, clock, resolve(), root, "repair.txt", "repair\n");
+  await landing.converge();
+
+  const [asked, ...rest] = promotionFailures(db, root.id).filter(({ status }) => status === "todo");
+  expect(rest).toEqual([]);
+  expect(asked?.purpose).toContain("now declares head repo another/fork");
+  expect(asked?.question_items?.[0]?.options).toEqual(["retry", "end landing"]);
 });
 
 it("出元 repo へ push の届いていない根の昇格失敗の question は retry と断念だけを出し、「end landing」を受けない(ADR 0431 決定2)", async () => {
@@ -602,17 +675,16 @@ it("purely-local で拾われた根は publish では宣言の repo を記録せ
   const purelyLocal = resolve();
   await publishWorkspace({ name: "lagoon", repo: REPO }, doors);
   expect(resolve().repo).toBe(REPO);
-  expect(() => withDeclaredRepoCheck(db, resolve(), root.id).checkDeclaredRepo!(purelyLocal)).not.toThrow();
+  expect(declaredRepoDisagreement(db, root.id, purelyLocal)).toBeUndefined();
   await addFork();
   const preparePush = github.preparePush.bind(github);
   let startedPush = false;
   vi.spyOn(github, "preparePush").mockImplementationOnce(async (input) => {
     const push = await preparePush(input);
-    const checkDeclaredRepo = withDeclaredRepoCheck(db, input.workspace, root.id).checkDeclaredRepo!;
-    expect(() => checkDeclaredRepo(purelyLocal)).not.toThrow();
+    expect(declaredRepoDisagreement(db, root.id, purelyLocal)).toBeUndefined();
     return (sha) => {
       startedPush = true;
-      expect(() => checkDeclaredRepo(purelyLocal)).toThrow(/repo acme\/lagoon/);
+      expect(declaredRepoDisagreement(db, root.id, purelyLocal)).toMatch(/repo acme\/lagoon/);
       push(sha);
     };
   });

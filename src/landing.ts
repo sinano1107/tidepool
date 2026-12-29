@@ -110,12 +110,14 @@ import {
   compareRefsBeforeLanding,
   DeclaredRepoMismatchError,
   deliverMergeBacks,
+  type EnteredPlace,
   FirstCaptureRefusedError,
   heldByMergeBackRefusal,
   historyHolds,
   humanReceivesConflict,
   type IntakeContext,
   judgedPairRetirement,
+  landingEntrance,
   lineageTaskBranch,
   mergeBackWorkspaceNames,
   noReturnAncestor,
@@ -146,7 +148,6 @@ import {
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
   type WorkspaceResolver,
-  withDeclaredRepoCheck,
   withRememberedRepoCheck,
   workspaceNeedsHuman,
   writeMergeTree,
@@ -2026,10 +2027,13 @@ export function raiseRootResolver(db: Db, root: Task, workspace: WorkspaceConfig
   return registerResolver(db, root, { mark, conflicted: conflicted.map(({ path }) => path), prNumber: root.pr_number }, now, assigneeDeps) !== undefined ? "resolver raised" : "workbench";
 }
 
+/** A root's place as the landing entrance returned it. */
+type EnteredRoot = WorkspaceConfig & EnteredPlace;
+
 export function createLanding(deps: LandingDeps): Landing {
   const now = () => deps.clock.now();
   const checked = (workspace: WorkspaceConfig) => withRememberedRepoCheck(deps.db, workspace, now, deps.resolveWorkspace);
-  const checkedRoot = (workspace: WorkspaceConfig, taskId: string) => withDeclaredRepoCheck(deps.db, checked(workspace), taskId);
+  const enterRoot = (workspace: WorkspaceConfig, rootId: string) => landingEntrance(deps.db, workspace, rootId, now, deps.resolveWorkspace);
   const workbenchBase = resolveWorkspacesBaseDir(deps.workspacesDir);
   const mergePathReview = (workspace: WorkspaceConfig, pr: PrDiff | undefined, dial: MergeDial | undefined) => {
     if (dial === "external" || workspace.repo === undefined) return undefined;
@@ -2181,6 +2185,8 @@ export function createLanding(deps: LandingDeps): Landing {
     const elsewhere = receiving === undefined || receiving === ctx.question ? "" : ` The catch-up workbench question ${receiving} takes that \`retry\`.`;
     return { kind: "failed", reason, error: `${message}${elsewhere}` };
   };
+  // 呼び手は、処理中の印がある根と、読む面(キュー・question)を離れた根の食い違いを log なしに落とす —— 印の持ち主の操作は行き先を読むたびに自分で
+  // 比べて自分の止まりを書き、面を離れた根は決着したか、次の面の読みが入口で比べる
   // ADR 0399 決定5: 食い違った根だけに問う。ADR 0456 決定3: 食い違いの question が開いている間は、中身が変わっても tick は問い直さない
   const stopForRepoMismatch = (root: string, error: DeclaredRepoMismatchError, now: Date) => {
     try {
@@ -2200,6 +2206,7 @@ export function createLanding(deps: LandingDeps): Landing {
     stopRoot: ({ cause }: Failure) => {
       if (!isMarked(root) && open()) stopForRepoMismatch(root, cause as DeclaredRepoMismatchError, deps.clock.now());
     },
+    nextTick: () => {},
     logged: ({ error }: Failure) => console.error(`[landing] ${scan}:`, error),
   });
   /** ADR 0229 決定3: a PR whose state cannot be read is left to the next tick without a word —— no log line for every blip of the network. */
@@ -2309,7 +2316,7 @@ export function createLanding(deps: LandingDeps): Landing {
       const resolved = quietlyResolved(task);
       if (!resolved) throw new Error(`workspace ${task.workspace ?? "(default)"} is not resolvable`);
       // ADR 0399 決定3: 根の記録と今の宣言を比べた宣言の repo —— PR の base(`gh issue comment` は PR の番号にも書く)
-      const workspace = checkedRoot(resolved, task.id);
+      const workspace = enterRoot(resolved, task.id);
       for (const { taskIds, body } of comments) {
         // ADR 0405 決定3 (a): 外への書き込みの記録で transaction に包まない。GitHub が受けた後に刻む —— 間で落ちればコメントは重なりうるが、落ちはしない
         const posted = (commentId: number | null) =>
@@ -2345,9 +2352,9 @@ export function createLanding(deps: LandingDeps): Landing {
     isPursuedCiRed(ciRepairVerdict(read.checks ?? []));
   /** ADR 0516 決定7: 失敗したジョブのログ —— 盤面の身元で run ごとに1回読む。読めなかった run はその名を残し、読めた run の抜粋は使う。宣言の食い違いと
    *  版の門の拒否は読めなかったのでなく止まったので、呼び手の停止へ投げる。 */
-  const readCiFailureLogs = async (github: GitHubClient, workspace: WorkspaceConfig, rootId: string, failed: PrCheck[]): Promise<CiFailureLogs> => {
+  const readCiFailureLogs = async (github: GitHubClient, workspace: EnteredRoot, rootId: string, failed: PrCheck[]): Promise<CiFailureLogs> => {
     const runIds = idsOf(failed, "runId");
-    const reads = await Promise.allSettled(runIds.map((runId) => tryReadAsync("ciFailureLogs", () => github.readFailedJobLogs({ workspace: checkedRoot(workspace, rootId) }, runId))));
+    const reads = await Promise.allSettled(runIds.map((runId) => tryReadAsync("ciFailureLogs", () => github.readFailedJobLogs({ workspace }, runId))));
     const logs: string[] = [];
     const unreadRunIds: string[] = [];
     reads.forEach((read, i) => {
@@ -2366,7 +2373,7 @@ export function createLanding(deps: LandingDeps): Landing {
    *  記録から導き、記録に無い再実行(赤の見張り、ADR 0535 決定3)は run の attempt が言う。再実行させたか、重なった tick が撃っている間は `wait`。もう済んでいる(また cancel された)か GitHub が1つも受けなければ
    *  `later_commits` —— 呼び手は後の commit の結果を見る。 */
   const rerunProtectedBranchRuns = async (
-    github: GitHubClient, root: Task, workspace: WorkspaceConfig, { prNumber, head, base, runIds }: { prNumber: number; head: string; base: string; runIds: string[] },
+    github: GitHubClient, root: Task, workspace: EnteredRoot, { prNumber, head, base, runIds }: { prNumber: number; head: string; base: string; runIds: string[] },
   ): Promise<"wait" | "later_commits"> => {
     if (runIds.some((runId) => protectedBranchRerunsInFlight.has(runId))) return "wait";
     const done = new Set(listEventsOfKinds(deps.db, ["ci_protected_branch_rerun"]).flatMap(({ payload }) => payload.run_ids));
@@ -2374,7 +2381,7 @@ export function createLanding(deps: LandingDeps): Landing {
     let accepted: string[] = [];
     for (const runId of unrerun) protectedBranchRerunsInFlight.add(runId);
     try {
-      const spent = await rerunFreshRuns(github, checkedRoot(workspace, root.id), unrerun, `root ${root.id}`, (runs) => {
+      const spent = await rerunFreshRuns(github, workspace, unrerun, `root ${root.id}`, (runs) => {
         accepted = runs;
         if (runs.length > 0) recordBoardFact(root.id, { kind: "ci_protected_branch_rerun", pr_number: prNumber, head, base, run_ids: runs });
       });
@@ -2390,7 +2397,7 @@ export function createLanding(deps: LandingDeps): Landing {
    *  push し、PR の CI を走らせ直す —— 再実行は元の merge ref を試すので、直った保護ブランチを取り込まない(#4917 の実測)。確かめた結果・待ちの始まりと
    *  終わりを刻み、段は記録から導いて await の後に読み直す。GitHub の読みの失敗は呼び手へ投げる —— この tick は何もせず、次の tick が読み直す。 */
   const checkProtectedBranchCi = async ({ github, root, workspace, prNumber, head, jobIds, current, catchUp }: {
-    github: GitHubClient; root: Task; workspace: WorkspaceConfig; prNumber: number; head: string; jobIds: string[]; current: () => boolean; catchUp: () => void;
+    github: GitHubClient; root: Task; workspace: EnteredRoot; prNumber: number; head: string; jobIds: string[]; current: () => boolean; catchUp: () => void;
   }): Promise<"proceed" | "wait"> => {
     const stageNow = () => ciRedRecordOf(deps.db, root.id, prNumber).protectedBranchStage(head);
     const was = stageNow();
@@ -2400,7 +2407,7 @@ export function createLanding(deps: LandingDeps): Landing {
       catchUp();
       return "wait";
     }
-    const ref = { workspace: checkedRoot(workspace, root.id) };
+    const ref = { workspace };
     const branch = protectedBranchRevisions(workspace);
     const read = await github.readCommitChecks(ref, was ? [...branch, was.base] : branch);
     const history = read.slice(0, PROTECTED_BRANCH_CI_HISTORY).filter((commit) => commit !== null);
@@ -2463,7 +2470,7 @@ export function createLanding(deps: LandingDeps): Landing {
    *  `live` は PR がまだ呼び手の面にあるか(回答・決着・キューの外れ)—— ログを待った後に読み直す。`catchUp` は根に追いつきの印を付ける(保護ブランチ待ちの
    *  後の走らせ直し)。 */
   const pursueCiRepair = async (
-    github: GitHubClient, root: Task, workspace: WorkspaceConfig, prNumber: number, { head, checks }: Pick<PrStateRead, "head" | "checks">, live: () => boolean,
+    github: GitHubClient, root: Task, workspace: EnteredRoot, prNumber: number, { head, checks }: Pick<PrStateRead, "head" | "checks">, live: () => boolean,
     catchUp: () => void,
   ): Promise<CiRedFall | undefined> => {
     const blocked = () => landingBlock(deps.db, root.id) || hasContentLeftBehind(deps.db, workspace, root.id, head, "board");
@@ -2494,7 +2501,7 @@ export function createLanding(deps: LandingDeps): Landing {
     if (unrerun.length > 0) {
       // 待つ間に重なった tick が刻んだ run は刻み直さない。受けた外の書き込みは、待つ間に PR が面を離れても head が進んでも真なので刻む
       // (ADR 0405 決定3 (a))
-      await rerunRuns(github, checkedRoot(workspace, root.id), unrerun, `root ${root.id}`, (runs) => {
+      await rerunRuns(github, workspace, unrerun, `root ${root.id}`, (runs) => {
         const recorded = ciRedRecordOf(deps.db, root.id, prNumber).rerun;
         const accepted = runs.filter((runId) => !recorded.has(rerunKey(head, runId)));
         if (accepted.length > 0) recordBoardFact(root.id, { kind: "ci_failed_jobs_rerun", pr_number: prNumber, head, run_ids: accepted });
@@ -2526,7 +2533,7 @@ export function createLanding(deps: LandingDeps): Landing {
     })();
   /** ADR 0516 決定6: `external` の PR には question が立たない —— 修理を止めたことを PR のコメントで GitHub に書き、GitHub が受けた後に刻む
    *  (ADR 0405 決定3 (a))。落ちれば刻まず、次の tick が撃ち直す。 */
-  const commentCiRedFall = async (github: GitHubClient, root: Task, workspace: WorkspaceConfig, fall: CiRedFall) => {
+  const commentCiRedFall = async (github: GitHubClient, root: Task, workspace: EnteredRoot, fall: CiRedFall) => {
     const why = {
       limit: "this PR has had the two CI repairs the board gives a PR",
       repaired_red: "the CI repair for this head settled with CI still red",
@@ -2536,7 +2543,7 @@ export function createLanding(deps: LandingDeps): Landing {
       `The tidepool board stopped repairing this PR's red CI on ${fall.head}: ${why}. Failing checks: ${fall.failed_checks.join(", ")}. ` +
       "If the failure is flaky, re-run the failed jobs here.";
     try {
-      await github.addIssueComment({ workspace: checkedRoot(workspace, root.id), number: fall.pr_number, issueRepo: issueRepoOf(workspace)! }, body);
+      await github.addIssueComment({ workspace, number: fall.pr_number, issueRepo: issueRepoOf(workspace)! }, body);
     } catch (error) {
       // GitHubClient.addIssueComment の契約: id を読めなかっただけで、コメントは GitHub に載った
       if (!(error instanceof UnreadCommentIdError)) throw error;
@@ -2645,7 +2652,7 @@ export function createLanding(deps: LandingDeps): Landing {
   ): Promise<void> => {
     if (settleConflictFromRecordedOutcome(root, protectedRef)) return;
     const pushedBefore = lastPushedHead(deps.db, root);
-    const read = await reading(readPrState(github, checkedRoot(workspace, root), prNumber));
+    const read = await reading(readPrState(github, enterRoot(workspace, root), prNumber));
     if (!read || settleConflictFromRecordedOutcome(root, protectedRef)) return;
     const observed = outsideChangeOf(root, read, pushedBefore);
     if (observed !== undefined) settleOnOutsideChange(root, protectedRef, observed, read.mergeable);
@@ -2731,6 +2738,17 @@ export function createLanding(deps: LandingDeps): Landing {
           }
         : undefined;
     }
+    /** ADR 0419 決定6: repo の食い違いで止める —— PR の hold が効き、盤面の持つ内容が hold した時のままなら、運ぶものが無いので問わない。PR の外の部分は
+     *  今の宣言の repo からは読めないので比べない。ref を比べられなければ、hold した時のままとは言えないので、元の食い違いで止める。 */
+    const stopUnlessHeld = (error: unknown): LandingVerdict | undefined => {
+      const held = ctx.intake ? undefined : declineInForce(deps.db, task.id, "pr_merge")?.payload;
+      if (held) {
+        const compared = tryRead("heldRootRefs", () => compareBeforeChangedSince(held.tip));
+        if (!compared.ok && compared.reason instanceof RootStopped) throw compared.reason;
+        if (compared.ok && !changedSince(task, held, held)) return undefined;
+      }
+      return failed(task, "promotion_failed", error, ctx, true);
+    };
     // ADR 0403 決定2: 断念・hold の枝も主経路と同じ失敗の境界の内側に置く —— 失敗の届き先は起きた位置で決まらない
     try {
       // ADR 0225 / ADR 0241 決定3: 断念した根には PR の有無によらず撃たない。門が開き、断念した内容から
@@ -2745,6 +2763,9 @@ export function createLanding(deps: LandingDeps): Landing {
         if (stopped) return stopped;
         compareBeforeChangedSince(abandoned.payload.tip);
         if (!changedSince(task, abandoned.payload)) return undefined;
+        // ADR 0419 決定6: 運ぶ内容のある根になったので、問い直す前に入口を読む —— 食い違っていれば、その食い違いを問う(PR のある根にだけ断念を出さない、ADR 0399 決定5)
+        const place = quietlyResolved(task);
+        if (place) enterRoot(place, task.id);
         return stopOrAsk(task.id, name, ctx.intake !== undefined, () =>
           registerPrPromotionQuestion(
             deps.db,
@@ -2778,8 +2799,9 @@ export function createLanding(deps: LandingDeps): Landing {
       const named = resolveOrQuarantine(deps.db, resolve, task.workspace, deps.clock.now(), (stop) => stops.push(stop));
       if (!named) return quarantined("workspace", stops[0]!.value!);
       resolvedWorkspace = named.name;
-      // ADR 0399 決定3: この根の push・PR の作成・PR の読みは、行き先を読むたびに根の記録を今の宣言と比べる
-      const workspace = checkedRoot(named, task.id);
+      // ADR 0419 決定1・3・6: 入口の読み。することの無い根(回答済み・開いた昇格失敗の question・後始末の未了・断念かローカル着地の hold のまま)は上で返った。
+      // PR の hold のままの根は、食い違ったときだけ `stopUnlessHeld` が問わずに返す。この根の push・PR の作成・PR の読みは、行き先を読むたびに比べ直す(ADR 0399 決定3)
+      const workspace = enterRoot(named, task.id);
       const remoteBacked = isRemoteBacked(workspace);
       // ADR 0503 決定2: `task/<root>` を専有する作業台の question —— 追いつきの作業台か、根の解き手が託したもの
       const heldBy = remoteBacked ? liveCatchUpWorkbench(deps.db, task.id, exactProtectedBranchRef(workspace)) : undefined;
@@ -3300,7 +3322,7 @@ export function createLanding(deps: LandingDeps): Landing {
         rootWaits: ({ cause }) => {
           throw new RootStopped({ kind: "quarantined", error: (cause as Error).message });
         },
-        repoMismatch: () => failed(task, "promotion_failed", error, ctx, true),
+        repoMismatch: () => stopUnlessHeld(error),
         promotionFailure: () => failed(task, "promotion_failed", error, ctx),
       });
     }
@@ -3537,7 +3559,7 @@ export function createLanding(deps: LandingDeps): Landing {
       // 決着の書き込みの失敗も呼び手(回答)へ投げる
       let read: PrStateRead;
       try {
-        read = await readPrState(deps.github, checkedRoot(resolve(question.workspace), root), prNumber);
+        read = await readPrState(deps.github, enterRoot(resolve(question.workspace), root), prNumber);
       } catch (error) {
         if (error instanceof WorkspaceRepoMismatchError || error instanceof DeclaredRepoMismatchError) throw error;
         const reason = error instanceof Error ? error.message : String(error);
@@ -3560,7 +3582,7 @@ export function createLanding(deps: LandingDeps): Landing {
         if (task?.type !== "work" || (task.assignee ?? deps.defaultAgentName) !== agentName) continue;
         let read: PrStateRead;
         try {
-          read = await readPrState(github, checkedRoot(resolve(task.workspace), task_id), pr_number);
+          read = await readPrState(github, enterRoot(resolve(task.workspace), task_id), pr_number);
         } catch (error) {
           if (error instanceof DeclaredRepoMismatchError && !isMarked(task_id) && isQueuedForAutoMerge(deps.db, task_id)) {
             stopForRepoMismatch(task_id, error, deps.clock.now());
@@ -3644,9 +3666,10 @@ export function createLanding(deps: LandingDeps): Landing {
         for (const question of listOpenMergeQuestions(deps.db)) {
           const { id, pr_number, workspace: taskWorkspace } = question;
           try {
-            const workspace = resolveOrQuarantine(deps.db, resolve, taskWorkspace, deps.clock.now());
-            if (!workspace) continue;
-            const read = await orNextTick(readPrState(github, checkedRoot(workspace, question.root), pr_number));
+            const resolved = resolveOrQuarantine(deps.db, resolve, taskWorkspace, deps.clock.now());
+            if (!resolved) continue;
+            const workspace = enterRoot(resolved, question.root);
+            const read = await orNextTick(readPrState(github, workspace, pr_number));
             // 印は await の後に見る —— merge 回答が merge 中の PR の決着は回答が書く(ADR 0236 決定3)
             if (read && read.state !== "OPEN" && !isMarked(question.root)) {
               recordPrOutcome(question.root, prOutcome(read, pr_number), deps.clock.now(), { question });
@@ -3683,9 +3706,10 @@ export function createLanding(deps: LandingDeps): Landing {
           const dial = readMergeDial(task);
           if (!dial.ok || dial.value !== "external") continue;
           try {
-            const workspace = resolveOrQuarantine(deps.db, resolve, task.workspace, deps.clock.now());
-            if (!workspace) continue;
-            const read = await orNextTick(readPrState(github, checkedRoot(workspace, id), pr_number));
+            const resolved = resolveOrQuarantine(deps.db, resolve, task.workspace, deps.clock.now());
+            if (!resolved) continue;
+            const workspace = enterRoot(resolved, id);
+            const read = await orNextTick(readPrState(github, workspace, pr_number));
             // ADR 0502 決定3: 読みを待つ間に内容で終えた根に、後から閉じた観測を刻んで塞がない。
             if (landingEnded(deps.db, id)) continue;
             if (read && read.state !== "OPEN" && !isMarked(id) && rootPrOutcome(deps.db, id) === null) {
@@ -3729,12 +3753,11 @@ export function createLanding(deps: LandingDeps): Landing {
             const head = retestTurn(task_id) && lastPushedHead(deps.db, task_id);
             if (head) recordBoardFact(task_id, { kind: "ci_pair_wait_ended", pr_number, head });
           };
-          // repo の食い違いで止まった根は下の宣言の読みで投げるので、その前に
+          // repo の食い違いで止まった根は下の入口の読みで投げるので、その前に
           if (catchUpStopped(task_id)) endRetestTurn();
           const resolved = resolveOrQuarantine(deps.db, resolve, task.workspace, deps.clock.now());
           if (!resolved) continue;
-          const workspace = checkedRoot(resolved, task_id);
-          workspaceNetworkDestination(workspace);
+          const workspace = enterRoot(resolved, task_id);
           // 盤面の名義の行為(merge / merge question)の直前に profile → 門 → 着地の面の順で読み直す(ADR 0217 決定1・
           // ADR 0232)。CI を読む前は profile と門だけを読み、面は PR の状態の後で読む —— 閉じた PR は面に依らず観測になり、
           // CI 赤の PR に立つのは CI 赤の question になる(ADR 0238 決定1)。門に当たった PR はキューに残り、面が変わった
@@ -4024,7 +4047,7 @@ export function createLanding(deps: LandingDeps): Landing {
     async findPrOf(rootId) {
       const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
       if (!deps.github || !resolve) throw new Error("no GitHub or workspace is configured for landing");
-      return deps.github.findPullRequestByHead({ workspace: checkedRoot(resolve(getTask(deps.db, rootId)!.workspace), rootId), branch: taskBranch(rootId) });
+      return deps.github.findPullRequestByHead({ workspace: enterRoot(resolve(getTask(deps.db, rootId)!.workspace), rootId), branch: taskBranch(rootId) });
     },
     isMarked,
     takeInFlightMark,

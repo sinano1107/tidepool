@@ -10,7 +10,7 @@ import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { registerTask, taskIssueRef } from "../src/tasks.js";
 import {
-  DeclaredRepoMismatchError, stampTaskRecord, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError, withDeclaredRepoCheck, withRememberedRepoCheck,
+  DeclaredRepoMismatchError, landingEntrance, stampTaskRecord, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError, withRememberedRepoCheck,
 } from "../src/workspace.js";
 import {
   type BrokerAnswer,
@@ -19,7 +19,7 @@ import {
   startFakeBroker,
 } from "./fake-broker.js";
 import { FakeGitHubClient } from "./fakes.js";
-import { git, HUMAN_WEBUI, MATCHING_GH } from "./harness.js";
+import { announceAndFoldHeadRepo, git, HUMAN_WEBUI, MATCHING_GH } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 let repoPath: string | undefined;
@@ -241,10 +241,16 @@ it("PR を作る根の記録の repo が今の宣言と食い違えば、PR の�
   const db = openDb(":memory:");
   const root = registerTask(db, { type: "work", title: "ship", purpose: "why", completion_criteria: "done" }, new Date(), ...HUMAN_WEBUI);
   const workspace = await githubCheckout();
-  stampTaskRecord(db, root.id, { ...workspace, repo: "https://github.com/acme/old-widget.git" });
+  stampTaskRecord(db, root.id, workspace);
+  announceAndFoldHeadRepo(db, { ...workspace, head_repo: undefined }, workspace.head_repo);
+  let declared = workspace;
+  const entered = landingEntrance(db, workspace, root.id, () => new Date(), () => declared);
+  // 入口の後に、同じ checkout が別の repo で登録し直される
+  declared = { ...workspace, repo: "https://github.com/acme/new-widget.git" };
+  git(workspace.path, "remote", "set-url", "origin", declared.repo!);
 
-  await expect(ghClient(await makeAuth(), { apiUrl: api.url }).createPullRequest(createInput(withDeclaredRepoCheck(db, workspace, root.id))))
-    .rejects.toThrow(/recorded repo acme\/old-widget for it, but workspace widget now declares repo acme\/widget,/);
+  await expect(ghClient(await makeAuth(), { apiUrl: api.url }).createPullRequest(createInput(entered)))
+    .rejects.toThrow(/recorded repo acme\/widget for it, but workspace widget now declares repo acme\/new-widget,/);
   expect(api.requests).toEqual([]);
 });
 

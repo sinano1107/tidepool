@@ -15,7 +15,7 @@ import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
 import { getTask, issueRepoOf, listChildren, pickupTask, poseProbe, registerFailureQuestion, registerTask, type Task } from "../src/tasks.js";
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
-import { commitRoomCopy, DeclaredRepoMismatchError, declaredRepoDisagreement, fireBeforeOpenPredicates, firePickupPredicates, holdsBaseline, openInterviewRoom, PickupGateError, pickupEntrance, pickupGate, pickupRepoCheck, releaseWorkspace, type WorkspaceConfig, WorkspaceRepoMismatchError, withRememberedRepoCheck } from "../src/workspace.js";
+import { commitRoomCopy, DeclaredRepoMismatchError, declaredRepoDisagreement, enteredAt, fireBeforeOpenPredicates, firePickupPredicates, holdsBaseline, openInterviewRoom, PickupGateError, pickupEntrance, pickupGate, releaseWorkspace, type WorkspaceConfig, WorkspaceRepoMismatchError, withRememberedRepoCheck } from "../src/workspace.js";
 import { awaitWindow, FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, MATCHING_GH, makeRemoteBackedWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, restedInterviewRoom, shimGit } from "./harness.js";
 import { commitThroughTaskCheckout, fetchHeldAtToken, landingWork, openBoard, type RegisteredReef, reDeclareOutsideDoor, registeredReef, reRegister, withTasksSetAside } from "./landing-fixture.js";
@@ -530,7 +530,9 @@ it("開いた後の項の fetch が token を待つ間に、同じ名前を別�
   const reef = await registeredReef(old, clock);
   const task = landingWork(db, clock, "reef");
   await commitThroughTaskCheckout(db, clock, reef.resolve("reef"), task, "work.txt", "from the first pickup\n");
-  const place = pickupRepoCheck(db, getTask(db, task.id)!, () => clock.now(), reef.resolve)!(reef.resolve("reef"));
+  const entrance = await pickupEntrance(db, getTask(db, task.id)!, reef.resolve, reef.admin.workspacesBaseDir, () => clock.now());
+  if (entrance.outcome !== "compared") throw new Error(`the pickup entrance did not compare: ${entrance.outcome}`);
+  const place = enteredAt(entrance.entered, reef.resolve("reef"));
   const { window, githubAuth } = fetchHeldAtToken();
 
   const firing = firePickupPredicates(db, place, checkoutPickupPredicates(place), "after-open", { githubAuth, now: () => clock.now() }).then(

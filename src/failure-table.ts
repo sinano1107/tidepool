@@ -150,6 +150,12 @@ const notMetByGitHubCalls = [
   "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
 ] as const;
 
+/** The families that the reads of a PR's head do not meet, which ask GitHub and the git of the named place. */
+const notMetByHeadReads = [
+  "copyOverLimit", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer",
+  "noReturnLineage", "belongingMark", "checkoutUnreadable",
+] as const;
+
 /** Reading a root's PR again right before its resolver is picked up. `resolverWaits` leaves the resolver for a later pickup. */
 const RESOLVER_REREAD = {
   resolverReread: {
@@ -606,11 +612,13 @@ const LANDING_TICKS = {
     // inside its PR, logged and still queued
     ...cells(decided("logged", "0229 決定1"), "namedPlaceSide", "gitTool", "host"),
   },
-  /** The outside-merge tick's scans, each over one PR: the changes a resolver or a workbench waits on, the open merge questions, the `external` PRs. */
+  /** The outside-merge tick's scans, each over one PR: the changes a resolver or a workbench waits on, the open merge questions, the `external` PRs.
+   *  `nextTick` as in `autoMergeTick`. */
   outsideScan: {
     remoteSide: decided("logged", "0229 決定3"),
     declaredRepo: decided("stopRoot", "0399 決定5"),
-    rememberedRepo: decided("logged", "0378 決定8"),
+    // The check that throws it stopped the workspace
+    rememberedRepo: decided("nextTick", "0378 決定8"),
     ghVersion: decided("logged", "0402 決定3"),
     stopRaised: copied("logged", 3840),
     ...cells(copied("logged", 5112), "drift", "remoteMismatch"),
@@ -944,11 +952,7 @@ const LANDING_READS = {
     ...counted({ kind: "decided", adr: "0387 決定1" }, "gitTool", "remoteSide", "host"),
     ...counted({ kind: "copied", issue: 5112 }, "namedPlaceSide", "drift", "declaredRepo", "remoteMismatch"),
     ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
-    ...counted(
-      { kind: "unreached" },
-      "copyOverLimit", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent",
-      "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
-    ),
+    ...counted({ kind: "unreached" }, ...notMetByHeadReads),
   },
   /** Whether a PR's head holds what the board last pushed. */
   prHeadAncestry: {
@@ -1059,11 +1063,7 @@ const GITHUB_READS = {
     ...counted({ kind: "decided", adr: "0242 決定3" }, "gitTool", "remoteSide", "host"),
     ...counted({ kind: "copied", issue: 5112 }, "namedPlaceSide", "drift", "remoteMismatch"),
     ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
-    ...counted(
-      { kind: "unreached" },
-      "copyOverLimit", "refsMoved", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent",
-      "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
-    ),
+    ...counted({ kind: "unreached" }, ...notMetByHeadReads),
   },
 } satisfies Record<string, ReadDeclaration>;
 
@@ -1180,17 +1180,21 @@ const CONVERGENCE_READS = {
     ...untypedOnly({ kind: "copied", issue: 5078 }),
     ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host"),
   },
-  /** The head on GitHub before a push: the branch, then its commit. Unreadable fails the root with a text of its own, which leaves the type behind. */
+  /** The head on GitHub before a push: the branch, then its commit. Unreadable fails the root with a text of its own, which leaves the type behind;
+   *  the two disagreements about the repo pass, so that they keep theirs (ADR 0419 決定2, ADR 0378 決定8). */
   headBeforePush: {
-    ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted({ kind: "unreached" }, ...notMetByHeadReads),
     ...counted({ kind: "decided", adr: "0376 決定2" }, "gitTool", "remoteSide", "host"),
-    ...counted({ kind: "copied", issue: 5112 }, "namedPlaceSide", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch"),
+    ...counted({ kind: "copied", issue: 5112 }, "namedPlaceSide", "drift", "remoteMismatch"),
     ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
   },
-  /** The head on GitHub after a push that failed. Unreadable records no push, and the push's own failure goes on. */
+  /** The head on GitHub after a push that failed. Unreadable records no push, and the push's own failure goes on; `declaredRepo` passes and stops
+   *  the root instead (ADR 0419 決定2). */
   failedPushHead: {
-    ...untypedOnly({ kind: "copied", issue: 5078 }),
-    ...counted({ kind: "copied", issue: 5112 }, "namedPlaceSide", "gitTool", "remoteSide", "host", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted({ kind: "unreached" }, ...notMetByHeadReads),
+    ...counted({ kind: "copied", issue: 5112 }, "namedPlaceSide", "gitTool", "remoteSide", "host", "drift", "rememberedRepo", "remoteMismatch"),
     ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
   },
   /** The record of a push, read back after the push has landed. Unreadable, the root goes on as pushed, to the ref check that stops the place. */
@@ -1199,6 +1203,12 @@ const CONVERGENCE_READS = {
    *  also holds the types it answers with, which only the landing looks at (ADR 0522 決定8). */
   writeTargetRefs: {
     ...untypedOnly({ kind: "copied", issue: 5078 }),
+    ...counted({ kind: "decided", adr: "0378 決定8" }, "rememberedRepo"),
+  },
+  /** The refs of a held root whose repo disagrees, before its content is compared with what was held. Unreadable, the root stops on that disagreement;
+   *  the row of `unclassified` also holds `RootStopped`, which the caller rethrows. */
+  heldRootRefs: {
+    ...untypedOnly({ kind: "decided", adr: "0419 決定1" }),
     ...counted({ kind: "decided", adr: "0378 決定8" }, "rememberedRepo"),
   },
   /** The roots a pass may land. Unreadable ends the pass, and the next trigger runs it again. */

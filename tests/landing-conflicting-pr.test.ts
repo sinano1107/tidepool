@@ -2447,6 +2447,30 @@ it.each(SCANNED.flatMap((merge) => STATE_READ_FAILURES.map(([family, failure]) =
   expect(openQuarantineQuestions(c.db, "workspace").size).toBe(0);
 });
 
+// ADR 0378 決定8. The entrance compares the declaration itself, before the state is read
+it.each(SCANNED)("%s の PR の workspace の宣言が覚えた repo と違う間、どちらの走査も PR を読まず、log に出さず、workspace の Quarantine のほかに question を足さない", async (merge) => {
+  let repo: string | undefined;
+  const c = await prOnMovedProtected("scan-remembered-mismatch", merge, { resolveWorkspace: (workspace) => (repo ? { ...workspace, repo } : workspace) });
+  conflictBeforeGreen(c);
+  await c.landing.tick("outside_merge");
+  const [resolver] = c.resolvers();
+  const reads = c.github.stateChecks.length;
+  const questions = () => listBoard(c.db).filter(({ type }) => type === "question").map(({ id }) => id);
+  const before = questions();
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  repo = "https://github.com/other/project.git";
+
+  await c.landing.tick("outside_merge");
+  await c.landing.tick("outside_merge");
+
+  expect(logged.mock.calls).toEqual([]);
+  expect(c.github.stateChecks).toHaveLength(reads);
+  const quarantine = openQuarantineQuestion(c.db, "workspace", c.workspace.name);
+  expect(getTask(c.db, quarantine!.id)?.purpose).toContain("was registered for repo");
+  expect(questions().filter((id) => !before.includes(id))).toEqual([quarantine!.id]);
+  expect(getTask(c.db, resolver!.id)?.status).toBe("todo");
+});
+
 // ADR 0229 決定1. A name that does not resolve (drift) stops its workspace: landing-3.test.ts
 it.each(SCANNED.flatMap((merge) => RESOLVE_FAILURES.slice(1).map(([family, failure]) => [merge, family, failure] as const)))("%s の PR の workspace の解決が%sで落ちた回は、どちらの走査も log に出し、question を足さずに次の tick を待つ", async (merge, _family, failure) => {
   let failing: (() => Error) | undefined;

@@ -1063,11 +1063,11 @@ it.each([
   expect(scene.github.failedJobReruns).toEqual(["101"]);
 });
 
-// ADR 0229 決定1 / ADR 0399 決定5: PR の状態を読んだ後の失敗は、走査の catch が受ける
+// ADR 0229 決定1 / ADR 0399 決定5 / ADR 0378 決定8: PR の状態を読んだ後の失敗は、走査の catch が受ける
 it.each((["escalate", "external"] as const).flatMap((merge) => [
-  ...TYPED_FAILURES.map(([name, failure]) => [merge, name, failure, 0, 1] as const),
+  ...TYPED_FAILURES.map(([name, failure]) => [merge, name, failure, 0, failure instanceof WorkspaceRepoMismatchError ? 0 : 1] as const),
   ...STOPS.map((stop) => [merge, ...stop] as const),
-]))("%s の PR の走査が、状態を読んだ後に %s で落ちれば、食い違いだけを根の question にし、残りは log に出して次の tick を待つ", async (merge, _, failure, questions, logs) => {
+]))("%s の PR の走査が、状態を読んだ後に %s で落ちれば、根の食い違いだけを根の question にし、覚えた repo との違いは黙って、残りは log に出して次の tick を待つ", async (merge, _, failure, questions, logs) => {
   const scene = await prRoot("ci-branch-typed-failure", merge);
   failOnBase(scene);
   scene.github.scriptCommitChecksFailure(failure);
