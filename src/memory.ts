@@ -813,7 +813,13 @@ export function foldMemory(
       }
       // ADR 0449 決定6・7: 新しい後継は candidate で、replaces は承認まで生きたまま(後継の作成 event が置き換えを持つ)—— その承認の提案 question を立てる
       const source = { event_id: requireDecision(db, based_on_decision, metaReviewId) };
-      const successor = requireEntry(db, recordKnowledge(db, deps, { scope, path, title, text, author, source, supersedes: replaces }, origin, at).entry_id);
+      // ADR 0449 決定7: 畳む candidate が承認を待っていた置き換えも継ぐ —— candidate は承認されないまま消えるので、継がないと旧エントリが後継と並んで残る
+      const carried = replaced
+        .filter((row) => row.state === "candidate")
+        .flatMap((row) => pendingTails(db, bodyOrigins(db), restoredAs(db), row.id))
+        .filter((id) => requireEntry(db, id).invalidation_reason === null);
+      const supersedes = [...new Set([...replaces, ...carried])];
+      const successor = requireEntry(db, recordKnowledge(db, deps, { scope, path, title, text, author, source, supersedes }, origin, at).entry_id);
       requireCovers(db, metaReviewId, successor, replaced);
       const { line } = getEvent(db, based_on_decision)!.payload as Extract<EventPayload, { kind: "decision_logged" }>;
       return { entry_id: successor.id, event_ids: [], ...raiseProposal(db, metaReviewId, approvalOf(db, declarations, successor), line, author.name, at) };
@@ -831,12 +837,12 @@ type Actor = MemoryEntryFields["author"];
  *  自身の宣言なら複製も自身の宣言(ADR 0162 追記)。移した者は両方の event の activity に載る。移される Definition の置き場に、
  *  一緒に移されない生きた Definition があれば衝突 —— エントリ1件の移動(merge が undefined)は畳むよう促して拒む。枝ごとの移動は
  *  merge なら衝突する各 Definition を置き場の定義の `superseded` にし(複製は作らない)、merge が無ければ衝突の組をすべて名指して
- *  拒み、merge で衝突が無くても拒む(ADR 0177 決定1〜3)。questionId は提案の承認が適用する移動の印(meta-review の産物、ADR 0151 決定3)。
- *  1 transaction。 */
+ *  拒み、merge で衝突が無くても拒む(ADR 0177 決定1〜3)。questionId は提案の承認が適用する移動の印(meta-review の産物、ADR 0151 決定3)で、
+ *  その時は衝突の組が question の見せた組(onto —— 無ければ移るだけ)と違えば拒む。1 transaction。 */
 function moveEntries(
   db: Db,
   declarations: Declarations,
-  moves: Array<{ old: EntryRow; scope: string | null; path: string; kept?: EntryRow }>,
+  moves: Array<{ old: EntryRow; scope: string | null; path: string; kept?: EntryRow; onto?: number }>,
   mover: Actor,
   origin: EventOrigin,
   at: Date,
@@ -851,10 +857,16 @@ function moveEntries(
     const into = new Map<number, number>();
     const collisions: string[] = [];
     const sight = declaredSight(declarations);
-    for (const { old, scope, path, kept } of moves) {
+    for (const { old, scope, path, kept, onto } of moves) {
       if (old.scope === scope && old.path === path) throw new DomainError(`memory entry ${old.id} is already at ${path} in this scope`);
       if (old.kind !== "definition") continue;
       const defined = liveDefinitions(db, sight, { scope, ...stampedRecord(db, declarations, scope, kept ?? old) }, path, old.state).find((id) => !moving.has(id));
+      if (questionId !== undefined && defined !== onto) {
+        throw new DomainError(
+          `this question shows definition #${old.id} ${onto === undefined ? "only moving" : `replaced by #${onto}`}, but approving now would ${defined === undefined ? "only move it" : `replace it with #${defined}`}: ` +
+            "reject it, or defer it so it can be proposed again with what it replaces now",
+        );
+      }
       if (defined === undefined) continue;
       if (merge === undefined) throw new DomainError(`branch ${path} is already defined in that scope by entry ${defined}: fold the two definitions into one instead of moving`);
       // 衝突は同じ状態どうし(liveDefinitions)—— candidate は candidate の後継になれない
@@ -1627,7 +1639,7 @@ function requireNotApprovedBehaviorOrExemplar(db: Db, id: number): EntryRow {
 }
 
 /** meta-review の無効化(ADR 0122 決定1 / ADR 0160 決定1 / ADR 0161 決定2): 後継なしで落とすだけ —— 置き換えは `fold_memory`・
- *  `define_memory` の supersedes・`moveMemory`・`moveMemoryBranch` が持つ。`rejected` は Behavior にも Exemplar にもならない candidate の引退(issue #954)。
+ *  `define_memory` の supersedes・`moveMemory`・`moveMemoryBranch` が持つ。`rejected` は承認すべきでないと判断した candidate(種別は問わない)だけの引退(issue #954)。
  *  writer は meta-review か記憶の修理子の task で(門は entryReach、ADR 0281)、返り値はその書き込みの記録の id。 */
 export function invalidateMemoryByMetaReview(
   db: Db,
@@ -1733,7 +1745,7 @@ function markApproved(db: Db, id: number, version: number): void {
  *  candidate と replaces をそれの superseded にし、新エントリの id を返す。pin の照合は元の前提のまま。出所は recordBehavior の
  *  編集と同じ規則で candidate から継ぐ(`amends`)。AI の Knowledge / Definition は、今の承認が無効化するもの(approvalReplaces)に question が
  *  見せていないものがあれば拒む —— 人間が承認したのは見せた置き換えだけ。
- *  move op(ADR 0449 決定6)は見せたエントリを盤面全体へ移し、最初の複製の id を返す。 */
+ *  move op(ADR 0449 決定6)は見せたエントリを盤面全体へ移し、最初の複製の id を返す。定義の置き換えが見せた組と違えば同じく拒む(moveEntries)。 */
 export function approveMemoryProposal(
   db: Db,
   declarations: Declarations,
@@ -1755,7 +1767,7 @@ export function approveMemoryProposal(
       if (amendment) throw new DomainError("a proposal without a candidate takes no amendment: approve or reject it as proposed");
       if (proposal.op === "move") {
         // 移すのは question が見せたエントリだけ —— 提案の後に枝に入ったエントリは workspace に残る
-        const moves = proposal.moves.map(({ path }, i) => ({ old: rows[i]!, scope: null, path }));
+        const moves = proposal.moves.map(({ path, onto }, i) => ({ old: rows[i]!, scope: null, path, onto: onto === undefined ? undefined : movedTail(db, onto).id }));
         const { moved, folded } = moveEntries(db, declarations, moves, HUMAN_AUTHOR, origin, at, proposal.merge, questionId);
         return [...moved, ...folded][0]!.successor_id;
       }
@@ -1889,9 +1901,10 @@ function wideningOf(db: Db, declarations: Declarations, writer: string, input: W
   const moves = rows.map((old) => ({ old, scope: null, path: to_path + old.path.slice(path.length) }));
   const flag = entry ? undefined : (merge ?? false);
   const { folded } = rolledBack(db, () => moveEntries(db, declarations, moves, HUMAN_AUTHOR, "worker", at, flag));
-  const proposal: MemoryProposal = { kind: "memory", op: "move", moves: moves.map(({ old, path }) => ({ id: old.id, version: old.version, path })), ...(flag !== undefined && { merge: flag }), replaces: [] };
-  if (entry) return { proposal, heading: [`Widen ${entry.state} ${entry.kind} #${entry.id} from ${scopeText(from)} to the whole board, at ${to_path}. Its text and state stay the same.`], shown: entry };
   const into = new Map(folded.map(({ entry_id, successor_id }) => [entry_id, requireEntry(db, successor_id)]));
+  const pins = moves.map(({ old, path }) => ({ id: old.id, version: old.version, path, ...(into.has(old.id) && { onto: into.get(old.id)!.id }) }));
+  const proposal: MemoryProposal = { kind: "memory", op: "move", moves: pins, ...(flag !== undefined && { merge: flag }), replaces: [] };
+  if (entry) return { proposal, heading: [`Widen ${entry.state} ${entry.kind} #${entry.id} from ${scopeText(from)} to the whole board, at ${to_path}. Its text and state stay the same.`], shown: entry };
   const lines = moves.map(({ old, path }) => {
     const kept = into.get(old.id);
     const wording = old.kind === "definition" ? old.text : `${old.title}: ${old.text}`;

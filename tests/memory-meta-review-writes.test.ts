@@ -364,6 +364,52 @@ it.each([
   expect(entry(db, entry(db, fact)!.successor_id!)).toMatchObject({ scope: to_scope, path: "practices", invalidation_reason: null });
 });
 
+/** 2つの定義を持つ枝を盤面全体へ merge で広げる提案: habits は行き先の practices に畳まれ、habits/git は移るだけ、と question が見せる。 */
+function shownMerge() {
+  const { db, task } = board();
+  const old = humanDefinition(db, "tidepool", "habits", "How we work.");
+  const moving = humanDefinition(db, "tidepool", "habits/git", "How we use git.");
+  const kept = humanDefinition(db, null, "practices", "How we practise.");
+  const question = widen(db, task.id, { branch: { scope: "tidepool", path: "habits" }, to_path: "practices", merge: true });
+  const revise = (path: string, text: string, supersedes?: number[]) => defineMemoryBranch(db, declared, { scope: null, path, text, supersedes, author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  return { db, old, moving, kept, question, revise };
+}
+
+it.each([
+  ["見せた行き先の定義を人間が書き直す", ({ old, kept, revise }) => {
+    const revised = revise("practices", "How everyone practises.", [kept]);
+    return `definition #${old} replaced by #${kept}, but approving now would replace it with #${revised}`;
+  }],
+  ["移るだけと見せた定義の行き先を人間が定義する", ({ moving, revise }) => {
+    const added = revise("practices/git", "How everyone uses git.");
+    return `definition #${moving} only moving, but approving now would replace it with #${added}`;
+  }],
+  ["見せた行き先の定義が無くなる", ({ db, old, kept }) => {
+    invalidateMemoryEntry(db, { entry_id: kept, reason: "environment" }, "human", "webui", at);
+    return `definition #${old} replaced by #${kept}, but approving now would only move it`;
+  }],
+] as Array<[string, (f: ReturnType<typeof shownMerge>) => string]>)("枝ごとの広げる移動の提案は、question の後に%sと、見せた置き換えと違うので承認は拒まれて何も変わらず、reject は通る", (_, change) => {
+  const f = shownMerge();
+  const refusal = change(f);
+  const before = listMemoryEntries(f.db, {});
+
+  expect(getTask(f.db, f.question.id)!.status).toBe("todo");
+  expect(() => approveQuestion(f.db, f.question)).toThrow(refusal);
+  rejectMemoryProposal(f.db, f.question.question_proposal as MemoryProposal, f.question.id, "webui", at);
+  expect(listMemoryEntries(f.db, {})).toEqual(before);
+});
+
+it("枝ごとの広げる移動の提案の承認は、見せた行き先の定義が question の後に移されて戻っても、同じ本文の複製へ畳む", () => {
+  const { db, old, kept, question } = shownMerge();
+  const move = (path: string, to_path: string) => moveMemoryBranchByMetaReview(db, declared, { scope: null, path, to_scope: null, to_path, mover: metaReview }, "worker", at, writerTask(db)).moved[0]!.successor_id;
+  move("practices", "elsewhere");
+  const back = move("elsewhere", "practices");
+
+  approveQuestion(db, question);
+
+  expect([kept, old].map((id) => entry(db, id))).toMatchObject([{ invalidation_reason: "path_moved" }, { invalidation_reason: "superseded", successor_id: back }]);
+});
+
 it.each([
   ["entry_id も branch も無い", () => ({ to_path: "x" }), "exactly one of move.entry_id and move.branch"],
   ["1件の移動に merge", (id: number) => ({ entry_id: id, to_path: "x", merge: true }), "move.merge is for a branch"],

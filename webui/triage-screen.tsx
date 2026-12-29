@@ -476,7 +476,7 @@ function TpMemoryAmendment({ candidateId, onTranslate, onChange, onDeadAddressee
   if (!base) return error ? <div style={{ fontSize: 'var(--text-xs)', color: 'var(--coral-4)', marginBottom: 14 }}>{error}</div> : null;
   // a definition is one line with no title: its original and English are the text alone (ADR 0015)
   const titled = base.kind !== 'definition';
-  const set =(key: keyof typeof draft) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
+  const set = (key: keyof typeof draft) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
     setDraft({ ...draft, [key]: e.target.value });
     if (key === 'title' || key === 'text') setBack(null);
   };
@@ -522,7 +522,7 @@ function TpMemoryAmendment({ candidateId, onTranslate, onChange, onDeadAddressee
       {titled && <Input label="Title (English)" value={draft.title} onChange={set('title')} />}
       <Input label="English (approved as the canonical text)" multiline rows={3} value={draft.text} onChange={set('text')} />
       {base.kind === 'behavior' && addressee}
-      {onTranslate && <Button variant="secondary" size="sm" disabled={(titled && !!TidepoolRules.whyBlank(draft.title)) ||!!TidepoolRules.whyBlank(draft.text)} onClick={() => translate(false)}>Back-translate</Button>}
+      {onTranslate && <Button variant="secondary" size="sm" disabled={(titled && !!TidepoolRules.whyBlank(draft.title)) || !!TidepoolRules.whyBlank(draft.text)} onClick={() => translate(false)}>Back-translate</Button>}
       {back && <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }} data-testid="amendment-back-translation">back: {back}</p>}
       {error && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--coral-4)' }}>{error}</div>}
     </div>

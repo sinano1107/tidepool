@@ -15,6 +15,7 @@ import {
   readMemory,
   recordKnowledge,
   rejectMemoryProposal,
+  restoreMemoryEntry,
 } from "../src/memory.js";
 import { getTask, logDecision, type MemoryProposal, registerTask, type Task } from "../src/tasks.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
@@ -170,6 +171,39 @@ it("meta-review の新しい後継への畳みは、書くと同時に後継の�
     { invalidation_reason: "superseded", successor_id: fold.entry_id },
     { invalidation_reason: "superseded", successor_id: fold.entry_id },
   ]);
+});
+
+it.each(["approve", "reject"] as const)("meta-review が candidate を新しい後継へ畳むと、その candidate が承認を待っていた置き換えも後継が継いで question に載り、%s で決まる —— 移された旧エントリは複製へたどり、先に落ちたものは継がない", (answer) => {
+  const { db, review, human, know, approve, reject, entry } = board();
+  const [relocated, dropped] = [human("The gauge lags"), human("The gauge is late")];
+  const candidate = know("The gauge lags six minutes", [relocated, dropped]);
+  const copy = moveMemory(db, declared, { entry_id: relocated, scope: "charts", path: "gauges", mover: HUMAN_AUTHOR }, "webui", at).entry_id;
+  invalidateMemoryEntry(db, { entry_id: dropped, reason: "environment" }, "human", "webui", at);
+  const based_on_decision = logDecision(db, review, "every workspace reads the gauge", "auditor", at, "worker");
+
+  const fold = foldMemory(db, fixtureMemoryWrites(declared), review.id, { scope: null, path: "tides", title: "Gauge delay", text: "The gauge lags six minutes.", replaces: [candidate], based_on_decision, author: metaReview }, "worker", at);
+
+  const question = getTask(db, fold.question_id!)!;
+  expect(question.question_items![0]!.detail).toContain(`#${copy} (scope: charts, addressee: every agent): The gauge lags.`);
+  (answer === "approve" ? approve : reject)(question);
+  const settled = answer === "approve" ? { invalidation_reason: "superseded", successor_id: fold.entry_id } : { invalidation_reason: null };
+  expect([candidate, copy, dropped].map(entry)).toMatchObject([settled, settled, { invalidation_reason: "environment" }]);
+});
+
+it("meta-review が approved のエントリを新しい後継へ畳んでも、それが前に置き換えて人間が復元したエントリは継がず、承認の後も生きる", () => {
+  const { db, review, human, know, propose, approve, entry } = board();
+  const old = human("The gauge lags");
+  const approved = know("The gauge lags six minutes", [old]);
+  approve(propose(approved));
+  invalidateMemoryEntry(db, { entry_id: approved, reason: "environment" }, "human", "webui", at);
+  const restore = (entry_id: number) => restoreMemoryEntry(db, declared, { entry_id, restorer: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const [oldAgain, approvedAgain] = [restore(old), restore(approved)];
+  const based_on_decision = logDecision(db, review, "say it once", "auditor", at, "worker");
+
+  const fold = foldMemory(db, fixtureMemoryWrites(declared), review.id, { scope: "charts", path: "tides", title: "Gauge delay", text: "Six minutes.", replaces: [approvedAgain], based_on_decision, author: metaReview }, "worker", at);
+  approve(getTask(db, fold.question_id!)!);
+
+  expect([approvedAgain, oldAgain].map(entry)).toMatchObject([{ successor_id: fold.entry_id }, { invalidation_reason: null }]);
 });
 
 it("meta-review の定義の改訂は、書くと同時に承認の提案 question を立て、盤面全体の定義の承認は supersedes の workspace の定義を無効化する", () => {
