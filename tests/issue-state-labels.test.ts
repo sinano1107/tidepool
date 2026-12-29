@@ -269,10 +269,25 @@ it("同じ issue を持つ未着地の task が2つあっても、回のたび�
   await completeIntegrationReviews(t, first.id);
   await expectLabels([CI]);
   registerTask(t.db, { type: "work", workspace: "reef", github_issue_number: 7, issue_repo: issueRepo, assignee: "human" }, t.clock.now(), ...HUMAN_WEBUI);
-  await expectLabels([POOL]);
+  await expectLabels(["🐚 human · building"]);
   const written = [...t.github.labelCalls];
-  await expectLabels([POOL]);
+  await expectLabels(["🐚 human · building"]);
   expect(t.github.labelCalls).toEqual(written);
+});
+
+it("merge question に hold と答えても、issue には human · merge が残る", async () => {
+  await boot({ resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }) });
+  t.github.scriptCiStatus("pending");
+  const root = delegate();
+  await pickUp();
+  commitWork(checkoutOf(t.db, root.id), "login.txt", "fixed\n");
+  await completeViaMcp(t, root.id);
+  await completeIntegrationReviews(t, root.id);
+  await expectLabels(["🐚 human · merge"]);
+  const [question] = await openQuestions();
+  expect(await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["hold"] })).toMatchObject({ status: 200 });
+  expect(await openQuestions()).toEqual([]);
+  await expectLabels(["🐚 human · merge"]);
 });
 
 it("issue_state_labels は HTTP でも管理MCP でも確認なしに宣言へ書かれ、false で消え、一覧に出る", async () => {

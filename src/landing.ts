@@ -32,7 +32,7 @@ import { type PrMergeQuestionContent, type PrMergeReason, type QuestionColumns, 
 import type { AuthorityProfile, InvalidAgentDefinitionError, MergeDial, RegistryCandidates, UnknownAgentError } from "./registry.js";
 import { registryUnreadableOpen } from "./registry-unreadable.js";
 import { repositoryLabel } from "./repo-access.js";
-import { unsettledSql } from "./task-status.js";
+import { isSettled, unsettledSql } from "./task-status.js";
 import {
   ancestorsSql,
   type BlockingRoot,
@@ -55,6 +55,7 @@ import {
   issueRepoOf,
   landingEnded,
   landingEndedSql,
+  landingOver,
   landingSurface,
   landingUnendedSql,
   liveCatchUpWorkbench,
@@ -915,6 +916,44 @@ export function landingState(db: Db, task: Pick<Task, "id" | "type" | "workspace
   // ADR 0399 決定6: 人間が着地を終えた PR の根 —— PR は記録の repo に残る
   if (latestEventOfTask(db, task.id, "landing_ended_pr_left")) return "pr_left";
   return latestEventOfTask(db, task.id, "auto_merge_withdrawn") ? "withdrawn" : null;
+}
+
+/** ADR 0546 決定7: done の task の成果を運ぶ根 —— 自分と祖先のうち PR かローカルの merge question を持つ最も近い task(無人 merge の行は PR の根だけが
+ *  持つ)、無ければ木のいちばん上。着地しないか、もう着地を待たなければ undefined: cancel された work が途中にある(ADR 0271 決定1)、根の PR が決着したか
+ *  着地が終わった、自分も根も着地の対象でない(ブランチの無い人間の work)。記録だけを読み、git の系譜は解かない。 */
+export function awaitedCarrier(db: Db, task: Task): Task | undefined {
+  if (landingEnded(db, task.id)) return undefined;
+  const asked = db.prepare("SELECT 1 FROM tasks WHERE question_pending_local_merge_task_id = ?");
+  let carrier = task;
+  while (carrier.pr_number === null && carrier.parent_id !== null && !asked.get(carrier.id)) {
+    carrier = getTask(db, carrier.parent_id)!;
+    if (carrier.type === "work" && carrier.status === "cancelled") return undefined;
+  }
+  if (rootPrOutcome(db, carrier.id) !== null || landingOver(db, carrier.id)) return undefined;
+  return !isSettled(carrier.status) || yetToLand(db, carrier.id) || yetToLand(db, task.id) ? carrier : undefined;
+}
+
+/** ADR 0546 決定4: 開いた question が無くても、着地の終わっていない根 `root` の次の一手が人間の merge か —— 人間が保留か断念を選んだまま下に未決着の
+ *  task が無い(`idle`)か、開いた PR が無人 merge のキューにも merge question にも載らず保留でもない(merge を盤面の外に任せた)。 */
+export function mergeLeftToHuman(db: Db, root: Task, idle: boolean): boolean {
+  const held = declineInForce(db, root.id, "pr_merge") !== undefined;
+  const state = landingState(db, root);
+  if (root.pr_number !== null && !held && (state === null || state === "withdrawn")) return true;
+  return idle && (held || declineInForce(db, root.id, "local_merge") !== undefined || abandonIsLatestWord(db, root.id));
+}
+
+/** 昇格の断念が人間の最新の答えか —— 問い直しが開いているか、後の答えが `retry` なら違う。`promotionAbandoned` は PR を開くか push するまで続く。 */
+function abandonIsLatestWord(db: Db, taskId: string): boolean {
+  const abandoned = declineInForce(db, taskId, "pr_promotion_retry");
+  if (!abandoned) return false;
+  const latest = db
+    .prepare(
+      `SELECT q.id FROM tasks q LEFT JOIN events e ON e.task_id = q.id AND e.kind = 'question_answered'
+        WHERE q.question_pending_pr_promotion_task_id = ? ORDER BY q.status = 'todo' DESC, e.id DESC LIMIT 1`,
+    )
+    .pluck()
+    .get(taskId);
+  return latest === abandoned.payload.question_id;
 }
 
 /** 完了した task の成果がまだ着地していないか —— `landingState` の null は、着地を待つ task と、運ぶものが無いか親と一緒に着地して終わった
