@@ -126,7 +126,8 @@ function closeSpawned(db: Db, events: EventRow[], spawned: EventRow, opts: Recor
     }),
     // ADR 0344 決定5: path は session ごとに記録に無く、task 接頭辞の削除は watermark より後の走っている session の領域も消す。watermark 以下の後の spawn は死んでいるので止めない
     // shortcut: 飛ばした一時領域は後から消えない —— 閉じ直しは window.exited で削除の前に返り、`WorkerSessions` はその session の path しか消さない。ほかにも、
-    // Codex の HOME を作ってから `worker_spawned` を書くまでに盤面が止まると、その HOME はどの復旧にも当たらない(spawn の記録が無い)。preflight の
+    // 検査が session の dir(Codex の task temp・HOME・git の設定、Claude の task temp・config・git の設定・plugin)を作ってから `worker_spawned` を書くまでに
+    // 盤面が止まると、その dir はどの復旧にも当たらない(spawn の記録が無い)。代理 MCP の上流の `tools/list` を待つ間もここに入る。preflight の
     // 最中に殺されると `codex-homes` に `tidepool-codex-preflight-read-*` が、区画に `tidepool-codex-preflight-*` と nil UUID の task temp
     // `00000000-0000-0000-0000-000000000000-*` が残る(起動時の復旧は実在の task id しか掃かない)。区画にも、呼び出しの最中に盤面が殺された Board call の
     // 置き場と `@containment-check` が残る。どちらの置き場も再起動では消えない。残骸を観測したら見直す

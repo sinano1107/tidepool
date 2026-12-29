@@ -1698,7 +1698,7 @@ export class ClaudeCodeWorker implements HarnessAdapter {
   check(pickup: SessionPickup): ReturnType<HarnessAdapter["check"]> {
     const { task, place, workspace, agent, setting, areaPath, sessionDirs } = pickup;
     const { db, clock } = this.options;
-    const stopPlace = (error: unknown) => ({ stop: { quarantine: "workspace" as const, value: place.name, reason: error instanceof Error ? error.message : String(error) } });
+    const stopPlace = (error: unknown) => ({ stop: { workspace: place.name, error } });
     // issue #60 / ADR 0033 (+ #144 / ADR 0035): the CLI merges the *workspace's*
     // own `.claude/settings.json` with the per-task `--settings` floor below, and
     // the board wants no key of it in the worker's process (measured — see

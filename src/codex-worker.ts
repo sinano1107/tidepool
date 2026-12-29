@@ -2018,7 +2018,7 @@ export class CodexWorker implements HarnessAdapter {
             if (opened) return settleFailure("codexTipCheck", error, { spawnFailed: notSpawned(SKILL_CHECK_FAILED) });
             return settleFailure("codexTipCheckout", error, {
               // ADR 0411 追記 / 決定3: 保護ブランチの閉包を名前の場所から受け取れない —— pickup の strict な検査と同じく名前の場所の Quarantine で止め、task を責めない
-              placeQuarantine: (): CheckAnswer => ({ stop: { quarantine: "workspace", value: named.name, reason: error instanceof Error ? error.message : String(error) } }),
+              placeQuarantine: (): CheckAnswer => ({ stop: { workspace: named.name, error } }),
               spawnFailed: notSpawned(`the board could not prepare the throwaway checkout of ${protectedBranch(named)} for the Codex skill check`),
             });
           }

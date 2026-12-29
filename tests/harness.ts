@@ -109,7 +109,7 @@ import { startWatchdog, type WatchdogConfig } from "../src/watchdog.js";
 import type { WorkerAdapter, WorkerExit, WorkerExitClassification } from "../src/worker.js";
 import { homeWorkerArea } from "../src/worker-area.js";
 import type { WorkerMcpReachabilityProbe } from "../src/worker-mcp-reachability.js";
-import { type HarnessAdapters, type WorkerSessionOptions, WorkerSessions } from "../src/worker-session.js";
+import { type WorkerSessionOptions, WorkerSessions } from "../src/worker-session.js";
 import {
   acceptWorkerTip,
   announceHeadRepo,
@@ -633,7 +633,7 @@ const boardCallbacks = (given: Partial<BoardCallbacks>): BoardCallbacks => ({
 
 /** worker session の module に `harnesses` を差す。テストが module を作る場所はここだけ(#5446)で、例外は合成の option を検査する
  *  `server-options.test.ts`。 */
-export const workerSessions = (options: WithoutBoard<SessionOptions<unknown>>, harnesses: HarnessAdapters) =>
+export const workerSessions = (options: WithoutBoard<SessionOptions<unknown>>, harnesses: ReturnType<ConstructorParameters<typeof WorkerSessions>[1]>) =>
   new WorkerSessions({ ...options, ...boardCallbacks(options), workspacesDir: resolveWorkspacesBaseDir(options.workspacesDir) }, () => harnesses);
 
 /** 実物の adapter を1つだけ差した module。どの Provider の実行設定もその adapter に届く —— 正準でない Provider を断るのは adapter 自身である。

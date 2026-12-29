@@ -35,7 +35,7 @@ import {
 } from "./workspace.js";
 
 /** 起動の形: 容器の中で走らせるコマンドと、stdin で渡す文と、Harness の hook が書く台帳の置き場(Transcript と同じ上限で見張る)。 */
-export interface LaunchForm {
+interface LaunchForm {
   command: string;
   args: string[];
   env: NodeJS.ProcessEnv;
@@ -46,12 +46,12 @@ export interface LaunchForm {
 
 /** 出力の1行で見つけた、session をその場で止める停止。`toExit` は exit の停止にも載せるか —— 載せない停止は、ターンが走った後のもので、
  *  報告なき exit の failure question を残す(ADR 0331 帰結 #2703 / ADR 0473 決定2)。 */
-export type LineStop =
+type LineStop =
   | { stop: ResourceStop; toExit: true }
   | { stop: { quarantine: "harnessContainment"; value: Harness; reason: string }; toExit: false };
 
 /** exit の時点で決まっている事実。 */
-export interface SessionExit {
+interface SessionExit {
   fields: WorkerStreamExitFields;
   /** 行の拒否(ADR 0184 決定3)。登録するのは exit を受けた盤面の決定で、module は渡すだけ。 */
   refusal?: Omit<RowRefusal, "worker_spawned_event_id">;
@@ -61,7 +61,7 @@ export interface SessionExit {
   cap: { capInterrupted: boolean } | Promise<LateExit>;
 }
 
-export interface LateExit {
+interface LateExit {
   capInterrupted: boolean;
   stop?: ResourceStop;
   usage_recheck: NonNullable<WorkerExit["usage_recheck"]>;
@@ -117,9 +117,10 @@ export interface SessionPickup {
   sessionDirs: string[];
 }
 
-/** 起動前の検査が見つけた、壊れている資源。組と足りない skill の理由は、登録の手が直し方まで書く。 */
-export type BrokenResource =
-  | ResourceStop
+/** 起動前の検査が見つけた、壊れている資源。workspace・組・足りない skill の理由は、登録の手が仕上げる。 */
+type BrokenResource =
+  | (ResourceStop & { quarantine: "containment" | "workerMcpReachability" | "providerAuth" })
+  | { workspace: string; error: unknown }
   /** (Harness, workspace) の組(ADR 0259 決定1)。 */
   | { pair: WorkspaceConfig; reason: string }
   /** checkout に無い、agent が要る skill(ADR 0448 決定7)。 */
@@ -127,7 +128,7 @@ export type BrokenResource =
 
 /** `cause` は、区画が尽きたことによるかもしれない失敗: module が区画を観測し、尽きていれば答えでなく取り分の停止にする(ADR 0477 決定6)。
  *  観測は回収も撃つので adapter は行わない(ADR 0544 決定2)。 */
-export type StopAnswer = { stop: BrokenResource; cause?: unknown };
+type StopAnswer = { stop: BrokenResource; cause?: unknown };
 export type CheckAnswer = { run: HarnessSession } | StopAnswer | { cannotRun: SpawnFailure; cause?: unknown };
 
 /** Harness の adapter の口(ADR 0544 決定2): 値で答え、盤面に書かず、容器を操作しない。答えの残り4つは `HarnessSession`。 */
@@ -138,7 +139,7 @@ export interface HarnessAdapter {
 }
 
 /** 使用量の確認は、Harness ごとの選び分け(#670)まで Claude のものを使う。 */
-export type HarnessAdapters = Record<Harness, HarnessAdapter> & { "claude-code": Pick<WorkerAdapter, "checkUsage"> };
+type HarnessAdapters = Record<Harness, HarnessAdapter> & { "claude-code": Pick<WorkerAdapter, "checkUsage"> };
 
 /** 解決した pickup と、adapter には渡さない材料。 */
 interface ResolvedPickup extends SessionPickup {
@@ -259,7 +260,7 @@ export class WorkerSessions implements WorkerAdapter {
     if (!pickup) return;
     try {
       const answer = this.harnesses[canonicalHarness(setting.provider)].check(pickup);
-      if (answer instanceof Promise) return this.launchChecked(pickup, Promise.all([answer, upstreamToolLists(pickup.proxied, pickup.endpoints)]));
+      if (answer instanceof Promise) return this.launchChecked(pickup, answer);
       this.stopPickup(pickup, answer);
     } catch (error) {
       this.removeDirs(pickup);
@@ -360,22 +361,26 @@ export class WorkerSessions implements WorkerAdapter {
   }
 
   /** 検査の答えを待って、止めるか、起動する。scheduler の catch の外なので、どこで投げてもここが受ける(ADR 0544 決定3)。 */
-  private async launchChecked(pickup: ResolvedPickup, checked: Promise<[CheckAnswer, Record<string, UpstreamToolList> | null]>): Promise<void> {
+  private async launchChecked(pickup: ResolvedPickup, checked: Promise<CheckAnswer>): Promise<void> {
     const { task, sessionId } = pickup;
     const spawnFailed = this.spawnFailureRecorder(pickup);
     // 区画が尽きていれば、盤面の一撃が失敗でなく停止にする
     const observeAllotment = (cause: unknown) => this.board.containers.observeAllotmentHit(String(sessionId), cause);
+    // 検査と並べて読む。待つのは起動するときだけ —— 答えない上流に、止める答えを遅らせない。どの失敗も値に畳む読みなので、待たずに終わっても
+    // unhandled の reject は残らない
+    const listed = upstreamToolLists(pickup.proxied, pickup.endpoints);
     try {
-      let answers: Awaited<typeof checked>;
+      let answer: CheckAnswer;
+      let proxiedTools: Record<string, UpstreamToolList> | null = null;
       try {
-        answers = await checked;
+        answer = await checked;
+        if ("run" in answer && pickup.live()) proxiedTools = await listed;
       } catch (error) {
         if (!pickup.live()) return this.removeDirs(pickup);
         throw error;
       }
-      // 検査の間に session が終わったら(停止・解放・再 pickup)、継続は何も書かずに終わる —— 記録は停止の側が持つ(#1973)
+      // 検査か上流を待つ間に session が終わったら(停止・解放・再 pickup)、継続は何も書かずに終わる —— 記録は停止の側が持つ(#1973)
       if (!pickup.live()) return this.removeDirs(pickup);
-      const [answer, proxiedTools] = answers;
       if ("stop" in answer) return this.stopPickup(pickup, answer);
       if ("cannotRun" in answer) {
         if (answer.cause !== undefined) observeAllotment(answer.cause);
@@ -416,11 +421,13 @@ export class WorkerSessions implements WorkerAdapter {
     this.returnStopped(
       task.id,
       sessionId,
-      "pair" in stop
-        ? stopContainmentPair(db, canonicalHarness(setting.provider), stop.pair, stop.reason, workspacesDir, clock.now())
-        : "missingSkills" in stop
-          ? stopMissingSkillPickup(db, task, agent.name, workspace, stop.missingSkills, sessionId, clock.now())
-          : registerResourceStop(db, stop.quarantine, stop.value, stop.reason, clock.now()),
+      "workspace" in stop
+        ? quarantineWorkspace(db, stop.workspace, stop.error, clock.now())
+        : "pair" in stop
+          ? stopContainmentPair(db, canonicalHarness(setting.provider), stop.pair, stop.reason, workspacesDir, clock.now())
+          : "missingSkills" in stop
+            ? stopMissingSkillPickup(db, task, agent.name, workspace, stop.missingSkills, sessionId, clock.now())
+            : registerResourceStop(db, stop.quarantine, stop.value, stop.reason, clock.now()),
     );
   }
 

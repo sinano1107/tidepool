@@ -385,8 +385,6 @@ export class ScriptedHarness implements HarnessAdapter {
   readonly checked: SessionPickup[] = [];
   /** 検査の答え。dir はもう載っている。同期で投げるか答えれば、検査の同期の部分になる。 */
   answer: (pickup: SessionPickup) => ReturnType<HarnessAdapter["check"]> = async (pickup) => ({ run: this.session(pickup) });
-  /** 出力の1行への答え。 */
-  line: HarnessSession["readLine"] = () => undefined;
 
   constructor(private readonly harness: Harness, private readonly clock: Clock) {}
 
@@ -416,7 +414,7 @@ export class ScriptedHarness implements HarnessAdapter {
         prompt: prompt.user,
         ledgers: {},
       }),
-      readLine: (line) => this.line(line),
+      readLine: () => undefined,
       exit: () => ({
         fields: { usage: null, reported_error: null, last_message: null, model_swaps: [], refusals: [], turn_ran: true, allowlist_refusals: {} },
         cap: { capInterrupted: false },

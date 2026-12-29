@@ -36,8 +36,8 @@ import { tempDir } from "./temp-dir.js";
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 /** 盤面1台ぶんの入力。渡すのは env 由来のスカラと、合成 root でしか作れない
- *  部品だけで、**口の一覧はここには無い** —— 一覧を持つのは `buildServerOptions`
- *  と `buildWorkerOptions` だけである。
+ *  部品だけで、**口の一覧はここには無い** —— 一覧を持つのは `buildServerOptions` と
+ *  `buildWorkerSessionOptions` / `buildWorkerOptions` / `buildCodexWorkerOptions` だけである。
  *
  *  ADR 0041 §1 はこれを「`ServerOptions` のキーを1つも含まない」と書き、再演は
  *  **構造的に**不可能だとしていたが、**それは文字通りには成立していない**

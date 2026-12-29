@@ -1,9 +1,12 @@
+import { createServer, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import type { ResourceStop } from "../src/events.js";
 import { UnhideableTaskSettingsError } from "../src/harness-containment.js";
+import type { ProxiedEndpoint } from "../src/proxied-mcp.js";
 import { workspaceContainmentValue } from "../src/quarantine.js";
-import type { CheckAnswer, SessionPickup, StopAnswer } from "../src/worker-session.js";
+import type { CheckAnswer, SessionPickup } from "../src/worker-session.js";
+import { UnknownWorkspaceError } from "../src/workspace.js";
 import { FakeContainerRuntime, healthyOpenai, recordingSpawn, ScriptedHarness } from "./fakes.js";
 import {
   api,
@@ -17,6 +20,7 @@ import {
   questions,
   queueWork,
   type Tidepool,
+  unhandledRejectionsDuring,
   WORK_COMPLETION,
   workerSessions,
 } from "./harness.js";
@@ -34,9 +38,15 @@ afterEach(async () => {
   t = undefined;
 });
 
-async function boot(options: Pick<BootOptions, "taskExecutionCandidates"> & { defaultWorkspace?: string; registryBroken?: boolean } = {}) {
+async function boot(options: Pick<BootOptions, "taskExecutionCandidates"> & { defaultWorkspace?: string; registryBroken?: boolean; blender?: ProxiedEndpoint } = {}) {
   const workspace = await makeWorkspace("sandbox");
-  const registryDir = await makeRegistry({ "workspaces.yaml": `sandbox:\n  path: ${JSON.stringify(workspace.path)}\n` });
+  const registryDir = await makeRegistry({
+    "workspaces.yaml": `sandbox:\n  path: ${JSON.stringify(workspace.path)}\n`,
+    ...(options.blender && {
+      "proxied-servers/blender.yaml": "operator: self\ntools:\n  render: read\n",
+      "agents/deckhand.md": "---\nversion: 1\nauthority: standard\nprovider: anthropic\nskills: []\ndescription: d\nmcp:\n  blender:\n    - render\n---\np\n",
+    }),
+  });
   if (options.registryBroken) breakRegistry(registryDir);
   const proc = recordingSpawn();
   const harnesses = {} as Record<"claude" | "codex", ScriptedHarness>;
@@ -50,7 +60,7 @@ async function boot(options: Pick<BootOptions, "taskExecutionCandidates"> & { de
       harnesses.claude = new ScriptedHarness("claude-code", deps.clock);
       harnesses.codex = new ScriptedHarness("codex", deps.clock);
       return workerSessions(
-        { ...deps, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, agent: "deckhand", workspace: options.defaultWorkspace ?? "sandbox", workspacesDir: join(workspace.path, "..", "workspaces") },
+        { ...deps, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, agent: "deckhand", workspace: options.defaultWorkspace ?? "sandbox", workspacesDir: join(workspace.path, "..", "workspaces"), proxiedEndpoints: (): Record<string, ProxiedEndpoint> => (options.blender ? { blender: options.blender } : {}) },
         { "claude-code": harnesses.claude, codex: harnesses.codex },
       );
     },
@@ -71,6 +81,18 @@ async function boot(options: Pick<BootOptions, "taskExecutionCandidates"> & { de
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+/** 繋がるが答えない代理 MCP の上流。`waiting` は来た要求で、盤面が待つのをやめると `closed` になる。 */
+async function silentUpstream() {
+  const waiting: ServerResponse[] = [];
+  const server = createServer((_req, res) => void waiting.push(res));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  onTestFinished(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, waiting };
+}
 
 it("pickup から片付けまでが通り、Harness の答えを載せた worker_spawned と worker_exited が残って、枠と一時 dir が空く", async () => {
   const { t, proc, claude, event, status, released } = await boot();
@@ -173,10 +195,10 @@ describe("起動しない失敗(ADR 0544 決定3)", () => {
 });
 
 describe("起動前の検査が見つけた、壊れている資源", () => {
-  const plain = (quarantine: ResourceStop["quarantine"], value: string | null) => (): CheckAnswer => ({ stop: { quarantine, value, reason: "it is broken" } });
+  const plain = (quarantine: "containment" | "workerMcpReachability" | "providerAuth", value: string | null) => (): CheckAnswer => ({ stop: { quarantine, value, reason: "it is broken" } });
 
   it.each<[string, (pickup: SessionPickup) => CheckAnswer, string | null]>([
-    ["workspace", plain("workspace", "sandbox"), "sandbox"],
+    ["workspace", () => ({ stop: { workspace: "sandbox", error: new Error("it is broken") } }), "sandbox"],
     ["workspaceContainment", ({ place }) => ({ stop: { pair: place.namedPlace, reason: "it is broken" } }), workspaceContainmentValue("claude-code", "sandbox")],
     ["skillInjection", () => ({ stop: { missingSkills: { inject: ["sextant"], unlock: [] } } }), JSON.stringify(["deckhand", "sandbox"])],
     ["containment", plain("containment", null), null],
@@ -198,9 +220,19 @@ describe("起動前の検査が見つけた、壊れている資源", () => {
     expect(claude.leftDirs(task.id)).toEqual([]);
   });
 
+  it("引けない workspace の停止は、登録の手が書く文のまま —— 盤面が基準を持つ名前なら、最初の撮りが止まることも言う(ADR 0373 決定13)", async () => {
+    const { t, claude, registryDir, event } = await boot();
+    claude.answer = async () => ({ stop: { workspace: "sandbox", error: new UnknownWorkspaceError("sandbox", { dir: registryDir, mode: "purely-local" }) } });
+    const task = queueWork(t, "loses its workspace");
+    await t.clock.advance(HOUR);
+    await vi.waitFor(async () => expect(await event(task.id, "pickup_stopped")).toHaveLength(1));
+
+    expect((await event(task.id, "pickup_stopped"))[0].payload.reason).toContain('The board holds a baseline for "sandbox"');
+  });
+
   it("検査の同期の部分が答えた停止も同じ", async () => {
     const { t, proc, claude, event, status, released } = await boot();
-    claude.answer = () => ({ stop: { quarantine: "workspace", value: "sandbox", reason: "it is broken" } });
+    claude.answer = () => ({ stop: { workspace: "sandbox", error: new Error("it is broken") } });
     const task = queueWork(t, "meets a broken resource");
     await t.clock.advance(HOUR);
     await released();
@@ -211,14 +243,14 @@ describe("起動前の検査が見つけた、壊れている資源", () => {
     expect(claude.leftDirs(task.id)).toEqual([]);
   });
 
-  it.each<[string, (answer: StopAnswer) => ReturnType<ScriptedHarness["check"]>]>([
+  it.each<[string, (answer: Extract<CheckAnswer, { stop: unknown }>) => ReturnType<ScriptedHarness["check"]>]>([
     ["同期の部分", (answer) => answer],
     ["待った後", async (answer) => answer],
   ])("%sの答えの原因が区画の尽きたことなら、答えの資源でなく取り分の停止になる(ADR 0477 決定6)", async (_name, give) => {
     const { t, claude, event, status, released } = await boot();
     claude.answer = () => {
       t.area.exhaust("disk");
-      return give({ stop: { quarantine: "workspace", value: "sandbox", reason: "could not write" }, cause: new Error("could not write") });
+      return give({ stop: { workspace: "sandbox", error: new Error("could not write") }, cause: new Error("could not write") });
     };
     const task = queueWork(t, "runs out of the area");
     await t.clock.advance(HOUR);
@@ -233,7 +265,7 @@ describe("起動前の検査が見つけた、壊れている資源", () => {
 
 it.each<[string, (pickup: SessionPickup, harness: ScriptedHarness) => CheckAnswer]>([
   ["走らせてよいと答えても", (pickup, harness) => ({ run: harness.session(pickup) })],
-  ["壊れている資源を答えても", () => ({ stop: { quarantine: "workspace", value: "sandbox", reason: "it is broken" } })],
+  ["壊れている資源を答えても", () => ({ stop: { workspace: "sandbox", error: new Error("it is broken") } })],
   ["走らせられないと答えても", () => ({ cannotRun: { error_code: null, message: "it cannot run" } })],
   ["投げても", () => { throw new Error("the check failed after the stop"); }],
 ])("検査を待つ間に人間が止めた task は、検査がその後%s、記録も process も一時 dir も増やさない(#1973)", async (_name, answer) => {
@@ -259,6 +291,63 @@ it.each<[string, (pickup: SessionPickup, harness: ScriptedHarness) => CheckAnswe
   expect((await questions(t)).map((question) => question.title)).toEqual(["stopped by human: stopped while checked"]);
   expect(proc.calls).toEqual([]);
   expect(claude.leftDirs(task.id)).toEqual([]);
+});
+
+describe("答えない代理 MCP の上流", () => {
+  it.each<[string, CheckAnswer, string]>([
+    ["走らせられない", { cannotRun: { error_code: null, message: "it cannot run" } }, "worker never started for task: never runs"],
+    ["壊れている資源", { stop: { quarantine: "containment", value: null, reason: "it is broken" } }, "containment"],
+  ])("%sという検査の答えは、上流の tools/list を待たずに question になり、枠と一時 dir が空く", async (_name, answer, asked) => {
+    const upstream = await silentUpstream();
+    const { t, claude, released } = await boot({ blender: { url: upstream.url } });
+    claude.answer = async () => {
+      await vi.waitFor(() => expect(upstream.waiting).toHaveLength(1), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+      return answer;
+    };
+    const task = queueWork(t, "never runs");
+    await t.clock.advance(HOUR);
+
+    await vi.waitFor(async () => expect((await questions(t)).map((question) => question.question_quarantine_kind ?? question.title)).toEqual([asked]), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+    await released();
+    expect(upstream.waiting[0]!.closed).toBe(false);
+    expect(claude.leftDirs(task.id)).toEqual([]);
+  });
+
+  it("待たれないまま落ちた tools/list の読みは、unhandled にならない", async () => {
+    const { t, claude } = await boot({ blender: { get url(): string { throw new TypeError("a bug in the read"); } } });
+    claude.answer = async () => {
+      await settle();
+      return { cannotRun: { error_code: null, message: "it cannot run" } };
+    };
+    queueWork(t, "never runs");
+
+    const unhandled = await unhandledRejectionsDuring(async () => {
+      await t.clock.advance(HOUR);
+      await vi.waitFor(async () => expect(await questions(t)).toHaveLength(1));
+    });
+
+    expect(unhandled).toEqual([]);
+  });
+
+  it("上流の tools/list だけを待つ間に人間が止めた task は、記録も process も一時 dir も増やさない(#1973)", async () => {
+    const upstream = await silentUpstream();
+    const { t, proc, claude, kinds, released } = await boot({ blender: { url: upstream.url } });
+    const task = queueWork(t, "stopped while listed");
+    await t.clock.advance(HOUR);
+    await vi.waitFor(() => expect(upstream.waiting).toHaveLength(1), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+    expect(claude.leftDirs(task.id)).toHaveLength(1);
+    expect((await api(t.baseUrl, "POST", `/api/tasks/${task.id}/stop`, { reason: "wrong direction" })).status).toBe(200);
+    await t.clock.advance(WATCHDOG.grace);
+    await released();
+    const before = await kinds(task.id);
+
+    upstream.waiting[0]!.writeHead(500).end();
+    await vi.waitFor(() => expect(claude.leftDirs(task.id)).toEqual([]));
+
+    expect(await kinds(task.id)).toEqual(before);
+    for (const kind of ["worker_spawned", "spawn_failed", "pickup_stopped"]) expect(before).not.toContain(kind);
+    expect(proc.calls).toEqual([]);
+  });
 });
 
 describe("起動時の既定の検査", () => {
