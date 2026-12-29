@@ -163,6 +163,22 @@ it("店の変更に candidate は載らない —— 前回より後に起草さ
   expect(parts.candidates).toEqual(pullMemoryList(db, reader, "list_memory_candidates", {}, at).entries);
 });
 
+it("承認を待つ AI の Knowledge と Definition の candidate は、Behavior の candidate と同じ部分に同じ欄で id 順に載り、窓で書かれたものは判断を要する項目になる", () => {
+  const db = openDb(":memory:");
+  register(db, "memory", true);
+  const writer = writerTask(db);
+  const author = { activity: "worker_verb" as const, name: "deckhand" };
+  const note = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "tidepool", path: "tides", title: "Gauge", text: "It lags.", source: { commit: "0a46a46" }, author }, "worker", at, writer).entry_id;
+  const habit = candidate(db, "New habit");
+  const definition = defineMemoryBranch(db, declared, { scope: "tidepool", path: "tides", text: "Tides.", author }, "worker", at, writer).entry_id;
+
+  const { parts } = memoryMaterialOf(db, register(db, "memory"));
+
+  expect(parts.candidates.map(({ id, kind }) => [id, kind])).toEqual([[note, "knowledge"], [habit, "behavior"], [definition, "definition"]]);
+  expect(new Set(parts.candidates.map((row) => Object.keys(row).join())).size).toBe(1);
+  expect(parts.items).toEqual(expect.arrayContaining([note, habit, definition].map((memory_entry) => ({ memory_entry }))));
+});
+
 /** setup のみ: 1 marker = 1 episode の直挿しで、異議つき decision を置く(memory-meta-review-reads.test.ts と同じ形)。 */
 function objectedDecision(db: Db, taskId: string, i: number): number {
   const decision = logDecision(db, getTask(db, taskId)!, `decision ${i}`, "deckhand", at, "worker");

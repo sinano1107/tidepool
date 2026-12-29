@@ -68,7 +68,7 @@ const behavior = (db: Db, title: string) =>
 const knowledge = (db: Db, title: string) =>
   recordKnowledge(db, fixtureMemoryWrites(declared), { scope: null, path: "build", title, text: `${title}.`, source: { commit: "0a46a46" }, author: deckhand }, "worker", at).entry_id;
 
-it("memory の提案 question への回答(置換つき approve の superseded・invalidate の approve・reject)だけでは、次の memory meta-review を登録しない", () => {
+it("memory の提案 question への回答(置換つき approve の superseded・invalidate と move の approve・reject)だけでは、次の memory meta-review を登録しない", () => {
   const db = openDb(":memory:");
   const old = behavior(db, "old wording");
   const version = approveMemoryProposal(db, declared, { kind: "memory", op: "approve", candidate_id: old, replaces: [] }, "question-0", "webui", at);
@@ -76,11 +76,13 @@ it("memory の提案 question への回答(置換つき approve の superseded�
   const targetVersion = approveMemoryProposal(db, declared, { kind: "memory", op: "approve", candidate_id: target, replaces: [] }, "question-1", "webui", at);
   const merged = behavior(db, "merged wording");
   const rejected = behavior(db, "rejected wording");
+  const local = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "tides", title: "Tides", text: "Tides.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   previousReview(db, "memory");
 
   approveMemoryProposal(db, declared, { kind: "memory", op: "consolidate", candidate_id: merged, replaces: [{ id: old, version }] }, "question-2", "webui", at);
   approveMemoryProposal(db, declared, { kind: "memory", op: "invalidate", target: { id: target, version: targetVersion }, reason: "environment", replaces: [] }, "question-3", "webui", at);
   rejectMemoryProposal(db, { kind: "memory", op: "approve", candidate_id: rejected, replaces: [] }, "question-4", "webui", at);
+  approveMemoryProposal(db, declared, { kind: "memory", op: "move", moves: [{ id: local, version: local, path: "tides" }], replaces: [] }, "question-5", "webui", at);
   registerDueMetaReviews(db, afterPeriod);
 
   expect(openMetaReviews(db, "memory")).toBe(0);

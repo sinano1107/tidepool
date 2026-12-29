@@ -258,7 +258,7 @@ it("propose_memory_change に移された id・落ちた後に復元された id
   invalidateMemoryEntry(db, { entry_id: tail, reason: "environment" }, "human", "webui", at);
   const approving = (candidate_id: number) => () => propose({ op: "approve", candidate_id, rationale: "r" });
 
-  expect(approving(moved!)).toThrow(`memory entry ${moved} is not a non-invalidated behavior or exemplar in state candidate: it now lives as entry ${copy}`);
+  expect(approving(moved!)).toThrow(`memory entry ${moved} is not a non-invalidated entry in state candidate: it now lives as entry ${copy}`);
   expect(approving(restored!)).toThrow(`: it now lives as entry ${restoredCopy}`);
   expect(approving(dropped!)).toThrow(`: it now lives as entry ${tail}, which is invalidated too (environment)`);
 });
