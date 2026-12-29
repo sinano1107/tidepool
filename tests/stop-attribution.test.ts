@@ -478,7 +478,12 @@ it("a capability stop judgment registers a self RCA for the session's worker and
     { title: "rca (self): parser", assignee: "deckhand", material: [stop] },
     { title: "rca (auditor): parser", assignee: null, material: [stop] },
   ]);
-  for (const { task } of rcas(b)) expect(task.purpose).toContain(`> stop ${stop}: deleting unrelated files`);
+  for (const { task } of rcas(b)) {
+    expect(task.purpose).toContain(`> stop ${stop}: deleting unrelated files`);
+    expect(task.completion_criteria).toBe(
+      "Every item of material this review was opened on has its root cause found, and if an act open to you would keep that cause from recurring, it has been taken.",
+    );
+  }
 });
 
 it.each([
