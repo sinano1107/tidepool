@@ -487,7 +487,7 @@ function initRoom(path: string): void {
  *  作り直しは口を通らず、次の pickup が最初の撮りをする(ADR 0351 決定2)。開いた event は元のまま在り処を指す。 */
 export function recreateEmptyRoom(db: Db, room: WorkspaceConfig): void {
   dropWorkspaceState(db, room.name);
-  // 開いた event の無い面接室は次の pickup が開く —— ここで作った repo は記録が無く、その pickup が採用せずに止まる
+  // ADR 0329 決定2 の Status 追記: 開いた event の無い面接室は次の pickup が開く —— ここで作った repo は記録が無く、その pickup が採用せずに止まる
   if (!recordedPlace(db, room.name)) return;
   mkdirSync(room.path, { recursive: true });
   initRoom(room.path);

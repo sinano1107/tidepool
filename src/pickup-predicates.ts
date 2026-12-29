@@ -24,9 +24,6 @@ export const CANCEL_THE_RCAS = "cancel the RCAs that need missing objects";
 /** ADR 0385 決定1: 項の出口は、項の持ち主を倒せる人間の扉 —— 受験者・review の鎖は Interview の root の cancel で倒れる。 */
 const cancelInterview = (rootId: string) => `cancel the Interview ${rootId}`;
 
-/** repo が既にあるときだけ当たる項の頭。 */
-const IF_REPOSITORY_PRESENT = "if a repository is already present, ";
-
 /** spec #3273 text A12: ref を動かさない直し方(ADR 0373 決定16)—— 条件を言う文(受理の拒否・pickup の理由・Quarantine の検査の一覧)の後に足す。
  *  どの文も人間に branch を作らせない。休止の2つ(H9・H10)は項の説明に載る —— 説明は検査の一覧と、落ちた項として拒否と理由に1度ずつ出る。
  *  ADR 0401 決定7(#3614): pin の下で boardReadTree は本物の index に skip-worktree の bit を書く —— restore は cone の外の add を staged に残し、
@@ -150,7 +147,7 @@ function afterOpenPredicates(place: WorkspaceConfig, scope: string, kind: Checko
   // 予告の実環境は設定を持たないので、既定名や remote の有無を答えにしない(ADR 0329 決定10)。
   const branch = place.path ? `protected branch \`${protectedBranch(place)}\`` : "configured protected branch";
   const remoteRef = place.path && declaresWorkspaceRepo(place) ? `\`${declaredProtectedBranchRef(place)}\`` : "its remote-tracking ref";
-  const prefix = `${scope}${IF_REPOSITORY_PRESENT}`;
+  const prefix = `${scope}if a repository is already present, `;
   return [
     {
       phase: "after-open", place,
