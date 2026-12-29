@@ -64,7 +64,7 @@ One more, and it comes from the originating issue rather than from the run: **it
 
 ## The pull request
 
-Push the branch and open a PR. Write a Japanese body in the `/pr` skill's shape (Summary, Evidence, Merge Danger), with the checks this run passed as the Evidence and CI named as what still runs. Below it, `Closes #<issue>`, for the issue this run implements and no other, even when an acceptance criterion asks for more ([What closes an issue](../../../docs/agents/workflow.md#what-closes-an-issue)).
+Push the branch and open a PR. Write a Japanese body in the `/pr` skill's shape (Summary, Evidence, Merge Danger), with the checks this run passed as the Evidence and CI named as what still runs. Below it, one `Closes #<issue>` line for each issue this PR itself resolves, one an acceptance criterion names included; a ticket's spec and originating issue are left to the daily run ([What closes an issue](../../../docs/agents/workflow.md#what-closes-an-issue)).
 
 Record the delegation decision the run actually used — model and effort for the implementation, strength for the review, and whether the review fixes were applied by the continued implementation agent or a new one — so a run dispatched at the wrong tier, or fixed without the implementation's context, is visible afterwards.
 
@@ -84,4 +84,4 @@ Once the PR is open, watch with `gh pr checks --watch` until `gh pr checks` list
 
 ## Where this stops
 
-At the open pull request with CI green. Do not merge it, do not close the issue, do not tick its acceptance criteria. The human merges, and the PR's `Closes #<issue>` closes the issue with it (ADR 0126) — no confirmation of yours gates that. What survives a symptom issue's close is the confirmation issue the filing step filed.
+At the open pull request with CI green. Do not merge it, do not close the issue, do not tick its acceptance criteria. The human merges, and the PR's `Closes #<issue>` closes the issue with it (ADR 0126) — no confirmation of yours gates that. When you learn that the PR has merged and an issue it resolved was left out of its `Closes` lines, close that issue with a comment naming the PR. What survives a symptom issue's close is the confirmation issue the filing step filed.
