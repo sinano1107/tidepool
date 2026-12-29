@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import express from "express";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -23,7 +23,7 @@ import { TranscriptStore } from "../src/transcript-store.js";
 import type { WorkerAdapter } from "../src/worker.js";
 import { homeWorkerArea, workerArea } from "../src/worker-area.js";
 import { closedCodexSkillsCall, containerHarness, FakeClock, FakeWorkerArea, noSkillPings, passthroughContainers, recordingSpawn, ScriptedWorker } from "./fakes.js";
-import { recordCheckoutAtWorkspace, sessionId } from "./harness.js";
+import { codexWritableRoots, recordCheckoutAtWorkspace, sessionId, within } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -173,9 +173,8 @@ it.each([
   const writable: string[] =
     name === "ClaudeCodeWorker"
       ? JSON.parse(readFileSync(args[args.indexOf("--settings") + 1]!, "utf8")).sandbox.filesystem.allowWrite
-      : [...args.find((arg) => arg.includes(".filesystem="))!.matchAll(/"(\/[^"]*)"="write"/g)].map(([, path]) => path!);
+      : codexWritableRoots(args.find((arg) => arg.includes(".filesystem="))!);
   expect(writable).toContain(env.TMPDIR);
-  const within = (ancestor: string, path: string) => !relative(ancestor, path).startsWith("..");
   for (const place of [places.dbPath, places.logDir, places.apiTokenFile]) {
     expect(writable.filter((root) => within(root, place) || within(place, root))).toEqual([]);
   }

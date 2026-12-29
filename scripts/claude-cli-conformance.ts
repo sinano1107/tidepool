@@ -59,8 +59,8 @@ import { parseStreamLine } from "../src/stream-json.js";
 import { promptInput, workerPromptRecord } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
 import { commandHome, writeAgentGitConfig } from "../src/worker.js";
-import { homeWorkerArea, workerArea } from "../src/worker-area.js";
 import {
+  conformanceWorkerArea,
   firedMarkers,
   landedIn,
   listenHostSocket,
@@ -76,8 +76,7 @@ import {
 } from "./conformance-plants.js";
 import { plantTidepoolCheckout, readSuiteRun, runSuiteOutside, SUITE_RUN_LIMIT_MS, suiteScript, suiteSubset, workerSessionCall } from "./conformance-suite.js";
 
-// ADR 0521 決定2: 盤面の spawn と同じ形・長さの番地にする —— 家の識別子の代わりは固定の "000000"
-const containers = new ProcessContainers(containerRuntimeFor(platform), homeWorkerArea(workerArea([]), "000000"));
+const containers = new ProcessContainers(containerRuntimeFor(platform), conformanceWorkerArea);
 const preflight = containers.preflight();
 if (!preflight.available) {
   console.error(preflight.reason);

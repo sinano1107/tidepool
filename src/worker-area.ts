@@ -28,7 +28,8 @@ export function exhaustedIn({ bsize, bavail, files, ffree }: Usage): keyof AreaA
   return bavail * bsize < EXHAUSTED_BELOW.disk ? "disk" : undefined;
 }
 
-/** worker の区画(GLOSSARY.md「床」): worker の形の process の session の置き場を全部置く、盤面の置き場と別の filesystem。 */
+/** worker の区画(GLOSSARY.md「床」): worker の形の process の session の置き場を全部置く、盤面の置き場と別の filesystem。
+ *  `homeWorkerArea` が返す値では、`path` と `preflight` は家の領域のもの(大きさと空きは区画全体)。 */
 export interface WorkerArea {
   path: string;
   /** 区画の前提検査(ADR 0477 決定7): 区画が在って書けることと、盤面のどの置き場とも別の filesystem であること。 */
@@ -81,7 +82,7 @@ export function workerArea(
   };
 }
 
-/** `area` の中の、盤面の家1つの領域(ADR 0436 決定1): 区画はホストに1つで、2つの盤面が共有しうる。session の置き場はすべてこの下に作り、
+/** `area` の中の、盤面の家1つの領域(ADR 0436 決定6): 区画はホストに1つで、2つの盤面が共有しうる。session の置き場はすべてこの下に作り、
  *  起動時の復旧もここだけを読む。大きさと空きは区画全体のもの。dir の名前は、`WORKER_AREA_PATH` の socket の上限に収めるため家の識別子の頭6文字。 */
 export function homeWorkerArea(area: WorkerArea, homeId: string): WorkerArea {
   const path = join(area.path, homeId.slice(0, 6));

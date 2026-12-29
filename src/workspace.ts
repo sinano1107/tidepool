@@ -674,12 +674,12 @@ export function runPlaceReadPaths(place: RunPlace): string[] {
 }
 
 /** 盤面が作る checkout の番地(ADR 0356 決定2 / ADR 0361 決定1): 番地と、解放が消す空になった親の段数を1か所で持つ。基点は2つ —— worker の形の
- *  process が使うもの(task・read・realEnvironment・containmentCheck)は worker の区画 `area`(ADR 0477 決定4)、人間の作業台は workspaces の
+ *  process が使うもの(task・read・realEnvironment・containmentCheck)は worker の区画の家の領域 `area`(ADR 0477 決定4)、人間の作業台は workspaces の
  *  基点 `base`(ADR 0018)。 */
 const CHECKOUT_LAYOUT = {
-  /** 区画 / 鍵(task id、root は `<id>.checkout`)/ pickup の event id */
+  /** 家の領域 / 鍵(task id、root は `<id>.checkout`)/ pickup の event id */
   task: { at: (area: string, key: string, pickup: number) => join(area, key, String(pickup)), parents: 1 },
-  /** 区画 / `<task id>.reads` / pickup の event id / 読む面接室の名前(root id) */
+  /** 家の領域 / `<task id>.reads` / pickup の event id / 読む面接室の名前(root id) */
   read: { at: (area: string, taskId: string, pickup: number, rootId: string) => join(area, `${taskId}.reads`, String(pickup), rootId), parents: 2 },
   /** ADR 0426 決定2: 実環境の名前は面接室の root id と別の名前空間。 */
   realEnvironment: { at: (area: string, taskId: string, pickup: number) => join(area, `${taskId}.real-environment`, String(pickup)), parents: 1 },
@@ -690,7 +690,7 @@ const CHECKOUT_LAYOUT = {
       workbenchPath(base, target === protectedBranch(named) ? { workspace: named.name } : { task: taskIdOfBranch(target) }, carried),
     parents: 1,
   },
-  /** 区画 / `@containment-check` / 検査ごとの id(ADR 0379 決定2)。`@` は workspace の名前にも task id にも無いので、workspace・面接室・task の
+  /** 家の領域 / `@containment-check` / 検査ごとの id(ADR 0379 決定2)。`@` は workspace の名前にも task id にも無いので、workspace・面接室・task の
    *  checkout・読み専用の checkout・作業台のどの番地にもならず、どの worker の sandbox も開かない。spawn の2段目は in-flight の鍵の外で走るので検査ごとに別の番地 */
   containmentCheck: { at: (area: string) => join(area, "@containment-check", randomUUID()), parents: 1 },
 } as const;

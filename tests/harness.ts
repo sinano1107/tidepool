@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -184,6 +184,12 @@ export const TEST_TOKEN = generateToken();
  *  ハッシュの組み立てを各所で書き直さない。 */
 export const TEST_CREDENTIAL = { tokenHash: () => hashToken(TEST_TOKEN) };
 
+/** Codex の `permissionConfig` の filesystem の行が write を与える path。 */
+export const codexWritableRoots = (filesystem: string): string[] => [...filesystem.matchAll(/"(\/[^"]*)"="write"/g)].map(([, path]) => path!);
+
+/** `path` が `ancestor` 自身かその中にある。 */
+export const within = (ancestor: string, path: string) => !relative(ancestor, path).startsWith("..") && !isAbsolute(relative(ancestor, path));
+
 /** 既定値を外した登録者・経路(#1361)を、今までの既定どおり human / webui で渡す。 */
 export const HUMAN_WEBUI = [HUMAN_ACTOR_ID, "webui"] as const;
 
@@ -249,7 +255,7 @@ export interface Tidepool {
   containers: FakeContainerRuntime;
   /** worker の区画の fake(ADR 0477 決定4)。worker の形の process の置き場はこの下に作られる。 */
   area: FakeWorkerArea;
-  /** 区画の中の、この盤面の家の領域(ADR 0436 決定1)。 */
+  /** 区画の中の、この盤面の家の領域(ADR 0436 決定6)。 */
   areaPath: string;
   /** The default fake, or the explicitly supplied FakeGitHubClient. */
   github: FakeGitHubClient;

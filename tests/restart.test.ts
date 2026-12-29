@@ -283,7 +283,7 @@ it("前提検査が通った起動は、前の盤面が閉じ切らなかった 
   expect(episodeOf(left.spawned)?.workerExitedEventId).toBe(exited!.id);
 });
 
-// ADR 0436 決定1: worker の区画はホストに1つで、2つの盤面が共有する。task id は乱数で重ならないので、同じ task id を持つ db で「復旧が読むのは
+// ADR 0436 決定6: worker の区画はホストに1つで、2つの盤面が共有する。task id は乱数で重ならないので、同じ task id を持つ db で「復旧が読むのは
 // 自分の家の領域だけ」を見えるようにする
 it("起動時の復旧は、同じ区画を使う家の違う盤面の task の一時領域を消さず、同じ家で起動し直せば消す", async () => {
   const area = new FakeWorkerArea();
