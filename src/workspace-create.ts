@@ -66,7 +66,7 @@ import {
   sameRepository,
 } from "./repo-access.js";
 import { recordedSettingsDisposition } from "./sandbox.js";
-import { doneTaskIdsInWorkspace, endLandingOnWorkspaceDeletion, settleQuestionAsObserved, tasksLandingEndsOnDeletion } from "./tasks.js";
+import { doneTaskIdsInWorkspace, endLandingOnWorkspaceDeletion, settleQuestionAsObserved, tasksLandingEndsOnDeletion, type UnsettledCountOptions } from "./tasks.js";
 import type { LiveCheckoutSignal } from "./wire-contract.js";
 import { BOARD_BRANCHES } from "./workbench.js";
 import {
@@ -708,8 +708,8 @@ export interface DeleteWorkspaceInput {
 
 /** 参照検査に要る**盤面側**の読み口と設定(ADR 0087 決定2/3)。読み口を束ねるのは API 層で、呼ぶ時点は削除の扉が決める(ADR 0421 決定4 追記)。 */
 export interface WorkspaceDeletionReferences {
-  /** この workspace を持つ未決着タスクの件数。 */
-  countUnsettledTasks(name: string): number;
+  /** この workspace を持つ未決着タスクの件数。`leftByDeletion` は扉が閉じる着地の question を除く。 */
+  countUnsettledTasks(name: string, options?: UnsettledCountOptions): number;
   /** この workspace で着地を待つ完了タスクの id(ADR 0226)。 */
   listAwaitingLandingTaskIds(name: string): string[];
   /** 収束がまだ push する内容を持つ PR の根の id(ADR 0421 決定4)。 */
@@ -729,7 +729,7 @@ export async function deleteWorkspace(
   deps: WorkspaceAdminDeps & WorkspaceDeletionReferences,
 ): Promise<string> {
   // HTTP の層から読み口を移しても、registry の refresh を待つ前に読む点は同じ(#3892)。
-  const unsettled = deps.countUnsettledTasks(input.name);
+  const unsettledAtEntry = deps.countUnsettledTasks(input.name);
   const awaiting = deps.listAwaitingLandingTaskIds(input.name);
   const tearingDown = doneTaskIdsInWorkspace(deps.db, input.name, { teardownUnfinished: true });
   const unpushed = deps.listUnpushedPrRootIds(input.name);
@@ -741,6 +741,8 @@ export async function deleteWorkspace(
   const beingLanded = [...new Set([...beingLandedAtEntry, ...deps.listLandingInProgressTaskIds(input.name)])];
   // ADR 0434 決定2: await の間に観測した merge も、終わりの記録が先に立つと帰り先なしになる(決定1)ので読み直す
   const merged = [...new Set([...mergedAtEntry, ...deps.listMergedPrRootIdsWithUnfinishedLanding(input.name)])];
+  // await の間に登録された task を消える名前に残さない(#3372)。その間に完了した task は拒む理由にならず、下の transaction が着地を終える
+  const unsettled = Math.max(unsettledAtEntry, deps.countUnsettledTasks(input.name, { leftByDeletion: true }));
   const registry = loadRegistryOrStop(deps.db, deps.registry, deps.clock);
   const entry = ownEntry(registry.workspaces, input.name);
   if (!entry) throw new UnknownWorkspaceError(input.name);
