@@ -1,6 +1,7 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import type { Db } from "../src/db.js";
+import { taskRecordOf } from "../src/declarations.js";
 import { listEvents } from "../src/events.js";
 import { startWorkThroughHumanDoor } from "../src/human-verbs.js";
 import { landingState } from "../src/landing.js";
@@ -100,7 +101,7 @@ async function poll({ db, clock, reef }: Board) {
 }
 
 const openQuestions = (db: Db, task: Task) => listChildren(db, task.id).filter(({ type, status }) => type === "question" && status === "todo");
-const recordedRepo = (db: Db, task: Task) => db.prepare("SELECT declared_repo FROM tasks WHERE id = ?").pluck().get(task.id);
+const recordOf = (db: Db, task: Task) => taskRecordOf(db, task.id, task.workspace);
 
 function expectForkSourceStop(c: Moved, task: Task, { worker, calls }: Awaited<ReturnType<typeof poll>>) {
   expect(openQuarantineQuestion(c.db, "workspace", "reef")).toBeUndefined();
@@ -115,7 +116,7 @@ function expectForkSourceStop(c: Moved, task: Task, { worker, calls }: Awaited<R
   expect(listEvents(c.db, task.id).filter(({ kind }) => kind === "spawn_failed")).toEqual([]);
   expect(worker.started).toEqual([]);
   expect(hasTaskBranch(c.db, task.id)).toBe(false);
-  expect(recordedRepo(c.db, task)).toBeNull();
+  expect(recordOf(c.db, task)).toMatchObject({ declared_repo: null, purelyLocal: false });
   // 比較は保護ブランチの fetch の後にある(#3920 の 2026-11-28 の決定)—— 新しい repo へ運ばれるものは無い
   expect(calls().filter(({ args }) => args.includes("push"))).toEqual([]);
 }
@@ -152,7 +153,7 @@ it.each([
 
   expect(worker.started.map(({ id }) => id)).toEqual([task.id]);
   expect(openQuestions(c.db, task)).toEqual([]);
-  expect(recordedRepo(c.db, task)).toBe(JSON.stringify(c.repo));
+  expect(recordOf(c.db, task).declared_repo).toBe(c.repo);
 });
 
 // ADR 0500 決定2: work の系譜は着地を終えた祖先を飛ばすので、work は旧い repo の内容から分かれず、止まるものが無い
@@ -185,7 +186,7 @@ it("別の repo で登録し直した名前で、旧い repo を記録した面�
   finishTask(db, root, { completion_report: "done", tree_context: null }, "worker", clock.now(), "worker");
   releaseWorkspace(db, place, getTask(db, root.id)!, clock.now());
   await reRegister(db, reef, { name: "reef", path: old.path, repo: other.repo }, () => git(old.path, "remote", "set-url", "origin", other.repo!));
-  expect(recordedRepo(db, root)).toBe(JSON.stringify(old.repo));
+  expect(recordOf(db, root).declared_repo).toBe(old.repo);
   const c = { db, clock, reef, root };
   const task = rcaOf(c);
 

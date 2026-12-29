@@ -4235,7 +4235,8 @@ function lineageForkSource(db: Db, workspace: WorkspaceConfig, task: Task, now: 
 }
 
 /** ADR 0419 決定5: ブランチを初めて切る task は、分かれる元の祖先のブランチ `branch` の宣言の repo の記録を今の宣言と比べ、食い違えば投げる。
- *  内容が今の保護ブランチに在れば止めない。同じ瞬間に固定される祖先は、まだタスクブランチの記録を持たないので比べない。面接の task の
+ *  内容が今の保護ブランチに在れば止めない —— 疑い(実測していない、issue #5621): squash 着地の後に保護ブランチが同じ行を直すと、
+ *  同じ履歴の repo でも「無い」と答えて止まりうる。同じ瞬間に固定される祖先は、まだタスクブランチの記録を持たないので比べない。面接の task の
  *  ブランチは面接室にだけ在り、ここで読む名前の場所では分かれる元にならない。 */
 function refuseForkSourceOfAnotherRepo(db: Db, workspace: WorkspaceConfig, task: Task, branch: string | undefined, protectedRef: string): void {
   if (branch === undefined || hasTaskBranch(db, task.id) || !hasTaskBranchInForce(db, taskIdOfBranch(branch))) return;
