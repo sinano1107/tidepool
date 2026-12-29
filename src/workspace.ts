@@ -214,8 +214,8 @@ import {
   workspaceContainmentValue,
 } from "./quarantine.js";
 import { placeHasRepository, recordedPlace } from "./recorded-place.js";
-import { describeRefusal, type Refusal, type RefusedEntry, type RefusedWork, refusals, refusalWording, refusedWorkFacts, type UnhideableEntry } from "./refused-entries.js";
-import {
+import { describeRefusal, type Refusal, type RefusedEntry, type RefusedWork, refusals, refusalWording, refusedWorkFacts, type UnhideableEntry, violationText } from "./refused-entries.js";
+import { type AgentDefinition,
   fetchBranchCopy,
   fetchCommit,
   type Harness,
@@ -234,7 +234,7 @@ import { repairRepoAccess, repositoryLabel, sameRepository } from "./repo-access
 import { hasResolverConflictMarkers, pathsNeedingReview } from "./resolution-review.js";
 import { humanOnlyPathChanges, isHumanOnlyPath, PROJECT_SETTINGS_PATHS, recordedSettingsDisposition, SANDBOX_STUB_PATHS } from "./sandbox.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
-import { assertCheckoutInjectionSkills, checkoutSkillInjection, deliveredSkillNames, MissingInjectionSkillsError, ownSkillKeyViolations, ownSkillNameOverlaps, SKILL_NAME_PLACES, type SkillColumns, SkillNameOverlapError } from "./skill-injection.js";
+import { assertCheckoutInjectionSkills, checkoutSkillInjection, deliveredSkillNames, MissingInjectionSkillsError, ownSkillKeyViolations, ownSkillNameOverlaps, permittedSkillKeyViolations, SKILL_NAME_PLACES, type SkillColumns, SkillNameOverlapError } from "./skill-injection.js";
 import { isSettled, unsettledSql } from "./task-status.js";
 import {
   ancestorsFromTop,
@@ -807,17 +807,30 @@ async function inThrowawayCheckout<T>({ path, remove }: ThrowawayCheckout, use: 
 export const withProtectedTipCheckout = <T>(named: WorkspaceConfig, area: string, use: (path: string) => Promise<T>): Promise<T> =>
   inThrowawayCheckout(openThrowawayCheckout(named, area, exactProtectedBranchRef(named)), use);
 
+/** この文は受験者の history にも載るので、Interview の task だとは言わない(ADR 0263 決定2)。 */
+function assertNoPermittedSkillKeyViolation(db: Db, room: WorkspaceConfig, task: Task, harness: Harness, definition: SkillColumns & Pick<AgentDefinition, "skills">): void {
+  if (definition.skills.length === 0) return;
+  const violations = permittedSkillKeyViolations(room.path, roomForkSource(db, room, task), harness, definition);
+  if (violations.length === 0) return;
+  throw new Error(
+    "the version of the files this task starts from has skills that the agent's `skills` allows, but their frontmatter has keys the board does not allow or cannot be read, so the board would not deliver them. " +
+      `That version does not change: to run the task, narrow the agent's \`skills\` so that it does not allow them, then retry.${violations.map((violation) => `\n- ${violationText(violation)}`).join("")}`,
+  );
+}
+
 /** ADR 0448 決定8: 再実行で受験者自身の branch が進んでも、注入は出題の head から読む。
- *  ADR 0536 決定1: 解き手の merge で conflict した skill は、書く先の側の版から届ける。 */
+ *  ADR 0536 決定1: 解き手の merge で conflict した skill は、書く先の側の版から届ける。
+ *  ADR 0472 決定6: 受験者の agent が許した skill が出題の head で鍵に違反していれば投げ、その task の spawn の失敗になる。 */
 export function spawnSkillInjection(
   db: Db,
   place: RunPlace,
   task: Task,
   area: string,
   harness: Harness,
-  definition: Parameters<typeof checkoutSkillInjection>[2],
+  definition: Parameters<typeof checkoutSkillInjection>[2] & Pick<AgentDefinition, "skills">,
   makeCopyDir?: () => string,
 ) {
+  if (task.interview_target_id !== null) assertNoPermittedSkillKeyViolation(db, place.namedPlace!, task, harness, definition);
   const side = deliveredSkillNames(definition).length > 0 ? conflictedWriteTarget(db, place, task.id) : undefined;
   if (side?.conflicted.some((path) => SKILL_NAME_PLACES.some((dir) => path.startsWith(`${dir}/`)))) {
     return inspectSkillCheckout(place.namedPlace!, area, side.head, (checkout) =>
