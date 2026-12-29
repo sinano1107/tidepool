@@ -723,10 +723,12 @@ export function landingAnnotation(
     case "merge_back_failure":
       return null;
   }
+  const blocked_by = landingBlock(db, landingTaskId)?.kind ?? null;
   return {
-    blocked_by: landingBlock(db, landingTaskId)?.kind ?? null,
+    blocked_by,
     ...landingWaitOf(db, landingTaskId, kind.kind === "pr_merge" ? kind.pr : undefined),
-    ...(kind.kind === "pr_merge" && task.status === "todo" && !catchUpWaitsForHuman(db, landingTaskId) && conflictLeftOn(db, landingTaskId) !== undefined &&
+    // 門が閉じている間の `merge` の回答は、解く契機にならずに拒まれる
+    ...(kind.kind === "pr_merge" && task.status === "todo" && blocked_by === null && !catchUpWaitsForHuman(db, landingTaskId) && conflictLeftOn(db, landingTaskId) !== undefined &&
       { conflict_awaits_merge: true as const }),
   };
 }
@@ -3567,10 +3569,11 @@ export function createLanding(deps: LandingDeps): Landing {
       if (kind === "outside_merge") {
         await observeOutsideChanges(resolve, github);
         const catchUps = tickCatchUps();
-        /** ADR 0482 決定9: 盤面が最後に push した head の、保護ブランチを base にした開いている PR が conflict していれば、追いつきへ渡す。外の
-         *  head は今の question の道のまま(決定4)、UNKNOWN は次の tick で読み直す。 */
+        /** ADR 0482 決定9: 盤面が最後に push した head の、保護ブランチを base にした開いている PR が conflict していると読んだか。外の head は今の
+         *  question の道のまま(決定4)、UNKNOWN は次の tick で読み直すので、どちらも当たらない。 */
         const conflicting = (root: string, workspace: WorkspaceConfig, read: PrStateRead | null): read is PrStateRead =>
           read?.state === "OPEN" && read.mergeable === "CONFLICTING" && read.base?.branch === protectedBranch(workspace) && read.head === lastPushedHead(deps.db, root);
+        /** ADR 0482 決定9: conflict している PR を追いつきへ渡す。merge question の開いている PR は、`leavesConflict` が置かないものだけがここへ来る。 */
         const markIfConflicting = (root: string, workspace: WorkspaceConfig, read: PrStateRead | null) => {
           if (conflicting(root, workspace, read)) catchUps.mark(root, "conflict");
         };
@@ -3578,8 +3581,7 @@ export function createLanding(deps: LandingDeps): Landing {
          *  `merge` と答えられた head と、区切りの解き手がもう立った conflict(決定5)は、今どおり追いつきへ渡す。 */
         const leavesConflict = ({ id, root }: OpenMergeQuestion, workspace: WorkspaceConfig, read: PrStateRead | null): read is PrStateRead =>
           conflicting(root, workspace, read) && ciStatusOf(read.checks ?? []) === "success" && getTask(deps.db, id)!.status === "todo" &&
-          !catchUpWaitsForHuman(deps.db, root) && !mergeAnsweredOn(deps.db, root, read.head) &&
-          !resolverRaisedInPeriod(deps.db, root, exactProtectedBranchRef(workspace));
+          !mergeAnsweredOn(deps.db, root, read.head) && !resolverRaisedInPeriod(deps.db, root, exactProtectedBranchRef(workspace));
         /** ADR 0227 の Status 追記: 未報告を問う question の前提は「check が報告されていない」こと —— 盤面が最後に push した head に1つでも報告されれば、緑を
          *  待たずに question を閉じて無人 merge のキューに戻す。外の head を問う question(ADR 0394 決定1)と、盤面が push しない昇格を断念した根
          *  (ADR 0225)は戻さない。印と question は PR を読んだ await の後に見る。 */

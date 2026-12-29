@@ -1112,12 +1112,27 @@ it("緑になる前に解き手が立った conflict は、CI が緑になって
   expect(c.resolvers()).toHaveLength(1);
 });
 
-it("昇格の失敗の question が開いて盤面が追いつけない間は、merge の回答で解くとは言わない", async () => {
+it("昇格の失敗の question が開いて盤面が追いつけない間は、走査が同じ conflict をまた読んでも、merge の回答で解くとは言わず、置いた conflict が終わったとも記録しない", async () => {
   const c = await leftConflicting("left-promotion-failure");
 
   failPromotion(c, c.work);
-
   expect(conflictNote(c)).toBeUndefined();
+  await c.landing.tick("outside_merge");
+
+  expect(boardEvents(c.db, c.work.id, "pr_conflict_left_ended")).toEqual([]);
+  expect(conflictNote(c)).toBeUndefined();
+  expect(c.resolvers()).toEqual([]);
+  expect(c.pushes()).toEqual([]);
+});
+
+it("解かずに置いた conflict の注釈は、着地の門が閉じて merge の回答が拒まれる間は消え、門が開けば走査を待たずにまた出る", async () => {
+  const c = await leftConflicting("left-gated");
+
+  const child = attachUnsettledChild(c.db, c.clock, c.work.id);
+  expect(conflictNote(c)).toBeUndefined();
+
+  cancelTaskDirectly(c.db, child, null, c.clock.now(), {}, "webui");
+  expect(conflictNote(c)).toBe(true);
 });
 
 it("未報告の question の PR は、報告された check が緑なら CONFLICTING でも置かれず、キューに戻って解き手が立つ", async () => {

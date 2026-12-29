@@ -103,7 +103,7 @@ export const BOARD_TERMS = {
   conflictResolver: {
     glossary: "Conflict resolver",
     definition:
-      "A conflict resolver is an agent task the board raises, without asking a human, to resolve one merge conflict into a task branch; while it is unsettled, that branch's content does not land; a human cancelling the resolver itself hands the conflict to a human in a workbench, while cancelling the branch's task cancels the resolver with it and opens no workbench",
+      "A conflict resolver is an agent task the board raises to resolve one merge conflict into a task branch; while it is unsettled, that branch's content does not land; a human cancelling the resolver itself hands the conflict to a human in a workbench, while cancelling the branch's task cancels the resolver with it and opens no workbench",
   },
   /** 管理MCP の question の注釈が名指す(ADR 0459 決定5、#4300)。 */
   recipientQuestion: {

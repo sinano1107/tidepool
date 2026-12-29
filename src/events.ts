@@ -314,7 +314,9 @@ export type EventPayload =
   // ADR 0482 の Status 追記(決定3・9、#5007): merge question の開いている PR の、CI が緑の head が保護ブランチと conflict していると読み、解かずに置いた ——
   // 根に刻み、終わるまで刻み直さない。`merge` と答えられたことは `ci_pair_stale` が、盤面の push は `pr_branch_pushed` が言う
   | { kind: "pr_conflict_left"; pr_number: number; head: string }
-  // 置いた conflict が、同じ head で無くなった(MERGEABLE)か、CI が緑でなくなったか、head が外で動いたと読んだ。`head` は置いた head
+  // 開いている PR を読み、置いた conflict が終わったと判じた —— MERGEABLE と読んだか、head が外で動いたか、CONFLICTING のままでも置く条件を外れた
+  // (CI が緑でない、base が保護ブランチでなくなった、question が読む間に閉じたか PR が無人 merge のキューに戻った、区切りの解き手が立った)。
+  // 盤面が人間の答えを待って追いつけない間の CONFLICTING は終わりでない。`head` は置いた head
   | { kind: "pr_conflict_left_ended"; pr_number: number; head: string }
   // ADR 0516 決定3: 盤面が最後に push した head の赤で、落ちた run が試した merge ref の base(保護ブランチの commit)の CI を確かめた結果 —— head ごとに
   // 結果が出た時に刻み、待つ間は結果が変わった時に刻み直す。`failure`・`cancelled`・`unreported` は保護ブランチ待ちの始まりか続き。`no_ci` は保護ブランチの直近の commit に check も status も
