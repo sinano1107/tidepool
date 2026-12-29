@@ -32,6 +32,7 @@ import {
   exactProtectedBranchRef,
   originUrl,
   protectedBranch,
+  taskIdOfBranch,
 } from "./pickup-predicates.js";
 import { openProtectedBranchCiQuestion, openQuarantineQuestion, openQuarantineQuestions, parseWorkspaceContainmentValue, type QuarantineKind } from "./quarantine.js";
 import {
@@ -74,6 +75,7 @@ import {
   assertRememberedHeadRepo,
   assertRememberedRepo,
   assertWorkspaceBelongingMark,
+  declaredRepoHalfDisagreement,
   dropWorkspaceState,
   entryCheckoutPath,
   type HeadRepoIdentity,
@@ -664,7 +666,9 @@ function sendTaskBranches(db: Db, workspace: WorkspaceConfig, headRepo: string, 
     const sent = refsUnder(workspace.path, headRepoRecordRef(id, ""));
     const branches = [...refsUnder(workspace.path, "refs/heads/task/")]
       .map(([ref, sha]) => [shortRef(ref), sha] as const)
-      .filter(([branch]) => !sent.has(headRepoRecordRef(id, branch)));
+      .filter(([branch]) => !sent.has(headRepoRecordRef(id, branch)))
+      // ADR 0419 決定7: 宣言の repo の記録が今の宣言と食い違うものは運ばない。戻す人間の手が無いので報告もしない(#3920)
+      .filter(([branch]) => declaredRepoHalfDisagreement(db, taskIdOfBranch(branch), workspace) === undefined);
     const writes = branches.map(([branch, sha]) => [headRepoRecordRef(id, branch), sha] as const);
     writeBoardRefs(db, workspace, writes, () => {
       sending = true;

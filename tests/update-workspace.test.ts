@@ -3,7 +3,7 @@ import { chmod, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { BelongingMarkMismatchError, claimBelongingMark } from "../src/belonging-mark.js";
-import { openDb } from "../src/db.js";
+import { type Db, openDb } from "../src/db.js";
 import { GitHubAuth, workspaceHeadRepoDestination } from "../src/github-auth.js";
 import { createLanding } from "../src/landing.js";
 import { InvalidReviewAllowedCommandError, loadRegistry } from "../src/registry.js";
@@ -11,7 +11,9 @@ import { RegistryPushFailedError } from "../src/registry-write.js";
 import {
   announceHeadRepo,
   compareRefsBeforeLanding,
+  recordHeadRepo,
   resolveExecutionWorkspace,
+  stampTaskRecord,
   WorkspaceRepoMismatchError,
   withRememberedRepoCheck,
   workspaceProtectionReader,
@@ -480,6 +482,14 @@ describe("updateWorkspace: 出元 repo の書き込みの巻き戻し", () => {
 
 // ADR 0395 決定3: 出元 repo が宣言されたとき、扉が `task/*` を出元 repo へ送る(送るのは1本ずつ)。issue #3563: 失敗しても宣言は残り、同じ値をもう一度
 // 通せば送り直す。出元 repo は GitHub の名前なので、盤面が組んだ網の行き先を shim で手元の bare へ回す
+/** setup のみ: 決まった id の決着した task の行。`declaration` は pickup が記録した宣言で、無ければ記録は NULL。 */
+function recordedTask(db: Db, id: string, declaration?: Parameters<typeof stampTaskRecord>[2]) {
+  db.prepare(
+    "INSERT INTO tasks (id, type, status, title, purpose, completion_criteria, workspace, sort_key, created_at) VALUES (?, 'work', 'cancelled', 't', 'p', 'c', 'lagoon', 1, '2026-12-29T00:00:00.000Z')",
+  ).run(id);
+  if (declaration) stampTaskRecord(db, id, declaration);
+}
+
 describe("updateWorkspace: タスクブランチを出元 repo へ送る", { timeout: GIT_FIXTURE_TEST_TIMEOUT }, () => {
   async function headRepoBoard() {
     const checkout = await makeWorkspace("lagoon");
@@ -499,6 +509,7 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
     git(checkout.path, "remote", "add", "origin", workspace.repo);
     git(checkout.path, "branch", "task/aaa");
     git(checkout.path, "branch", "task/bbb");
+    for (const id of ["aaa", "bbb"]) recordedTask(deps.db, id, workspace);
     git(checkout.path, "branch", "feature");
     const sha = git(checkout.path, "rev-parse", "main");
     // fork の task/aaa は盤面の知らない履歴にある —— non-fast-forward で拒まれる
@@ -621,8 +632,9 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
 
   // issue #5149: 読み返せないのは送った後 —— 送れたタスクブランチを「送れなかった」と言わない
   it.each([false, true])("送った後に記録を読み返せなければ、送ったが盤面が ref を確かめられなかったと言い、撃ち直しは送れたものを送り直さない(送れなかったタスクブランチもある = %s)", async (someRejected) => {
-    const { entry, workspace, sha, fork, calls, set } = await headRepoBoard();
+    const { deps, entry, workspace, sha, fork, calls, set } = await headRepoBoard();
     git(workspace.path, "branch", "task/ccc");
+    recordedTask(deps.db, "ccc", workspace);
     if (!someRejected) git(fork, "update-ref", "-d", "refs/heads/task/aaa");
     // the push of task/ccc is the last: its hook spoils the record that the board wrote for task/bbb
     const hook = join(fork, "hooks", "post-receive");
@@ -865,6 +877,63 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
     expect(pushedRefs(calls, before)).toEqual([`${sha}:refs/heads/task/aaa`]);
   });
 
+  /** 同じ checkout を、削除の扉 → 登録の扉で acme/other の `lagoon` として登録し直し、その fork 2つを shim で回す。 */
+  async function reRegisterAsOther({ deps, workspace }: Awaited<ReturnType<typeof headRepoBoard>>) {
+    const none = () => [];
+    await deleteWorkspace({ name: "lagoon", confirm: true }, {
+      ...deps, countUnsettledTasks: () => 0, listAwaitingLandingTaskIds: none, listUnpushedPrRootIds: none, listLandingInProgressTaskIds: none,
+      listMergedPrRootIdsWithUnfinishedLanding: none, listPrRootIdsLackingUnpushedContent: none,
+    });
+    git(workspace.path, "remote", "set-url", "origin", "https://github.com/acme/other.git");
+    await createWorkspace({ name: "lagoon", mode: "register", path: workspace.path, confirm: true }, deps);
+    for (const fork of ["one/fork", "two/fork"]) {
+      const bare = await tempDir("tidepool-other-fork-");
+      git(bare, "init", "--quiet", "--bare", "-b", "main");
+      await shimGit({ route: [`https://github.com/${fork}.git`, bare] });
+      deps.github.scriptRepositoryIdAndParent(fork, "acme/other", fork === "one/fork" ? "11" : "12");
+    }
+    return { ...workspace, repo: "https://github.com/acme/other.git" };
+  }
+
+  // ADR 0419 決定7: 旧い repo を記録した task のブランチは新しい repo の fork へ運ばれず、送らなかったことはエラーにしない
+  it("同じ checkout を別の repo で登録し直した名前で出元 repo を設定しても差し替えても、扉は旧い repo を記録した task のブランチを送らず、エラーも返さない", async () => {
+    const board = await headRepoBoard();
+    const { deps, workspace, sha, calls } = board;
+    const other = await reRegisterAsOther(board);
+    git(workspace.path, "branch", "task/ccc");
+    recordedTask(deps.db, "ccc", other);
+
+    for (const head_repo of ["one/fork", "two/fork"]) {
+      const before = calls().length;
+      await updateWorkspace({ name: "lagoon", head_repo, confirm: true }, deps);
+      expect(pushedRefs(calls, before)).toEqual([`${sha}:refs/heads/task/ccc`]);
+    }
+  });
+
+  // ADR 0419 決定7: 比較は fail-closed —— 記録の無いものは送らず、どの宣言とも一致する purely-local の記録は送る(ADR 0399 決定3)
+  it("扉は task の行の無いブランチも記録が NULL の task のブランチも送らず、エラーも返さない。purely-local を記録した task のブランチは送る", async () => {
+    const { deps, workspace, sha, calls } = await headRepoBoard();
+    await anotherFork(deps);
+    for (const id of ["local", "norecord", "norow"]) git(workspace.path, "branch", `task/${id}`);
+    recordedTask(deps.db, "local", { name: "lagoon", path: workspace.path });
+    recordedTask(deps.db, "norecord");
+
+    await updateWorkspace({ name: "lagoon", head_repo: "another/fork", confirm: true }, deps);
+
+    expect(pushedRefs(calls, 0)).toEqual(["aaa", "bbb", "local"].map((id) => `${sha}:refs/heads/task/${id}`));
+  });
+
+  // ADR 0419 決定7: 出元 repo の記録の食い違いは根の着地が比べる
+  it("出元 repo の記録だけが食い違う task のブランチは、出元 repo を差し替えると新しい出元 repo へ送られる", async () => {
+    const { deps, sha } = await headRepoBoard();
+    recordHeadRepo(deps.db, "bbb", { key: "acme/fork", url: "https://github.com/acme/fork.git" });
+    const other = await anotherFork(deps);
+
+    await updateWorkspace({ name: "lagoon", head_repo: "another/fork", confirm: true }, deps);
+
+    expect(git(other, "rev-parse", "task/bbb")).toBe(sha);
+  });
+
   // ADR 0422 決定4: 鍵は repo id —— 改名は同じ fork、作り直しは別の fork。決定2: 宣言中の fork に記録の無いブランチは初めての送出
   it("名前を変えた fork(同じ id)へは送り直さず、B の間にできたブランチは戻った A へ初めて送り、作り直した fork(違う id)へは全部を送る", async () => {
     const { deps, workspace, sha, fork, calls } = await headRepoBoard();
@@ -874,6 +943,7 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
     await anotherFork(deps);
     await declare(deps, "another/fork");
     git(workspace.path, "branch", "task/ccc");
+    recordedTask(deps.db, "ccc", workspace);
     await shimGit({ route: ["https://github.com/acme/renamed.git", fork] });
     deps.github.scriptRepositoryIdAndParent("acme/renamed", "acme/lagoon", "7");
     let before = calls().length;
