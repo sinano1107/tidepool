@@ -26,7 +26,7 @@ import { Slot } from "../src/slot.js";
 import { cancelTaskDirectly, getTask, interviewRoomPath, listBoard, listChildren, logDecision, pickupTask, poseProbe, registerResolver, registerTask, retryInterviewRoot, sessionReadCheckoutOf, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
 import { acceptTeardownQuarantine, acceptUnclosedSession } from "../src/teardown.js";
 import { getProviderUsage } from "../src/throttle.js";
-import { TranscriptStore } from "../src/transcript-store.js";
+import { RecordContainerError, TranscriptStore } from "../src/transcript-store.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { queueReturnHandler, RECLAIM_TIMEOUT, spawnFailureHandler, startWatchdog } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
@@ -741,6 +741,7 @@ async function fixture(
     containers,
     auditorName,
     onPickupStopped,
+    onRecordContainerFailed,
     boardState,
     board,
     exitBoard,
@@ -771,6 +772,7 @@ async function fixture(
     usageProbe?: CodexAppServerProbe;
     containers?: ProcessContainers;
     onPickupStopped?: CodexWorkerOptions["onPickupStopped"];
+    onRecordContainerFailed?: CodexWorkerOptions["onRecordContainerFailed"];
     boardState?: (workspace: string) => CodexWorkerOptions["boardState"];
   } = {},
 ) {
@@ -843,6 +845,7 @@ You are the Codex worker.`,
     usageProbe,
     auditorName,
     onPickupStopped,
+    onRecordContainerFailed,
     boardState: boardState?.(workspace),
   });
   // scheduler が pickup の瞬間に選ぶ実行設定(除外なし)を渡す
@@ -2440,6 +2443,62 @@ describe("CodexWorker (ADR 0098)", () => {
     ]);
   });
 
+  it("meta_review_material_injected が書けなければ worker_spawned も memory_injected も残らず、process は起きずに spawn_failed へ落ちる(ADR 0405 決定2)", async () => {
+    const f = await fixture();
+    // setup のみ: 窓の上限は登録 event が運ぶので盤面名義で登録し、codex-agent に割り当てる
+    registerMetaReview(f.db, "memory", new Date("2026-08-24T00:00:00.000Z"));
+    f.db.prepare("UPDATE tasks SET assignee = 'codex-agent' WHERE meta_review_subject IS NOT NULL").run();
+    const review = getTask(f.db, listBoard(f.db).find((value) => value.meta_review_subject === "memory")!.id)!;
+    failEventInsert(f.db, "meta_review_material_injected");
+
+    await f.start(review);
+
+    expect(f.process.calls).toEqual([]);
+    expect(listEvents(f.db, review.id).at(-1)?.payload).toMatchObject({ kind: "spawn_failed", message: "meta_review_material_injected write failed" });
+    expect(listEvents(f.db, review.id).filter((e) => e.kind === "worker_spawned" || e.kind === "memory_injected")).toEqual([]);
+  });
+
+  it("worker_spawned は、この spawn に当てはまる欄だけを、走る agent の名義と盤面の時刻で持つ", async () => {
+    const f = await fixture();
+    const value = task(f.db, "codex-spawned-record");
+    await f.start(value);
+
+    const { commit, agents } = loadRegistry(f.registry, "purely-local");
+    const spawned = listEvents(f.db, value.id).find((e) => e.kind === "worker_spawned")!;
+    expect(spawned).toMatchObject({ actor_id: "codex-agent", origin: "board", created_at: f.clock.now().toISOString() });
+    expect(spawned.payload).toEqual({
+      kind: "worker_spawned",
+      registry_commit: commit,
+      definition_version: agents["codex-agent"]!.version,
+      provider: "openai",
+      model: "gpt-6.1-terra",
+      effort: "medium",
+      tier_id: 1,
+      source: { tier: "board", provider: "only" },
+      harness: "codex",
+      cli_version: CLI_VERSION,
+      skills: { workspace: [], host: [], permitted: [], paths: {}, withheld: [] },
+      proxied_tools: null,
+    });
+  });
+
+  it("Transcript が開けなければ盤面全体の停止へ渡し、process も spawn_failed も無く、記録の器に何も書いていない(ADR 0266 決定4)", async () => {
+    const halted = vi.fn();
+    const f = await fixture(undefined, undefined, undefined, undefined, { onRecordContainerFailed: halted });
+    const value = task(f.db, "codex-no-transcript");
+    const unwritable = new RecordContainerError(value.id, join(f.logDir, "x"), "ENOSPC");
+    vi.spyOn(f.transcripts, "open").mockImplementation(() => { throw unwritable; });
+
+    await f.start(value);
+
+    expect(halted.mock.calls).toEqual([[value.id, sessionId(f.db, value.id), unwritable]]);
+    expect(f.process.calls).toEqual([]);
+    expect(readdirSync(f.logDir)).toEqual([]);
+    expect(readdirSync(f.containers.areaPath)).toEqual([]);
+    expect(readdirSync(f.codexHomesDir)).toEqual([]);
+    expect(listEvents(f.db, value.id).map((e) => e.kind).filter((kind) => kind === "worker_spawned" || kind === "spawn_failed")).toEqual(["worker_spawned"]);
+  });
+
   it("meta-review の spawn は主題の材料の節を記憶の節の枠(user turn の盤面部分の末尾)に置き、memory_injected の直後に meta_review_material_injected を書く —— 主題 memory には routing の節が入らず、普通の task には節も記録も無い(Claude と同じ —— ADR 0180 決定2・追記 #1239)", async () => {
     const f = await fixture();
     // setup のみ: 窓の上限は登録 event が運ぶので盤面名義で登録し、codex-agent に割り当てる
@@ -2819,11 +2878,14 @@ describe("CodexWorker (ADR 0098)", () => {
 
   it("every ledger hook of a spawned session carries the session's limit, and at that size the hook writes no more and denies a PreToolUse (ADR 0477 決定3)", async () => {
     const f = await fixture();
+    const open = vi.spyOn(f.transcripts, "open");
     await f.start(task(f.db, "codex-ledger-limit"));
     const { args, env } = f.process.calls[0]!;
     const commands = args.join("\n").match(/'[^'"]*ledger\.mjs' '[^']+\.jsonl'[^"]*/g)!;
     expect(commands.length).toBeGreaterThan(0);
     expect(commands.filter((command) => !/ '\d+'$/.test(command))).toEqual([]);
+    const { limit } = open.mock.results[0]!.value;
+    expect(commands.filter((command) => !command.endsWith(` '${limit}'`))).toEqual([]);
 
     const ledger = join(f.codexHome, "tidepool-ledgers", "limited.jsonl");
     const invoke = (event: string) => execFileSync(process.execPath, [join(f.codexHome, "tidepool-hooks", "ledger.mjs"), ledger, "30"], { env, input: JSON.stringify({ hook_event_name: event }), encoding: "utf8" });
@@ -3158,6 +3220,17 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(calls).toEqual([
       [value.id, { exit_code: null, signal: "SIGSEGV", stderr_tail: "boom", reported_error: null, last_message: null }, { exitedRecorded: true, forced: true }],
     ]);
+  });
+
+  it("非ゼロ終了は Codex でもコマンドの名前を入れた1行を log に残す", async () => {
+    const f = await fixture();
+    await f.start(task(f.db));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => errorSpy.mockRestore());
+
+    f.process.emitExit(1, null);
+
+    expect(errorSpy).toHaveBeenCalledWith("[worker] codex exited with 1");
   });
 
   it("delivers graceful stop to the retained Codex root and records the signaled exit", async () => {
@@ -3533,6 +3606,35 @@ describe("上限到達による中断は exit の直後に読み直した使用�
     const { classification, signals } = await fullWindowAfter(id, ...order);
     expect(signals).toContain("SIGINT");
     expect(classification).toEqual({ capInterrupted: true });
+  });
+
+  it("畳み込み停止が2度届いても、上限到達の根拠にするのは1度目より前に読んだ turn.failed だけ", async () => {
+    const { classification } = await fullWindowAfter("codex-failed-between-stops", "stop", "turn.failed", "stop", "exit");
+    expect(classification).toEqual({ capInterrupted: false });
+  });
+
+  it("probe を待つ exit の worker_exited の時刻は分類が決まった時刻で、読み直しの結果は渡した exit にも載る", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const notified: Array<[WorkerExit, WorkerExitClassification]> = [];
+    const f = await fixture(undefined, undefined, undefined, undefined, {
+      exitBoard: (_taskId, exit, facts) => notified.push([exit, facts]),
+      usageProbe: async (now) => { await pending; return observed(windowAt("primary", 40))(now); },
+    });
+    const value = task(f.db, "codex-exit-time-of-classification");
+    await f.start(value);
+    f.process.processes[0]!.stdout.write(`${JSON.stringify(turnFailed)}\n`);
+    f.process.emitExit(1, null);
+    await f.clock.advance(60_000);
+    const [exit, facts] = notified[0]!;
+    release();
+    await facts.classification;
+    const decidedAt = f.clock.now().toISOString();
+    await f.clock.advance(60_000);
+    fireWrites({ ...facts, classification: { capInterrupted: false } });
+
+    expect(listEvents(f.db, value.id).find((event) => event.kind === "worker_exited")).toMatchObject({ created_at: decidedAt, payload: { usage_recheck: { result: "not_full" } } });
+    expect(exit.usage_recheck).toEqual({ result: "not_full" });
   });
 
   it("probe 未配線の turn.failed は即時に中断でない分類を渡す", async () => {

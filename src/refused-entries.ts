@@ -122,7 +122,7 @@ export function refusalWording(refusal: Refusal, verb = "complete_task", { retry
   }
 }
 
-const violationText = (violation: SkillKeyViolation) =>
+export const violationText = (violation: SkillKeyViolation) =>
   `${displayWorktreePath(violation.path)}: ${"keys" in violation ? violation.keys.map((key) => JSON.stringify(key)).join(", ") : violation.unparseable}`;
 
 /** 拒む口(完了の門と出題の写し)の拒否文: 事実と直し方、その後に path の束か、鍵の違反(path と、許さない鍵か読めない理由)を1行ずつ。 */

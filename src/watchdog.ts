@@ -229,8 +229,9 @@ export function recordContainerHaltHandler(
 
 /** worker が1度も走らなかった pickup(ADR 0118)の盤面側の一撃。観測点は、scheduler が捕まえる
  *  `start` の同期 throw と、adapter が捕まえるもの —— skill の列挙・検査の失敗(issue #770)、`start` が返った後のほかの throw
- *  (最後の catch、ADR 0544 決定3)、`spawn()` の非同期の失敗 —— で、`spawn_failed` event の中身はそれぞれの観測点が持つ。
- *  adapter の観測点は書く行為を `record` で渡し、失敗の記録と同じ transaction で書く(ADR 0342 決定6 / ADR 0338 決定4)。
+ *  (最後の catch、ADR 0544 決定3)—— と、`WorkerSessions` が捕まえる `spawn()` の非同期の失敗で、`spawn_failed` event の中身はそれぞれの
+ *  観測点が持つ。scheduler のほかの観測点は `WorkerSessions` の1つの手を通り、その手が書く行為を `record` で渡して、失敗の記録と同じ
+ *  transaction で書く(ADR 0342 決定6 / ADR 0544 決定2)。
  *
  *  上限到達による中断と違い、記録(failure question)を回収済み観測の**前**に置く ——
  *  escalate verb と同じ順で、後始末中の status は `todo` になり、経路は spawn の記録が無いことか、spawn の後の `spawn_failed` から
@@ -530,7 +531,7 @@ export function startWatchdog(deps: {
           `the task hit its ${task.type} time limit (${limit}ms) and its container was ` +
             `reclaimed (graceful stop, then force reclaim after ${config.grace}ms grace). ` +
             "No self-report is possible." +
-            // root の exit は必ずここより先に観測済み(容器が exit を adapter より先に登録、reclaimed は microtask)
+            // root の exit は必ずここより先に観測済み(容器が exit を `WorkerSessions` より先に登録、reclaimed は microtask)
             exitSections(rec.exit),
           clock.now(),
         );
@@ -729,7 +730,7 @@ export function startWatchdog(deps: {
       const hit = containers.observeAllotmentHit(String(sessionId));
       // 登録・status の決着・後始末の印は1 transaction —— 間で落ちると後始末の印の無い todo が残る(issue #1935)
       return db.transaction(() => {
-        // ADR 0338 決定3・4: 行の拒否はターンに関わらず盤面が登録する。資源の停止は adapter が登録済み
+        // ADR 0338 決定3・4: 行の拒否はターンに関わらず盤面が登録する。資源の停止は worker session の module が登録済み
         const queueReturn = stop && ("refusal" in stop ? registerRowRefusal(db, task, stop.refusal, now) : stop.registered);
         // ADR 0338 決定2 / ADR 0477 決定6: 人間の停止 > 取り分の当たり(ターンに関わらず)> 停止(ターンが走っていない)> 上限到達 >
         // 時間制限の停止の梯子 > 報告なき exit の failure question

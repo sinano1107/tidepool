@@ -120,7 +120,7 @@ const PART_KIND: Partial<Record<PromptPart["part"], (part: PromptPart, reader: s
   meta_review_material: (_, reader) => `meta_review_material: ${reader.split(" ")[0]}`,
 };
 
-/** 読み手ごとの system prompt の盤面の部分と task prompt —— adapter と同じ入力で boardProse を組む。 */
+/** 読み手ごとの system prompt の盤面の部分と task prompt —— `WorkerSessions` と同じ入力で boardProse を組む。 */
 async function renderWorkerProse() {
   const db = openDb(":memory:");
   const registryDir = await makeRegistry();

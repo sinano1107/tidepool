@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
@@ -8,11 +8,13 @@ import {
   callAsTask,
   checkoutOf,
   claudeSpawnOf,
+  commitSkill,
   commitWork,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
   makeWorkspace,
+  poseThroughAudit,
   questions,
   queueWork,
   runNow,
@@ -22,7 +24,8 @@ import {
 
 // ADR 0472 決定2・4: the Claude spawn closes the checkout's violating skills and commands from the version it runs on. The
 // verdicts are stated at the domain seam (tests/skill-frontmatter.test.ts); here, the `off` names (ADR 0501 決定1), the record and the
-// `permitted` set, a violation only on the task branch, and a review's replaced tree.
+// `permitted` set, a violation only on the task branch, a review's replaced tree, and an examinee whose agent permits a violating
+// skill (ADR 0472 決定6; which skills an agent permits is stated in tests/skill-frontmatter.test.ts).
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -96,4 +99,78 @@ it("review の spawn は ADR 0448 決定5 で置き換えた後の tree を検�
   expect(git(cwd, "show", `HEAD:${FORKED}`)).toBe(CLEAN.trimEnd());
   expect(skillOff(args)).toEqual(["forked"]);
   expect((await spawnedOf(reviewId))[0]!.payload.skills.withheld).toEqual([{ name: "forked", path: FORKED, keys: ["context", "agent"] }]);
+});
+
+/** 出題の head に skill `forked`(既定では違反した版)と許す鍵だけの `clean` を置いた Interview の受験者を、`skills` を持つ agent で拾わせる。 */
+async function pickedExaminee(name: string, skills: string, forked = VIOLATING) {
+  const ws = await makeWorkspace(name);
+  const listed = async (cwd: string) => ({ skills: existsSync(join(cwd, FORKED)) ? ["clean", "forked"] : [], agents: [], slashCommands: [] });
+  const booted = await bootClaudeOn(ws, {
+    registryFiles: { "agents/deckhand.md": `---\nversion: "1"\nauthority: standard\ndescription: Answers probes.\nprovider: anthropic\nskills: ${skills}\n---\nYou are Deckhand.\n` },
+    skillPings: { enumerateSkills: listed, enumerateHostSkills: async () => ({ skills: [], agents: [], slashCommands: [] }) },
+  });
+  t = booted.t;
+  const root = (await api(t.baseUrl, "POST", "/api/tasks", {
+    type: "interview", title: "parser interview", hypothesis: "the target can write a parser", tier: "frontier",
+    interview_targets: [{ provider: "anthropic", model: "claude-opus-4-6", effort: "high" }],
+  })).json;
+  await vi.waitFor(() => expect(claudeSpawnOf(booted.proc, root.id)).toBeDefined());
+  const checkout = checkoutOf(t.db, root.id);
+  commitSkill(checkout, FORKED, forked);
+  commitSkill(checkout, ".claude/skills/clean/SKILL.md", CLEAN);
+  let exited = 0;
+  const [examinee] = await poseThroughAudit(t, root.id, { title: "parser probe", probe: "write a parser", completion_criteria: "parses fixtures", rubric: "tests pass" }, async (taskId) => {
+    await vi.waitFor(() => expect(claudeSpawnOf(booted.proc, taskId)).toBeDefined());
+    booted.proc.emitExitAt(exited++, 0, null);
+  });
+  await runNow(t, examinee!);
+  return { proc: booted.proc, examinee: examinee! };
+}
+
+it("受験者の agent が許した skill が出題の head で違反していれば、受験者は worker を起こさずに task の失敗になり、組の停止は立たない(ADR 0472 決定6)", async () => {
+  const { proc, examinee } = await pickedExaminee("skill-keys-examinee-permitted", "['@workspace']");
+
+  const failure = await vi.waitFor(async () => {
+    const question = (await questions(t)).find((q: any) => q.parent_id === examinee);
+    expect(question).toBeDefined();
+    return question;
+  });
+  expect(failure).toMatchObject({ title: "worker never started for task: parser probe", question_cancel_option: "abandon" });
+  expect(failure.purpose).toContain(`\n- ${FORKED}: "context", "agent"`);
+  expect(failure.purpose).not.toContain("clean");
+  // the examinee reads this text in its history after a retry (ADR 0263)
+  expect(failure.purpose).not.toMatch(/interview/i);
+  expect(claudeSpawnOf(proc, examinee)).toBeUndefined();
+  expect((await questions(t)).filter((q: any) => q.question_quarantine_kind)).toEqual([]);
+});
+
+it("受験者の agent が許していない skill の違反では、受験者は走り、その skill を閉じて記録するだけになる(ADR 0472 決定6)", async () => {
+  const { proc, examinee } = await pickedExaminee("skill-keys-examinee-unpermitted", "[clean]");
+
+  const { args } = await vi.waitFor(() => {
+    const call = claudeSpawnOf(proc, examinee);
+    expect(call).toBeDefined();
+    return call!;
+  });
+  expect(skillOff(args)).toEqual(["forked"]);
+  expect((await spawnedOf(examinee))[0]!.payload.skills).toMatchObject({ permitted: ["clean"], withheld: [{ name: "forked", path: FORKED, keys: ["context", "agent"] }] });
+  expect((await questions(t)).filter((q: any) => q.parent_id === examinee || q.question_quarantine_kind)).toEqual([]);
+});
+
+it("受験者が自分のブランチに書いた違反では、許した skill でも再実行は失敗せず、その skill を閉じて記録するだけになる(ADR 0472 決定6)", async () => {
+  const { proc, examinee } = await pickedExaminee("skill-keys-examinee-rerun", "['@workspace']", CLEAN);
+  await vi.waitFor(() => expect(claudeSpawnOf(proc, examinee)).toBeDefined());
+  commitWork(checkoutOf(t.db, examinee), FORKED, VIOLATING);
+  const escalated = await callAsTask(t, examinee, "escalate", { context: "which format?", questions: [{ title: "which format?", options: ["yaml", "toml"], recommendation: "yaml" }] });
+  expect(escalated.isError, JSON.stringify(escalated)).toBeFalsy();
+  proc.emitExit(0, null);
+  const question = (await questions(t)).find((q: any) => q.parent_id === examinee);
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["yaml"] })).status).toBe(200);
+  await runNow(t, examinee);
+
+  await vi.waitFor(async () => expect(await spawnedOf(examinee)).toHaveLength(2));
+  const rerun = proc.calls.filter((call) => call.args.some((arg) => arg.endsWith(`${examinee}.sandbox.json`))).at(-1)!;
+  expect(skillOff(rerun.args)).toEqual(["forked"]);
+  expect((await spawnedOf(examinee))[1]!.payload.skills).toMatchObject({ permitted: ["clean"], withheld: [{ name: "forked", path: FORKED, keys: ["context", "agent"] }] });
+  expect((await questions(t)).filter((q: any) => (q.parent_id === examinee && q.id !== question.id) || q.question_quarantine_kind)).toEqual([]);
 });

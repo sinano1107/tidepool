@@ -984,7 +984,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       const checkout = await workspaceAdmin.delete(
         { name: req.params.name, ...parsed.data },
         {
-          countUnsettledTasks: (name) => countUnsettledTasksReferencing(db, "workspace", name),
+          countUnsettledTasks: (name, options) => countUnsettledTasksReferencing(db, "workspace", name, options),
           listAwaitingLandingTaskIds: (name) => taskIdsAwaitingLandingInWorkspace(db, resolve, name),
           listUnpushedPrRootIds: (name) => prRootIdsWithUnpushedContentInWorkspace(db, resolve, name),
           listLandingInProgressTaskIds: (name) => taskIdsBeingLandedInWorkspace(db, landing, name),

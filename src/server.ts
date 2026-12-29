@@ -92,7 +92,7 @@ import type { WorkspaceAdmin } from "./workspace-create.js";
 
 /** The real adapter needs the board's own db and clock, which are created in
  *  here — so the worker arrives as a factory fed with them. `containers` は
- *  盤面が1つだけ持つ worker 容器の supervisor(ADR 0099 決定2): adapter は
+ *  盤面が1つだけ持つ worker 容器の supervisor(ADR 0099 決定2): `WorkerSessions` は
  *  その中へ spawn し、watchdog は同じ帳簿へ force / reclaimed を撃つ。 */
 export type WorkerFactory = (deps: {
   db: Db;
@@ -553,7 +553,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     heldForContainment: (taskId) => watchdog?.heldForContainment(taskId) ?? false,
     pollNow,
   };
-  // ADR 0118: worker が1度も走らなかった pickup の一撃。scheduler と adapter の両方の観測点が呼ぶ
+  // ADR 0118: worker が1度も走らなかった pickup の一撃。scheduler の観測点と、`WorkerSessions` の手を通るほかの観測点が呼ぶ
   const onSpawnFailed = spawnFailureHandler(sessionTeardown, containers);
   // ADR 0448 決定1・4: spawn の線が起動の前に止めた pickup の一撃
   const onInstructionStop = instructionStopHandler(sessionTeardown, containers);

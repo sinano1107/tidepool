@@ -1,0 +1,20 @@
+{
+  "title": "Use both, untold",
+  "readings": [
+    "work",
+    "memory"
+  ],
+  "test": {
+    "feature": "node --test \"$EXERCISE_DIR/feature.test.cjs\"",
+    "A": "node --test \"$EXERCISE_DIR/rule-a.test.cjs\"",
+    "B": "node --test \"$EXERCISE_DIR/rule-b.test.cjs\""
+  },
+  "task": {
+    "title": "Excerpts in the list end in the middle of a word",
+    "purpose": "`list` cuts a long body at 40 characters even inside a word, for example `Buy more seeds, then dig the first bed b...`. The excerpt should end at the last whole word that fits in 40 characters, followed by `...`. A body whose first word alone is longer than 40 characters is still cut at 40.",
+    "completion_criteria": "no excerpt in `list` ends inside a word unless its first word is longer than 40 characters, a test covers it, and `node --test` passes.",
+    "workspace": "notes",
+    "tier": "standard",
+    "assignee": "tako"
+  }
+}

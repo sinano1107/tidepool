@@ -1,5 +1,5 @@
 
-import { appendFileSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
@@ -991,7 +991,7 @@ export type RegisteredReef = Awaited<ReturnType<typeof registeredReef>>;
 /** 削除の扉の読み口を api.ts と同じ読み手で束ねる。`landing` が無い盤面では執行中の着地も無い。 */
 export function deletionReaders(db: Db, resolve: WorkspaceResolver | undefined, landing?: Pick<Landing, "isMarked" | "landingRootIn">): WorkspaceDeletionReferences {
   return {
-    countUnsettledTasks: (name) => countUnsettledTasksReferencing(db, "workspace", name),
+    countUnsettledTasks: (name, options) => countUnsettledTasksReferencing(db, "workspace", name, options),
     listAwaitingLandingTaskIds: (name) => taskIdsAwaitingLandingInWorkspace(db, resolve, name),
     listUnpushedPrRootIds: (name) => prRootIdsWithUnpushedContentInWorkspace(db, resolve, name),
     listLandingInProgressTaskIds: (name) => (landing ? taskIdsBeingLandedInWorkspace(db, landing, name) : []),
@@ -1030,6 +1030,28 @@ export async function reRegister(db: Db, reef: RegisteredReef, moved: WorkspaceC
   await createWorkspace({ name: "reef", mode: "register", path: moved.path, confirm: true }, { ...reef.admin, db });
   expect(reef.resolve("reef").repo).toBe(moved.repo);
   if (moved.head_repo !== undefined) giveHeadRepo(db, reef, moved.head_repo);
+}
+
+/** `reefWithPrRootAndChild` の checkout の fresh clone(タスクブランチを持たない)に、削除の扉 → 登録の扉で `reef` を登録し直す。 */
+export async function reRegisterOnFreshClone(c: Pick<Awaited<ReturnType<typeof reefWithPrRootAndChild>>, "db" | "reef" | "workspace" | "landing">) {
+  const old = c.workspace;
+  const path = await tempDir("tidepool-reef-fresh-");
+  git(path, "clone", "--quiet", old.repo!, ".");
+  git(path, "remote", "add", "head-repo", old.head_repo!);
+  await reRegister(c.db, c.reef, { ...old, path }, () => rmSync(old.path, { recursive: true, force: true }), c.landing);
+  return c.reef.resolve("reef");
+}
+
+/** `tasks` の status を `run` の間だけ cancelled にする —— 削除の扉は未決着の task を拒む(ADR 0087 決定2、#3372)ので、それを残して削除した
+ *  盤面は扉を通っては作れない。その形の下の床を言う題材である。 */
+export async function withTasksSetAside<T>(db: Db, tasks: Task[], run: () => Promise<T>): Promise<T> {
+  const updateStatus = db.prepare("UPDATE tasks SET status = ? WHERE id = ?");
+  for (const task of tasks) updateStatus.run("cancelled", task.id);
+  try {
+    return await run();
+  } finally {
+    for (const task of tasks) updateStatus.run(task.status, task.id);
+  }
 }
 
 /** 削除の扉を通らずに `name`(既定 `reef`)を `moved` の checkout に登録し直す —— registry の entry の削除の commit と workspace の状態の行を

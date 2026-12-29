@@ -655,7 +655,7 @@ export const EXTRACTOR_VERSION = "11";
  *  鍵は盤面(db)ごとの spawn の event id —— 1 process に盤面が複数立つテストで event id が重ならないように。 */
 const pendingProjections = new WeakMap<Db, Set<number>>();
 
-/** adapter が transcript を開いた直後に立てる(db を持つのは adapter)。 */
+/** `WorkerSessions` が transcript を開いた直後に立てる。 */
 export function markProjectionPending(db: Db, workerSpawnedEventId: number): void {
   let pending = pendingProjections.get(db);
   if (!pending) pendingProjections.set(db, (pending = new Set()));
@@ -666,7 +666,7 @@ export function projectionPending(db: Db, workerSpawnedEventId: number): boolean
   return pendingProjections.get(db)?.has(workerSpawnedEventId) ?? false;
 }
 
-/** worker adapter の終了処理から呼ぶ(issue #356 / ADR 0083 追記10)。呼ぶのは **worker_exited を書いたあと**
+/** worker session の終了処理(`WorkerSessions`)から呼ぶ(issue #356 / ADR 0083 追記10)。呼ぶのは **worker_exited を書いたあと**
  *  —— でなければ exit / usage 参照が投影に入らない。投影は transcript の**書き込みストリームが閉じたあと** ——
  *  stdout は pipe なので読み切り(child の "close")の時点でもファイルが flush 済みとは限らない。
  *  ADR 0344 決定1: close の後も投影を session の束の手として runner に渡し、失敗した手と残りを持つ。 */

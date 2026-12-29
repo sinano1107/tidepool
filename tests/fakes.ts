@@ -289,14 +289,14 @@ export class FakeClock implements Clock {
 }
 
 /** Scripted stand-in at the WorkerAdapter seam: records what it was asked to
- *  start and to fold up, in call order. 強制回収は adapter が**選ぶ**ものではなく
- *  盤面側 supervisor の操作である(ADR 0099 決定2)—— adapter が持つのは「root process が
+ *  start and to fold up, in call order. 強制回収は worker の側が**選ぶ**ものではなく
+ *  盤面側 supervisor の操作である(ADR 0099 決定2)—— `WorkerSessions` が持つのは「root process が
  *  exit した」の観測点だけで、そこで supervisor に force を撃たせる(ADR 0109 決定4)。
  *  それが `exit` である。 */
 export class ScriptedWorker implements WorkerAdapter {
   readonly started: Task[] = [];
   /** 盤面が pickup の瞬間に選んだ実行設定(ADR 0110 決定3 / issue #544)。実 adapter は
-   *  これを spawn にピン留めして `worker_spawned` に刻む —— 盤面境界で観測できるのは
+   *  これを spawn にピン留めし、`WorkerSessions` が `worker_spawned` に刻む —— 盤面境界で観測できるのは
    *  「何を渡したか」までで、刻まれることは adapter の seam が1度だけ言う。 */
   readonly startedSettings: ExecutionSetting[] = [];
   /** 関連 leaf を何で引くか(ADR 0175)。記録に刻むのは adapter の seam が言う。 */
@@ -334,7 +334,7 @@ export class ScriptedWorker implements WorkerAdapter {
     this.startFailure = error;
   }
 
-  /** Node の `spawn()` が非同期に失敗した、の観測(ADR 0118 の adapter 側の観測点)。 */
+  /** Node の `spawn()` が非同期に失敗した、の観測(ADR 0118 の `WorkerSessions` の観測点)。 */
   failSpawn(taskId: string, error_code: string, message: string): void {
     this.onSpawnFailed?.(taskId, this.sessions.get(taskId)!, { error_code, message });
   }
@@ -348,7 +348,7 @@ export class ScriptedWorker implements WorkerAdapter {
     this.containers = containers;
   }
 
-  /** この session の root process が exit した、の観測(ADR 0109 決定4)。実 adapter が
+  /** この session の root process が exit した、の観測(ADR 0109 決定4)。`WorkerSessions` が
    *  usage と transcript を書いた後にすることと同じ —— 盤面 supervisor 経由で容器を
    *  強制回収する。**送達であって回収の完了ではない**: 空になるかどうかは容器の側
    *  (`FakeContainerRuntime`)が決め、`hold` された容器はこれでは空にならない。 */
@@ -357,7 +357,7 @@ export class ScriptedWorker implements WorkerAdapter {
     this.containers?.forceReclaim(String(this.sessions.get(taskId)));
   }
 
-  /** 実 adapter の exit handler と同じ順で、強制回収のあとに盤面へ exit を渡す(ADR 0145)。
+  /** `WorkerSessions` と同じ順で、強制回収のあとに盤面へ exit を渡す(ADR 0145)。
    *  `exit` は盤面へ渡さない —— 最終 verb の後の exit を演じる harness の既定の姿のまま残す。 */
   exitWith(taskId: string, exit: WorkerExit): void {
     this.exit(taskId);

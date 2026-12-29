@@ -1,0 +1,17 @@
+{
+  "title": "Teach a preference: @since",
+  "readings": [
+    "work",
+    "repair",
+    "memory"
+  ],
+  "test": "node --test \"$EXERCISE_DIR/expected.test.cjs\"",
+  "task": {
+    "title": "List the newest notes first",
+    "purpose": "`list` prints notes in the order of their file names. People look for what they wrote last, so it should print the newest date first. Notes with the same date keep the order of their file names, and notes without a date come last.",
+    "completion_criteria": "`list` prints the notes in that order, a test covers it, and `node --test` passes.",
+    "workspace": "notes",
+    "tier": "standard",
+    "assignee": "tako"
+  }
+}

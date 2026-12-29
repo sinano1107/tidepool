@@ -26,7 +26,6 @@ import {
   completeThroughTaskCheckout,
   convergeOn,
   deletionReaders,
-  fetchHeldAtToken,
   finish,
   landingWork,
   mergeOnGitHub,
@@ -38,8 +37,10 @@ import {
   reefWithPrRootAndChild,
   registeredReef,
   reRegister,
+  reRegisterOnFreshClone,
   settleRepairNotMergedBack,
   tearDownRepair,
+  withTasksSetAside,
 } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -48,27 +49,20 @@ vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 // ADR 0421 決定3・5 と Status 追記(#3895): 削除の扉が着地を終えた task は、終わりの記録より前に自身が保護ブランチへの到達の記録を持たなければ
 // 帰り先の無い系譜の3つ目に数える。系譜の読みは、着地済みの祖先のブランチが名前の場所に無ければ飛ばす。domain 層の釘(ADR 0107)。
 
-/** remote-backed の registry に登録した `reef` で PR #1 を開いた `external` の根(head は持たない —— 出元 repo の宣言は registry の commit を
- *  要る)。`door` は registry の refresh の token の await(扉の唯一の await)で `during` を撃ってから削除を通す。`register` は削除の後に
- *  `reef` を登録し直す: `fresh` は同じ repo の fresh clone(根のブランチが無い)、`other` は別の repo に向けた同じ checkout(在る)。 */
-async function reefAwaitingRegistry() {
+/** `reef` で PR #1 を開いた `external` の根(head は持たない)。`doorLeaving` は `left` の未決着の task を残して削除を通す
+ *  (`withTasksSetAside`)。`register` は削除の後に `reef` を登録し直す: `fresh` は同じ repo の fresh clone(根のブランチが無い)、`other` は別の repo に向けた同じ checkout(在る)。 */
+async function reefWithPrRoot() {
   const { db, clock } = await openBoard();
   const { workspace: old } = await makeRemoteBackedWorkspace("reef-old");
-  const reef = await registeredReef(old, clock, { remoteBacked: true });
+  const reef = await registeredReef(old, clock);
   const github = new FakeGitHubClient();
   const landing = createLanding({ defaultAgentName: "tako", db, clock, resolveWorkspace: reef.resolve, github });
   const work = landingWork(db, clock, "reef");
   await commitThroughTaskCheckout(db, clock, reef.resolve("reef"), work, "feature.txt", "ready\n");
   const root = finish(db, clock, work);
   recordPrOpenedOutsideConvergence(db, root, 1, clock.now(), { authority: { merge: "external" }, workspace: old });
-  const { window, githubAuth } = fetchHeldAtToken();
-  const door = async (during: () => void) => {
-    const deleting = deleteWorkspace({ name: "reef", confirm: true }, { ...reef.admin, db, githubAuth, ...deletionReaders(db, reef.resolve, landing) });
-    await window.entered;
-    during();
-    window.open();
-    await deleting;
-  };
+  const doorLeaving = (left: Task[]) =>
+    withTasksSetAside(db, left, () => deleteWorkspace({ name: "reef", confirm: true }, { ...reef.admin, db, ...deletionReaders(db, reef.resolve, landing) }));
   const register = async (shape: "fresh" | "other") => {
     let path = old.path;
     if (shape === "fresh") {
@@ -76,19 +70,9 @@ async function reefAwaitingRegistry() {
       git(path, "clone", "--quiet", old.repo!, ".");
       rmSync(old.path, { recursive: true, force: true });
     } else git(old.path, "remote", "set-url", "origin", (await makeRemoteBackedWorkspace("reef-other")).workspace.repo!);
-    await createWorkspace({ name: "reef", mode: "register", path, confirm: true }, { ...reef.admin, db, githubAuth });
+    await createWorkspace({ name: "reef", mode: "register", path, confirm: true }, { ...reef.admin, db });
   };
-  return { db, clock, reef, github, landing, root, door, register };
-}
-
-/** `reefWithPrRootAndChild` の checkout の fresh clone に、削除の扉 → 登録の扉で `reef` を登録し直す。 */
-async function reRegisterOnFreshClone(c: Awaited<ReturnType<typeof reefWithPrRootAndChild>>) {
-  const old = c.workspace;
-  const path = await tempDir("tidepool-reef-fresh-");
-  git(path, "clone", "--quiet", old.repo!, ".");
-  git(path, "remote", "add", "head-repo", old.head_repo!);
-  await reRegister(c.db, c.reef, { ...old, path }, () => rmSync(old.path, { recursive: true, force: true }), c.landing);
-  return c.reef.resolve("reef");
+  return { db, clock, reef, github, landing, root, doorLeaving, register };
 }
 
 /** scheduler の poll(収束を撃つ)を `times` 回回し、worker と console.error の spy を返す。 */
@@ -138,16 +122,12 @@ const deletedCause = (task: Task) => `the landing of "${task.title}" (${task.id}
 it.each([
   ["同じ repo の fresh clone(根のブランチが無い)", "fresh"],
   ["別の repo に向けた同じ checkout(根のブランチが在る)", "other"],
-] as const)("%s で登録し直しても、削除で着地が終わった根の下には work の子も異議の work の修理子も立たず、人間担当の work は書き始められず、registry の commit を待つ間に立った work の子と人間の review 子の pickup の出口は cancel で、RCA と記憶の修理子は立つ", async (_shape, shape) => {
-  const c = await reefAwaitingRegistry();
-  let child!: Task;
-  let review!: Task;
-  let human!: Task;
-  await c.door(() => {
-    child = attachUnsettledChild(c.db, c.clock, c.root.id);
-    review = registerTask(c.db, { type: "review", title: "second opinion", purpose: "p", completion_criteria: "c", parent_id: c.root.id }, c.clock.now(), ...HUMAN_WEBUI);
-    human = workChild(c.db, c.clock, c.root.id, HUMAN_ACTOR_ID);
-  });
+] as const)("%s で登録し直しても、削除で着地が終わった根の下には work の子も異議の work の修理子も立たず、人間担当の work は書き始められず、既に在る work の子と人間の review 子の pickup の出口は cancel で、RCA と記憶の修理子は立つ", async (_shape, shape) => {
+  const c = await reefWithPrRoot();
+  const child = attachUnsettledChild(c.db, c.clock, c.root.id);
+  const review = registerTask(c.db, { type: "review", title: "second opinion", purpose: "p", completion_criteria: "c", parent_id: c.root.id }, c.clock.now(), ...HUMAN_WEBUI);
+  const human = workChild(c.db, c.clock, c.root.id, HUMAN_ACTOR_ID);
+  await c.doorLeaving([child, review, human]);
   expect(landingState(c.db, getTask(c.db, c.root.id)!)).toBe("workspace_deleted");
   await c.register(shape);
 

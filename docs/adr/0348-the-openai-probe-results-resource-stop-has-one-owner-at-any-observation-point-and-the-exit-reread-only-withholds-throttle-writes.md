@@ -1,5 +1,7 @@
 # openai の probe の結果から資源の停止を導く持ち主は観測点に依らず1つで、exit の読み直しが控えるのは Throttle への書き込みだけ
 
+**Status 追記: 決定4 の「adapter が1つに畳む」の持ち主は、盤面の module に移る —— adapter は exit で見つけた停止と、後から決まる停止を値で返し、重なれば module が先のものを残す([ADR 0544](0544-the-board-owns-the-order-of-a-worker-session-once-and-the-harness-adapter-answers-with-values-and-writes-nothing.md) 決定2、2026-12-29、issue #5448)。残すものは変わらない。**
+
 2026-11-02 の grilling(issue #2776、根は #2792)で決定。Codex worker が0ターンで 401 に当たると、盤面は Provider 認証の停止を登録せず
 ADR 0145 の failure question(推奨 `retry`)を立て、retry は同じ 401 を踏んでいた。Claude 側は #2742 で ADR 0331 決定4 の経路を持つが、
 Codex の 401 の構造化された印は exit 時の app-server probe の `unauthorized` だけで(文言は読まない、ADR 0261 決定1)、exit の読み直しは

@@ -297,7 +297,7 @@ export function buildWorkerOptions(
     proxiedEndpoints: board.proxiedEndpoints,
     // ADR 0201 決定2: 読み切りの上限は watchdog の回収 timeout と同じ値
     reclaimTimeout: session.reclaimTimeout,
-    // ADR 0099 決定2: 盤面が1つだけ持つ容器の supervisor。adapter は
+    // ADR 0099 決定2: 盤面が1つだけ持つ容器の supervisor。`WorkerSessions` は
     // その中へ spawn し、watchdog は同じ帳簿へ force / reclaimed を撃つ。
     containers: session.containers,
     // ADR 0136: skill 列挙が通る Board call の口。容器・上限・force・回収済み観測は

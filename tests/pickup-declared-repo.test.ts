@@ -18,7 +18,7 @@ import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { commitRoomCopy, DeclaredRepoMismatchError, declaredRepoDisagreement, fireBeforeOpenPredicates, firePickupPredicates, holdsBaseline, openInterviewRoom, PickupGateError, pickupEntrance, pickupGate, pickupRepoCheck, releaseWorkspace, type WorkspaceConfig, WorkspaceRepoMismatchError, withRememberedRepoCheck } from "../src/workspace.js";
 import { awaitWindow, FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, MATCHING_GH, makeRemoteBackedWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, restedInterviewRoom, shimGit } from "./harness.js";
-import { commitThroughTaskCheckout, fetchHeldAtToken, landingWork, openBoard, type RegisteredReef, reDeclareOutsideDoor, registeredReef, reRegister } from "./landing-fixture.js";
+import { commitThroughTaskCheckout, fetchHeldAtToken, landingWork, openBoard, type RegisteredReef, reDeclareOutsideDoor, registeredReef, reRegister, withTasksSetAside } from "./landing-fixture.js";
 import { setWorkspaceEntry } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -72,13 +72,7 @@ function expectRepoFailure(db: Db, task: Task, recorded: string, declared: strin
 
 // ADR 0378 決定9: deletion refuses unsettled references, so the fixture makes the task eligible again after registration.
 async function reRegisterBeforeRequeue(db: Db, reef: RegisteredReef, workspace: WorkspaceConfig, tasks: Task[], between?: () => void) {
-  const updateStatus = db.prepare("UPDATE tasks SET status = ? WHERE id = ?");
-  for (const task of tasks) updateStatus.run("cancelled", task.id);
-  try {
-    await reRegister(db, reef, workspace, between);
-  } finally {
-    for (const task of tasks) updateStatus.run(task.status, task.id);
-  }
+  await withTasksSetAside(db, tasks, () => reRegister(db, reef, workspace, between));
 }
 
 it("別の repo で登録し直した名前へ再 pickup すると、その task だけが網に出ずに止まり、出口は cancel だけである (ADR 0399 決定3・5 / ADR 0419 決定1・5)", async () => {

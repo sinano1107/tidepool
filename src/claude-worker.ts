@@ -6,28 +6,27 @@ import { parse as parseYaml } from "yaml";
 import { type ResolvedAgent, resolveAgentOrQuarantine, resolveExecutionAgent } from "./agent.js";
 import { type BoardCall, type BoardCallSpec, NO_PLACE_IN_AREA, readOutput } from "./board-call.js";
 import { BOARD_NODE_DIR } from "./board-node.js";
-import { boardDoctrine, boardProse, taskPrompt } from "./board-prose.js";
+import { boardDoctrine } from "./board-prose.js";
 import { type BoardStatePath, boardStateOverlap } from "./board-state.js";
-import { readLines, readStderrTail, sendWorkerPrompt, settleOnOutputClose } from "./child-stream.js";
+import { readLines } from "./child-stream.js";
 import { claudeBoardCallSpec, configDirEnv, POSTURE_FLAGS } from "./claude-board-call-spec.js";
 import { CLAUDE_CLI_VERSION } from "./claude-cli-version.js";
 import { claudeExitFields, claudeStreamObservation, observeClaudeLine, skillDiscoveryReason } from "./claude-stream-reader.js";
 import { cliAuthStop } from "./cli-auth.js";
 import type { Clock } from "./clock.js";
-import { type ContainmentCapability, quarantineContainment } from "./containment.js";
+import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
-import { appendEvent, type ResourceStop } from "./events.js";
+import type { ResourceStop } from "./events.js";
 import { type ExecutionSetting, MOONSHOT_DEFAULT_MODEL } from "./execution-setting.js";
 import { exactRefSha } from "./git.js";
 import { githubVerbSurface } from "./github-verbs.js";
 import { claudeWorkspaceContainment, pairStopReason, rereadsProtectedTip, UnhideableTaskSettingsError } from "./harness-containment.js";
 import { INSTRUCTION_ROOT_PATHS } from "./instruction-files.js";
-import { buildMemoryInjection, buildMetaReviewMaterial, type InjectionQuery, recordMemoryInjection, recordMetaReviewMaterial, registryDeclarations } from "./memory.js";
-import { markProjectionPending, projectWhenTranscriptCloses } from "./precedent.js";
+import type { InjectionQuery } from "./memory.js";
 import type { ProcessContainers, PtyFn, PtyProcess } from "./process-container.js";
 import { type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface, proxiedMcpUrl, type UpstreamToolList, upstreamToolLists } from "./proxied-mcp.js";
-import { registerQuarantine, registerResourceStop, stopInvalidDeclaration, stopMissingSkillPickup } from "./quarantine.js";
+import { stopInvalidDeclaration, stopMissingSkillPickup } from "./quarantine.js";
 import {
   normalizeCheckoutFrontmatter,
   prBodyFormFor,
@@ -47,7 +46,7 @@ import {
   type WorkerSessionSettings,
   type WorkerSessionSettingsInput,
 } from "./sandbox.js";
-import { closeSessionActions, removeSessionDir, taskTempPrefix } from "./session-close.js";
+import { removeSessionDir, taskTempPrefix } from "./session-close.js";
 import { shellWord } from "./shell-command.js";
 import { type CheckoutSkills, resolveSkillAllowlist } from "./skill-allowlist.js";
 import { claudeWithheldSkills, type WithheldSkill } from "./skill-frontmatter.js";
@@ -62,13 +61,13 @@ import {
   type Task,
   taskVerbSwap,
 } from "./tasks.js";
-import { liveSession, type TeardownAction } from "./teardown.js";
-import { promptInput, type RecordContainerError, recordSession, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
+import { liveSession } from "./teardown.js";
+import type { RecordContainerError, TranscriptStore } from "./transcript-store.js";
 import { settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import { NoAnswerError, versionAnswer } from "./unobserved.js";
 import { composeTerminalScreen } from "./usage.js";
-import { RECLAIM_TIMEOUT } from "./watchdog.js";
 import { boardEnvByName, makeCommandHome, type WorkerAdapter, type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
+import { type LaunchingSession, WorkerSessions } from "./worker-session.js";
 import {
   excludeWorkspaceProjectSettings,
   openedCheckoutTree,
@@ -1773,10 +1772,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
   /** logDir pinned to an absolute path: the spawned CLI resolves relative
    *  paths against its own cwd (the workspace), not against the board. */
   private readonly logDir: string;
-  /** Live child processes by task id, for 畳み込み停止 の合図の送達先 (#9)。
-   *  強制回収は容器の側なので、ここに居るのは root 1本でよい。A finished
-   *  process removes itself so a stale entry never outlives it. */
-  private readonly running = new Map<string, { kill(signal: NodeJS.Signals): void }>();
+  private readonly sessions: WorkerSessions;
   /** ADR 0018: resolved once at construction, same "config edge" posture as
    *  the rest of `options` — env access itself stays in main.ts. */
   private readonly workspacesDir: string;
@@ -1785,13 +1781,14 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     this.id = options.agent;
     this.options = options;
     this.containers = options.containers;
+    this.workspacesDir = resolveWorkspacesBaseDir(options.workspacesDir);
+    this.sessions = new WorkerSessions({ ...options, workspacesDir: this.workspacesDir });
     this.pty = options.pty ?? defaultPty;
     this.enumerateSkills =
       options.enumerateSkills ??
       enumerateWorkspaceSkills(options.boardCall);
     this.enumerateHostSkills = options.enumerateHostSkills ?? (() => enumerateBundledSet(options.boardCall));
     this.logDir = resolve(options.logDir);
-    this.workspacesDir = resolveWorkspacesBaseDir(options.workspacesDir);
     // fail at boot, not at first pickup: misconfigured defaults must refuse
     // to start the board rather than wedge the first task
     let registry: Registry | undefined;
@@ -1948,15 +1945,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     const removeSessionDirs = () => {
       for (const dir of sessionDirs) removeSessionDir(dir);
     };
-    let failureRecorded = false;
-    const spawnFailed = (failure: { error_code: string | null; message: string }) => {
-      // ADR 0544 決定3: 配線の途中で投げたあとに spawn の error が来ても、記録は1度だけ
-      if (failureRecorded) return;
-      removeSessionDirs();
-      this.recordSpawnFailed(task, sessionId, agent, failure);
-      // ADR 0342 決定5: 印は一撃が返った後 —— 失敗した書き込みを記録済みと読まない
-      failureRecorded = true;
-    };
+    const session = { taskId: task.id, sessionId, agent: agent.name, removeDirs: removeSessionDirs };
+    const spawnFailed = this.sessions.spawnFailureRecorder(session);
     // ADR 0448 決定7: 解錠の列の写しの置き場。写しを1つ置くときに作る、task temp の兄弟で sandbox の書き込みの外の dir で、task の
     // prefix で起動時の回収も届く
     const makePluginDir = () => {
@@ -2022,7 +2012,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             // family (a pickup whose worker never ran): record spawn_failed now
             // and hand the pickup to the board's one-shot, which raises the
             // failure question and tears the session down — same shape as the
-            // Node spawn() "error" point below. Deliberately NOT degraded into a
+            // Node spawn() "error" point in `WorkerSessions`. Deliberately NOT degraded into a
             // --disable-slash-commands spawn: that would silently drop the
             // equipment the agent was promised and make the failure unobservable.
             // ADR 0335 決定2: a failed bundled ping is this spawn's failure only, not the harness's containment.
@@ -2049,13 +2039,13 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             });
             return;
           }
-          this.launch(task, sessionId, workspace, place, agent, registry, enforcement, routing, query, injection, proxied, proxiedTools, { sessionDirs, removeSessionDirs, spawnFailed });
+          this.launch(task, sessionId, workspace, place, agent, registry, enforcement, routing, query, injection, proxied, proxiedTools, sessionDirs, { ...session, spawnFailed });
         })
         .catch((err) => {
           // ADR 0544 決定3: `start` が返った後は scheduler の catch の外なので、どこで投げてもここが `spawn_failed` に落とす(ADR 0149 決定6)——
           // 列挙の継続、launch、spawn の後の配線。transcript が開けない器の失敗だけは盤面全体の停止へ渡す(ADR 0266 決定4)。
           // 列挙の読みは失敗を値で返すので、来るのは `live()` を通った後の同期の throw だけで、走行中の印はこの session のものである
-          this.running.delete(task.id);
+          this.sessions.forget(task.id);
           settleFailure("claudeNeverRan", err, {
             recordContainerHalt: ({ cause }) => {
               removeSessionDirs();
@@ -2076,31 +2066,9 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     }
   }
 
-  /** ADR 0118: this adapter's observation points of a pickup whose worker never
-   *  ran (skill enumeration, any other throw after `start` returned — ADR 0544 決定3 —, Node spawn()) hand the pickup and the write of
-   *  the fact to the board's one-shot, which writes it in the failure's own transaction. */
-  private recordSpawnFailed(
-    task: Task,
-    sessionId: number,
-    agent: ResolvedAgent,
-    failure: { error_code: string | null; message: string },
-  ): void {
-    // ADR 0342 決定6: 書く行為は盤面の一撃に渡し、失敗の記録と同じ tx で書く(中身は観測点のもの、ADR 0338 決定4)
-    const record = () =>
-      appendEvent(this.options.db, {
-        taskId: task.id,
-        actorId: agent.name,
-        origin: "board",
-        payload: { kind: "spawn_failed", ...failure },
-        at: this.options.clock.now(),
-      });
-    this.options.onSpawnFailed(task.id, sessionId, failure, record);
-  }
-
   /** The vendor spawn recipe, run once the skills to close and the agent deny list are resolved (ADR
-   *  0025 / ADR 0354 決定2): builds the headless `claude` invocation, tees its stream-json
-   *  transcript verbatim, and records worker_spawned / worker_exited at the
-   *  process boundary (issue #32). `enforcement` carries the skills closed `off` (written into the
+   *  0025 / ADR 0354 決定2): makes the session's dirs and answers `WorkerSessions`, which records the spawn, opens the
+   *  transcript and runs the headless `claude` invocation built here. `enforcement` carries the skills closed `off` (written into the
    *  per-task settings file), the per-subagent denies (folded into --disallowedTools alongside the
    *  always-present Workflow ban) and whether to --disable-slash-commands (the empty-allowlist shape), plus
    *  the three skill sets the spawn record carries (ADR 0335 決定3).
@@ -2122,11 +2090,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     proxied: readonly ProxiedGrant[],
     proxiedTools: Record<string, UpstreamToolList> | null,
     /** The dirs go into the caller's list, and a throw from here reaches the caller's catch, which removes them. */
-    { sessionDirs, removeSessionDirs, spawnFailed }: {
-      sessionDirs: string[];
-      removeSessionDirs: () => void;
-      spawnFailed: (failure: { error_code: string | null; message: string }) => void;
-    },
+    sessionDirs: string[],
+    session: LaunchingSession,
   ): void {
     const { definition, profile } = agent;
     // ADR 0448 決定7: 解錠の列の写しを置いた plugin の dir
@@ -2152,305 +2117,124 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     const gitConfigDir = realpathSync(mkdtempSync(join(this.containers.areaPath, `${taskTempPrefix(task.id)}git-`)));
     sessionDirs.push(gitConfigDir);
     const gitConfig = writeAgentGitConfig(gitConfigDir, agent.name);
-    const prompt = taskPrompt(task);
     const cliVersion = typeof this.options.cliVersion === "function"
       ? this.options.cliVersion()
       : (this.options.cliVersion ?? CLAUDE_CLI_VERSION);
-    const memory = buildMemoryInjection(this.options.db, task, workspace, agent.name, query);
-    // ADR 0180 決定2・追記 #1239 / ADR 0279 決定2: meta-review は INDEX の代わりに指針の節を受け、主題の材料の節がその後ろに続く
-    const material = buildMetaReviewMaterial(this.options.db, task.id, registryDeclarations(registry, this.workspacesDir), Object.values(registry.agents));
     const verbs = taskVerbSwap(this.options.db, task.id);
     // ADR 0450 決定2: MCP の面と同じ材料で引き、伏せた事実だけを spawn の記録に残す(Claude は MCP の server 丸ごとを許すので面は MCP が決める)
     const github = githubVerbSurface(this.options.db, task, { requested: definition.githubOperations, profile, workspace, identity: this.options.githubIdentity === true });
-    // issue #379: 1タスクに複数の worker session(retry・decompose からの統合
-    // 復帰・quarantine 復帰)がありうるため、`worker_spawned` の event id で
-    // transcript / stderr のファイル名をセッションごとに一意にする。イベント
-    // は監査ログの正本として元々書いていたもの — ファイル名を確定できる位置
-    // まで先に書く(ADR 0149 決定2: transcript の open と spawn より先)。
-    // ADR 0405 決定2: 注入の記録は `worker_spawned` の id を指すので同じ transaction で書く。id は transaction の戻り値から取る ——
-    // callback の中で外の変数に入れると、巻き戻った後に存在しない id が残る
-    const spawnedEventId = this.options.db.transaction(() => {
-      const id = appendEvent(this.options.db, {
-        taskId: task.id,
-        // attributed to whichever agent actually got spawned (ADR 0012 / issue
-        // #36) — not this worker's configured default, which a pre-set
-        // delegation may override
-        actorId: agent.name,
-        origin: "board",
-        // issue #127: this records the *attempt* to spawn, not a successful
-        // session — it is written before the transcript open and spawn()
-        // (ADR 0149), and either can still fail after this write so that the
-        // process never comes into being. That is not a false
-        // record: every fact this event carries (the resolved definition, the
-        // registry commit read) is true regardless of whether the process
-        // starts. spawn_failed, when it follows, closes the pair honestly
-        // rather than this event needing to be walked back.
-        payload: {
-          kind: "worker_spawned",
-          registry_commit: registry.commit,
-          definition_version: definition.version,
-          // ADR 0110 決定3: 選んだ実行設定とその出所。
-          provider: routing.provider,
-          model: routing.model,
-          effort: routing.effort,
-          tier_id: routing.tier_id,
-          source: routing.source,
-          harness: "claude-code",
-          cli_version: cliVersion,
-          skills: enforcement.skills,
-          // ADR 0448 決定7: 解錠の列が名指したが届けなかった skill
-          ...(injection.unlockMissing.length > 0 && { unlock_missing: injection.unlockMissing }),
-          ...(injection.unlockDroppedKeys.length > 0 && { unlock_dropped_keys: injection.unlockDroppedKeys }),
-          ...(github.hidden && { github_operations_hidden: github.hidden }),
-          ...(injection.fromWriteTarget.length > 0 && { write_target_instructions: injection.fromWriteTarget }),
-          proxied_tools: proxiedTools,
-        },
-        at: this.options.clock.now(),
-      });
-      recordMemoryInjection(this.options.db, task.id, agent.name, id, memory, this.options.clock.now());
-      if (material) recordMetaReviewMaterial(this.options.db, task.id, agent.name, id, material, this.options.clock.now());
-      return id;
-    })();
-    // who the agent is (registry definition body) and what this task type's
-    // authority sounds like (ADR 0056: review overrides the registry profile),
-    // stitched at spawn time. A party review (self RCA) additionally carries
-    // the 当時版 definition as evidence (ADR 0020 part 4); the memory section
-    // (spec #586 C) and, for a meta-review, its material (ADR 0180) come last.
-    // 組むのは open の前 —— 渡す部分の列そのものが transcript の3本目(ADR 0313 決定1)
-    const system = boardProse({
-      db: this.options.db,
-      recordDir: this.options.transcripts.dir,
-      registry,
-      task,
-      spawnedEventId,
-      definition,
-      workspaceSkillNames: injection.carried,
-      skillCallNames: injection.skillCallNames,
-      injectedSkills: { workspace: place.name, skills: injection.injected },
-      prBodyForm: injection.prBodyForm && { workspace: place.name, ...injection.prBodyForm },
-      profile,
+    // the one reader (ADR 0316 決定1) collects what worker_exited needs without re-reading the transcript off disk
+    const streamObserved = claudeStreamObservation({ commandFloor: opensReviewCommandAllowlist(task.type) });
+    // init 行の照合は init 行1本で答えが出る。undefined は init 行をまだ見ていない
+    let initStop: ResourceStop | null | undefined;
+    this.sessions.launch(session, { task, registry, workspace, place, agent, injection, setting: routing, query, verbs, github, proxied, proxiedTools }, {
+      facts: {
+        harness: "claude-code",
+        cli_version: cliVersion,
+        skills: enforcement.skills,
+        // ADR 0448 決定7: 解錠の列が名指したが届けなかった skill
+        unlock_missing: injection.unlockMissing,
+        unlock_dropped_keys: injection.unlockDroppedKeys,
+        write_target_instructions: injection.fromWriteTarget,
+      },
       // ADR 0157 決定2: 委譲先は Agent tool、Workflow tool も実在するので禁止の段落が出る。decompose を伏せた task は分けない(ADR 0247 決定3)
       doctrine: boardDoctrine({ delegate: "the Agent tool", workflow: true }, verbs),
-      verbs,
-      githubVerbs: github.verbs,
-      proxied,
-      allowedDomains: workspace.allowed_domains,
       reviewAllowedCommands: opensReviewCommandAllowlist(task.type) ? (workspace.review_allowed_commands ?? []) : undefined,
-      memory,
-      material,
+      launchForm: ({ limit, prompt }) => {
+        const systemPromptFile = join(taskTemp, "system-prompt.txt");
+        writeFileSync(systemPromptFile, prompt.system, { mode: 0o600 });
+        // 下の2つの file は記録の器と同じ dir に置かれる —— Transcript を開いた後に書くので、器が書けなければ open が先に落ちて盤面全体の
+        // 停止になり(ADR 0266 決定4)、ここの書き込みが落ちれば spawn_failed が `worker_spawned` と対になる
+        const mcpConfigPath = join(this.logDir, `${task.id}.mcp.json`);
+        writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers }));
+        // Written per task next to the MCP config, in the same shape and lifetime (ADR 0519 決定1: the shape is claudeWorkerLaunch's)
+        const sandboxSettingsPath = join(this.logDir, `${task.id}.sandbox.json`);
+        // ADR 0448 決定2・8: 指示の保守役と面接室の木には掛けない
+        const deniesInstructionEdits = !definition.instructionMaintainer && !inInterviewRoomTree(this.options.db, task);
+        const launch = claudeWorkerLaunch({
+          taskType: task.type,
+          workspacePath,
+          allowedDomains: workspace.allowed_domains,
+          taskTemp,
+          configDir,
+          commandEnvFile,
+          pluginDir,
+          gitConfig,
+          skillOff: enforcement.skillOff,
+          // ADR 0452 決定3・5: 盤面の `subagentLedgers` の Claude の行が同じ path から数える
+          subagentLedger,
+          subagentLedgerLimit: limit,
+          lib64: existsSync("/lib64"),
+          placeReadPaths: runPlaceReadPaths(place),
+          ...(deniesInstructionEdits && { instructionFiles: { declared: workspace.instruction_paths ?? [] } }),
+          routing,
+          subagentDeny: enforcement.subagentDeny,
+          reviewAllowedCommands: workspace.review_allowed_commands ?? [],
+          disableSlashCommands: enforcement.disableSlashCommands,
+          mcpConfigPath,
+          proxiedServers: proxied.map(({ server }) => server),
+          settingsPath: sandboxSettingsPath,
+          systemPromptFile,
+        });
+        writeFileSync(sandboxSettingsPath, JSON.stringify(launch.settings));
+        // #5012: deny した path の置き物を worker の git status / add -A から外す。checkout を開くときの stub の行(`openTaskCheckout`)に足す ——
+        // 指示の file を書ける worker(保守役・Codex。ADR 0448 決定2)で外すと、新しく作った指示の file が add -A から漏れる
+        if (deniesInstructionEdits) {
+          const absent = INSTRUCTION_ROOT_PATHS.filter((path) => !existsSync(join(workspacePath, path)));
+          appendFileSync(join(workspacePath, ".git", "info", "exclude"), absent.map((path) => `/${path}\n`).join(""));
+        }
+        return {
+          command: "claude",
+          args: [
+            // WHO IS ALLOWED TO WRITE PERMISSION AT ALL (ADR 0038). The permission
+            // mode is flag tier, but permission *merges* across tiers: an `allow` in the
+            // host human's `~/.claude/settings.json` or in the workspace's
+            // gitignored `settings.local.json` lifts the boundary that mode draws —
+            // measured with controls on both. Neither tier buys a worker anything
+            // (the board hands over everything it needs through `--settings`), and
+            // the local one grows on its own via "don't ask again"
+            // without ever passing a human's review. `project` and not `""`/`user`:
+            // the workspace's own CLAUDE.md and skills ride the project tier, and
+            // ADR 0037 measured the other two taking them down. The cost is that
+            // the host's personal `~/.claude/skills` and plugin skills no longer
+            // reach a worker — deliberate: the board does not carry what it does
+            // not manage into a session (ADR 0033). `--strict-mcp-config` keeps the
+            // session to the board's MCP config. Both are the worker-shaped posture
+            // (ADR 0341 決定1・3), which the conformance's worker-shaped run takes too.
+            ...POSTURE_FLAGS["worker-shaped"],
+            ...launch.args,
+          ],
+          env: launch.env,
+          cwd: workspacePath,
+          prompt: prompt.user,
+          ledgers: { subagent_ledger: subagentLedger },
+        };
+      },
+      // 行は1度だけ decode し、読み手と live だけの照合が同じ `parsed` を読む(issue #1301)
+      readLine: (line) => {
+        const parsed = parseStreamLine(line);
+        observeClaudeLine(streamObserved, parsed);
+        if (initStop === undefined) {
+          initStop = this.checkSessionInit(task.type, enforcement, Object.keys(mcpServers), parsed);
+          if (initStop) return { stop: initStop, toExit: true };
+        }
+        const reason = streamObserved.sandboxFailure
+          ? `this Claude worker session reported a sandbox failure: ${streamObserved.sandboxFailure}`
+          : streamObserved.skillDiscovery && skillDiscoveryReason("this Claude worker session", streamObserved.skillDiscovery);
+        return reason ? { stop: { quarantine: "harnessContainment", value: "claude-code", reason }, toExit: false } : undefined;
+      },
+      exit: () => ({
+        fields: claudeExitFields(streamObserved),
+        // ADR 0184 決定3: 行の拒否の帰属は spawn 時の行で、Provider では分岐しない(moonshot の 404 もこの1本を通る)
+        ...(streamObserved.refusalCause && { refusal: { provider: routing.provider, model: routing.model, cause: streamObserved.refusalCause } }),
+        // issue #446 / ADR 0097 決定2: the authentication failure is attributed to the provider this session was spawned to speak
+        // (a spawn-time fact), never inferred from the envelope — every provider, the board's own included (ADR 0098 決定6),
+        // quarantines only its own agents' pickup.
+        ...(streamObserved.cliAuthFailed && { stop: cliAuthStop(routing.provider) }),
+        cap: { capInterrupted: streamObserved.capInterrupted },
+      }),
+      foldUp: { signal: "SIGTERM" },
     });
-    // ADR 0149 決定2: 記録の口は spawn より先に開く。開けなければ `RecordContainerError` が呼び手へ返り、
-    // process は1つも起きない(ADR 0266 決定4)
-    const record = workerPromptRecord("claude-code", system, prompt);
-    const transcript = this.options.transcripts.open(task.id, sessionId, spawnedEventId, record);
-    const submitted = promptInput(record);
-    const systemPromptFile = join(taskTemp, "system-prompt.txt");
-    writeFileSync(systemPromptFile, submitted.system, { mode: 0o600 });
-    // issue #2570: 停止の帰責の門はこの session の Episode の投影が決着するまで開かない
-    markProjectionPending(this.options.db, spawnedEventId);
-    // spawn の入力(MCP 設定・sandbox 設定)も同じ dir に置かれるので、transcript の open が器への最初の書き込みになるよう
-    // その後ろで書く —— 器が書けなければ open が先に落ちて盤面全体の停止になる(ADR 0266 決定4)。open の後で落ちた書き込みは
-    // spawn_failed のまま `worker_spawned` と対になる
-    const mcpConfigPath = join(this.logDir, `${task.id}.mcp.json`);
-    writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers }));
-    // Written per task next to the MCP config, in the same shape and lifetime (ADR 0519 決定1: the shape is claudeWorkerLaunch's)
-    const sandboxSettingsPath = join(this.logDir, `${task.id}.sandbox.json`);
-    // ADR 0448 決定2・8: 指示の保守役と面接室の木には掛けない
-    const deniesInstructionEdits = !definition.instructionMaintainer && !inInterviewRoomTree(this.options.db, task);
-    const launch = claudeWorkerLaunch({
-      taskType: task.type,
-      workspacePath,
-      allowedDomains: workspace.allowed_domains,
-      taskTemp,
-      configDir,
-      commandEnvFile,
-      pluginDir,
-      gitConfig,
-      skillOff: enforcement.skillOff,
-      // ADR 0452 決定3・5: 盤面の `subagentLedgers` の Claude の行が同じ path から数える
-      subagentLedger,
-      subagentLedgerLimit: transcript.limit,
-      lib64: existsSync("/lib64"),
-      placeReadPaths: runPlaceReadPaths(place),
-      ...(deniesInstructionEdits && { instructionFiles: { declared: workspace.instruction_paths ?? [] } }),
-      routing,
-      subagentDeny: enforcement.subagentDeny,
-      reviewAllowedCommands: workspace.review_allowed_commands ?? [],
-      disableSlashCommands: enforcement.disableSlashCommands,
-      mcpConfigPath,
-      proxiedServers: proxied.map(({ server }) => server),
-      settingsPath: sandboxSettingsPath,
-      systemPromptFile,
-    });
-    writeFileSync(sandboxSettingsPath, JSON.stringify(launch.settings));
-    // #5012: deny した path の置き物を worker の git status / add -A から外す。checkout を開くときの stub の行(`openTaskCheckout`)に足す ——
-    // 指示の file を書ける worker(保守役・Codex。ADR 0448 決定2)で外すと、新しく作った指示の file が add -A から漏れる
-    if (deniesInstructionEdits) {
-      const absent = INSTRUCTION_ROOT_PATHS.filter((path) => !existsSync(join(workspacePath, path)));
-      appendFileSync(join(workspacePath, ".git", "info", "exclude"), absent.map((path) => `/${path}\n`).join(""));
-    }
-    // ADR 0099 決定2: 盤面が先に作った容器の中へ spawn するだけ。scheduler を
-    // 通らずに直接動かされた adapter でも `open` が器を作るので、force /
-    // reclaimed の相手が居ない session は生まれない。
-    // shortcut: open の後の設定の書き込みか spawn が同期で投げると開いた2本の fd は閉じない(ADR 0118 の
-    // question が1枚ずつ立つ稀な経路)。積み上がりが観測されたら catch で destroy する。
-    const child = this.containers.open(String(sessionId), "worker_session").spawn(
-      "claude",
-      [
-        // WHO IS ALLOWED TO WRITE PERMISSION AT ALL (ADR 0038). The permission
-        // mode is flag tier, but permission *merges* across tiers: an `allow` in the
-        // host human's `~/.claude/settings.json` or in the workspace's
-        // gitignored `settings.local.json` lifts the boundary that mode draws —
-        // measured with controls on both. Neither tier buys a worker anything
-        // (the board hands over everything it needs through `--settings`), and
-        // the local one grows on its own via "don't ask again"
-        // without ever passing a human's review. `project` and not `""`/`user`:
-        // the workspace's own CLAUDE.md and skills ride the project tier, and
-        // ADR 0037 measured the other two taking them down. The cost is that
-        // the host's personal `~/.claude/skills` and plugin skills no longer
-        // reach a worker — deliberate: the board does not carry what it does
-        // not manage into a session (ADR 0033). `--strict-mcp-config` keeps the
-        // session to the board's MCP config. Both are the worker-shaped posture
-        // (ADR 0341 決定1・3), which the conformance's worker-shaped run takes too.
-        ...POSTURE_FLAGS["worker-shaped"],
-        ...launch.args,
-      ],
-      { cwd: workspacePath, stdin: "pipe", env: launch.env },
-    );
-    const transcriptPath = transcript.streamPath;
-    // the whole stream-json session is kept verbatim: the audit trail of what
-    // the agent actually did, not just what it wrote back to the board
-    // stderr は CLI レベルの失敗(spawn 即死・limit 強制終了・認証エラー)が
-    // 唯一証拠を残す面 — stream.jsonl の隣に保存する(issue #125)
-    // ADR 0477 決定3: どの記録も session の上限までで、届けば回収する
-    this.containers.watchIngest(String(sessionId), transcript.limit, (onLimit) => recordSession(child, transcript, { subagent_ledger: subagentLedger }, onLimit));
-    // stdout の読み手と同じ tee 形: worker_exited がファイルを読み返さず
-    // に末尾要約を載せられるよう、イベント用の末尾だけをメモリに保つ
-    const finishStderrTail = readStderrTail(child.stderr);
-    // teed alongside the file write (issue #32): the one reader (ADR 0316 決定1) collects what
-    // worker_exited needs at exit without re-reading the file back off disk
-    const streamObserved = claudeStreamObservation({ commandFloor: opensReviewCommandAllowlist(task.type) });
-    // init 行の照合(封じ込めと Worker MCP 到達性)は init 行1本で答えが出る(それ以降の行を JSON.parse し直す理由がない)。undefined は init 行をまだ見ていない
-    let initStop: ResourceStop | null | undefined;
-    // 走った後の Harness の停止は1 session に1回(登録も強制回収も)
-    let harnessStopped = false;
-    // 行は1度だけ decode し、読み手と live だけの tool surface の検査が同じ `parsed` を読む(issue #1301)。
-    // stream のループと exit の flush が同じこれを通す
-    const flushStdout = readLines(child.stdout, (line) => {
-      const parsed = parseStreamLine(line);
-      observeClaudeLine(streamObserved, parsed);
-      if (initStop === undefined) {
-        initStop = this.checkSessionInit(task, sessionId, enforcement, Object.keys(mcpServers), parsed);
-      }
-      // ADR 0331 帰結(#2703) / ADR 0473 決定2: ターンは走ったので、回収後も ADR 0145 の failure question を残す。
-      const reason = streamObserved.sandboxFailure
-        ? `this Claude worker session reported a sandbox failure: ${streamObserved.sandboxFailure}`
-        : streamObserved.skillDiscovery && skillDiscoveryReason("this Claude worker session", streamObserved.skillDiscovery);
-      if (reason && !harnessStopped && !initStop) {
-        harnessStopped = true;
-        // ADR 0544 決定3: 回収が先 —— 登録が投げても worker は止まる
-        this.containers.forceReclaim(String(sessionId));
-        registerQuarantine(this.options.db, "harnessContainment", "claude-code", reason, this.options.clock.now());
-      }
-    });
-    this.running.set(task.id, child);
-    // issue #127: Node's spawn() itself failing (ENOENT/EACCES/PATH
-    // misconfig) fires "error" but never "exit" — the process never comes
-    // into being, so the "exit" handler below never runs and worker_exited
-    // is never written. This is the dedicated observation point for that
-    // failure class (same promotion out of defaultSpawn as "exit" got in
-    // issue #32). "error" is not spawn-exclusive (e.g. a failed kill() also
-    // fires it), so err.syscall is the discriminator: Node stamps spawn
-    // failures with syscall "spawn <command>".
-    child.on("error", (err) =>
-      settleFailure("claudeSpawnError", err, {
-        spawnFailed: () => {
-          const errno = err as NodeJS.ErrnoException;
-          if (!errno.syscall?.startsWith("spawn")) {
-            console.error(`[worker] error on task ${task.id}:`, err);
-            return;
-          }
-          this.running.delete(task.id);
-          console.error(`[worker] failed to spawn claude for task ${task.id}:`, err);
-          spawnFailed({ error_code: errno.code ?? null, message: err.message });
-        },
-      }));
-    // usage is settled at the root's output close — after the completion is reported via MCP
-    // (completion_reported, and task_completed unless the completion gate stops it),
-    // not before (issue #32) — so kill/crash sessions still get a worker_exited
-    // with usage: null rather than losing the exit fact entirely.
-    // ADR 0201: 確定点は exit でなく root の出力の読み切り(see settleOnOutputClose)。
-    const settle = (code: number | null, signal: NodeJS.Signals | null, outputClosed: boolean) => {
-      if (this.running.get(task.id) === child) this.running.delete(task.id);
-      // the final stdout chunk may not end in "\n" (stream simply closes
-      // mid-line), which would otherwise strand the last result line unread
-      // and read as a false "missing usage" — same status as an actual kill,
-      // which it isn't
-      flushStdout();
-      const fields = claudeExitFields(streamObserved);
-      const exit: WorkerExit = { exit_code: code, signal, stderr_tail: finishStderrTail(), reported_error: fields.reported_error, last_message: fields.last_message };
-      // this diagnostic used to live in defaultSpawn (console.error only);
-      // promoted here alongside the worker_exited write so an operator
-      // tailing logs still sees a crash, not just the audit record (issue #32)
-      if (code !== 0) console.error(`[worker] claude exited with ${signal ?? code}`);
-      // issue #446 / ADR 0097 決定2: the authentication failure is attributed to the provider this
-      // session was spawned to speak (a spawn-time fact), never inferred from
-      // the envelope — every provider, the board's own included (ADR 0098 決定6),
-      // quarantines only its own agents' pickup.
-      const authStop = streamObserved.cliAuthFailed ? cliAuthStop(routing.provider) : undefined;
-      // ADR 0315 決定2: 所要時間はこの時刻から導く —— 受理の撃ち直しが受理の時刻を書かないよう、ここで1度だけ読む
-      const exitedAt = this.options.clock.now();
-      // ADR 0342 決定6: 中身と順序は adapter が持ち(ADR 0338 決定4)、盤面の runner が撃つ。
-      // issue #356: この session の Precedent は worker_exited を書いたあとに投影する(閉じる1本、ADR 0315 決定1)。
-      // 盤面は決定より先に撃つ。transcript が既に閉じていれば投影も先に走るが、Episode の窓は exit で閉じる
-      // (`sessionWindow`)ので、決定が後から書く event は元から Episode に入らない
-      const writes: TeardownAction[] = [
-        ...(authStop ? [() => registerResourceStop(this.options.db, authStop.quarantine, authStop.value, authStop.reason, this.options.clock.now())] : []),
-        ...closeSessionActions(
-          this.options.db,
-          () => ({
-            taskId: task.id,
-            actorId: agent.name,
-            payload: {
-              kind: "worker_exited",
-              ...exit,
-              worker_spawned_event_id: spawnedEventId,
-              output_closed: outputClosed,
-              ...fields,
-            },
-            at: exitedAt,
-          }),
-          removeSessionDirs,
-          () => projectWhenTranscriptCloses(this.options.db, transcript.stream, { workerSpawnedEventId: spawnedEventId, transcriptPath, taskId: task.id },
-            (step) => this.options.onSessionCloseStep(task.id, spawnedEventId, step)),
-        ),
-      ];
-      // ADR 0338 決定1: 停止は1 session に1つ。ADR 0184 決定3: 行の拒否の帰属は spawn 時の行で、Provider では分岐しない(moonshot の 404 もこの1本を通る)。
-      // shortcut: 404 と 401 / init の停止が同じ session に重なる形は未実測で、重なれば未登録の行の拒否を残す側を取る。観測されたら束に2つ載せる
-      const resourceStop = authStop ?? initStop;
-      const stop = streamObserved.refusalCause
-        ? { refusal: { provider: routing.provider, model: routing.model, worker_spawned_event_id: spawnedEventId, cause: streamObserved.refusalCause } }
-        : resourceStop
-          ? { registered: { kind: "session_stopped_by_resource" as const, ...resourceStop, worker_spawned_event_id: spawnedEventId } }
-          : undefined;
-      // ADR 0309: Claude の分類は解決済み。束は読み手の出力の転送で、帰結は exit を受けた盤面が決める(ADR 0338 決定2)
-      const { model_swaps, refusals } = fields;
-      this.options.onWorkerExited(task.id, { ...exit, ...(model_swaps.length > 0 && { model_swaps }), ...(refusals.length > 0 && { refusals }) }, {
-        sessionId,
-        workerSpawnedEventId: spawnedEventId,
-        turnRan: streamObserved.turnRan,
-        ...(stop && { stop }),
-        classification: { capInterrupted: streamObserved.capInterrupted },
-        writes,
-      });
-    };
-    // ADR 0109 決定4: root process の exit は、容器に残るものが**孤児である証拠**で
-    // ある —— 行儀よく exit するのを待たずに強制回収を撃つ。読み切りより先に撃っても
-    // root が書き終えた出力は失われず、孤児が出力の口を握っていても読み切りが来る
-    // (ADR 0201 決定1)。これは**送達であって回収の完了ではなく**、ADR 0099 決定1 の
-    // 語彙は不変である: 門は回収済み観測ただ1つで、後始末はその後ろでしか走らない。
-    settleOnOutputClose(child, this.options.clock, this.options.reclaimTimeout ?? RECLAIM_TIMEOUT, () => this.containers.forceReclaim(String(sessionId)), settle);
-    sendWorkerPrompt(child, submitted.user, `[worker] could not send prompt for task ${task.id}:`, () => this.containers.forceReclaim(String(sessionId)));
   }
 
   /** ADR 0039 決定3 の**深層防御側**: 走っているセッション自身の init 行の `tools`
@@ -2459,9 +2243,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
    *  1行ずつ読んでいるので追加コストは実質ゼロで、しかも測っているのが**実
    *  セッションそのもの**である(ping は本番と同じフラグ形の代理でしかない)。
    *
-   *  不成立時は新しい器を作らず既存の封じ込め能力の経路に乗る — 盤面全体の pickup が
-   *  止まり、Tidepool 名義の確認 question が1枚立つ(2枚目は
-   *  `quarantineContainment` 自身が短絡する)。
+   *  不成立は資源の停止として返し、回収と登録は `WorkerSessions` が行う(ADR 0544 決定2)— 盤面全体の pickup が
+   *  止まり、Tidepool 名義の確認 question が1枚立つ(2枚目は登録の側が短絡する)。
    *
    *  **そのセッションは走らせない。** init 行はセッションの開始直後 — モデルが
    *  最初の tool_use を出す前 — に出るので、ここで殺すのは「走っている仕事を途中で
@@ -2476,7 +2259,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
    *  watchdog と同じ盤面側 supervisor を通る(ADR 0099 決定2)— session を終わらせる
    *  経路が2つある以上、回収の書き方が2つあってはならない。
    *
-   *  戻り値は init の `tools` を観測していなければ undefined、観測して成立なら null、不成立なら登録した資源の停止 ——
+   *  戻り値は init の `tools` を観測していなければ undefined、観測して成立なら null、不成立なら資源の停止 ——
    *  呼び出し側は undefined でなくなった後の行をこの検査に通さない(1セッションに init 行は1本だけ、実測)。
    *
    *  init 行が無いセッション(壊れた行・`tools` を持たない init)は判定しない —
@@ -2503,11 +2286,10 @@ export class ClaudeCodeWorker implements WorkerAdapter {
    *  probe には見えない崩れがここに出る。
    *
    *  **封じ込めが成立した init 行では Worker MCP 到達性も読む**(ADR 0331 決定6・7)。`tidepool` が接続済みでなければ
-   *  (要素が無いのも)同じく強制回収し、Harness ごとの到達性の Quarantine を登録する —— channel の無い worker は作業できても
+   *  (要素が無いのも)同じく強制回収され、Harness ごとの到達性の Quarantine になる —— channel の無い worker は作業できても
    *  報告できない。封じ込めと両方崩れた行は封じ込めの1枚だけ(安全の側、1 session に資源の停止は1つ)。 */
   private checkSessionInit(
-    task: Task,
-    sessionId: number,
+    taskType: Task["type"],
     enforcement: SpawnEnforcement,
     declaredServers: readonly string[],
     parsed: Record<string, unknown> | null,
@@ -2517,7 +2299,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     const mcpServers = readInitMcpServers(parsed);
     // 読めない mcp_servers は ADR 0108、unknown is not safe は ADR 0039
     const toolSurface: ContainmentCapability = mcpServers
-      ? checkToolSurface(tools, task.type, enforcement.disableSlashCommands, mcpServers.map(({ name }) => name), declaredServers)
+      ? checkToolSurface(tools, taskType, enforcement.disableSlashCommands, mcpServers.map(({ name }) => name), declaredServers)
       : {
           available: false,
           reason:
@@ -2538,24 +2320,15 @@ export class ClaudeCodeWorker implements WorkerAdapter {
           { permitted: enforcement.skills.permitted, off: enforcement.skillOff, builtInCommands: enforcement.builtInCommands },
         )
       : autoMemory;
-    if (!surface.available) {
-      console.error(`[worker] containment drift on task ${task.id}: ${surface.reason}`);
-      this.containers.forceReclaim(String(sessionId));
-      return quarantineContainment(this.options.db, surface.reason, this.options.clock.now());
-    }
+    if (!surface.available) return { quarantine: "containment", value: null, reason: surface.reason };
     // 封じ込めが成立した init 行でだけ到達性を読む —— 両方が崩れた行は安全の側の1枚だけ(1 session に資源の停止は1つ)
     // surface が成立したなら mcp_servers は読めている(読めない形は上で封じ込めの不成立)
     const unreachable = workerMcpUnreachable("this Claude worker session", mcpServers!);
-    if (unreachable === null) return null;
-    console.error(`[worker] Worker MCP unreachable on task ${task.id}: ${unreachable}`);
-    this.containers.forceReclaim(String(sessionId));
-    return registerResourceStop(this.options.db, "workerMcpReachability", "claude-code", unreachable, this.options.clock.now());
+    return unreachable === null ? null : { quarantine: "workerMcpReachability", value: "claude-code", reason: unreachable };
   }
 
-  /** 畳み込み停止の送達だけが adapter の仕事(ADR 0099 決定1)。Claude の合図は
-   *  SIGTERM で、その選択がこの seam の外に出ることはない。 */
   gracefulStop(taskId: string): void {
-    this.running.get(taskId)?.kill("SIGTERM");
+    this.sessions.gracefulStop(taskId);
   }
 
   /** 使用量画面の読み取り(`checkUsageThrough`)を、この adapter の Board call の口・ログ dir・PTY で撃つ。 */

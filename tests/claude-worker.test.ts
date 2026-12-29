@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import xtermHeadless from "@xterm/headless";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { BOARD_ACTOR_ID } from "../src/actor-id.js";
+import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { agentNeedsHuman } from "../src/agent.js";
 import type { BoardCall, BoardCallSpec } from "../src/board-call.js";
 import { boardHalts } from "../src/board-halt.js";
@@ -13,6 +13,7 @@ import { boardDoctrine, type PromptPart } from "../src/board-prose.js";
 import { BOARD_TERMS } from "../src/board-terms.js";
 import { POSTURE_FLAGS } from "../src/claude-board-call-spec.js";
 import { workerTurnSpec } from "../src/claude-cli-conformance.js";
+import { CLAUDE_CLI_VERSION } from "../src/claude-cli-version.js";
 import {
   ClaudeCodeWorker,
   claudeMcpReachabilityThrough,
@@ -34,7 +35,7 @@ import { appendEvent, type EventPayload, latestEventOfTask, listEvents } from ".
 import { applyExecutionSettingsChange, executionSettingsFor } from "../src/execution-setting.js";
 import { fenced } from "../src/fence.js";
 import { BOARD_WRITE_LANGUAGE_RULE } from "../src/mcp.js";
-import { buildMemoryInjection, buildMetaReviewMaterial, humanEntryInput, type InjectionQuery, recordBehavior, recordKnowledge } from "../src/memory.js";
+import { buildMemoryInjection, buildMetaReviewMaterial, humanEntryInput, type InjectionQuery, invalidateMemoryEntry, recordBehavior, recordKnowledge } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
 import { listEpisodes, projectionPending } from "../src/precedent.js";
 import { ProcessContainers, type PtyFn } from "../src/process-container.js";
@@ -53,7 +54,7 @@ import { claudeLedgerPath } from "../src/subagent-ledger.js";
 import { getTask, HUMAN_ROSTER_AGENT, interviewRoomPath, listBoard, nextSlotTask, pickupTask, poseProbe, registerTask, resolveTaskAgent, sessionReadCheckoutOf, sessionRealEnvironmentCheckout, type Task } from "../src/tasks.js";
 import { acceptTeardownQuarantine, markTeardown, sessionInTeardown } from "../src/teardown.js";
 import { getProviderUsage, reportProviderUsage } from "../src/throttle.js";
-import { TranscriptStore } from "../src/transcript-store.js";
+import { RecordContainerError, TranscriptStore } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT, spawnFailureHandler, startWatchdog } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import { type WorkerExit, type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "../src/worker.js";
@@ -857,6 +858,81 @@ describe("ClaudeCodeWorker", () => {
     expect(listEvents(db, task.id).filter((e) => e.kind === "worker_spawned" || e.kind === "spawn_failed").map((e) => e.kind)).toEqual(["spawn_failed"]);
   });
 
+  it("meta_review_material_injected が書けなければ worker_spawned も memory_injected も残らず、process は起きずに spawn_failed へ落ちる(ADR 0405 決定2)", async () => {
+    const { worker, setting, calls, db } = await makeWorker();
+    // setup のみ: 盤面名義の登録を deckhand に割り当てる
+    registerMetaReview(db, "memory", new FakeClock().now());
+    db.prepare("UPDATE tasks SET assignee = 'deckhand' WHERE meta_review_subject = 'memory'").run();
+    const review = getTask(db, listBoard(db).find((t) => t.meta_review_subject === "memory")!.id)!;
+    failEventInsert(db, "meta_review_material_injected");
+
+    worker.start(review, sessionId(db, review.id), setting(review));
+    await vi.waitFor(() => expect(listEvents(db, review.id).at(-1)?.payload).toMatchObject({ kind: "spawn_failed", message: "meta_review_material_injected write failed" }));
+
+    expect(calls).toEqual([]);
+    expect(listEvents(db, review.id).filter((e) => e.kind === "worker_spawned" || e.kind === "memory_injected")).toEqual([]);
+  });
+
+  it("起動前の検査の間に無効にした記憶は、worker の system prompt にも memory_injected にも載らない(ADR 0544 決定3)", async () => {
+    let during = () => {};
+    const { start, calls, db } = await makeWorker({ "workspaces.yaml": `tidepool:\n  path: ${FIXTURE_WORKSPACE}\n  repo: ${declared("tidepool").repo}\n` }, {
+      enumerateSkills: async () => {
+        during();
+        return { skills: [], agents: [], slashCommands: [] };
+      },
+    });
+    const at = new FakeClock().now();
+    const { entry_id } = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "tidepool", path: "faucet", title: "Faucet valve", text: "The faucet valve is in the attic.", author: { activity: "human", name: "human" } }, "webui", at);
+    during = () => void invalidateMemoryEntry(db, { entry_id, reason: "environment" }, HUMAN_ACTOR_ID, "webui", at);
+    const task = start("task-invalidated-during-check");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    expect(systemText(calls[0]!.args)).not.toContain("Faucet valve");
+    expect(listEvents(db, task.id).find((e) => e.kind === "memory_injected")!.payload).toMatchObject({ entries: [] });
+  });
+
+  it("worker_spawned は、この spawn に当てはまる欄だけを、走る agent の名義と盤面の時刻で持つ", async () => {
+    const { start, calls, db, clock, registryDir } = await makeWorker();
+    const task = start("task-spawned-record");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    const { commit, agents } = loadRegistry(registryDir, "purely-local");
+    expect(listEvents(db, task.id).find((e) => e.kind === "worker_spawned")).toMatchObject({
+      actor_id: "deckhand",
+      origin: "board",
+      created_at: clock.now().toISOString(),
+    });
+    expect(listEvents(db, task.id).find((e) => e.kind === "worker_spawned")!.payload).toEqual({
+      kind: "worker_spawned",
+      registry_commit: commit,
+      definition_version: agents.deckhand!.version,
+      provider: "anthropic",
+      model: "claude-sonnet-5-6",
+      effort: "medium",
+      tier_id: 1,
+      source: { tier: "board", provider: "only" },
+      harness: "claude-code",
+      cli_version: CLAUDE_CLI_VERSION,
+      skills: { workspace: [], host: [], permitted: [], withheld: [] },
+      proxied_tools: null,
+    });
+  });
+
+  it("Transcript が開けなければ盤面全体の停止へ渡し、process も spawn_failed も無く、記録の器に何も書いていない(ADR 0266 決定4)", async () => {
+    const halted = vi.fn();
+    const { start, calls, db, transcripts, logDir, containers } = await makeWorker({}, { onRecordContainerFailed: halted });
+    const unwritable = new RecordContainerError("task-no-transcript", join(logDir, "x"), "ENOSPC");
+    vi.spyOn(transcripts, "open").mockImplementation(() => { throw unwritable; });
+
+    const task = start("task-no-transcript");
+    await vi.waitFor(() => expect(halted.mock.calls).toEqual([[task.id, sessionId(db, task.id), unwritable]]));
+
+    expect(calls).toEqual([]);
+    expect(readdirSync(logDir)).toEqual([]);
+    expect(readdirSync(containers.areaPath)).toEqual([]);
+    expect(listEvents(db, task.id).map((e) => e.kind).filter((kind) => kind === "worker_spawned" || kind === "spawn_failed")).toEqual(["worker_spawned"]);
+  });
+
   it("start の入力が英語の view を持てば memory_injected はその文面を持ち、持たなければ query の欄は無い(view で引くことは memory-injection.test.ts —— ADR 0175)", async () => {
     const { calls, start, db } = await makeWorker();
     const viewed = start("task-view", null, "deckhand", "work", { view: "Find the attic ladder" });
@@ -1057,7 +1133,7 @@ describe("ClaudeCodeWorker", () => {
     const target = { provider: "anthropic", model: "claude-opus-5-6", effort: "high" };
     const root = registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", interview_targets: [target] }, new Date(0), ...HUMAN_WEBUI);
     openTestInterviewRoom(db, root);
-    const [child] = poseAccepted(db, root, { title: "probe", probe: "p", completion_criteria: "c", rubric: "r" }, "auditor", new Date(0), "worker", POSED_HEAD);
+    const [child] = poseAccepted(db, root, { title: "probe", probe: "p", completion_criteria: "c", rubric: "r" }, "auditor", new Date(0), "worker", git(interviewRoomPath(db, root.id)!, "rev-parse", "HEAD"));
     openTestInterviewCheckout(db, child!);
     slot.occupy(child!.id, sessionId(db, child!.id));
     worker.start(child!, sessionId(db, child!.id), setting(child!));
@@ -2115,7 +2191,7 @@ describe("ClaudeCodeWorker", () => {
     slot.occupy(root.id, sessionId(db, root.id));
     worker.start(root, sessionId(db, root.id), setting(root));
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    const [child] = poseAccepted(db, root, { title: "probe", probe: "p", completion_criteria: "c", rubric: "r" }, "deckhand", new Date(0), "worker", POSED_HEAD);
+    const [child] = poseAccepted(db, root, { title: "probe", probe: "p", completion_criteria: "c", rubric: "r" }, "deckhand", new Date(0), "worker", git(interviewRoomPath(db, root.id)!, "rev-parse", "HEAD"));
     const checkout = openTestInterviewCheckout(db, child!);
     slot.release();
     slot.occupy(child!.id, sessionId(db, child!.id));
@@ -2757,6 +2833,85 @@ describe("ClaudeCodeWorker", () => {
     expect(() => stdout.emit("data", Buffer.from(`${JSON.stringify({ type: "system", subtype: "commands_changed", commands: [] })}\n`))).toThrow("quarantine write failed");
 
     expect(killed).toEqual(["SIGKILL"]);
+  });
+
+  /** 走っている途中の停止と、その後の exit の束と回収の回数を見る。`feed` が行を流し、`exit` が root を exit させて束を返す。 */
+  async function stoppedMidRun(id: string, lines: string[], beforeLines: (db: Db) => void = () => {}) {
+    const recorder = recordingSpawn();
+    const runtime = new FakeContainerRuntime(recorder.spawn);
+    const bundles: WorkerExitClassification[] = [];
+    const f = await makeWorker({}, { containers: new ProcessContainers(runtime, new FakeWorkerArea()), onWorkerExited: (_taskId, _exit, facts) => bundles.push(facts) });
+    onTestFinished(() => fireWrites(bundles[0]!)); // task temp の後始末(ADR 0257)
+    const task = f.start(id, null, "deckhand", "work");
+    await vi.waitFor(() => expect(recorder.processes).toHaveLength(1));
+    beforeLines(f.db);
+    const feed = () => { for (const line of lines) recorder.processes[0]!.stdout.emit("data", Buffer.from(line)); };
+    return { ...f, feed, reclaimed: () => runtime.forceReclaims.filter((id) => id === String(sessionId(f.db, task.id))).length, exit: () => { recorder.emitExit(null, "SIGKILL"); return bundles[0]!; } };
+  }
+  const DRIFTED = initLine(["Bash", "Read", "CronCreate"]);
+  const DISCOVERY = `${JSON.stringify({ type: "system", subtype: "commands_changed", commands: [] })}\n`;
+  const failedResult = (status: number) => `${JSON.stringify({ type: "result", is_error: true, api_error_status: status })}\n`;
+
+  it("init 行で止めた session では後から見つけた停止を回収も登録もせず、exit には init 行の停止が載り、exit では登録し直さない", async () => {
+    const f = await stoppedMidRun("task-init-stop-once", [DRIFTED, DISCOVERY]);
+    f.feed();
+
+    expect(f.reclaimed()).toBe(1);
+    expect(openQuarantineValues(f.db, "containment")).toEqual([null]);
+    expect(openQuarantineValues(f.db, "harnessContainment")).toEqual([]);
+    f.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(containmentQuestion(f.db)!.id); // exit の前に人間が答えた
+
+    const facts = f.exit();
+    expect(facts.stop).toMatchObject({ registered: { kind: "session_stopped_by_resource", quarantine: "containment", value: null, reason: expect.stringContaining("CronCreate") } });
+    fireWrites(facts);
+    expect(openQuarantineValues(f.db, "containment")).toEqual([]);
+  });
+
+  it("init 行の停止の登録が投げても worker は回収済みで、登録できなかった停止は exit に載らない", async () => {
+    let repair!: () => void;
+    const f = await stoppedMidRun("task-init-stop-throws", [DRIFTED], (db) => { repair = failQuarantineQuestion(db); });
+
+    expect(f.feed).toThrow("quarantine write failed");
+
+    expect(f.reclaimed()).toBe(1);
+    repair();
+    expect(f.exit().stop).toBeUndefined();
+  });
+
+  it("init 行の後に見つけた停止は exit の停止に載らない —— 報告なき exit の failure question を残す(ADR 0473 決定2)", async () => {
+    const f = await stoppedMidRun("task-mid-stop-not-carried", [initLine(WORK_SURFACE), DISCOVERY, DISCOVERY]);
+    f.feed();
+
+    expect(f.reclaimed()).toBe(1);
+    expect(openQuarantineValues(f.db, "harnessContainment")).toEqual(["claude-code"]);
+    expect(f.exit().stop).toBeUndefined();
+  });
+
+  it.each([
+    ["行の拒否・認証・init 行", [404, 401], { refusal: { provider: "anthropic", cause: "api_404" } }],
+    ["認証・init 行", [401], { registered: { quarantine: "providerAuth", value: "anthropic" } }],
+  ] as const)("同じ session に重なった停止(%s)は先に当たる1つだけを渡し、認証の停止は渡さないときも登録する", async (_, statuses, handed) => {
+    const f = await stoppedMidRun(`task-stops-overlap-${statuses.length}`, [DRIFTED, ...statuses.map(failedResult)]);
+    f.feed();
+
+    const facts = f.exit();
+    expect(facts.stop).toMatchObject(handed);
+    fireWrites(facts);
+    expect(openQuarantineValues(f.db, "providerAuth")).toEqual(["anthropic"]);
+    expect(openQuarantineValues(f.db, "tableRow")).toEqual([]); // 行の拒否を登録するのは盤面
+  });
+
+  it("同じ task の後の session が走っているとき、前の session の exit は走行中の印を外さない —— 畳み込み停止は後の session に届く", async () => {
+    const f = await makeWorker();
+    const task = f.start("task-restarted");
+    await vi.waitFor(() => expect(f.calls).toHaveLength(1));
+    f.worker.start(task, sessionId(f.db, "task-restarted-again"), f.setting(task));
+    await vi.waitFor(() => expect(f.calls).toHaveLength(2));
+
+    f.emitExitAt(0, 0, null);
+    f.worker.gracefulStop(task.id);
+
+    expect(f.killedByProcess[1]).toEqual(["SIGTERM"]);
   });
 
   it("セッションの stream-json を全量ファイルに記録する(監査性)", async () => {
@@ -5269,7 +5424,7 @@ describe("上限到達による中断(issue #467 / ADR 0104)", () => {
     // pickup が checkout に対してすること(ブランチ規律 + ref のスナップショット + task の checkout)を
     // 実物で通してから spawn する —— tree rule はその基準に対して退避する
     const { task, place } = await startInCheckout("task-capped-ordering", ws.path);
-    // ADR 0109 決定4: root の exit を観測した adapter はその場で強制回収を撃つ。ここで
+    // ADR 0109 決定4: root の exit を観測した盤面はその場で強制回収を撃つ。ここで
     // 測りたいのは「送達も exit も観測ではない」なので、force では空にならないホスト —
     // 行儀よく exit しない子孫が残っている session — を明示的にスクリプトする。
     const session = String(sessionId(db, task.id));
@@ -5792,7 +5947,7 @@ describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
     expect(f.recorded()).toEqual([]);
   });
 
-  /** adapter が `exit` を聞く配線だけが投げる子 —— 1つ目の `exit` は容器の器が聞く。 */
+  /** `WorkerSessions` が `exit` を聞く配線だけが投げる子 —— 1つ目の `exit` は容器の器が聞く。 */
   function brokenWiring() {
     const recorder = recordingSpawn();
     const containers = passthroughContainers((command, args, opts) => {
