@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { GH_CLI_VERSION } from "../src/gh-cli-version.js";
 import { loadRegistry } from "../src/registry.js";
+import { stampTaskRecord } from "../src/workspace.js";
 import {
   type UpdateWorkspaceInput,
   updateWorkspace,
@@ -167,6 +168,11 @@ describe("出元 repo の宣言(ADR 0395 決定2)", () => {
     const { checkout, github, entry } = await headRepoBoard();
     github.scriptForkPrCredentialSettings(["send_secrets_and_variables"]);
     git(checkout.path, "branch", "task/aaa");
+    // ADR 0419 決定7: 行と今の宣言に一致する記録を持つブランチ —— 拒否が止めなければ送られる
+    t.db.prepare(
+      "INSERT INTO tasks (id, type, status, title, purpose, completion_criteria, workspace, sort_key, created_at) VALUES ('aaa', 'work', 'cancelled', 't', 'p', 'c', 'lagoon', 1, '2026-12-29T00:00:00.000Z')",
+    ).run();
+    stampTaskRecord(t.db, "aaa", { name: "lagoon", path: checkout.path, repo: "https://github.com/acme/lagoon.git" });
     const fork = await tempDir("tidepool-fork-");
     git(fork, "init", "--bare", "-b", "main");
     const calls = await shimGit({ route: ["https://github.com/acme/fork.git", fork] });
