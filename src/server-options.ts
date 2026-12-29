@@ -468,8 +468,8 @@ function registrySource(board: BoardComposition): RegistrySource | undefined {
 /** ADR 0052 決定2 の**起動時**の refresh 点で、レジストリ可用性の検査を丸ごと撃つ。`buildServerOptions` の先頭で、
  *  registry を1文字も読む前に撃つ。
  *
- *  順序がこの関数の本体である。合成 root は `workspace`(workspaceConfig)と
- *  draft の candidates を**その場で**読むので、refresh を後ろに置くと —— 例えば
+ *  順序がこの関数の本体である。合成 root は `workspace`(workspaceConfig)を
+ *  **その場で**読むので、refresh を後ろに置くと —— 例えば
  *  `startServer` の中に置くと —— remote-tracking ref が欠けた盤面では読みのほうが
  *  先に落ち、fail-open が働く前に起動が終わる。`git remote remove` は tracking ref
  *  も一緒に消すため、これは机上の話ではない: quarantine question 自身が人間に促す
@@ -478,7 +478,7 @@ function registrySource(board: BoardComposition): RegistrySource | undefined {
  *
  *  決定4 の fail-open: 失敗しても騒ぐだけで、起動は拒まず quarantine も立てない
  *  (床は pickup ゲートの1枚)。fetch が失敗し**かつ** ref も無ければ直後の起動時の読みも
- *  落ちる —— そこも起動は拒まず(`bootWorkspace` / `bootCandidates`、ADR 0052 決定4)、止まりは読み込みの1点が立てる
+ *  落ちる —— そこも起動は拒まず(`bootWorkspace`、ADR 0052 決定4)、止まりは読み込みの1点が立てる
  *  (ADR 0403 決定5)。この関数が変えるのは「諦める前に1回 fetch を試す」ことと、git の生のエラーより先に理由が journal に
  *  出ることである。registry clone の default branch の食い違い(ADR 0377 決定7)も同じ検査なので、ここでは騒ぐだけ。 */
 async function bootRegistryCheck(board: BoardComposition): Promise<void> {
@@ -556,17 +556,6 @@ function withoutBootWorkspace(
     available: false,
     reason: "the board started without its own workspace because the registry could not be read at startup; restart the board, then answer",
   });
-}
-
-/** draft の候補は Board call の口を組んだときの写し(起動時の読み)。読めなければ騒ぐだけで、候補なしで起草する(ADR 0052 決定4)。 */
-function bootCandidates(board: BoardComposition, db: Db): RegistryCandidates | undefined {
-  try {
-    return registryCandidates(board, db);
-  } catch (err) {
-    if (!(err instanceof RegistryUnreadableError)) throw err;
-    console.error(`[registry] the task draft's registry candidates could not be read at startup; drafts go without them: ${err.reason}`);
-    return undefined;
-  }
 }
 
 /** ADR 0040 の boot 一斉検査の対象: 登録済み workspace 全件。他の resolver たちと
@@ -692,7 +681,7 @@ function listAgentsResolver(board: BoardComposition, load: LoadRegistry): (() =>
       .map((agent) => ({ name: agent.name, description: agent.description }));
 }
 
-/** Assignee/workspace candidates for the registration screen (issue #12).
+/** Assignee/workspace candidates for the registration screen and the task draft (issue #12).
  *  Without a registry there's nothing to suggest from. */
 function registryCandidates(board: BoardComposition, db: Db): RegistryCandidates | undefined {
   if (!board.registryDir) return undefined;
@@ -715,7 +704,7 @@ function registryCandidates(board: BoardComposition, db: Db): RegistryCandidates
  *  either, so the board runs the LoggingWorker with drafting off too. */
 function draftClientFactory(board: BoardComposition, call: BoardCall, db: Db, rereadUsage: () => Promise<void>): DraftClient | undefined {
   if (!board.registryDir) return undefined;
-  return new ClaudeDraftClient({ candidates: bootCandidates(board, db), db, now: () => board.clock.now(), rereadUsage, exec: execThrough(call, "task draft") });
+  return new ClaudeDraftClient({ candidates: () => registryCandidates(board, db), db, now: () => board.clock.now(), rereadUsage, exec: execThrough(call, "task draft") });
 }
 
 /** The settings surface's workspace verbs (issue #57), bound to this board's
@@ -857,7 +846,7 @@ function boardCallers(board: BoardComposition, call: BoardCall, db: Db, rereadUs
  *  境界の下に新しいテスト層を作る話ではない。 */
 export async function buildServerOptions(board: BoardComposition, db: Db): Promise<ServerOptions> {
   // ADR 0052 決定2: **registry を読む前に**起動時 refresh を撃つ。下の resolver
-  // 群のうち `workspace` と draft の candidates はその場で読むので、順序が要件。
+  // 群のうち `workspace` はその場で読むので、順序が要件。
   const registry = registrySource(board);
   await bootRegistryCheck(board);
   // ADR 0024 / issue #50: token が無ければ識別情報も無く、GitHub 機能は

@@ -221,7 +221,7 @@ export function waitingTaskIds(deps: WaitReadDeps): string[] {
 /** 人間担当の未決着の task の読み。依存は止めずに見せるだけなので、status は変えない(ADR 0528 決定8)。 */
 export const readYourTasks = (deps: WaitReadDeps) => Promise.all(listYourTasks(deps.db).map((row) => withWaitedFor(deps, row, NO_PICKUP_WAITS)));
 
-/** 人間面の盤面の一覧の読み。行の全部の欄をここで組む(ADR 0525 決定1)—— task 1件の読みだけの欄は足さない。同期で、`blockingRootFor` の registry の読みのほかは何も書かない。
+/** 人間面の盤面の一覧の読み。行の全部の欄をここで組む(ADR 0525 決定1)—— task 1件の読みだけの欄は足さない。同期で、`blockingRootFor` と積み残しの場所の registry の読みのほかは何も書かない。
  *  宣言は行の種類で分ける: `discards` は question の注釈にもあり、question でない行の宣言が question の行の欄を落とさない。 */
 export function readBoard<Omitted extends "landing_state" | "landing_wait" | "discards" | "falling_roots" = never>(deps: BoardReadDeps, omitted: { nonQuestion: Omissions<Omitted> }) {
   const { db } = deps;
@@ -234,7 +234,7 @@ export function readBoard<Omitted extends "landing_state" | "landing_wait" | "di
           ...undeclaredFields(
             {
               landing_state: () => landingState(db, row),
-              landing_wait: () => landingWait(db, row),
+              landing_wait: () => landingWait(db, row, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)),
               // 直接の cancel が倒す未決着の根(ADR 0384 決定4)
               falling_roots: () => fallingRoots(db, row, blockingRoot),
               // 直接の cancel が捨てる成果(ADR 0271 決定5)。その門は保存された行で判定する —— 応答の行の status と assignee は表示用に導いた値
@@ -258,7 +258,7 @@ function declaredCompletionOf(deps: TaskReadDeps, task: Task): Pick<WireContract
 
 /** 人間面の task 1件の読み。`task` は保存された行で、注釈と条件はこれで判定する —— 応答の行の status と assignee は表示用に導いた値である。
  *  全部の欄をここで組む(ADR 0525 決定1)。盤面は同期の1区間で読み、待っている依存だけを GitHub から後で足す。`blockingRootFor` と
- *  木の文脈の欄の registry の読みのほかは何も書かない。無い task を断るのは口。 */
+ *  積み残しの場所と木の文脈の欄の registry の読みのほかは何も書かない。無い task を断るのは口。 */
 export async function readTask<Omitted extends "landing_state" | "landing_wait" | "yet_to_land" | "human_stops" | "placed_roots" | "github_writes" | "interview_room" | "posed_head" = never>(
   deps: TaskReadDeps,
   task: Task,
@@ -278,7 +278,7 @@ export async function readTask<Omitted extends "landing_state" | "landing_wait" 
         github_writes: () => githubWrites(db, task.id),
         ...(task.type !== "question" && {
           landing_state: () => landingState(db, task),
-          landing_wait: () => landingWait(db, task),
+          landing_wait: () => landingWait(db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)),
           // ADR 0516 決定8: 完了した根でも、着地が終わるまでは「CI の赤を追わない」を編集できる
           yet_to_land: () => yetToLand(db, task.id),
         }),
@@ -397,15 +397,16 @@ export async function readQueue<Omitted extends keyof QueueFrame = never>(
 export function questionAnnotations(
   db: Db,
   task: Task | BoardTask,
-  /** 宛先の question の候補を読む registry(ADR 0459 決定5)。Absent → registry の無い盤面の候補。 */
-  registry: RecipientRegistry = {},
+  /** 宛先の question の候補を読む registry(ADR 0459 決定5)と、着地 question の積み残しを読む workspace の解決。Absent → registry の無い盤面の候補で、
+   *  積み残しは読まない。 */
+  deps: RecipientRegistry & Partial<Pick<BoardReadDeps, "workspace" | "resolveWorkspace">> = {},
 ) {
   // ADR 0456 決定2: 人間にだけ見せる Interview の文は、親が受験者という事実から示す —— purpose には入れない
   const examineeParent = task.parent_id !== null && getTask(db, task.parent_id)?.interview_target_id != null;
   return {
     only_this_target: examineeParent,
     cancel_may_end_interview: examineeParent && task.question_cancel_option !== null,
-    landing: landingAnnotation(db, task),
+    landing: landingAnnotation(db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)),
     approval: approvalAnnotation(db, task),
     moved: movedPins(db, task.question_proposal),
     blocking: questionBlocking(db, task.id),
@@ -416,7 +417,7 @@ export function questionAnnotations(
     falling_roots: fallingRoots(db, task),
     room_rca_choice: roomRcaChoice(db, task),
     option_descriptions: optionDescriptions(db, task),
-    recipient: recipientAnnotation(task, registry),
+    recipient: recipientAnnotation(task, deps),
     // ADR 0485 決定3: 取り置きの question の欄が、盤面が持つ checkout の数と大きさを出す
     held_checkout: task.question_kept_pickup !== null ? { held: holdsCheckout(db, task.parent_id!, task.question_kept_pickup), board: heldCheckoutTotals(db) } : null,
     allowlist_refusals: questionAllowlistRefusals(db, task),

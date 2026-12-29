@@ -1135,6 +1135,17 @@ it("解かずに置いた conflict の注釈は、着地の門が閉じて merge
   expect(conflictNote(c)).toBe(true);
 });
 
+it("解かずに置いた conflict の注釈は、積み残しがあって merge の回答が拒まれる間は出ない", async () => {
+  const c = await leftConflicting("left-lacking-content");
+  const shown = () => landingAnnotation(c.db, openPrMergeQuestion(c.db)!, () => c.workspace);
+  expect(shown()).toEqual({ blocked_by: null, conflict_awaits_merge: true });
+
+  git(c.workspace.path, "checkout", c.target);
+  commitWork(c.workspace.path, "repair.txt", "fixed\n");
+
+  expect(shown()).toEqual({ blocked_by: null, content_left_behind: true });
+});
+
 it("未報告の question の PR は、報告された check が緑なら CONFLICTING でも置かれず、キューに戻って解き手が立つ", async () => {
   const c = await askedUnreported("left-not-requeued");
   c.publish("feature.txt", "protected version\n", "move main on GitHub");

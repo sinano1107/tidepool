@@ -1,8 +1,9 @@
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { appendEvent } from "../src/events.js";
-import { recordPrOpened } from "../src/tasks.js";
+import { listBoard, recordPrOpened, registerTask, type Task } from "../src/tasks.js";
+import type { WorkspaceConfig } from "../src/workspace.js";
 import { fakeHead } from "../tests/fakes.js";
-import { completedWork, HOUR, mcpClient, registerQuestion, registerWork, settleReviews, type Tidepool } from "../tests/harness.js";
+import { completedWork, git, HOUR, mcpClient, registerQuestion, registerWork, settleReviews, type Tidepool } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
 /** 着地 question を盤面の DB へ直に立てる — `registerLocalMergeQuestion` と同じ形
@@ -99,4 +100,44 @@ test("人間の merge の回答を待つ conflict の注釈が付いた question
   await expect(page.getByText(/^this PR conflicts with the protected branch — answer merge/)).toBeVisible();
   await expect(page.getByText(/merge is refused until/)).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^merge/ })).toBeVisible();
+});
+
+/** 盤面の DB へ直に登録した根 —— `registerWork` の口は poll を撃ち、拾いがタスクブランチを切る。 */
+const rootOf = (t: Tidepool, title: string) =>
+  registerTask(t.db, { type: "work", title, purpose: "p", completion_criteria: "c" }, t.clock.now(), BOARD_ACTOR_ID, "board");
+
+/** `root` に PR を開き、その merge question の id を返す。盤面が push した記録の head は checkout に無いので、根のブランチがあれば積み残しと読む。 */
+function leftBehindPr(t: Tidepool, workspace: WorkspaceConfig, root: Task, prNumber: number) {
+  recordPrOpened(t.db, root, prNumber, fakeHead(prNumber), t.clock.now(), { merge: "escalate" }, undefined);
+  git(workspace.path, "branch", `task/${root.id}`);
+  return listBoard(t.db).find((row) => row.question_pending_merge_pr === prNumber)!.id;
+}
+
+test("積み残しのある着地 question はカードが残って hold と答えられ、ready to land に数えず、merge が拒まれる理由を添える", async ({ boot, workspace, page }) => {
+  const place = await workspace("left-behind");
+  const t = await boot({ workspace: place });
+  landQuestion(t, rootOf(t, "the branch that is ready").id, "land completed task: the branch that is ready");
+  const lacking = leftBehindPr(t, place, rootOf(t, "the PR that lacks a repair"), 7);
+  const both = rootOf(t, "the PR that also waits for main");
+  const lackingAndWaiting = leftBehindPr(t, place, both, 8);
+  appendEvent(t.db, {
+    taskId: both.id, at: t.clock.now(), actorId: BOARD_ACTOR_ID, origin: "board",
+    payload: { kind: "ci_protected_branch_checked", pr_number: 8, head: fakeHead(8), base: "b".repeat(40), result: "failure" },
+  });
+
+  await page.goto(t.baseUrl);
+  await page.getByRole("button", { name: "Merge decisions" }).click();
+
+  await expect(page.getByText("1 branch ready to land.")).toBeVisible();
+  const missing = "some finished work is missing from what would merge — merge is refused until it is there";
+  await expect(page.getByTestId(`landing-wait-${lacking}`)).toHaveText(missing);
+  await expect(page.getByTestId(`landing-wait-${lackingAndWaiting}`)).toHaveText(
+    `this PR waits for the protected branch, whose CI is red — merge is refused until the PR's own CI is green · ${missing}`,
+  );
+
+  const card = page.getByTestId(`question-card-${lacking}`);
+  await card.getByRole("button", { name: /^hold/ }).click();
+  await card.getByRole("button", { name: "Submit" }).click();
+  await expect(card.getByRole("button", { name: "Submit" })).toHaveCount(0);
+  await expect(card.getByRole("alert")).toHaveCount(0);
 });

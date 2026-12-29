@@ -28,7 +28,7 @@ import type { Task } from "../src/tasks.js";
 import { TranscriptStore } from "../src/transcript-store.js";
 import { restoreBaseline } from "../src/workspace.js";
 import { composition } from "./board-composition.js";
-import { asBoardCall, closedCodexSkillsCall, containerHarness, FakeClock, FakeContainerRuntime, fakeContainers, healthyOpenai, recordingSpawn, withHealthyUsage } from "./fakes.js";
+import { asBoardCall, boardCallStream, CLI_ENVELOPE_USAGE, closedCodexSkillsCall, containerHarness, FakeClock, FakeContainerRuntime, fakeContainers, healthyOpenai, noUsageReread, recordingSpawn, withHealthyUsage } from "./fakes.js";
 import { api, type BootOptions, bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, initWorkspaceCheckout, leaveBaseline, makeWorkspace, questions, queueWork, recordCheckoutAtWorkspace, servedQuarantineQuestion } from "./harness.js";
 import { breakRegistry, commitWorkspaceDeletion, makeRegistry, makeRemoteBackedRegistry, setWorkspaceEntry } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -190,7 +190,7 @@ it("remote-backed registry を宣言した盤面は到達性検査を持ち、re
 // を直すための remote の張り直し)の直後がこの状態になる。ここで起動を拒むと、
 // ADR 0036 が復旧経路と定めた人間面ごと開かない —— 機能が指示した修理手順を機能
 // 自身が塞ぐ。起動時 refresh を `startServer` ではなく合成 root の先頭に置くのは
-// このためで、`workspace` と draft の candidates はここで即座に registry を読む。
+// このためで、`workspace` はここで即座に registry を読む。
 it("origin/main がまだ無い remote-backed 盤面でも、起動時 refresh が先に走って合成できる(ADR 0052)", async () => {
   const { registryDir } = await makeRemoteBackedRegistry();
   // remote は生きているが tracking ref だけが無い = 張り直した直後の姿
@@ -346,6 +346,47 @@ it.each([
   expect(openQuarantineValues(db, "registryUnreadable")).toEqual([]);
 });
 
+/** 合成 root が組んだ下書きの口と、それが model へ送った prompt。model は `answer` を返す。 */
+async function composedDraft(registryDir: string, answer: { current: object }) {
+  const db = openDb(":memory:");
+  const options = await buildServerOptions({ ...composition(), registryDir, workspaceName: "tidepool", defaultAgentName: "deckhand" }, db);
+  const prompts: string[] = [];
+  const call = asBoardCall(async (spec: { input: string }) => {
+    prompts.push(spec.input);
+    return { exitCode: 0, stdout: boardCallStream({ ...CLI_ENVELOPE_USAGE, result: JSON.stringify(answer.current) }), stderr: "" };
+  });
+  return { db, options, prompts, draft: options.boardCallers!(call, noUsageReread.rereadUsage).draftClient! };
+}
+const DRAFTED = { title: "t", purpose: "p", completion_criteria: "c" };
+
+it("盤面を組んだ後に registry へ足した agent と workspace が、次の task の下書きの prompt に載る", async () => {
+  const registryDir = await makeRegistry();
+  const { options, prompts, draft } = await composedDraft(registryDir, { current: DRAFTED });
+  await options.agentAdmin!.create!({ name: "keeper", authority: "standard", provider: "anthropic", description: "d", skills: [], systemPrompt: "" });
+  setWorkspaceEntry(registryDir, "lagoon", "path", "/nonexistent/lagoon");
+
+  await draft.draftTask("dump", "English");
+
+  expect(prompts).toEqual([expect.stringContaining("Known assignees: deckhand, keeper, human. Known workspaces: tidepool, lagoon. ")]);
+});
+
+// ADR 0403 決定5: 人間の要求も読み込みの1点を通り、その場でエラーが返る
+it("盤面を組んだ後に registry が読めなくなると、task の下書きは model を呼ばずに失敗して registryUnreadable を立て、候補を使わない完了の下書きと issue の検査は registry を読まずに答える", async () => {
+  const registryDir = await makeRegistry();
+  const answer = { current: {} };
+  const { db, prompts, draft } = await composedDraft(registryDir, answer);
+  breakRegistry(registryDir);
+
+  await draft.draftCompletion("dump", "English", []);
+  answer.current = { ok: true };
+  await draft.inspectIssue({ title: "t", body: "b", comments: [] });
+  expect({ calls: prompts.length, stops: openQuarantineValues(db, "registryUnreadable") }).toEqual({ calls: 2, stops: [] });
+
+  answer.current = DRAFTED;
+  await expect(draft.draftTask("dump", "English")).rejects.toThrow(RegistryUnreadableError);
+  expect({ calls: prompts.length, stops: openQuarantineValues(db, "registryUnreadable") }).toEqual({ calls: 2, stops: [null] });
+});
+
 // 同じ接続しか無いので、止まりは transaction を抜けた後に立て直される —— 観測は1 tick 後
 it("registry の読み込みを transaction の中で呼んで rollback しても、registryUnreadable は残る", async () => {
   const registryDir = await makeRegistry();
@@ -359,7 +400,7 @@ it("registry の読み込みを transaction の中で呼んで rollback して�
   expect(openQuarantineValues(db, "registryUnreadable")).toEqual([null]);
 });
 
-// 起動時の読み(盤面自身の workspace・draft の候補の写し・boot の一斉検査)は騒ぐだけ(ADR 0052 決定4)—— 床は pickup の門
+// 起動時の読み(盤面自身の workspace・boot の一斉検査)は騒ぐだけ(ADR 0052 決定4)—— 床は pickup の門
 it("registry が読めない盤面の起動は組み立てを拒まず、騒いで registryUnreadable を1枚立てる", async () => {
   const registryDir = await makeRegistry();
   breakRegistry(registryDir);
@@ -373,11 +414,11 @@ it("registry が読めない盤面の起動は組み立てを拒まず、騒い�
 
   expect({
     workspace: options.workspace,
-    warned: error.mock.calls.flat().join(" "),
+    warned: error.mock.calls.map((call) => call.join(" ")),
     stops: openQuarantineValues(db, "registryUnreadable"),
   }).toEqual({
     workspace: undefined,
-    warned: expect.stringMatching(/own workspace could not be read at startup[\s\S]*registry candidates could not be read at startup/),
+    warned: [expect.stringContaining("own workspace could not be read at startup")],
     stops: [null],
   });
   error.mockRestore();

@@ -331,15 +331,17 @@ interface ApprovalAnnotation {
   raises_parent_risk: boolean;
 }
 
-/** PR が動いていない理由(ADR 0516 決定3・5、src/landing.ts の landingWait): 決着していない CI 修理子かその担当を選ぶ question の id と、待っている
- *  保護ブランチの commit とその理由。 */
+/** 着地が動いていない理由(src/landing.ts の landingWait): 決着していない CI 修理子かその担当を選ぶ question の id と、待っている
+ *  保護ブランチの commit とその理由(ADR 0516 決定3・5)と、積み残し(あるときだけ載る。門ではない別の待ち —— ADR 0231 決定3)。 */
 export interface LandingWait {
   ci_repair?: string;
   ci_protected_branch_wait?: { base: string; result: "failure" | "cancelled" | "unreported" };
+  content_left_behind?: true;
 }
 
 /** 着地 question の注釈(ADR 0092 決定4, src/landing.ts の landingAnnotation)。question 行にだけ載り、着地 question なら非 null で
- *  `blocked_by` が回答可否、一般 question は null。`conflict_awaits_merge` は、`blocked_by` が null で、PR が保護ブランチと conflict していて、盤面が人間の `merge` の回答を契機に
+ *  `blocked_by` は着地の門が閉じている理由、一般 question は null。`blocked_by` が null でも、`content_left_behind` などの待ちがある間 `merge` は拒まれる。
+ *  `conflict_awaits_merge` は、`blocked_by` が null で積み残しも無く、PR が保護ブランチと conflict していて、盤面が人間の `merge` の回答を契機に
  *  解くこと(ADR 0482 の Status 追記)—— 答えれば進むので、答えても進まない `LandingWait` には入れない。 */
 export interface LandingAnnotation extends LandingWait {
   blocked_by: "attached_children" | "live_receivers" | "objections" | null;

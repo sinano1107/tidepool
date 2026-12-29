@@ -13,6 +13,7 @@ import {
   completeIntegrationReviews,
   completeViaMcp,
   GIT_FIXTURE_TEST_TIMEOUT,
+  git,
   HOUR,
   makeWorkspace,
   questions,
@@ -98,6 +99,27 @@ it("PR が動いていない理由を、一覧と単体ビューの根の行が�
 
   expect(rows.find((row: any) => row.id === queued.id).landing_wait).toEqual(wait);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${queued.id}`)).json.landing_wait).toEqual(wait);
+});
+
+it("積み残しは、着地 question の landing と根の行の landing_wait の両方を、一覧と単体ビューで運ぶ", async () => {
+  const workspace = await makeWorkspace("sandbox");
+  t = await bootTidepool({ workspace });
+  const queued = queuedForAutoMerge(t.db, t.clock.now(), "tako");
+  // 盤面が push した記録の head は checkout に無いので、根のブランチがあれば積み残しと読む
+  git(workspace.path, "branch", `task/${queued.id}`);
+  const question = registerQuestion(t, {
+    title: "land it",
+    purpose: "a human decides whether to land",
+    completion_criteria: "the answer is recorded",
+    question: [{ title: "land it", options: ["merge", "hold"], recommendation: "merge" }],
+    question_kind: { kind: "pr_merge", task_id: queued.id, pr: 7, tip: null, outside: null, missingBranches: null, reason: "pr_opened" },
+  });
+  const listed = (await api(t.baseUrl, "GET", "/api/tasks")).json;
+  const row = (id: string) => listed.find((task: any) => task.id === id);
+  const single = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}`)).json;
+
+  for (const read of [row(question.id), await single(question.id)]) expect(read.landing).toMatchObject({ content_left_behind: true });
+  for (const read of [row(queued.id), await single(queued.id)]) expect(read.landing_wait).toEqual({ content_left_behind: true });
 });
 
 it("削除の扉が着地を終えた done の work の行は、着地の状態 workspace_deleted と PR の番号を運ぶ(ADR 0421 決定2)", async () => {

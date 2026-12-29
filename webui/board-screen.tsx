@@ -19,7 +19,7 @@ type BoardScreenTask = NonNullable<import('../design-system/components/board/Tas
   settledByObservation?: string;
   /** done の work の行の着地の状態の札の文言(ADR 0265 決定7)。 */
   landingState?: string;
-  /** PR を開いた根と、その merge question の、PR が動いていない理由の札の文言(ADR 0516 決定3・5)。 */
+  /** PR を開いた根と、着地 question の、着地が動いていない理由の札の文言(ADR 0516 決定3・5、積み残し)。 */
   landingWait?: string;
   /** Interview の root の実環境 / 受験者の面接室の札の文言(ADR 0273 決定8)。 */
   interviewPlace?: string;

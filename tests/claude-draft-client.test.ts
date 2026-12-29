@@ -151,12 +151,12 @@ describe("ClaudeDraftClient", () => {
     const client = new ClaudeDraftClient({
       ...noUsageReread,
       db,
-      candidates: {
+      candidates: () => ({
         assignees: ["reef-crab", "deckhand"],
         builtIns: [],
         workspaces: ["tidepool", "sandbox"],
         icons: {},
-      },
+      }),
       exec: async (_command, args, _env, input) => {
         calls.push({ args, input });
         return boardCallStream({
@@ -180,7 +180,7 @@ describe("ClaudeDraftClient", () => {
     const client = new ClaudeDraftClient({
       ...noUsageReread,
       db,
-      candidates: { assignees: ["deckhand", "fugu", "human"], builtIns: ["fugu"], workspaces: ["tidepool"], icons: {} },
+      candidates: () => ({ assignees: ["deckhand", "fugu", "human"], builtIns: ["fugu"], workspaces: ["tidepool"], icons: {} }),
       exec: async (_command, args, _env, input) => {
         calls.push({ args, input });
         return boardCallStream({ ...CLI_ENVELOPE_USAGE, result: JSON.stringify({ title: "t", purpose: "p", completion_criteria: "c" }) });
