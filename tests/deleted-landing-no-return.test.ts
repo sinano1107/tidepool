@@ -37,6 +37,7 @@ import {
   reefWithPrRootAndChild,
   registeredReef,
   reRegister,
+  reRegisterOnFreshClone,
   settleRepairNotMergedBack,
   tearDownRepair,
   withTasksSetAside,
@@ -72,16 +73,6 @@ async function reefWithPrRoot() {
     await createWorkspace({ name: "reef", mode: "register", path, confirm: true }, { ...reef.admin, db });
   };
   return { db, clock, reef, github, landing, root, doorLeaving, register };
-}
-
-/** `reefWithPrRootAndChild` の checkout の fresh clone に、削除の扉 → 登録の扉で `reef` を登録し直す。 */
-async function reRegisterOnFreshClone(c: Awaited<ReturnType<typeof reefWithPrRootAndChild>>) {
-  const old = c.workspace;
-  const path = await tempDir("tidepool-reef-fresh-");
-  git(path, "clone", "--quiet", old.repo!, ".");
-  git(path, "remote", "add", "head-repo", old.head_repo!);
-  await reRegister(c.db, c.reef, { ...old, path }, () => rmSync(old.path, { recursive: true, force: true }), c.landing);
-  return c.reef.resolve("reef");
 }
 
 /** scheduler の poll(収束を撃つ)を `times` 回回し、worker と console.error の spy を返す。 */
