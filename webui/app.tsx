@@ -160,10 +160,14 @@ const PROTECTED_BRANCH_WAIT_COPY = {
   cancelled: 'whose CI was cancelled',
   unreported: 'whose CI has not reported',
 } satisfies Record<NonNullable<import('../src/wire-contract').LandingWait['ci_protected_branch_wait']>['result'], string>;
-/** PR が動いていない理由の文(ADR 0516 決定3・5)—— 盤面の札と triage の merge 判断が同じ文を出す。`ci_repair` は修理の担当を選ぶ question のこともあるので、
- *  修理が走っているとは言わない。 */
-const landingWaitText = ({ ci_repair, ci_protected_branch_wait: wait }: import('../src/wire-contract').LandingWait): string =>
-  [ci_repair && 'waits for its CI repair', wait && `waits for the protected branch, ${PROTECTED_BRANCH_WAIT_COPY[wait.result]}`].filter(Boolean).join(' · ');
+/** 着地が動いていない理由の文 —— 盤面の札と triage の merge 判断が同じ文を出す。`ci_repair` は修理の担当を選ぶ question のこともあるので、
+ *  修理が走っているとは言わない(CI 修理と保護ブランチの待ちは ADR 0516 決定3・5)。積み残し(門ではない別の待ち —— ADR 0231 決定3)は、昇格を abandon した後は盤面が運ばないので、運んでいる途中とは言わない。 */
+const landingWaitText = ({ ci_repair, ci_protected_branch_wait: wait, content_left_behind }: import('../src/wire-contract').LandingWait): string =>
+  [
+    ci_repair && 'waits for its CI repair',
+    wait && `waits for the protected branch, ${PROTECTED_BRANCH_WAIT_COPY[wait.result]}`,
+    content_left_behind && 'some finished work is missing from what would merge',
+  ].filter(Boolean).join(' · ');
 /** 待っている依存の1件の文(ADR 0528 決定8)。相手の issue を持つ task の状態と、祖先から下った待ちならその祖先の issue までを言い、task の id は詳細だけが添える。 */
 const waitedDependencyText = (waited: WaitedIssue): string => {
   const from = waited.inherited_from;
@@ -525,7 +529,7 @@ function mapData(
     .map((q) => ({
       ...toQuestionCardShape(q, icons),
       // 着地 question(purely-local の land question / PR の merge question)は
-      // `landing` を持ち、その blocked_by が回答可否 — 一般 question は null
+      // `landing` を持ち、その blocked_by は着地の門が閉じている理由 — 一般 question は null
       // (ADR 0092 決定4)。判定は盤面側、triage-screen は描画だけ
       landing: q.landing ?? null,
     }));
