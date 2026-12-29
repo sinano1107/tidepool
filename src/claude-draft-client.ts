@@ -159,9 +159,11 @@ function buildInspectionPrompt(issue: DeliveredIssue): string {
 
 export interface ClaudeDraftClientOptions {
   /** Assignee/workspace candidates (issue #12's registryCandidates) to steer
-   *  the drafted assignee/workspace toward known names. Absent → the model
-   *  drafts those fields freely. */
-  candidates?: RegistryCandidates;
+   *  the drafted assignee/workspace toward known names, read at every task
+   *  draft: a snapshot would miss agents/workspaces created live through
+   *  settings. A failed read fails the draft (ADR 0403 決定5). Absent → the
+   *  model drafts those fields freely. */
+  candidates?: () => RegistryCandidates | undefined;
   /** the board whose execution-setting table and Anthropic window each call reads (ADR 0192) */
   db: Db;
   now: () => Date;
@@ -173,7 +175,7 @@ export interface ClaudeDraftClientOptions {
 /** The real DraftClient (issue #25): a headless one-shot `claude -p` call,
  *  same ExecFn process boundary ClaudeCodeWorker's checkUsage() uses. */
 export class ClaudeDraftClient implements DraftClient {
-  private readonly candidates?: RegistryCandidates;
+  private readonly candidates?: () => RegistryCandidates | undefined;
   private readonly db: Db;
   private readonly now: () => Date;
   private readonly rereadUsage: () => Promise<void>;
@@ -192,7 +194,7 @@ export class ClaudeDraftClient implements DraftClient {
     language: string,
     context?: ChildDraftContext,
   ): Promise<BoardCallAnswer<TaskDraft>> {
-    return (await this.run(buildPrompt(dump, language, this.candidates, context), taskDraftSchema)) as BoardCallAnswer<TaskDraft>;
+    return (await this.run(buildPrompt(dump, language, this.candidates?.(), context), taskDraftSchema)) as BoardCallAnswer<TaskDraft>;
   }
 
   async draftCompletion(dump: string, language: string, fields: readonly TreeContextDeclaration[], prBodyForm?: string): Promise<BoardCallAnswer<CompletionInput>> {
