@@ -122,7 +122,10 @@ function codexSkillNameOf(header: string | undefined, directory: string): string
   }
 }
 
-const codexSkillName = (file: SkillFile, directory: string): string | undefined => codexSkillNameOf(readRegularSkill(file, readSkillFrontmatter), directory);
+/** SKILL.md の全文からの呼び名。 */
+const codexSkillNameIn = (content: string, directory: string): string | undefined => codexSkillNameOf(splitFrontmatter(normalizeCheckoutFrontmatter(content))?.frontmatter, directory);
+
+const codexSkillName = (file: SkillFile,directory: string): string | undefined => codexSkillNameOf(readRegularSkill(file, readSkillFrontmatter), directory);
 
 /** 重なった1つの名前: `.tidepool/skills/` の entry と、同じ名前の checkout の置き場の entry(どれも tree の path)。 */
 export type SkillNameOverlap = { name: string; paths: string[] };
@@ -168,7 +171,7 @@ function codexSkillNamesUnder(read: CheckoutRead, start: string, startReal: stri
     if (at === undefined) return;
     const entry = read(at);
     if (entry?.kind === "file" && posix.basename(path) === "SKILL.md") {
-      const name = codexSkillNameOf(splitFrontmatter(normalizeCheckoutFrontmatter(entry.content))?.frontmatter, posix.basename(posix.dirname(path)));
+      const name = codexSkillNameIn(entry.content, posix.basename(posix.dirname(path)));
       if (name !== undefined) names.push(name);
     }
     if (entry?.kind !== "dir" || seen.has(at)) return;
@@ -262,19 +265,27 @@ export function ownSkillKeyViolations(
 }
 
 /** ADR 0472 決定3・6: `commit` の tree の skill のうち、鍵が違反していて、定義の `skills` がその Harness の呼び名で許すもの。盤面が本文か写しを届ける名前は
- *  鍵が効かないので数えない。command は許可リストの外(#2988)。Codex の `name` が読めない skill は dir 名で数える —— 許した人間が知る名前はそれだけ。 */
+ *  鍵が効かないので数えない。command は許可リストの外(#2988)。Codex の `name` が読めない skill は dir 名で数える —— 許した人間が知る名前はそれだけ。
+ *  Codex の置き場の別の file と名前が重なる skill は、Codex の spawn がどれも許さない(ADR 0337 決定2)ので数えない。 */
 export function permittedSkillKeyViolations(repo: string, commit: string, harness: Harness, definition: SkillColumns & Pick<AgentDefinition, "skills">): SkillKeyViolation[] {
   const read = skillPlacesReader(repo, commit);
-  const nameOf = ({ place, name, resolved }: CheckedFrontmatter): string | undefined => {
-    if (harness === "claude-code") return place === ".claude/skills" && !name.includes("/") ? name : undefined;
+  const checkedSkills = checkSkillFrontmatter(read, repo);
+  const codexSkillsOf = ({ place, name, resolved }: CheckedFrontmatter) => {
     const entry = CODEX_SKILL_PLACES.has(place) && resolved !== undefined ? read(resolved) : undefined;
-    if (entry?.kind !== "file") return undefined;
+    if (entry?.kind !== "file") return [];
     const directory = posix.basename(name);
-    return codexSkillNameOf(splitFrontmatter(normalizeCheckoutFrontmatter(entry.content))?.frontmatter, directory) ?? directory;
+    return [{ file: resolved, directory, name: codexSkillNameIn(entry.content, directory) }];
+  };
+  const codexSkills = harness === "codex" ? checkedSkills.flatMap(codexSkillsOf) : [];
+  const nameOf = (checked: CheckedFrontmatter): string | undefined => {
+    if (harness === "claude-code") return checked.place === ".claude/skills" && !checked.name.includes("/") ? checked.name : undefined;
+    const [skill] = codexSkillsOf(checked);
+    const name = skill?.name ?? skill?.directory;
+    return codexSkills.some((other) => other.name === name && other.file !== skill?.file) ? undefined : name;
   };
   const delivered = new Set(deliveredSkillNames(definition));
   const permits = (name: string) => resolveSkillAllowlist([...definition.skills], [name], { carried: [name], entries: [name] }, []).permitted.length > 0;
-  return checkSkillFrontmatter(read, repo).flatMap((checked) => {
+  return checkedSkills.flatMap((checked) => {
     const name = passes(checked.verdict) ? undefined : nameOf(checked);
     return name === undefined || delivered.has(name) || !permits(name) ? [] : [{ path: checked.path, ...checked.verdict }];
   });

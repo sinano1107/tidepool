@@ -101,8 +101,8 @@ it("review の spawn は ADR 0448 決定5 で置き換えた後の tree を検�
   expect((await spawnedOf(reviewId))[0]!.payload.skills.withheld).toEqual([{ name: "forked", path: FORKED, keys: ["context", "agent"] }]);
 });
 
-/** 出題の head に違反した skill `forked` と許す鍵だけの `clean` を置いた Interview の受験者を、`skills` を持つ agent で拾わせる。 */
-async function pickedExaminee(name: string, skills: string) {
+/** 出題の head に skill `forked`(既定では違反した版)と許す鍵だけの `clean` を置いた Interview の受験者を、`skills` を持つ agent で拾わせる。 */
+async function pickedExaminee(name: string, skills: string, forked = VIOLATING) {
   const ws = await makeWorkspace(name);
   const listed = async (cwd: string) => ({ skills: existsSync(join(cwd, FORKED)) ? ["clean", "forked"] : [], agents: [], slashCommands: [] });
   const booted = await bootClaudeOn(ws, {
@@ -116,7 +116,7 @@ async function pickedExaminee(name: string, skills: string) {
   })).json;
   await vi.waitFor(() => expect(claudeSpawnOf(booted.proc, root.id)).toBeDefined());
   const checkout = checkoutOf(t.db, root.id);
-  commitSkill(checkout, FORKED, VIOLATING);
+  commitSkill(checkout, FORKED, forked);
   commitSkill(checkout, ".claude/skills/clean/SKILL.md", CLEAN);
   let exited = 0;
   const [examinee] = await poseThroughAudit(t, root.id, { title: "parser probe", probe: "write a parser", completion_criteria: "parses fixtures", rubric: "tests pass" }, async (taskId) => {
@@ -155,4 +155,22 @@ it("受験者の agent が許していない skill の違反では、受験者�
   expect(skillOff(args)).toEqual(["forked"]);
   expect((await spawnedOf(examinee))[0]!.payload.skills).toMatchObject({ permitted: ["clean"], withheld: [{ name: "forked", path: FORKED, keys: ["context", "agent"] }] });
   expect((await questions(t)).filter((q: any) => q.parent_id === examinee || q.question_quarantine_kind)).toEqual([]);
+});
+
+it("受験者が自分のブランチに書いた違反では、許した skill でも再実行は失敗せず、その skill を閉じて記録するだけになる(ADR 0472 決定6)", async () => {
+  const { proc, examinee } = await pickedExaminee("skill-keys-examinee-rerun", "['@workspace']", CLEAN);
+  await vi.waitFor(() => expect(claudeSpawnOf(proc, examinee)).toBeDefined());
+  commitWork(checkoutOf(t.db, examinee), FORKED, VIOLATING);
+  const escalated = await callAsTask(t, examinee, "escalate", { context: "which format?", questions: [{ title: "which format?", options: ["yaml", "toml"], recommendation: "yaml" }] });
+  expect(escalated.isError, JSON.stringify(escalated)).toBeFalsy();
+  proc.emitExit(0, null);
+  const question = (await questions(t)).find((q: any) => q.parent_id === examinee);
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["yaml"] })).status).toBe(200);
+  await runNow(t, examinee);
+
+  await vi.waitFor(async () => expect(await spawnedOf(examinee)).toHaveLength(2));
+  const rerun = proc.calls.filter((call) => call.args.some((arg) => arg.endsWith(`${examinee}.sandbox.json`))).at(-1)!;
+  expect(skillOff(rerun.args)).toEqual(["forked"]);
+  expect((await spawnedOf(examinee))[1]!.payload.skills).toMatchObject({ permitted: ["clean"], withheld: [{ name: "forked", path: FORKED, keys: ["context", "agent"] }] });
+  expect((await questions(t)).filter((q: any) => (q.parent_id === examinee && q.id !== question.id) || q.question_quarantine_kind)).toEqual([]);
 });

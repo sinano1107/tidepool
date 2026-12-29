@@ -450,4 +450,32 @@ describe("permittedSkillKeyViolations", () => {
     expect(judged("claude-code", ["@workspace"], { unlockSkills: ["forked"] })).toEqual([]);
     expect(judged("codex", ["@workspace"], { injectSkills: ["named"] })).toEqual([NESTED]);
   });
+
+  it("Codex の置き場の別の skill と名前が重なる違反は、spawn が許さない名前なので返さない(ADR 0337 決定2)", async () => {
+    const { path: repo } = await makeWorkspace("permitted-skill-keys-duplicate");
+    const FOO = ".agents/skills/foo/SKILL.md";
+    const judged = () =>
+      ["@workspace", "foo"].map((entry) => permittedSkillKeyViolations(repo, git(repo, "rev-parse", "HEAD"), "codex", { skills: [entry] }).map(({ path }) => path));
+    commitSkill(repo, FOO, skill("name: foo\nhooks: {}\n"));
+    // a skill whose `name` cannot be read has no name to share
+    commitSkill(repo, ".codex/skills/foo/SKILL.md", skill("name: [foo]\n"));
+    expect(judged()).toEqual([[FOO], [FOO]]);
+
+    commitSkill(repo, ".codex/skills/other/SKILL.md", skill("name: foo\n"));
+    expect(judged()).toEqual([[], []]);
+    commitSkill(repo, ".codex/skills/other/SKILL.md", skill("name: foo\ncontext: fork\n"));
+    expect(judged()).toEqual([[], []]);
+  });
+
+  it("Codex の2つの置き場から link で届く1つの file は名前の重なりではなく、違反を返す", async () => {
+    const { path: repo } = await makeWorkspace("permitted-skill-keys-linked");
+    commitSkill(repo, ".agents/skills/x/SKILL.md", skill("name: x\nhooks: {}\n"));
+    mkdirSync(join(repo, ".codex/skills"), { recursive: true });
+    symlinkSync("../../.agents/skills/x", join(repo, ".codex/skills/x"));
+    git(repo, "add", "-f", "--", ".codex/skills/x");
+    git(repo, "commit", "-m", "link the skill");
+
+    const violations = permittedSkillKeyViolations(repo, git(repo, "rev-parse", "HEAD"), "codex", { skills: ["@workspace"] });
+    expect(violations.map(({ path }) => path)).toEqual([".agents/skills/x/SKILL.md", ".codex/skills/x/SKILL.md"]);
+  });
 });
