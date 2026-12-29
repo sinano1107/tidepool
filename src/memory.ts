@@ -1872,7 +1872,7 @@ const annotationLines = (row: EntryRow): string[] => [
 /** 提案 question の detail の Behavior と Exemplar の case(issue #954 / ADR 0449 決定8): worker の read_memory と同じ case 描画。
  *  出所が事例に辿れない Behavior は、読み手も case を受け取らないので行を持たない。 */
 function caseLines(db: Db, row: EntryRow): string[] {
-  const rendered = row.kind === "behavior" || row.kind === "exemplar" ? renderCase(db, rowToEntry(row).source) : null;
+  const rendered = caseForKind(db, row.kind, rowToEntry(row).source);
   if (!rendered) return [];
   return [
     "Case:",
@@ -1922,7 +1922,8 @@ function wideningOf(db: Db, declarations: Declarations, writer: string, input: W
     const wording = old.kind === "definition" ? old.text : `${old.title}: ${old.text}`;
     return [
       `#${old.id} (${old.state} ${old.kind}, addressee: ${old.addressee ?? "every agent"}) ${kept ? `at ${old.path} is replaced by whole-board definition #${kept.id} (${kept.text})` : `${old.path} → ${path}`}: ${wording}`,
-      // 畳まれる定義は承認後に届かない。Exemplar の candidate の case は、それ自身の承認の提案が見せる
+      // ADR 0449 決定8 が出すのは承認後に読み手が受け取るもの —— 畳まれる定義は届かないので持たない。Exemplar の detail は
+      // issue #4068 が今どおりと決め、もっと出すかは issue #5558 で未決
       ...(kept || old.kind === "exemplar" ? [] : [...sourceLines(old), ...caseLines(db, old)]),
     ];
   });
@@ -2926,6 +2927,11 @@ function renderCase(db: Db, source: MemorySource): MemoryCase | null {
   return renderCaseWithLineIds(db, source)?.rendered ?? null;
 }
 
+/** case を持つ kind なら renderCase、ほかは null。提案 question は読み手が受け取る case を出す(ADR 0449 決定8)ので、条件はここだけに置く。 */
+function caseForKind(db: Db, kind: EntryRow["kind"], source: MemorySource): MemoryCase | null {
+  return kind === "behavior" || kind === "exemplar" ? renderCase(db, source) : null;
+}
+
 /** renderCase に、steering か decisions の各行の event id(`decision_logged` か `objection_raised`)を同じ順で添える。 */
 function renderCaseWithLineIds(db: Db, source: MemorySource): { rendered: MemoryCase; lineIds: number[] } | null {
   if (source.kind !== "event") return null;
@@ -3053,7 +3059,7 @@ export function readMemory(
           text,
           source,
           source_kind: row.source_kind,
-          case: kind === "behavior" || kind === "exemplar" ? renderCase(db, source) : null,
+          case: caseForKind(db, kind, source),
           // 原文は人間の面のもの —— worker には英語の正文だけ(ADR 0015)
           annotations: annotations?.map(withoutOriginal),
           approval: sight.unapproved(row),
@@ -3102,7 +3108,7 @@ export function readMemoryEntries(db: Db, reader: Pick<MemoryReader, "taskId" | 
       .sort(([a], [b]) => a - b)
       .map(([id, requested_id]) => {
         const entry = listed.get(id)!;
-        return { ...metaReviewRow(entry), requested_id, case: entry.kind === "behavior" || entry.kind === "exemplar" ? renderCase(db, entry.source) : null };
+        return { ...metaReviewRow(entry), requested_id, case: caseForKind(db, entry.kind, entry.source) };
       });
     const packed = packItems(read, "entries", entries, { missing }, { every: PENDING_EVENT_ID }) as Packed<{ entries: typeof entries; event_id: number }, { missing: number[] }>;
     return recordPull(db, reader, { verb: "read_memory_entries", input: read.args, returned_ids: packed.entries.map((e) => e.id) }, packed, at);

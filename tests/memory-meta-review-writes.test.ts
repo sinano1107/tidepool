@@ -376,7 +376,7 @@ it("枝ごとの広げる移動の提案の detail は、移るエントリご�
   expect(detail).toContain(`#${behavior} (candidate behavior, addressee: every agent) habits/migrations → practices/migrations: Split migrations: Split migrations.\nSource: event ${objected} (inference)\nCase:\nDecision: split the migration into two commits\n`);
 });
 
-/** 2つの定義を持つ枝を盤面全体へ merge で広げる提案:habits は行き先の practices に畳まれ、habits/git は移るだけ、と question が見せる。 */
+/** 2つの定義を持つ枝を盤面全体へ merge で広げる提案: habits は行き先の practices に畳まれ、habits/git は移るだけ、と question が見せる。 */
 function shownMerge() {
   const { db, task } = board();
   const old = humanDefinition(db, "tidepool", "habits", "How we work.");
