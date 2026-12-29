@@ -32,7 +32,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { FakeClock, FakeWorkerArea, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { abandonRepair, checkoutTaskBranch, commitWork, completeAtGate, completeThroughGate, completionTreePaths, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, placeUngatedTip, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
+import { abandonRepair, checkoutTaskBranch, commitWork, completeAtGate, completeThroughGate, completionTreePaths, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveOldRepo, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, placeUngatedTip, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, treeBytes, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
 import { failureQuestionOf, heldEvents, keptQuestions, leaveUntreeablePath, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -343,6 +343,26 @@ it.each(["file", "repo", "symlink", "parent symlink"] as const)("Interview の r
     expect(readlinkSync(parent)).toBe(existing.path);
     expect(existsSync(join(existing.path, pickup))).toBe(false);
   }
+});
+
+it.each(["repo", "symlink", "parent symlink"] as const)("task の checkout の番地に先にある %s は、pickup が番地を名指す host 側の失敗で止まり、中身がそのまま残る(ADR 0361 決定1)", async (entry) => {
+  const named = await makeWorkspace("task-checkout-collision");
+  db = openDb(":memory:");
+  const task = pickupTask(db, register(), "deckhand", NOW)!;
+  const base = realpathSync(await tempDir("task-checkout-collision-"));
+  const at = join(base, task.id, String(sessionId(db, task.id)));
+  const existing = entry === "repo" ? at : join(await tempDir("task-checkout-existing-"), "old");
+  leaveOldRepo(existing);
+  if (entry === "symlink") mkdirSync(dirname(at));
+  if (entry !== "repo") symlinkSync(existing, entry === "symlink" ? at : dirname(at));
+  const before = [treeBytes(base), treeBytes(existing)];
+
+  const failed = await prepareAtPickup(db, named, task, { workspacesBaseDir: base }).catch((err: unknown) => err);
+
+  expect(failed).toBeInstanceOf(CheckoutHostError);
+  expect((failed as Error).message).toContain(entry === "parent symlink" ? dirname(at) : at);
+  expect([treeBytes(base), treeBytes(existing)]).toEqual(before);
+  expect(taskCheckoutPath(db, task.id)).toBeUndefined();
 });
 
 it("Interview の root の実環境を読む checkout は解放で消え、再 pickup は別の番地を記録する(ADR 0426 決定2 / ADR 0361 決定1)", async () => {

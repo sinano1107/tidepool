@@ -14,7 +14,7 @@ import type { EventOrigin, ListedRefusal, ResourceStop, RowRefusalCause } from "
 import { GH_CLI_VERSION } from "./gh-cli-version.js";
 import type { ProtectedBranchWaitReason } from "./github.js";
 import type { HaltKind } from "./halt-kind.js";
-import { CANCEL_THE_RCAS, discardUncommitted, IF_REPOSITORY_PRESENT, isRemoteBacked, namePickupPredicates, protectedBranch, REPAIRED_BY_HAND, taskBranch } from "./pickup-predicates.js";
+import { CANCEL_THE_RCAS, discardUncommitted, isRemoteBacked, namePickupPredicates, protectedBranch, REPAIRED_BY_HAND, taskBranch } from "./pickup-predicates.js";
 import type { AllotmentHit } from "./process-container.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { recordedPlace } from "./recorded-place.js";
@@ -485,9 +485,9 @@ export const QUARANTINES = [
       const predicates = namePickupPredicates(db, name!, { name: name!, path: "" }, "");
       const checks = [...(room ? [] : [`a workspace named "${name}" is still configured (the board can resolve it).`]), ...predicates.map((p) => p.describe)];
       // 固定点との交差は pickup の述語として上の一覧に並ぶ(ADR 0377 決定4)。clean は解除の門が撃つ順どおり項の後(ADR 0386 決定4)
-      if (!room || recorded?.hasRepository !== false) checks.push(...[
+      if (!room || recorded?.hasRepository) checks.push(
         `it is a usable git repository whose working tree is clean (\`git status --porcelain\` runs and is empty).${discardUncommitted("uncommitted changes")}`,
-      ].map((check) => room && !recorded ? `${IF_REPOSITORY_PRESENT}${check}` : check));
+      );
       return {
         title: `workspace ${name} needs human attention`,
         purpose:

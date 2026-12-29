@@ -343,12 +343,13 @@ describe("workspace の Quarantine の本文が予告する受理の検査", () 
     db.close();
   });
 
-  it("開いた event が無い面接室は mkdir と、repo が既にある場合の git 検査を条件つきで予告する(ADR 0329 決定4・5)", () => {
+  it("開いた event が無い面接室は、空の番地を作れることを予告し、repo の clean は予告しない(ADR 0329 決定4・5)", () => {
     const db = openDb(":memory:");
     const purpose = purposeFor(db, interviewRoot(db).id);
     expect(purpose).toContain("the board can create this interview room");
     expect(purpose).not.toContain("is still configured");
-    expect(purpose).toContain("if a repository is already present");
+    expect(purpose).toContain("that directory is empty");
+    expect(purpose).not.toContain("git status --porcelain");
   });
 
   it("repo のある面接室は、registry の名前の解決を除いた git の検査を予告する(ADR 0277 決定1)", () => {
@@ -426,7 +427,7 @@ describe("workspace の Quarantine の本文が予告する受理の検査", () 
     const [own, openers] = [predicates.filter((p) => p.own), predicates.filter((p) => !p.own)];
     const describes = predicates.map((predicate) => predicate.describe);
     expect(own.filter((p) => p.phase === "after-open").map((p) => p.describe)).toEqual([
-      expect.stringContaining("can be fetched"), expect.not.stringContaining("An unborn HEAD passes"),
+      expect.stringContaining("can be fetched"), expect.stringContaining("can be checked out"),
     ]);
     expect(openers.filter((p) => p.phase === "after-open")).toEqual([]);
     const items = purposeFor(db, root.id).split("\n").filter((line) => /^\d+\. /.test(line)).map((line) => line.replace(/^\d+\. /, ""));

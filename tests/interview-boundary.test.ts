@@ -931,7 +931,7 @@ it.each(ROOM_ANSWER_BOARDS)("面接室の quarantine の回答は、%sでも実�
   expect((await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["repaired by hand"] })).status).toBe(200);
 });
 
-it("面接室が作れなかった pickup は面接室の quarantine に落ち、root は failure question 無しに後始末を通って todo へ戻り、人間の回答で quarantine が解けると、次の pickup が残った面接室の続きから作って root を走らせる(ADR 0273 決定1・8 / ADR 0274 決定1)", async () => {
+it("面接室が作れなかった pickup は面接室の quarantine に落ち、root は failure question 無しに後始末を通って todo へ戻り、人間が作りかけの repo を除いて答えた quarantine が解けると、次の pickup が面接室を作って root を走らせる(ADR 0273 決定1・8 / ADR 0274 決定1)", async () => {
   t = await boot();
   failGitCommits();
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
@@ -948,6 +948,7 @@ it("面接室が作れなかった pickup は面接室の quarantine に落ち�
     { kind: "pickup_stopped", quarantine: "workspace", value: root.id, reason: expect.stringContaining("fixture commit failed") },
   ]);
   const quarantine = await servedQuarantineQuestion(t, "workspace", root.id);
+  rmSync(join(roomOf(root.id), ".git"), { recursive: true });
   expect((await api(t.baseUrl, "POST", `/api/tasks/${quarantine.id}/answer`, { answers: ["repaired by hand"] })).status).toBe(200);
   await completeMetaReviews(t);
 
