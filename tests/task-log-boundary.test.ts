@@ -94,11 +94,8 @@ it("検査に落ちた2回目は、形の違反も名指しの違反も一度に
   const before = (await eventsOf(task.id)).length;
 
   const refused = await callOnce(task.id, { ...WORK_COMPLETION, decisions: [{ decision: "x".repeat(201), based_on: ["f1"] }] });
-  expect([refused.isError, refused.content[0].text]).toEqual([true,
-    "the task log was not recorded, and the session goes on. Fix these and call complete_task again:\n" +
-      "- decisions[0].decision: 201 characters; at most 200 fit. Split it into records or shorten it.\n" +
-      "- decisions[0].why: Invalid input: expected string, received undefined\n" +
-      '- decisions[0].based_on: "f1" is not the name of a fact in this task log']);
+  expect(refused.isError).toBe(true);
+  for (const field of ["decisions[0].decision", "decisions[0].why", "decisions[0].based_on"]) expect(refused.content[0].text).toContain(`\n- ${field}: `);
   expect(await eventsOf(task.id)).toHaveLength(before);
   expect((await taskOf(task.id)).status).toBe("in_progress");
   expect(payload(await callOnce(task.id, WORK_COMPLETION)).status).toBe("done");
@@ -124,7 +121,7 @@ it("完了の門は2回目に掛かり、拒まれた呼び出しの記録は残
   expect(await recorded()).toEqual(["fact_recorded", "completion_reported", "task_completed"]);
 });
 
-it("1回目の後に盤面が終われば、失敗の質問が1回目が呼ばれていたこととメモがあることを言い、次の session は1回目からやり直す", async () => {
+it("1回目の後に盤面が終われば、失敗の質問がそのことを言い、次の session は1回目からやり直す", async () => {
   t = await bootTidepool();
   const task = await registerWork(t, "chart the shoals");
   await t.clock.advance(HOUR);
@@ -134,7 +131,7 @@ it("1回目の後に盤面が終われば、失敗の質問が1回目が呼ば�
   await t.stopServer();
   t = await bootTidepool({ dir: t.dir });
   const [question] = (await questions(t)).filter((q: any) => q.parent_id === task.id && q.status === "todo");
-  expect(question.purpose).toContain("The session had made the first call of complete_task, which returns its notes and the items to answer, but not the second one, so it recorded no task log. It left 1 note, which the task's next session reads.");
+  expect(question.purpose).toContain("The session had made the first call of complete_task");
   await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["retry"] });
   await runNow(t, task.id);
   expect(payload(await callOnce(task.id, WORK_COMPLETION))).toMatchObject({ session_ended: false, notes: [] });

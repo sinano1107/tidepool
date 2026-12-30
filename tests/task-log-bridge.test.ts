@@ -1,7 +1,9 @@
 import { expect, it } from "vitest";
+import { passedCompletionView } from "../src/completion-records.js";
 import { openDb } from "../src/db.js";
-import { bridgedCompletion, decisionLine } from "../src/task-log-bridge.js";
-import { completeTask, getTask, taskHistoryRows } from "../src/tasks.js";
+import { ITEMS_TO_ANSWER } from "../src/task-log.js";
+import { bridgedCompletion, decisionLine, withBridgedDecisions } from "../src/task-log-bridge.js";
+import { assertCompletable, completeTask, finishTask, getTask, reportCompletion, taskHistoryRows } from "../src/tasks.js";
 import { boardReaders } from "./board-term-check.js";
 import { decomposeTaskViaWorker, WORK_COMPLETION } from "./harness.js";
 
@@ -45,4 +47,18 @@ it("親が読む子の成果には決定も載り、その task 自身の histor
     { id: expect.any(Number), decision: line, children: [] },
     { id: expect.any(Number), completion: WORK_COMPLETION.completion.conclusion },
   ]);
+});
+
+it("通らなかった完了の決定は残し、通らなかったと付ける", () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-30T00:00:00.000Z");
+  const parent = new Map(boardReaders(db, at)).get("work")!;
+  const [child] = decomposeTaskViaWorker(db, parent, { reason: "split", children: [{ title: "slice", purpose: "p", completion_criteria: "c" }] }, "deckhand", at);
+  const completion = (decision: string) => assertCompletable(db, getTask(db, child!.id)!, { ...WORK_COMPLETION, decisions: [{ decision, why: "w" }] }, ITEMS_TO_ANSWER);
+  reportCompletion(db, child!, completion("Stopped"), "deckhand", at, "worker");
+  finishTask(db, getTask(db, child!.id)!, completion("Passed"), "deckhand", at, "worker");
+
+  const { tree_context } = passedCompletionView(withBridgedDecisions(db, getTask(db, child!.id)!));
+  expect(tree_context).toContain("## Decisions\n\n- Stopped. Why: w. (From a completion that was not accepted.)\n- Passed. Why: w.");
+  expect(tree_context!.match(/not accepted/g)).toHaveLength(1);
 });

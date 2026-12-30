@@ -2037,17 +2037,29 @@ export function assertCompletable(db: Db, task: Task, input: CompletionInput = {
   }
   if (isRca(db, task.id)) throw new DomainError("an RCA does not complete with complete_task: complete it with complete_rca");
   assertCompletionState(db, task);
-  const prBodyRefused = input.pr_body !== undefined && prBody === undefined
-    ? "this task takes no pr_body: only a root task that lands through a pull request writes one, in a workspace whose registry entry declares pr_body"
-    : undefined;
-  if (writesTaskLog(task)) return taskLogRecords(db, task, input, items, prBody, prBodyRefused);
+  if (writesTaskLog(task)) return taskLogRecords(db, task, input, items, prBody);
   // 人間の扉は宣言を知る前に入力を受けるので、宣言に無い項目はここで拒む
   const unknown = Object.keys(input.tree_context ?? {}).filter((name) => !items.some(({ item }) => item === name));
   if (unknown.length > 0) throw new DomainError(`tree_context has no field ${unknown.join(", ")}; the fields are ${items.map(({ item }) => item).join(", ")}`);
-  if (prBodyRefused !== undefined) throw new DomainError(prBodyRefused);
+  const { refused } = prBodyRecord(input.pr_body, prBody);
+  if (refused !== undefined) throw new DomainError(refused);
   const { records, missing } = checkCompletionRecords(db, task, input, items, prBody);
   if (missing.length > 0) throw new DomainError(`completion requires: ${missing.join(", ")}`);
   return records;
+}
+
+/** 完了の PR 本文(ADR 0453 決定6): 記録に足す欄と、受け取れない理由(`refused`)か、要るのに無いこと(`missing`)。worker の入力は形の検査を通っていない。 */
+function prBodyRecord(given: unknown, demand: PrBodyDemand | undefined): { record: Pick<CompletionRecords, "pr_body" | "pr_body_omitted">; refused?: string; missing: boolean } {
+  const text = typeof given === "string" ? normalizeText(given) : "";
+  const refused = given === undefined ? undefined
+    : demand === undefined ? "this task takes no pr_body: only a root task that lands through a pull request writes one, in a workspace whose registry entry declares pr_body"
+    : typeof given !== "string" ? "pr_body must be a string"
+    : undefined;
+  return {
+    record: text ? { pr_body: text } : demand === undefined ? {} : { pr_body_omitted: true },
+    ...(refused !== undefined && { refused }),
+    missing: refused === undefined && demand === "required" && !text,
+  };
 }
 
 /** 完了で作業記録を書く task か(ADR 0551 決定9): worker が担当する work —— 修理・解き手・受験者を含む。 */
@@ -2073,7 +2085,7 @@ export function sessionNotes(db: Db, taskId: string): Array<{ id: number; note: 
 export const firstCallMade = (db: Db, taskId: string): boolean => (latestEventOfTask(db, taskId, "items_to_answer_returned")?.id ?? 0) > sessionStart(db, taskId);
 
 /** 作業記録の完了の記録。違反は PR 本文の分も含めて全部を1度に拒む(ADR 0551 決定3)。 */
-function taskLogRecords(db: Db, task: Task, { pr_body: given, ...input }: CompletionInput, items: readonly ItemToAnswer[], prBody: PrBodyDemand | undefined, prBodyRefused: string | undefined): CompletionRecords {
+function taskLogRecords(db: Db, task: Task, { pr_body: given, ...input }: CompletionInput, items: readonly ItemToAnswer[], prBody: PrBodyDemand | undefined): CompletionRecords {
   const { log, violations } = checkTaskLog(input, {
     items,
     answeredByActs: new Set(itemsToAnswerOf(db, task, items).filter(({ answered_by_memory_writes }) => answered_by_memory_writes).map(({ item }) => item)),
@@ -2086,18 +2098,14 @@ function taskLogRecords(db: Db, task: Task, { pr_body: given, ...input }: Comple
       return event?.kind === "decision_logged" && event.task_id !== null && treeRootId(db, event.task_id) === treeRootId(db, task.id);
     },
   });
-  const pr_body = typeof given === "string" ? normalizeText(given) : "";
-  const refused = [
-    ...violations,
-    ...(prBodyRefused === undefined ? [] : [`pr_body: ${prBodyRefused}`]),
-    ...(prBody === "required" && !pr_body ? ["completion requires: pr_body"] : []),
-  ];
+  const body = prBodyRecord(given, prBody);
+  const refused = [...violations, ...(body.refused === undefined ? [] : [body.refused]), ...(body.missing ? ["completion requires: pr_body"] : [])];
   if (log === undefined || refused.length > 0) throw new DomainError(`the task log was not recorded, and the session goes on. Fix these and call complete_task again:\n${refused.map((line) => `- ${line}`).join("\n")}`);
   return {
     // BRIDGE(#5682): まだ移っていない読み手が読む完了報告と木の文脈
     ...bridgedCompletion(log),
     task_log: log,
-    ...(pr_body ? { pr_body } : prBody !== undefined && { pr_body_omitted: true as const }),
+    ...body.record,
   };
 }
 
@@ -2112,13 +2120,13 @@ export function checkCompletionRecords(db: Db, task: Task, input: ReportInput, i
     const text = normalizeText(input.tree_context?.[item] ?? "");
     return text ? [{ name: item, title: item, text }] : [];
   });
-  const pr_body = normalizeText(input.pr_body ?? "");
-  if (prBody === "required" && !pr_body) missing.push("pr_body");
+  const body = prBodyRecord(input.pr_body, prBody);
+  if (body.missing) missing.push("pr_body");
   return {
     records: {
       completion_report,
       tree_context: fields.length > 0 ? fields : null,
-      ...(pr_body ? { pr_body } : prBody !== undefined && { pr_body_omitted: true as const }),
+      ...body.record,
     },
     missing,
   };
@@ -2468,15 +2476,27 @@ function hasOpenIssueVersionQuestion(db: Db, taskId: string): boolean {
 /** What "retry" does on a failure question unless the caller says otherwise. */
 export const TASK_BRANCH_RETRY = `"retry" picks this task up again at the queue head: a new worker session continues on its existing task branch, with the work in progress kept. `;
 
-/** spec #5662「session を終える verb」: 完了の1回目を済ませた session が2回目を出さずに終わったこと。session が別の verb で終わった後(後始末の中)と、
- *  完了を出した後の失敗では何も言わない。 */
+/** spec #5662「session を終える verb」: 完了の1回目を済ませた session が、2回目を受け取られずに終わったこと。session を終えた verb の記録があれば何も言わない。 */
 function unfinishedCompletion(db: Db, taskId: string): string {
-  const reported = latestEventOfTask(db, taskId, "completion_reported")?.id ?? 0;
-  const ending = db.prepare("SELECT teardown_started_at FROM tasks WHERE id = ?").pluck().get(taskId) !== null;
-  if (ending || !firstCallMade(db, taskId) || reported > latestEventOfTask(db, taskId, "items_to_answer_returned")!.id) return "";
+  if (!firstCallMade(db, taskId) || endedByVerb(db, taskId, latestEventOfTask(db, taskId, "items_to_answer_returned")!.id)) return "";
   const notes = sessionNotes(db, taskId).length;
-  return "The session had made the first call of complete_task, which returns its notes and the items to answer, but not the second one, so it recorded no task log. " +
+  return "The session had made the first call of complete_task, which returns its notes and the items to answer, but no second call was accepted, so no task log was recorded. " +
     `${notes === 0 ? "It wrote no notes." : `It left ${notes === 1 ? "1 note" : `${notes} notes`}, which the task's next session reads.`}\n\n`;
+}
+
+/** event `after` より後に、work の session を終える verb のどれかが着地したか —— verb ごとの記録で見る。完了と、解き手の託し(task ごと取りやめ)、
+ *  質問、前提の破綻の宣言は task 自身に、分解と分解し直しは判断を持つ子(承認を待つ question も)の登録に、続行は宣言した子に残る。盤面と人間が書いた
+ *  同じ種類の記録は origin で外れる。 */
+function endedByVerb(db: Db, taskId: string, after: number): boolean {
+  return db
+    .prepare(
+      `SELECT EXISTS (SELECT 1 FROM events e LEFT JOIN tasks c ON c.id = e.task_id AND ${delegatedChildSql("@taskId", "c")}
+        WHERE e.id > @after AND (
+          (e.task_id = @taskId AND (e.kind IN ('completion_reported', 'task_cancelled') OR (e.kind IN ('task_escalated', 'premise_breached') AND e.origin = 'worker')))
+          OR (c.id IS NOT NULL AND e.origin = 'worker' AND (e.kind = 'premise_breach_resolved' OR (e.kind = 'task_registered' AND json_extract(e.payload, '$.based_on_decision') IS NOT NULL)))))`,
+    )
+    .pluck()
+    .get({ taskId, after }) === 1;
 }
 
 /** The failure escalation: a question child in tidepool's own name (the agent
@@ -5494,7 +5514,7 @@ function ciRepairPurpose(root: Task, prNumber: number, head: string, failedCheck
     `PR #${prNumber} of task "${root.title}" has CI failing on ${head}, the head the board pushed. ` +
       `Failing checks: ${failedChecks.join(", ")}. Fix the code on your task branch so that these checks pass. ` +
       // CI でだけ落ちる失敗(macOS だけ、など)も直せるように
-      "If you cannot reproduce a failure locally, fix it from the log, leave confirming the fix to CI, and say in your task log that it did not reproduce.",
+      "If you cannot reproduce a failure locally, fix it from the log, leave confirming the fix to CI, and say when you complete the task that it did not reproduce.",
     ...(runIds.length === 0 ? ["No failing check names a GitHub Actions run, so the failed jobs' logs are not available and only their names are given."] : []),
     ...(unreadRunIds.length > 0 ? [`The board could not read the failed job logs of ${runs(unreadRunIds)}; the jobs in them have only their names above.`] : []),
     ...(excerpts.length > 0

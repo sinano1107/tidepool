@@ -1164,7 +1164,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       description: "Record an in-authority decision as one log line and keep working. " +
         "The line lands in the human-skimmed decision log. " +
         // #5667 が実装の task から外すまで、同じ決定が2件にならないように
-        (listed && writesTaskLog(listed) ? "The task log you write in complete_task lands there too, so do not record one decision in both. " : "") +
+        (listed && writesTaskLog(listed) ? "The decisions and the completion of the task log you write in complete_task land there too, so do not record one decision in both. " : "") +
         `${BOARD_WRITE_LANGUAGE_RULE} ${withheld.includes("escalate") ? authorityScope : BOARD_TERMS.authority.definition}.`,
       inputSchema: { line: requiredTextSchema },
     },

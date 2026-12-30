@@ -4,7 +4,7 @@ import type { TaskLog, TaskLogInput } from "./task-log.js";
 /** PR 本文の形の宣言(ADR 0453 決定5): 着地する根に本文を注入する skill の名指しか、直書きの text の、どちらか1つ。 */
 export type PrBodyDeclaration = { skill: string } | { text: string };
 
-/** 木の文脈の1欄。書くのは人間の完了だけで(#5675 まで)、`name` と `title` は答える項目の名前。 */
+/** 木の文脈の1欄。人間の完了(#5675 まで)では `name` と `title` は答える項目の名前で、BRIDGE(#5682)では盤面が作業記録から描いた種類の名前と見出し。 */
 export interface TreeContextField {
   name: string;
   title: string;

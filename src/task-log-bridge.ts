@@ -2,7 +2,7 @@
 // 新しい読み手はここが描いた文を読まず、event の記録(`decision` / `completion` / `fact_recorded` / `finding_recorded`)を読む。#5682 が file ごと消す。
 import type { CompletionRecords, PassedCompletion } from "./completion-records.js";
 import type { Db } from "./db.js";
-import { listEvents } from "./events.js";
+import { latestEventOfTask, listEvents } from "./events.js";
 import type { DecisionRecord, TaskLog } from "./task-log.js";
 
 /** 判断ログの1行。 */
@@ -25,9 +25,17 @@ export function bridgedCompletion({ facts = [], findings = [], completion }: Tas
   };
 }
 
-/** 通した完了に、その task の作業記録の決定を木の文脈の欄として足す —— 判断ログの行を並べて読まない読み手(兄弟の子・受験者を採点する root・PR)の分。 */
+/** 通した完了に、その task の作業記録の決定を木の文脈の欄として足す —— 判断ログの行を並べて読まない読み手(兄弟の子・受験者を採点する root・PR)の分。
+ *  通らなかった完了(指示の承認が rework と答えた、など)の決定も残す —— まだ効いていても、後の session が繰り返すとは限らない。どの完了のものかは、
+ *  決定の後の最初の完了を出した記録で見る(同じ transaction で最後に書く)。通したのは最新のもの(`passedCompletionId`)。 */
 export function withBridgedDecisions<T extends PassedCompletion & { id: string }>(db: Db, task: T): T {
-  const lines = listEvents(db, task.id).flatMap(({ payload }) => (payload.kind === "decision_logged" && payload.decision ? [payload.line] : []));
+  const events = listEvents(db, task.id);
+  const passed = latestEventOfTask(db, task.id, "completion_reported")?.id;
+  const lines = events.flatMap(({ id, payload }) => {
+    if (payload.kind !== "decision_logged" || !payload.decision) return [];
+    const reported = events.find((event) => event.id > id && event.kind === "completion_reported")?.id;
+    return [reported === passed ? payload.line : `${payload.line} (From a completion that was not accepted.)`];
+  });
   return lines.length === 0 ? task : { ...task, tree_context: [...(task.tree_context ?? []), { name: "decisions", title: "Decisions", text: bullets(lines) }] };
 }
 

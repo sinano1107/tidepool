@@ -94,6 +94,14 @@ it.each<[string, (ids: ReturnType<typeof board>["ids"]) => object, string[]]>([
   expect(listEvents(db, task.id)).toHaveLength(before);
 });
 
+it("文字列でない pr_body は型の違いとして、作業記録の違反と一緒に拒む —— 書かなかったとも、足りないとも扱わない", () => {
+  const { db, task } = board();
+  for (const demand of ["required", "optional"] as const) {
+    const given = { ...WORK_COMPLETION, facts: [{ fact: " " }], pr_body: ["Summary."] as unknown as string };
+    expect(refusal(() => completeTask(db, task, given, "deckhand", at, "worker", undefined, demand))).toEqual(["- facts[0].fact: must not be blank", "- pr_body must be a string"]);
+  }
+});
+
 it("この session の記憶の書き込みは制約の問いに答えたものと数え、前の session のものは数えない", () => {
   const { db, task, complete } = board();
   const log = { ...WORK_COMPLETION, nothing_to_report: ALL_ITEMS.filter((item) => item !== "verification" && item !== "constraints") };
