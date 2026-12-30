@@ -1,8 +1,5 @@
 import { renameSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
-import { openDb } from "../src/db.js";
-import { taskVerbSwap } from "../src/tasks.js";
-import { boardReaders } from "./board-term-check.js";
 import { bootTidepool, callAsTask, checkoutOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, mcpClient, RESPONSE_BUDGET_BYTES, readFollowingNext, registerWork, runNow, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 // read_task_log の応答(ADR 0551 決定10)。どの commit がどの task に引けるかは tests/commit-task-log.test.ts。
@@ -81,6 +78,8 @@ it("task の commit でなければそう答えて squash と rebase の限界�
 
   const refused: any = await callAsTask(t, reader.id, "read_task_log", { commit: "main" });
   expect([refused.isError, refused.content[0].text]).toEqual([true, expect.stringContaining("not a commit id")]);
+  const tree: any = await callAsTask(t, reader.id, "read_task_log", { commit: git(workspace.path, "rev-parse", "main^{tree}") });
+  expect([tree.isError, tree.content[0].text]).toEqual([true, expect.stringContaining("something other than a commit")]);
 });
 
 it("応答予算を超える作業記録は next で読み終えられる", async () => {
@@ -97,8 +96,10 @@ it("応答予算を超える作業記録は next で読み終えられる", asyn
   }
 });
 
-it("read_task_log を持たないのは、Interview の受験者・root・出題の監査と、基本の面だけの routing_repair(ADR 0263 / ADR 0279 決定4)", () => {
-  const db = openDb(":memory:");
-  const without = boardReaders(db, new Date("2026-12-30T00:00:00.000Z")).filter(([, task]) => taskVerbSwap(db, task.id).withheld.includes("read_task_log"));
-  expect(without.map(([reader]) => reader)).toEqual(["interview root", "posed interview root", "examinee", "audit", "routing_repair"]);
+it("workspace を解けない盤面では、task の commit ではないと答えずに、確かめられなかったと答える", async () => {
+  t = await bootTidepool();
+  const reader = await registerWork(t, "chart the reef");
+  await t.clock.advance(HOUR);
+
+  expect(await read(reader.id, "0123456789")).toEqual({ could_not_check: expect.any(String) });
 });

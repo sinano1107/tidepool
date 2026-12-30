@@ -1366,7 +1366,8 @@ const REF_BASELINE_READS = {
   /** Which task wrote a commit, for `read_task_log`: the workspace's place, its git and the board's records. Unreadable, the verb says that it could
    *  not check, not that no task wrote the commit. */
   commitTaskLog: {
-    ...counted({ kind: "decided", adr: "0551 決定10" }, "gitTool", "host", "stopRaised", "drift", "unclassified"),
+    ...counted({ kind: "decided", adr: "0551 決定10" }, "gitTool", "host", "stopRaised", "drift"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
     ...counted(
       { kind: "unreached" },
       "namedPlaceSide", "remoteSide", "copyOverLimit", "refsMoved", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",

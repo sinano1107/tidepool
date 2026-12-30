@@ -893,7 +893,7 @@ const WORKER_PULL_VERBS = ["browse_memory", "search_memory", "read_memory"] as c
  *  主題ごとの complete_memory_review / complete_routing_review を足し、RCA は complete_rca を足す —— どれも帰り先の無い系譜で走りうるので、分解の verb の伏せと重ねる。
  *  行の主題を持つ RCA は worker の pull verb と新規の記憶の書き込みも伏せる(ADR 0283 追記1 —— 指針の節の id 読みは isSubjectReaderRca で別に登録する)。
  *  commit から作業記録を引く verb(ADR 0551 決定10)は、受験者・interview の root・出題の監査で伏せる —— 実際の workspace の記録が読めると、測定が
- *  見破られ、対象ごとに条件がずれる(ADR 0263)。
+ *  見破られ、対象ごとに条件がずれる(ADR 0263)。routing_repair でも、基本の面の外なので伏せる(ADR 0279 決定4)。
  *  メモの verb は実装とレビューの外(RCA・meta-review・出題の監査・修理子の type・interview の root)で伏せる(ADR 0551 決定9)。 */
 export function taskVerbSwap(db: Db, taskId: string): TaskVerbSwap {
   const { withheld, ...swap } = verbSwapOf(db, taskId);

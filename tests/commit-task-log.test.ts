@@ -4,9 +4,10 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { taskLogOfCommit } from "../src/commit-task-log.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, type RefWriteReason } from "../src/events.js";
-import { registerTask, type Task } from "../src/tasks.js";
+import { completeReportedTask, registerTask, reportCompletion, type Task, taskVerbSwap } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
-import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace } from "./harness.js";
+import { boardReaders } from "./board-term-check.js";
+import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace } from "./harness.js";
 import { conflictedResolver } from "./resolver-fixture.js";
 
 // commit の id から、それを書いた task を引く(ADR 0551 決定10)。verb の応答は tests/read-task-log-boundary.test.ts。
@@ -28,10 +29,26 @@ function recordWrite(workspace: WorkspaceConfig, taskId: string, old: string, no
   });
 }
 
+/** setup のみ: 盤面が ref を書いてから記録の前に落ちた書き込みの、書いた手を知らない記録(ADR 0478 決定4)。 */
+function recordUnknownWrite(workspace: WorkspaceConfig, taskId: string, old: string, now: string): void {
+  appendEvent(db, {
+    taskId: null, actorId: BOARD_ACTOR_ID, origin: "board", at: NOW,
+    payload: { kind: "ref_written_without_task", workspace: workspace.name, ref: `refs/heads/task/${taskId}`, old, new: now, reason: "unknown" },
+  });
+}
+
 /** setup のみ: 今の HEAD に1つ commit して、その sha を返す。 */
 function commit(workspace: WorkspaceConfig, file: string, body = `${file}\n`): string {
   commitWork(workspace.path, file, body);
   return git(workspace.path, "rev-parse", "HEAD");
+}
+
+/** setup のみ: どの ref からも届かない `sha` を、git に消させる。 */
+function prune(workspace: WorkspaceConfig, sha: string): void {
+  git(workspace.path, "update-ref", "-d", "ORIG_HEAD");
+  git(workspace.path, "reflog", "expire", "--expire=now", "--all");
+  git(workspace.path, "gc", "-q", "--prune=now");
+  expect(() => git(workspace.path, "cat-file", "-e", sha)).toThrow();
 }
 
 /** 引けた task の id。引けなければ答えの種類。 */
@@ -78,6 +95,81 @@ it.each(["記録の順", "逆"])("conflict を解いた task が取り込んだ 
   expect(main.map((sha) => writer(ws, sha))).toEqual(main.map(() => "not_a_task_commit"));
 });
 
+type Taken = { ws: WorkspaceConfig; taskId: string; fork: string; main: string };
+
+/** worker が `main` の commit を自分の first-parent の列に載せる手。task 自身の commit を返す。 */
+const takesMainIn: Array<[string, (taken: Taken) => string[]]> = [
+  ["早送りで取り込んでから積む", ({ ws, taskId, fork, main }) => {
+    git(ws.path, "merge", "-q", "--ff-only", main);
+    const own = commit(ws, "own.txt");
+    recordWrite(ws, taskId, fork, own);
+    return [own];
+  }],
+  ["rebase の土台にする", ({ ws, taskId, fork, main }) => {
+    commit(ws, "a.txt");
+    commit(ws, "b.txt");
+    git(ws.path, "rebase", "-q", main);
+    const own = git(ws.path, "rev-list", "-2", "HEAD").split("\n");
+    recordWrite(ws, taskId, fork, own[0]!);
+    return own;
+  }],
+  ["親を逆にして2度 merge する", ({ ws, taskId, fork, main }) => {
+    const own = [commit(ws, "a.txt"), commit(ws, "b.txt")];
+    for (const onto of [`${main}~1`, main]) {
+      const tip = git(ws.path, "rev-parse", "HEAD");
+      git(ws.path, "reset", "-q", "--hard", onto);
+      git(ws.path, "merge", "-q", "--no-ff", "--no-edit", tip);
+      own.push(git(ws.path, "rev-parse", "HEAD"));
+    }
+    recordWrite(ws, taskId, fork, own.at(-1)!);
+    return own;
+  }],
+  ["追いつきの後に rebase の土台にし、追いつきの merge を git が消す", ({ ws, taskId, fork, main }) => {
+    const released = commit(ws, "a.txt");
+    recordWrite(ws, taskId, fork, released, "release");
+    git(ws.path, "merge", "-q", "--no-ff", "--no-edit", main);
+    const caughtUp = git(ws.path, "rev-parse", "HEAD");
+    recordWrite(ws, taskId, released, caughtUp, "catch_up");
+    git(ws.path, "rebase", "-q", main);
+    const own = git(ws.path, "rev-parse", "HEAD");
+    recordWrite(ws, taskId, caughtUp, own);
+    prune(ws, caughtUp);
+    return [own];
+  }],
+];
+
+it.each(takesMainIn)("worker が main を%sとき、取り込んだ main の commit はその task のものにならず、自分の commit は引ける", async (_, takeIn) => {
+  db = openDb(":memory:");
+  const ws = await makeWorkspace("reef");
+  const task = work(ws, "takes main in");
+  const fork = git(ws.path, "rev-parse", "HEAD");
+  git(ws.path, "branch", `task/${task.id}`);
+  const taken = [fork, commit(ws, "p1.txt"), commit(ws, "p2.txt")];
+  git(ws.path, "checkout", "-q", `task/${task.id}`);
+
+  const own = takeIn({ ws, taskId: task.id, fork, main: taken.at(-1)! });
+
+  expect(own.map((sha) => writer(ws, sha))).toEqual(own.map(() => task.id));
+  expect(taken.map((sha) => writer(ws, sha))).toEqual(taken.map(() => "not_a_task_commit"));
+});
+
+it("remote 正本の workspace では、手元の main でなく origin の main の commit を外す。それが読めなければ投げる", async () => {
+  db = openDb(":memory:");
+  const { workspace: ws, publish } = await makeRemoteBackedWorkspace("reef");
+  const task = work(ws, "takes main in");
+  const fork = git(ws.path, "rev-parse", "HEAD");
+  publish("p1.txt", "p1\n", "p1");
+  git(ws.path, "fetch", "-q", "origin");
+  git(ws.path, "checkout", "-q", "-b", `task/${task.id}`, "origin/main");
+  const taken = git(ws.path, "rev-parse", "HEAD");
+  const own = commit(ws, "own.txt");
+  recordWrite(ws, task.id, fork, own);
+
+  expect([taken, own].map((sha) => writer(ws, sha))).toEqual(["not_a_task_commit", task.id]);
+  git(ws.path, "update-ref", "-d", "refs/remotes/origin/main");
+  expect(() => writer(ws, own)).toThrow("refs/remotes/origin/main");
+});
+
 it("人間の commit・人間の作業台から取り込んだ commit・盤面が運んだ merge・知らない id・別の workspace の commit は、この盤面の task の commit ではない", async () => {
   db = openDb(":memory:");
   const [ws, other] = [await makeWorkspace("reef"), await makeWorkspace("atoll")];
@@ -92,6 +184,7 @@ it("人間の commit・人間の作業台から取り込んだ commit・盤面�
   recordWrite(ws, task.id, takenIn, carried, "merge_back");
   const elsewhere = work(other, "chart the atoll");
   const fork = git(other.path, "rev-parse", "HEAD");
+  git(other.path, "checkout", "-q", "-b", `task/${elsewhere.id}`);
   const foreign = commit(other, "atoll.txt");
   recordWrite(other, elsewhere.id, fork, foreign);
 
@@ -111,11 +204,86 @@ it("書き直されて git が消した commit が記録にあっても、残っ
   git(ws.path, "reset", "-q", "--hard", fork);
   const rewritten = commit(ws, "b.txt");
   recordWrite(ws, rewriter.id, dropped, rewritten);
-  git(ws.path, "reflog", "expire", "--expire=now", "--all");
-  git(ws.path, "gc", "-q", "--prune=now");
-  expect(() => git(ws.path, "cat-file", "-e", dropped)).toThrow();
+  prune(ws, dropped);
 
-  expect([rewritten, dropped, fork].map((sha) => writer(ws, sha))).toEqual([rewriter.id, "not_a_task_commit", "not_a_task_commit"]);
+  expect([rewritten, fork].map((sha) => writer(ws, sha))).toEqual([rewriter.id, "not_a_task_commit"]);
+});
+
+it("git が消した commit は、記録した task が1つならその task に引け、2つか、書いた手を知らない記録だけなら確かめられない", async () => {
+  db = openDb(":memory:");
+  const ws = await makeWorkspace("reef");
+  const [first, second] = [work(ws, "first"), work(ws, "second")];
+  const fork = git(ws.path, "rev-parse", "HEAD");
+  git(ws.path, "checkout", "-q", "-b", "task");
+  const [one, both, unknown] = ["a.txt", "b.txt", "c.txt"].map((file) => {
+    git(ws.path, "reset", "-q", "--hard", fork);
+    return commit(ws, file);
+  }) as [string, string, string];
+  recordWrite(ws, first.id, fork, one, "release");
+  recordWrite(ws, first.id, one, both, "release");
+  recordWrite(ws, second.id, fork, both, "release");
+  recordUnknownWrite(ws, second.id, both, unknown);
+  git(ws.path, "reset", "-q", "--hard", fork);
+  recordWrite(ws, first.id, both, commit(ws, "d.txt"));
+  for (const sha of [one, both, unknown]) prune(ws, sha);
+
+  expect(taskLogOfCommit(db, ws, one.slice(0, 12))).toMatchObject({ kind: "written_by", commit: one, task: { id: first.id } });
+  expect([both, unknown, "0123456789"].map((sha) => writer(ws, sha))).toEqual(["could_not_check", "could_not_check", "not_a_task_commit"]);
+});
+
+it("書いた手を知らない書き込みだけが task のブランチに足した commit は、確かめられない。task 自身の書き込みにもあれば引け、分岐元と main の commit は task のものでない", async () => {
+  db = openDb(":memory:");
+  const ws = await makeWorkspace("reef");
+  const [task, created, elsewhere] = [work(ws, "chart the reef"), work(ws, "only its branch was created"), work(ws, "on another workspace")];
+  const fork = git(ws.path, "rev-parse", "HEAD");
+  git(ws.path, "checkout", "-q", "-b", `task/${task.id}`);
+  const [middle, unrecorded, own] = [commit(ws, "a.txt"), commit(ws, "b.txt"), commit(ws, "c.txt")];
+  recordUnknownWrite(ws, task.id, fork, unrecorded);
+  recordWrite(ws, task.id, unrecorded, own);
+  // 作っただけのブランチは、分岐元の commit を足していない
+  const human = commit(ws, "human.txt");
+  recordUnknownWrite(ws, created.id, "", human);
+  const foreign = commit(ws, "elsewhere.txt");
+  recordUnknownWrite({ ...ws, name: "atoll" }, elsewhere.id, human, foreign);
+
+  expect([middle, unrecorded, own, fork, human, foreign].map((sha) => writer(ws, sha))).toEqual([
+    "could_not_check", "could_not_check", task.id, "not_a_task_commit", "not_a_task_commit", "not_a_task_commit",
+  ]);
+  recordWrite(ws, task.id, fork, unrecorded, "release");
+  expect(writer(ws, middle)).toBe(task.id);
+});
+
+it("作業記録の完了は、門が止めたものには通っていないと付け、報告の後に盤面が戻した指示の file は通ったものにだけ付ける", async () => {
+  db = openDb(":memory:");
+  const ws = await makeWorkspace("reef");
+  const task = work(ws, "chart the reef");
+  const fork = git(ws.path, "rev-parse", "HEAD");
+  git(ws.path, "checkout", "-q", "-b", `task/${task.id}`);
+  const own = commit(ws, "own.txt");
+  recordWrite(ws, task.id, fork, own);
+  const reported = (conclusion: string) => {
+    const records = { completion_report: conclusion, tree_context: null, task_log: { completion: { conclusion, checked: [], not_done: [] } } };
+    reportCompletion(db, task, records, "tako", NOW, "worker");
+    return records;
+  };
+  reported("first try");
+  const passed = reported("second try");
+  const reverted = { commit: "abc123", paths: ["CLAUDE.md"] };
+  appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", at: NOW, payload: { kind: "instruction_reverted", ...reverted, question_id: "q" } });
+  completeReportedTask(db, task, passed, BOARD_ACTOR_ID, NOW, "board");
+
+  const id = expect.any(Number);
+  const found = taskLogOfCommit(db, ws, own);
+  expect(found.kind === "written_by" && found.records).toEqual([
+    { id, conclusion: "first try", checked: [], not_done: [], accepted: false },
+    { id, conclusion: "second try", checked: [], not_done: [], accepted: true, instruction_files_reverted_by_board: reverted },
+  ]);
+});
+
+it("read_task_log を持たないのは、Interview の受験者・root・出題の監査と、基本の面だけの routing_repair(ADR 0263 / ADR 0279 決定4)", () => {
+  db = openDb(":memory:");
+  const without = boardReaders(db, NOW).filter(([, task]) => taskVerbSwap(db, task.id).withheld.includes("read_task_log"));
+  expect(without.map(([reader]) => reader)).toEqual(["interview root", "posed interview root", "examinee", "audit", "routing_repair"]);
 });
 
 it("記録した commit がどれも読めない repo では、task の commit ではないと答えずに投げる", async () => {

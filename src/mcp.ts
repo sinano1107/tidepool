@@ -1874,14 +1874,19 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         // ADR 0551 決定10: 引けないことと、確かめられなかったことを分けて答える
         const read = tryRead("commitTaskLog", () => {
           const place = taskRunPlaceForBoard(deps.db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
-          return place ? taskLogOfCommit(deps.db, place.namedPlace, id) : ({ kind: "not_a_task_commit" } as const);
+          return place ? taskLogOfCommit(deps.db, place.namedPlace, id) : ({ kind: "could_not_check" } as const);
         });
-        if (!read.ok) {
-          console.error("read_task_log could not check a commit:", read.reason);
-          return { could_not_check: "The board could not read the repository or its records, so it does not know whether a task wrote this commit." };
+        if (!read.ok) console.error("read_task_log could not check a commit:", read.reason);
+        const found = read.ok ? read.value : ({ kind: "could_not_check" } as const);
+        if (found.kind === "could_not_check") {
+          return {
+            could_not_check: "The board does not know whether a task wrote this commit: it could not read the repository or its records, " +
+              "or its records name the commit but do not settle which task wrote it.",
+          };
         }
-        const found = read.value;
-        if (found.kind === "ambiguous") throw new DomainError(`${id} does not name exactly one commit: pass more characters of the commit's id`);
+        if (found.kind === "ambiguous") {
+          throw new DomainError(`${id} does not name exactly one commit: it is too short, and more characters are needed, or it names something other than a commit, such as a tree or a file`);
+        }
         if (found.kind === "not_a_task_commit") {
           return {
             not_a_task_commit: "No task of this board wrote this commit in this workspace. A squash or a rebase gives a commit a new id, " +
