@@ -43,8 +43,8 @@ const records = (db: Db, rca: Task) => listEvents(db, rca.id).flatMap((e) => (e.
 
 it("self と auditor の RCA の verb の差し替えは complete_task を伏せ complete_rca を足し、異議の修理子は差し替えない(祖先の cancel の下は tests/direct-cancel-scope.test.ts)", () => {
   const { db, work, self, auditor } = objected(["capability"]);
-  expect(taskVerbSwap(db, self.id)).toEqual({ withheld: ["complete_task"], added: ["complete_rca"] });
-  expect(taskVerbSwap(db, auditor.id)).toEqual({ withheld: ["complete_task"], added: ["complete_rca"] });
+  expect(taskVerbSwap(db, self.id)).toEqual({ withheld: ["complete_task", "note"], added: ["complete_rca"] });
+  expect(taskVerbSwap(db, auditor.id)).toEqual({ withheld: ["complete_task", "note"], added: ["complete_rca"] });
   expect(taskVerbSwap(db, listChildren(db, work.id).find((c) => c.type === "work")!.id)).toEqual({ withheld: ["propose_from_material"], added: [] });
 });
 

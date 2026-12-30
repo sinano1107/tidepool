@@ -125,6 +125,7 @@ import {
   taskHistoryRows,
   taskVerbSwap,
   type Unstored,
+  writeNote,
 } from "./tasks.js";
 import { markTeardown, redecomposeStoppingResolver, runTeardown, type TeardownDeps, teardownStep } from "./teardown.js";
 import { readTiers } from "./tier.js";
@@ -972,6 +973,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "failure question the board raised when a session failed. " +
         "An interrupted_by_limit is an earlier session of the task whose history lists it, cut off by a limit before it finished: limit is usage for a model usage limit, " +
         "and otherwise names a resource: the session reached the limit the board sets on it for one session, and amount_at_that_time is that limit as it was then, which may have changed since; session_records is the records the board keeps of a session, such as its transcript. " +
+        (withheld.includes("note") ? "" : "A note is an open point this task wrote down with the note verb, or how one was answered. ") +
         "The histories and github_writes are read in rows: each child of a decision is one row (a decision without children is one row), and every other entry is " +
         "one row; the parent's rows come first, then github_writes, then this task's history. " +
         "github_writes lists the gh_issue_create, gh_issue_comment and gh_issue_edit calls that wrote to an issue or tried a dependency edge: those of this task's earlier sessions; " +
@@ -1139,6 +1141,22 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         );
         return { logged: true, event_id: eventId };
       }),
+  );
+
+  if (!withheld.includes("note")) server.registerTool(
+    "note",
+    {
+      description: "Record an open point of the work, or how one was answered, in a sentence or two, and keep working. " +
+        "Open: what the task, the code or the documents leave open or contradict, and what would answer it. " +
+        "Answered: the answer and what gave it. Not answered: what you went on with. " +
+        "If this task runs again in a later session, that session reads your notes in the order you wrote them. " +
+        BOARD_WRITE_LANGUAGE_RULE,
+      inputSchema: { body: requiredTextSchema },
+    },
+    async ({ body }) =>
+      runVerb(deps, attributedTaskId, "note", (task) => ({
+        event_id: writeNote(deps.db, task, body, attributedActorId(deps, task), deps.clock.now(), "worker"),
+      })),
   );
 
   if (!withheld.includes("decompose")) {
@@ -1740,7 +1758,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           `instead of rediscovering it. ${workerSight} You cannot edit or ` +
           "withdraw it. path is a \"/\"-separated hierarchy (e.g. build/tests). When you open a new branch, " +
           "define it first with define_memory_branch. source is exactly " +
-          "one of {event_id} (a board event id, such as one log_decision returned) or {commit} " +
+          `one of {event_id} (a board event id, such as one log_decision${withheld.includes("note") ? "" : " or note"} returned) or {commit} ` +
           "(a commit hash from this workspace's repository or your task branch). " +
           BOARD_WRITE_LANGUAGE_RULE,
         // the schema stays permissive: the exactly-one-source invariant is

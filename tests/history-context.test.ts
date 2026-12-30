@@ -243,7 +243,7 @@ it("a work child of a done parent receives the parent's tree context rendered wi
   }
 });
 
-it("get_current_task describes how to read history in English: its entries, its rows, then how to read the rest with next", async () => {
+it("get_current_task describes how to read history in English: its entries (a note only to a task that writes notes), its rows, then how to read the rest with next", async () => {
   t = await bootTidepool();
   const task = await registerWork(t, "read the briefing");
   await t.clock.advance(HOUR);
@@ -258,6 +258,7 @@ it("get_current_task describes how to read history in English: its entries, its 
         "failure question the board raised when a session failed. " +
         "An interrupted_by_limit is an earlier session of the task whose history lists it, cut off by a limit before it finished: limit is usage for a model usage limit, " +
         "and otherwise names a resource: the session reached the limit the board sets on it for one session, and amount_at_that_time is that limit as it was then, which may have changed since; session_records is the records the board keeps of a session, such as its transcript. " +
+        "A note is an open point this task wrote down with the note verb, or how one was answered. " +
         "The histories and github_writes are read in rows: each child of a decision is one row (a decision without children is one row), and every other entry is " +
         "one row; the parent's rows come first, then github_writes, then this task's history. " +
         "github_writes lists the gh_issue_create, gh_issue_comment and gh_issue_edit calls that wrote to an issue or tried a dependency edge: those of this task's earlier sessions; " +
