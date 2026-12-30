@@ -658,7 +658,8 @@ const LANDING_TICKS = {
     ...cells(unreached("logged"), ...notMetByGitHubCalls),
   },
   /** The watch over one workspace's protected branch CI. A failure leaves that workspace's question as it was, and the other workspaces are still read
-   *  (ADR 0535 決定2). `nextTick` as in `autoMergeTick`; a root whose repo differs is asked about by `outsideScan`. */
+   *  (ADR 0535 決定2). `nextTick` as in `autoMergeTick`; a root whose repo differs is asked about by `autoMergeTick`
+   *  while its PR is queued, and by `outsideScan` otherwise. */
   protectedBranchWatch: {
     remoteSide: decided("logged", "0229 決定3"),
     ...cells(decided("nextTick", "0549 決定3"), "declaredRepo", "rememberedRepo", "ghVersion", "stopRaised"),

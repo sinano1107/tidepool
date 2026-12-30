@@ -366,14 +366,14 @@ it("1つの workspace の読みの失敗は、その workspace の状態を変�
   expect(ciQuestions(b).map(({ title }) => title)).toEqual(["CI on main of workspace cove is red"]);
 });
 
+// ADR 0549 決定3: これらの止まりは自分の question を既に持つので、log に出さない
 const RAISED_STOPS = [
-  ["registry の停止", new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "the registry does not parse" })],
+  ["registry の止まり", new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "the registry does not parse" })],
   ["gh の版の不一致", new GhVersionError("gh version mismatch")],
   ["覚えた repo との違い", new WorkspaceRepoMismatchError("remembered another repo")],
   ["repo の食い違い", new DeclaredRepoMismatchError("recorded another repo")],
 ] as const;
 
-// ADR 0549 決定3
 it.each([...RAISED_STOPS.map((stop) => [...stop, 0] as const), ["question の無い失敗", BAD_GATEWAY, 1] as const])("CI の読みが%sで落ちれば、question の無い失敗だけを log に出し、次の回が読み直す", async (_, failure, logs) => {
   const b = await redBoard();
   b.github.scriptCommitChecksFailure(failure);
@@ -387,7 +387,6 @@ it.each([...RAISED_STOPS.map((stop) => [...stop, 0] as const), ["question の無
   expect(b.github.failedJobReruns).toEqual([RUN]);
 });
 
-// ADR 0549 決定3
 it.each(RAISED_STOPS)("失敗したジョブの再実行が%sに当たれば、attempt の読みでも再実行の呼び出しでも log に出さず、断られたと数えず、次の回が撃ち直す", async (_, failure) => {
   const b = await redBoard();
   b.github.scriptRunAttempts({ [RUN]: failure });
