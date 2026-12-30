@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import type { AgentAdmin } from "./agent-create.js";
 import type { AllocationClient } from "./allocation-review.js";
+import { allotmentOf } from "./allotments.js";
 import { createApiRouter } from "./api.js";
 import { createHumanSurfaceAuth, type HumanCredential } from "./auth.js";
 import { type BoardCall, createBoardCalls } from "./board-call.js";
@@ -55,7 +56,7 @@ import { createProtectedBranchCiWatch } from "./protected-branch-ci.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { type ProxiedServerReads, proxiedServerFault } from "./proxied-mcp.js";
 import { createNotificationTick, type PushClient } from "./push.js";
-import { allotmentOf, holdsLongLivedClaudeToken, openAllotmentStop, openQuarantineValues, type QuarantineResolvers, registerAllotmentStop, registerQuarantine } from "./quarantine.js";
+import { holdsLongLivedClaudeToken, openAllotmentStop, openQuarantineValues, type QuarantineResolvers, registerAllotmentStop, registerQuarantine } from "./quarantine.js";
 import { 
   type AuthorityProfile,canonicalHarness, type Harness, 
   type RegistryAvailabilityCheck,

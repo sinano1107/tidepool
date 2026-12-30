@@ -6,7 +6,7 @@
  *  資源の名を持たない種類の value は NULL である。依存の向きはこの module → タスクの
  *  module であり、逆は張らない。 */
 import { BOARD_ACTOR_ID } from "./actor-id.js";
-import { showAmount } from "./allotments.js";
+import { type AllotmentStop, allotmentOf, parseAllotmentStopValue } from "./allotments.js";
 import { CLAUDE_CLI_VERSION } from "./claude-cli-version.js";
 import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
@@ -128,14 +128,6 @@ export const DO_NOT_RUN_TASK = "do not run this task";
 /** Board call が立てた取り分の停止が出す唯一の選択肢。ほかの回答は取り分の検査に掛かる(ADR 0477 決定6 の Status 追記)。 */
 export const RESUME_PICKUP = "resume pickup";
 const CHECK_AGAIN_NOW = "check again now";
-
-/** 取り分の停止の記録: 当たった事実と、その session の task(Board call には無い)。値の列に JSON で持つ。`by_release` は、session の後の解放の写しが
- *  当たった停止(ADR 0477 決定6)—— 当たりで回収した session は無い。 */
-type AllotmentStop = AllotmentHit & { task_id?: string; by_release?: true };
-
-export const parseAllotmentStopValue = (value: string) => JSON.parse(value) as AllotmentStop;
-
-export const allotmentOf = ({ resource, amount }: Pick<AllotmentHit, "resource" | "amount">): string => showAmount[resource](amount);
 
 /** 単位 `who`(文の主語になる句 —— worker session か Board call)が取り分に当たったことと、盤面がしたこと。 */
 export const allotmentHitSentence = (stop: AllotmentStop, who: string): string =>

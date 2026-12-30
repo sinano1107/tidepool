@@ -1,6 +1,6 @@
 import { readFileSync, statfsSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { ContainerUnit } from "./process-container.js";
+import type { AllotmentHit, ContainerUnit } from "./process-container.js";
 import { SLOT_COUNT } from "./slot.js";
 import type { AreaAmounts } from "./worker-area.js";
 
@@ -76,6 +76,14 @@ export const showAmount = {
   subagent_ledger: (n: number) => mib(n, "subagent ledger"),
   tip: (n: number) => mib(n, "work copied out of the task checkout"),
 } satisfies Record<keyof SessionAllotment | Ingest, (n: number) => string>;
+
+/** 取り分の停止の記録: 当たった事実と、その session の task(Board call には無い)。値の列に JSON で持つ。`by_release` は、session の後の解放の写しが
+ *  当たった停止(ADR 0477 決定6)—— 当たりで回収した session は無い。 */
+export type AllotmentStop = AllotmentHit & { task_id?: string; by_release?: true };
+
+export const parseAllotmentStopValue = (value: string) => JSON.parse(value) as AllotmentStop;
+
+export const allotmentOf = ({ resource, amount }: Pick<AllotmentHit, "resource" | "amount">): string => showAmount[resource](amount);
 
 /** 取り分の規則(ADR 0477 決定2・5。slot の数で割るのは同 ADR の末尾の段落)。Board call が1つも入らないホストでは投げる ——
  *  弱い縛りへ落とさない(決定7)。Board call が入るホストでは worker session に渡る残りのほうが大きいので、残らないことは別に見ない。 */
