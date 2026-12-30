@@ -1,7 +1,9 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { CodexAppServerProbeResult } from "../src/codex-app-server.js";
+import type { HarnessContainmentCheck } from "../src/harness-containment.js";
+import { setSpendDown } from "../src/spend-down.js";
 import { listedOpenaiModels, usagePanelText } from "./fakes.js";
-import { api, bootTidepool, executionSetting, HOUR, queueWork, type Tidepool } from "./harness.js";
+import { api, type BootOptions, bootTidepool, executionSetting, HOUR, queueWork, type Tidepool } from "./harness.js";
 
 /** pickup の event が運ぶ、その poll が読んだ使用量と判定(ADR 0550 決定3)。盤面の時計は 0 時に始まり、毎時の poll は1時間後に走る。 */
 let t: Tidepool;
@@ -99,5 +101,42 @@ it.each<[string, CodexAppServerProbeResult, object]>([
         { window: "week", model: null, used_percent: 5, resets_at: iso(85), limit: 40, spend_down: false, closed: false },
       ],
     },
+  ]);
+});
+
+/** openai の使用量は `usedPercent` 10 で、その後の Codex の封じ込めの検査は `afterRead` が答える盤面。openai は観測の後に候補を引き直すので、
+ *  最初に読んだ poll は窓を2回判定し、間に検査を挟む。 */
+async function checkedAfterReading(afterRead: HarnessContainmentCheck, options: BootOptions) {
+  let read = false;
+  t = await bootTidepool({
+    ...options,
+    openaiUsage: async () => {
+      read = true;
+      return observed(10);
+    },
+    harnessContainment: async (harness) => (read && harness === "codex" ? afterRead(harness) : { available: true }),
+  });
+  const task = queueWork(t, "checked again after the read");
+  await t.clock.advance(HOUR);
+  await vi.waitFor(() => expect(t.worker.started.map(({ id }) => id)).toEqual([task.id]));
+  expect(read).toBe(true);
+  return (await pickedUp(task.id)).provider_usage;
+}
+
+it("使用量を読んだ後に封じ込めの検査で外れた Provider は、記録に載らない", async () => {
+  const usage = await checkedAfterReading(async () => ({ available: false, reason: "sandbox is off" }), {
+    taskExecutionCandidates: () => [executionSetting("openai", "gpt-6.2-sol"), executionSetting("anthropic", "claude-opus-4-1")],
+  });
+  expect(usage.map(({ provider }: { provider: string }) => provider)).toEqual(["anthropic"]);
+});
+
+it("1つの poll の中で判定が変われば、最後の判定が残る", async () => {
+  const armBetweenJudgements = async () => {
+    setSpendDown(t.db, "openai", "primary", "webui", t.clock.now());
+    return { available: true } as const;
+  };
+  const usage = await checkedAfterReading(armBetweenJudgements, { taskExecutionCandidates: () => [executionSetting("openai", "gpt-6.2-sol")] });
+  expect(usage).toEqual([
+    { provider: "openai", status: "observed", observed_at: POLLED, windows: [{ ...recordedPrimary(10, false), limit: 100, spend_down: true }] },
   ]);
 });

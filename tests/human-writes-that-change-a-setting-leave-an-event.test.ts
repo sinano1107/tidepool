@@ -5,33 +5,19 @@ import { api, apiRoutes, bootTidepool, type Tidepool } from "./harness.js";
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-/** 盤面の設定を変える口: 既定の盤面で値を変える要求と、それが残す event(ADR 0550 決定1・4)。 */
-const SETTINGS: Record<string, { body: object; event: { kind: EventKind } & Record<string, unknown> }> = {
-  "POST /pause": { body: { paused: true }, event: { kind: "pause_changed", paused: true } },
-  "POST /spend-down": {
-    body: { provider: "openai", window: "primary", active: true },
-    event: { kind: "spend_down_changed", provider: "openai", window: "primary", change: "armed", resets_at: null },
-  },
-  "POST /settings/quiet-hours": {
-    body: { start: "22:00", end: "06:30" },
-    event: { kind: "quiet_hours_changed", start: "22:00", end: "06:30", tz: "Asia/Tokyo" },
-  },
-  "POST /settings/timezone": { body: { tz: "UTC" }, event: { kind: "quiet_hours_changed", start: "22:00", end: "06:30", tz: "UTC" } },
-  "POST /settings/human-shares": {
-    body: { provider: "anthropic", window: "session", kept: "awake" },
-    event: { kind: "human_share_changed", provider: "anthropic", window: "session", kept: "awake" },
-  },
-  "POST /settings/provider-pace-offsets": {
-    body: { provider: "anthropic", window: "week", offset: 3 },
-    event: { kind: "pace_offset_changed", provider: "anthropic", window: "week", offset: 3 },
-  },
-  "POST /settings/display-language": { body: { language: "English" }, event: { kind: "display_language_changed", language: "English" } },
-  "POST /settings/execution": {
-    body: { setting: "priority", value: "cost" },
-    event: { kind: "execution_settings_changed", setting: "priority", value: "cost" },
-  },
-  "POST /settings/memory": { body: { injection_token_cap: 500 }, event: { kind: "memory_settings_changed", injection_token_cap: 500 } },
-  "POST /settings/meta-review": { body: { period_days: 3 }, event: { kind: "meta_review_settings_changed", period_days: 3 } },
+/** 盤面の設定を変える口: 1つの盤面で上から順に撃つ、値を変える要求と、それが残す event の kind(ADR 0550 決定1・4)。event の中身は書き手の
+ *  テストが言う。 */
+const SETTINGS: Record<string, { body: object; kind: EventKind }> = {
+  "POST /pause": { body: { paused: true }, kind: "pause_changed" },
+  "POST /spend-down": { body: { provider: "openai", window: "primary", active: true }, kind: "spend_down_changed" },
+  "POST /settings/quiet-hours": { body: { start: "22:00", end: "06:30" }, kind: "quiet_hours_changed" },
+  "POST /settings/timezone": { body: { tz: "UTC" }, kind: "quiet_hours_changed" },
+  "POST /settings/human-shares": { body: { provider: "anthropic", window: "session", kept: "awake" }, kind: "human_share_changed" },
+  "POST /settings/provider-pace-offsets": { body: { provider: "anthropic", window: "week", offset: 3 }, kind: "pace_offset_changed" },
+  "POST /settings/display-language": { body: { language: "English" }, kind: "display_language_changed" },
+  "POST /settings/execution": { body: { setting: "review_priority", value: "cost" }, kind: "execution_settings_changed" },
+  "POST /settings/memory": { body: { injection_token_cap: 500 }, kind: "memory_settings_changed" },
+  "POST /settings/meta-review": { body: { period_days: 3 }, kind: "meta_review_settings_changed" },
 };
 
 /** 盤面の設定を変えない書き込みの口 —— 対象外の理由ごと。 */
@@ -99,14 +85,13 @@ it("人間面の API の書き込みの口は、設定を変えるか、対象�
   expect(writes.sort()).toEqual([...Object.keys(SETTINGS), ...Object.values(NOT_SETTINGS).flat()].sort());
 });
 
-it("設定の口は、値を変える要求ごとに、変更後の値を持つ event を人間名義・webui で1件残す", async () => {
+it("設定の口は、値を変える要求ごとに、その設定の event を1件残す(ADR 0550 決定4)", async () => {
   t = await bootTidepool();
-  const kinds = Object.values(SETTINGS).map((setting) => setting.event.kind);
-  for (const [route, { body, event }] of Object.entries(SETTINGS)) {
+  for (const [route, { body, kind }] of Object.entries(SETTINGS)) {
     const [method, path] = route.split(" ") as [string, string];
-    const before = listEventsOfKinds(t.db, kinds).length;
+    const before = listEventsOfKinds(t.db, [kind]).length;
     expect((await api(t.baseUrl, method, `/api${path}`, body)).status, route).toBe(200);
-    const left = listEventsOfKinds(t.db, kinds).slice(before);
-    expect(left.map(({ actor_id, origin, payload }) => ({ actor_id, origin, payload })), route).toEqual([{ actor_id: "human", origin: "webui", payload: event }]);
+    const after = listEventsOfKinds(t.db, [kind]).length;
+    expect(after - before, route).toBe(1);
   }
 });

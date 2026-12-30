@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { openDb } from "../src/db.js";
-import { getEvent } from "../src/events.js";
+import { listEventsOfKinds } from "../src/events.js";
 import { changeMetaReviewSettings, readMetaReviewSettings } from "../src/meta-review.js";
 import { api, bootTidepool, managementMcpClient, type Tidepool } from "./harness.js";
 
@@ -13,11 +13,12 @@ it("周期は未設定なら 7 日で、変更は読み口に効き、人間名�
   const db = openDb(":memory:");
   expect(readMetaReviewSettings(db)).toEqual({ period_days: 7 });
 
-  const eventId = changeMetaReviewSettings(db, { period_days: 3 }, "mcp", at);
+  changeMetaReviewSettings(db, { period_days: 3 }, "mcp", at);
 
   expect(readMetaReviewSettings(db)).toEqual({ period_days: 3 });
-  expect(getEvent(db, eventId!)).toMatchObject({ task_id: null, actor_id: "human", origin: "mcp" });
-  expect(getEvent(db, eventId!)?.payload).toEqual({ kind: "meta_review_settings_changed", period_days: 3 });
+  const [event] = listEventsOfKinds(db, ["meta_review_settings_changed"]);
+  expect(event).toMatchObject({ task_id: null, actor_id: "human", origin: "mcp" });
+  expect(event?.payload).toEqual({ kind: "meta_review_settings_changed", period_days: 3 });
 });
 
 it("POST /api/settings/meta-review で書いた周期は GET で読め、正の整数でない値と空の変更は 400(issue #924)", async () => {

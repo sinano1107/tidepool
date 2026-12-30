@@ -1492,6 +1492,8 @@ export function startScheduler(deps: {
               onContainmentUnobservable,
             ))
           ) {
+            // 前の周回で読んだ Provider もここで外れる —— 理由は検査の question が持つ(ADR 0550 決定3)
+            judgedUsage.delete(setting.provider);
             entryExcluded = [...entryExcluded, { provider: setting.provider, model: null, by: { kind: "harness_check", harness: canonicalHarness(setting.provider) } }];
             setting = pick(head);
             continue;

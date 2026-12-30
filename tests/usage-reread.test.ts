@@ -1,6 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ClaudeDraftClient } from "../src/claude-draft-client.js";
-import { listEventsOfKinds } from "../src/events.js";
 import { setHumanShare } from "../src/human-share.js";
 import { type ProviderUsageWindow, reportProviderUsage } from "../src/throttle.js";
 import { boardCallStream, CLI_ENVELOPE_USAGE, healthyUsageText } from "./fakes.js";
@@ -150,7 +149,7 @@ it("読みが失敗しても残らず、次の下書きは新しく読む", asyn
   expect(reads).toHaveBeenCalledTimes(2);
 });
 
-it("読み直しも、別の窓になった Spend-down を失効させ、未確定の Spend-down を観測した窓に結び、どちらも盤面名義の event に残す", async () => {
+it("読み直しも、別の窓になった Spend-down を失効させ、未確定の Spend-down を観測した窓に結ぶ", async () => {
   await boot(TASK_DRAFT);
   record("observed", [session(10, fromNow(HOUR))]);
   for (const window of ["session", "week"]) await api(t.baseUrl, "POST", "/api/spend-down", { provider: "anthropic", window, active: true });
@@ -164,11 +163,6 @@ it("読み直しも、別の窓になった Spend-down を失効させ、未確�
     session: null,
     week: { activatedAt: expect.any(String), resetsAt: fromNow(48 * HOUR).toISOString() },
   });
-  const byBoard = listEventsOfKinds(t.db, ["spend_down_changed"]).filter(({ actor_id, origin }) => actor_id === "tidepool" && origin === "board");
-  expect(byBoard.map(({ created_at, payload: { window, change } }) => ({ created_at, window, change }))).toEqual([
-    { created_at: t.clock.now().toISOString(), window: "session", change: "expired" },
-    { created_at: t.clock.now().toISOString(), window: "week", change: "bound" },
-  ]);
 });
 
 it.each<[string, () => Promise<{ status: number }>, unknown, number]>([

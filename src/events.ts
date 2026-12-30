@@ -172,7 +172,7 @@ export type EventPayload =
   // ADR 0233: the columns pickup filled from a default, and with what — a set column is absent.
   // workspace_from_ancestor: an empty workspace filled from the nearest fixed ancestor instead (ADR 0290 決定4 / ADR 0372 決定1)
   // column_filled_from: the source of a workspace fill, `default` or the nearest filled ancestor's id (ADR 0290 決定4 / ADR 0372 決定1)
-  // provider_usage: ADR 0550 決定3 —— absent on records written before it. A Provider a Quarantine or a containment check left out unread is not in it
+  // provider_usage: ADR 0550 決定3 —— absent on records written before it. Not in it: a Provider a Quarantine kept the poll from reading, and one a containment check dropped, before or after its read
   | {
       kind: "task_picked_up";
       resolved_from_default?: ResolvedFromDefault;

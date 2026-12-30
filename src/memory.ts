@@ -3666,18 +3666,18 @@ export function readMemorySettings(db: Db): MemorySettings {
   return { injection_token_cap: row?.injection_token_cap ?? DEFAULT_INJECTION_TOKEN_CAP };
 }
 
-/** 設定を書き、盤面スコープの操作イベントとして経路つきで残す(`changeSetting`)。返り値は memory_settings_changed の event id。 */
+/** 設定を書き、盤面スコープの操作イベントとして経路つきで残す(`changeSetting`)。 */
 export function changeMemorySettings(
   db: Db,
   change: z.infer<typeof memorySettingsChangeSchema>,
   origin: EventOrigin,
   at: Date,
-): number | null {
+): void {
   const write = db.prepare(
     `INSERT INTO memory_defaults (id, injection_token_cap) VALUES (1, @injection_token_cap)
      ON CONFLICT(id) DO UPDATE SET injection_token_cap = excluded.injection_token_cap`,
   );
-  return changeSetting(db, () => ({ kind: "memory_settings_changed", ...readMemorySettings(db) }), () => write.run(change), origin, at);
+  changeSetting(db, () => ({ kind: "memory_settings_changed", ...readMemorySettings(db) }), () => write.run(change), origin, at);
 }
 
 

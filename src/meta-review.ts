@@ -484,14 +484,13 @@ export function readMetaReviewStatus(db: Db) {
   return { memory: status("memory"), routing: status("routing") };
 }
 
-/** 周期を書き、盤面スコープの操作イベントとして経路つきで残す(changeMemorySettings と同じ形)。
- *  返り値は meta_review_settings_changed の event id。 */
-export function changeMetaReviewSettings(db: Db, change: z.infer<typeof metaReviewSettingsChangeSchema>, origin: EventOrigin, at: Date): number | null {
+/** 周期を書き、盤面スコープの操作イベントとして経路つきで残す(`changeSetting`)。 */
+export function changeMetaReviewSettings(db: Db, change: z.infer<typeof metaReviewSettingsChangeSchema>, origin: EventOrigin, at: Date): void {
   const write = db.prepare(
     `INSERT INTO meta_review_defaults (id, period_days) VALUES (1, @period_days)
      ON CONFLICT(id) DO UPDATE SET period_days = excluded.period_days`,
   );
-  return changeSetting(db, () => ({ kind: "meta_review_settings_changed", ...readMetaReviewSettings(db) }), () => write.run(change), origin, at);
+  changeSetting(db, () => ({ kind: "meta_review_settings_changed", ...readMetaReviewSettings(db) }), () => write.run(change), origin, at);
 }
 
 /** scheduler の poll が毎回呼ぶ: due な主題の meta-review を登録する(`listAgents` は registry の agent 一覧、無ければ registry の無い盤面)。due = 前回登録から周期が経ち
