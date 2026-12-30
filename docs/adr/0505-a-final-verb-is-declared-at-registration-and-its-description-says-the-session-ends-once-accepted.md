@@ -1,5 +1,7 @@
 # 最終 verb は登録で宣言し、その説明は「受け付けられれば session が終わる」とだけ言う
 
+**Status 追記: 決定2 の「受け付けられればこの session は終わる」は、実装とレビューでは2回目の呼び出しに掛かる —— 1回目はメモと答える項目を返し、session を終えない([ADR 0551](0551-a-worker-notes-open-points-while-working-and-ends-with-a-typed-task-log-and-the-why-is-written-there-alone.md) 決定3、2026-12-30、issue #5247)。**
+
 2026-12-16 の triage と grilling(issue #4696、発端は #4586 の実装)で決定。worker は最終 verb を呼ぶ前に、それが session を終えることを知らされず、
 知るのは着地の後の返り値の `session_over`(ADR 0109 決定6)だけだった。完了の後に何かをするつもりの計画は届かず、盤面が session を終えるので跡も残らない。
 根は、「この verb は着地すると session を後始末に入れる」という性質がどこにも宣言されず、記録の経路を通るかどうかで暗に決まっていたことにある。

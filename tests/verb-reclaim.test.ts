@@ -140,7 +140,7 @@ it.each(VERBS)("registry を読めない %s は止まりを立てずに回収さ
   expect(await registryStop()).toBeUndefined();
 
   t.containers.fireEmpty(session);
-  await vi.waitFor(async () => expect(await registryStop()).toBeDefined());
+  await vi.waitFor(async () => expect(await registryStop()).toBeDefined(), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
   expect(await failureQuestions(id)).toHaveLength(1);
 });
 
@@ -152,7 +152,7 @@ it("verb の時点だけ registry を読めず後始末では読めれば、立�
   repair();
 
   t.containers.fireEmpty(session);
-  await vi.waitFor(async () => expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined());
+  await vi.waitFor(async () => expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined(), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
 
   const [failure, ...more] = await questions(t);
   expect(more).toEqual([]);
@@ -169,7 +169,7 @@ it("完了した後に registry が読めなくなると、complete_task から�
   spoil();
 
   t.containers.fireEmpty(session);
-  await vi.waitFor(async () => expect(await registryStop()).toBeDefined());
+  await vi.waitFor(async () => expect(await registryStop()).toBeDefined(), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
   expect((await questions(t)).map((question) => question.question_quarantine_kind)).toEqual(["registryUnreadable"]);
 });
 

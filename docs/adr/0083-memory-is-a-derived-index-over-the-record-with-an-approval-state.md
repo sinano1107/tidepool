@@ -1,5 +1,7 @@
 # 記憶は記録の派生索引であり、承認状態を持ち、外部の記憶ライブラリは入れない
 
+**Status 追記: 行動列を `decision_logged` に結ぶ線は、作業記録の決定では使えない —— 決定は session の終わりにまとめて書かれるので、決定が指すメモの時点に結ぶ([ADR 0551](0551-a-worker-notes-open-points-while-working-and-ends-with-a-typed-task-log-and-the-why-is-written-there-alone.md) 帰結、2026-12-30、issue #5247)。**
+
 **Status 追記: 追記10 の「Codex の行動列は stdout の `item.completed` から作る」は、stdout から落ちる Bash と apply_patch の呼び出しを Hook の台帳から足す形に変わる([ADR 0469](0469-codex-tool-calls-the-stream-drops-are-recovered-from-a-hook-ledger-not-the-rollout.md) 決定3、2026-12-07、issue #4370)** —— stdout を正とし、対応の無い呼び出しだけを `failed: true` で足す。rollout は読まないまま。
 
 **Status 追記: 追記10 の「Codex の配分評価の行動列は観測なし(null)」は、入力から外す形に変わる([ADR 0432](0432-recovery-that-could-not-read-a-transcript-marks-the-exit-and-a-board-call-input-drops-what-cannot-be-observed-and-explains-only-what-it-holds.md) 決定4、2026-11-27、issue #3898)** —— 構造的に観測できない欄は外し、null は観測できたが観測しなかったときに限る。

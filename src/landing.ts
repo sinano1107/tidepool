@@ -1945,7 +1945,7 @@ export async function staleCiPair(
 
 /** `runIds` の失敗した・cancel されたジョブを run ごとに再実行させ、GitHub が受けた run を `record` に渡す(ADR 0405 決定3 (a))。受けなかった run は次の
  *  tick が撃ち直す。宣言の食い違いと版の門の拒否は、受けた run を刻んだ後に呼び手の停止へ投げる。GitHub が断った run(`refused`、ADR 0535 決定3)と、
- *  届かなかった呼び出しの原因(`unreached`、log には出した)を返す。`subject` は log が名指す、再実行を求めたもの。 */
+ *  届かなかった呼び出しの原因(`unreached`、question の無い失敗は log に出した)を返す。`subject` は log が名指す、再実行を求めたもの。 */
 async function rerunRuns(
   github: GitHubClient, workspace: WorkspaceConfig, runIds: string[], subject: string, record: (accepted: string[]) => void = () => {},
 ): Promise<{ refused: string[]; unreached: unknown[] }> {
@@ -1956,6 +1956,7 @@ async function rerunRuns(
   reruns.forEach((rerun, i) => {
     if (rerun.status === "fulfilled") return;
     settleFailure("ciRerun", rerun.reason, {
+      nextTick: ({ error }) => void unreached.push(error),
       logged: ({ error }) => {
         if (error instanceof RunRerunRefusedError) refused.push(runIds[i]!);
         else unreached.push(error);
@@ -1979,6 +1980,7 @@ export async function rerunFreshRuns(
     const runId = runIds[i]!;
     if (attempt.status === "fulfilled") return void (attempt.value === 1 ? fresh : spent).push(runId);
     settleFailure("ciRerun", attempt.reason, {
+      nextTick: ({ error }) => void unread.push(error),
       logged: ({ error }) => {
         if (error instanceof RunRerunRefusedError) spent.push(runId);
         else unread.push(error);
@@ -1991,8 +1993,8 @@ export async function rerunFreshRuns(
 }
 
 type CiRedFall = Omit<Extract<TaskScopedPayload, { kind: "ci_red_fell" }>, "kind">;
-/** CI の赤を追う手が途中で退いた —— PR が呼び手の面を離れたか、残る理由(キューの tick だけが読む)か、run の再実行の依頼が届かなかった。`cause` は log に
- *  出してあり、行き先は呼び手の段が決める。 */
+/** CI の赤を追う手が途中で退いた —— PR が呼び手の面を離れたか、残る理由(キューの tick だけが読む)か、run の再実行の依頼が届かなかった。`cause` は、
+ *  question の無い失敗なら log に出してあり、行き先は呼び手の段が決める。 */
 type CiPursuitStopped = { kind: "left_surface" } | Kept | { kind: "unreached"; cause: unknown };
 
 /** ADR 0394 決定3: question が問うていない外の部分への `merge` の回答の拒否 —— 今の外の部分で question を立て直し(決定2)、足された commit
@@ -2287,10 +2289,6 @@ export function createLanding(deps: LandingDeps): Landing {
         if (!isMarked(root) && open()) stopForRepoMismatch(root, cause as DeclaredRepoMismatchError, deps.clock.now());
       },
       nextTick: () => void pass.stopped.add(root),
-      loggedStop: (failure: Failure) => {
-        pass.stopped.add(root);
-        logged(failure);
-      },
       gitHubFailure: (failure: Failure) => {
         gitHubFailed(pass, root, prNumber, failure.cause);
         logged(failure);
@@ -3935,10 +3933,6 @@ export function createLanding(deps: LandingDeps): Landing {
               return openPrPromotionQuestionIds(deps.db, task_id).length > 0 ? waiting("question") : failing("step_failed");
             },
             nextTick: () => waiting("question"),
-            loggedStop: () => {
-              log();
-              return waiting("question");
-            },
             gitHubFailure: ({ cause }) => {
               log();
               gitHubFailed(pass, task_id, pr_number, cause);

@@ -1,4 +1,6 @@
 import type { Db } from "./db.js";
+import type { EventOrigin } from "./events.js";
+import { changeSetting } from "./setting-change.js";
 
 /** Canonical values are English language names, not ISO codes or labels —
  *  the single source of truth for what a board's display language can be
@@ -19,9 +21,12 @@ export function getDisplayLanguage(db: Db): string {
 export function setDisplayLanguage(
   db: Db,
   language: (typeof SUPPORTED_DISPLAY_LANGUAGES)[number],
+  origin: EventOrigin,
+  at: Date,
 ): void {
-  db.prepare(
+  const write = db.prepare(
     `INSERT INTO display_language (id, language) VALUES (1, ?)
      ON CONFLICT(id) DO UPDATE SET language = excluded.language`,
-  ).run(language);
+  );
+  changeSetting(db, () => ({ kind: "display_language_changed", language: getDisplayLanguage(db) }), () => write.run(language), origin, at);
 }

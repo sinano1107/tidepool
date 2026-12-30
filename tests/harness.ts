@@ -597,8 +597,14 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
   };
 }
 
-/** `/api` のルートを実装から列挙するためだけの router —— 盤面は起こさず、route は撃たない。 */
-export function apiRouterForRoutes(db: Db): ReturnType<typeof createApiRouter> {
+/** `/api` の全ルートを実装そのもの(createApiRouter)から列挙する —— 手書きのリストは将来のルート追加が黙って漏れる。盤面は起こさず、
+ *  route は撃たない。 */
+export function apiRoutes(db: Db): { method: string; path: string }[] {
+  const { stack } = apiRouterForRoutes(db) as unknown as { stack: { route?: { path: string; methods: Record<string, boolean> } }[] };
+  return stack.flatMap(({ route }) => (route ? Object.keys(route.methods).map((method) => ({ method: method.toUpperCase(), path: route.path })) : []));
+}
+
+function apiRouterForRoutes(db: Db): ReturnType<typeof createApiRouter> {
   const issueContent = new IssueContentCache(db);
   return createApiRouter(
     {

@@ -1,5 +1,7 @@
 # 異議は学習する前に帰責され、cause の語彙は配分評価と共有する
 
+**Status 追記: RCA が `log_decision` の event id を記憶の出所に渡す形は RCA が移るまで変わらず、work の worker が作業中に書く記憶は、出所にメモを指せるようになる([ADR 0551](0551-a-worker-notes-open-points-while-working-and-ends-with-a-typed-task-log-and-the-why-is-written-there-alone.md) 帰結、2026-12-30、issue #5247)。**
+
 **Status 追記: 決定2 の帰責は worker の MCP が書いた行への異議だけに付く(ADR 0437 決定2)** —— 人間・盤面が書いた行への異議は修理子だけを立てる。
 
 **Status 追記: 決定1 の単位に「停止 / session」の行が並ぶ(ADR 0310 決定1)** —— 停止の帰責は行を名指さず、cause の語彙は共有のまま。

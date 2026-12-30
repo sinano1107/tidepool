@@ -1,5 +1,7 @@
 # 異議は読んだ記憶にも帰責され、cause `memory` は worker ではなく記憶側の閉路に流れる
 
+**Status 追記: 決定2 の「異議された decision より前に読んだ entry」は、作業記録の決定では、決定が指すメモのうち一番遅いものより前に読んだ entry になる。メモが無ければ session 全体([ADR 0551](0551-a-worker-notes-open-points-while-working-and-ends-with-a-typed-task-log-and-the-why-is-written-there-alone.md) 帰結、2026-12-30、issue #5247)。**
+
 **Status 追記: 決定3 の判定の欄 `entries` は `wrong_memory_entries` に改名(issue #2577)** —— 帰責 event(`objection_attributed` / `stop_attributed`)、帰責 Board call の出力、`read_decision_log` / `GET /api/log` の行、`list_precedents` の Precedent も同じ名前。
 
 **Status 追記: 決定2 の「transcript の結合に依らない」は、停止の帰責(ADR 0310 決定2 —— 保存済みの Episode を読む)と異議の帰責(ADR 0325 決定5 —— 帰責のたびに transcript をその時点まで投影する)で曲がった** —— transcript の無い session でも判定は撃つ。

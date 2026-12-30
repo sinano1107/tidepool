@@ -67,7 +67,7 @@ it("回答は poll の撃ち直しで確かめる —— まだ投げれば新�
 it("撃ち直しが本体に入れなければ、入れなかった理由を名指して拒む", async () => {
   const { registry, question, answer } = await bootWithPollFailureQuestion();
   registry.broken = false;
-  setPaused(t!.db, true);
+  setPaused(t!.db, true, "webui", new Date(0));
 
   const refused = await answer();
 

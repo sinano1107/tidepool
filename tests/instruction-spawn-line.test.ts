@@ -364,11 +364,11 @@ it("does not translate a pickup stopped by the instruction line", async () => {
   const translationClient = new FakeTranslationClient();
   commitWork(ws.path, "CLAUDE.md", "Follow the harbor rules.\n");
   t = await bootTidepool({ workspace: ws, translationClient });
-  setDisplayLanguage(t.db, "English");
+  setDisplayLanguage(t.db, "English", "webui", new Date(0));
   const task = await registerWork(t, "指示を確認する");
   await t.clock.advance(HOUR);
   commitWork(checkoutOf(t.db, task.id), "CLAUDE.md", "Unverified instructions.\n");
-  setDisplayLanguage(t.db, "Japanese");
+  setDisplayLanguage(t.db, "Japanese", "webui", new Date(0));
 
   await rerun(task.id);
 

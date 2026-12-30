@@ -41,6 +41,7 @@ import { normalizeText, whyBlank } from "./required-text.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { type Packed, packItems, readPosition } from "./response-budget.js";
 import { type RegistryAgent, routingMaterial } from "./routing-review.js";
+import { changeSetting } from "./setting-change.js";
 import { ancestorsSql, derivedWorkspace, getTask, humanStopReason, INTERVIEW_TREE_SQL, interviewTargets, lineageSubjectOf, listChildren, type MemoryProposal, metaReviewSubjectOf, type QuestionProposal, registerTask, settleQuestionAsObserved, subtreeSql, type Task, type TierRef } from "./tasks.js";
 import { entryObjections, logRow, objectionsById } from "./triage.js";
 import { copiedOriginalLanguage } from "./webui-rules.js";
@@ -3665,27 +3666,18 @@ export function readMemorySettings(db: Db): MemorySettings {
   return { injection_token_cap: row?.injection_token_cap ?? DEFAULT_INJECTION_TOKEN_CAP };
 }
 
-/** 設定を書き、盤面スコープの操作イベントとして経路つきで残す(applyExecutionSettingsChange と
- *  同じ形)。返り値は memory_settings_changed の event id。 */
+/** 設定を書き、盤面スコープの操作イベントとして経路つきで残す(`changeSetting`)。 */
 export function changeMemorySettings(
   db: Db,
   change: z.infer<typeof memorySettingsChangeSchema>,
   origin: EventOrigin,
   at: Date,
-): number {
-  return db.transaction(() => {
-    db.prepare(
-      `INSERT INTO memory_defaults (id, injection_token_cap) VALUES (1, @injection_token_cap)
-       ON CONFLICT(id) DO UPDATE SET injection_token_cap = excluded.injection_token_cap`,
-    ).run(change);
-    return appendEvent(db, {
-      taskId: null,
-      actorId: HUMAN_ACTOR_ID,
-      origin,
-      payload: { kind: "memory_settings_changed", ...readMemorySettings(db) },
-      at,
-    });
-  })();
+): void {
+  const write = db.prepare(
+    `INSERT INTO memory_defaults (id, injection_token_cap) VALUES (1, @injection_token_cap)
+     ON CONFLICT(id) DO UPDATE SET injection_token_cap = excluded.injection_token_cap`,
+  );
+  changeSetting(db, () => ({ kind: "memory_settings_changed", ...readMemorySettings(db) }), () => write.run(change), origin, at);
 }
 
 

@@ -488,7 +488,7 @@ it("supersedes の相手の原文を写したまま書いた Knowledge は相手
   const written = ({ supersedes, ...input }: Partial<typeof humanKnowledge> & { original_text: string; supersedes?: number[] }) =>
     recordKnowledge(db, fixtureMemoryWrites(declared), { ...humanEntryInput(db, { ...humanKnowledge, original_title: original.title, ...input }), supersedes }, "webui", at).entry_id;
   const first = written({ original_text: original.text });
-  setDisplayLanguage(db, "English");
+  setDisplayLanguage(db, "English", "webui", new Date(0));
 
   const copied = written({ text: "Use Node 22.", original_text: original.text, supersedes: [first] });
   const retyped = written({ original_text: "Node 22 で走らせる", supersedes: [copied] });
@@ -518,7 +518,7 @@ it.each([
 ] as const)("前後に空白のある原文で書いた %s を、表示言語の切り替え後に trim した原文で supersedes つきで書くと元の言語を継ぐ(issue #1704)", (_kind, write) => {
   const { db } = board();
   const first = write(db, ` ${original.title} `, `${original.text}\n`).entry_id;
-  setDisplayLanguage(db, "English");
+  setDisplayLanguage(db, "English", "webui", new Date(0));
 
   const copied = write(db, original.title, original.text, [first]).entry_id;
 
@@ -536,7 +536,7 @@ it("supersedes の相手の原文を写したまま書いた Behavior は相手�
   const written = (supersedes?: number[]) =>
     recordBehavior(db, declared, { ...humanEntryInput(db, { ...humanKnowledge, original_title: original.title, original_text: original.text }), addressee: null, supersedes }, "webui", at).entry_id;
   const first = written();
-  setDisplayLanguage(db, "English");
+  setDisplayLanguage(db, "English", "webui", new Date(0));
 
   const copied = written([first]);
 
@@ -723,7 +723,7 @@ it("前後に空白のある注釈の原文は trim して保存し、表示言�
   const decision = logDecision(db, task, "split the migration into two commits", "deckhand", at, "worker");
   const annotations = (original: string) => [{ ...whole, original }];
   const first = exemplar(db, decision, annotations(" 形をまるごと保つ\n"));
-  setDisplayLanguage(db, "English");
+  setDisplayLanguage(db, "English", "webui", new Date(0));
 
   const copied = recordExemplar(
     db,
@@ -784,7 +784,7 @@ it("supersedes の相手の注釈の原文を写したままの注釈はその�
     { anchor: "whole", polarity: "avoid", text: "Do not mix in unrelated refactors.", original: second },
   ];
   const first = exemplar(db, decision, annotations("関係ないリファクタを混ぜない"));
-  setDisplayLanguage(db, "English");
+  setDisplayLanguage(db, "English", "webui", new Date(0));
 
   const copied = recordExemplar(
     db,

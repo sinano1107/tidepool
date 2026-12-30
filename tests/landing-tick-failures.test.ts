@@ -38,7 +38,7 @@ async function queuedPr(name: string) {
 const STAYS_QUEUED = expect.stringContaining("auto-merge of PR #1 ");
 
 // ADR 0229 決定1. A failure of no family is in landing-2.test.ts, the repo mismatch in landing-pr-repo.test.ts.
-it.each(named(DRIFT, REGISTRY_STOP, REMOTE_MISMATCH))("%s で落ちた PR は、log に出て、question 無しでキューに残る", async (_, failure) => {
+it.each(named(DRIFT, REMOTE_MISMATCH))("%s で落ちた PR は、log に出て、question 無しでキューに残る", async (_, failure) => {
   const { landing, github, logged, asked } = await queuedPr("tick-logged");
   vi.spyOn(github, "readPullRequest").mockRejectedValueOnce(failure);
 
@@ -49,8 +49,8 @@ it.each(named(DRIFT, REGISTRY_STOP, REMOTE_MISMATCH))("%s で落ちた PR は、
   expect(await readOnNextTick(landing, github)).toEqual([1]);
 });
 
-// ADR 0378 決定8 / ADR 0402 決定3
-it.each(named(REMEMBERED, GH_VERSION))("%s で落ちた PR は、止まりが信号を持つので、log にも出さずにキューに残る", async (_, failure) => {
+// ADR 0378 決定8 / ADR 0402 決定3 / ADR 0549 決定3
+it.each(named(REGISTRY_STOP, REMEMBERED, GH_VERSION))("%s で落ちた PR は、止まりが信号を持つので、log にも出さずにキューに残る", async (_, failure) => {
   const { landing, github, logged, asked } = await queuedPr("tick-waits");
   vi.spyOn(github, "readPullRequest").mockRejectedValueOnce(failure);
 
@@ -122,7 +122,7 @@ it.each(named(DRIFT, REMOTE_MISMATCH, new GitToolError("git failed"), new Checko
 });
 
 it.each([
-  ["registry の止まりは log に出る", REGISTRY_STOP, 0, 1],
+  ["registry の止まりは log にも出ない", REGISTRY_STOP, 0, 0],
   ["確かめられない ref は log に出る", REF_CHECK, 0, 1],
   ["宣言が覚えた repo との違いは log にも出ない", REMEMBERED, 0, 0],
   ["repo の食い違いは根を止める", DECLARED, 1, 0],
@@ -188,9 +188,9 @@ it("無人 merge の最後の同期区間の盤面のバグは、昇格失敗の
   expect(promotionFailures(db, work.id).map(({ purpose }) => purpose)).toEqual([expect.stringContaining("a board bug")]);
 });
 
-// ADR 0444 決定4 / ADR 0378 決定8 / ADR 0402 決定3. The repo mismatch is in landing-pr-repo.test.ts.
+// ADR 0444 決定4 / ADR 0378 決定8 / ADR 0402 決定3 / ADR 0549 決定3. The repo mismatch is in landing-pr-repo.test.ts.
 it.each([
-  ["registry の止まりは log に出る", REGISTRY_STOP, 1],
+  ["registry の止まりは log にも出ない", REGISTRY_STOP, 0],
   ["確かめられない ref は log に出る", REF_CHECK, 1],
   ["宣言が覚えた repo との違いは log にも出ない", REMEMBERED, 0],
   ["gh の版の不一致は log にも出ない", GH_VERSION, 0],

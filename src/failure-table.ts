@@ -596,16 +596,16 @@ const WRITE_TARGET_PASS = {
 
 /** The landing's ticks. Whatever failed is met again by the next tick. */
 const LANDING_TICKS = {
-  /** The auto-merge tick, over one queued PR, which stays queued. `nextTick` says nothing: what stopped the PR has its own question. So does
-   *  `loggedStop`, which still logs it. `gitHubFailure` is logged and counted, and asks on the declared repo once it lasts (`pr-read-failures.ts`). A
-   *  failure of the read of the PR's state, and one that its own step has logged, comes here too, and the hand does not log it. */
+  /** The auto-merge tick, over one queued PR, which stays queued. `nextTick` says nothing: what stopped the PR has its own question.
+   *  `gitHubFailure` is logged and counted, and asks on the declared repo once it lasts (`pr-read-failures.ts`). A failure of the read of the PR's state,
+   *  and one that its own step has logged, comes here too, and the hand does not log it. */
   autoMergeTick: {
     remoteSide: decided("gitHubFailure", "0549 決定3"),
     declaredRepo: decided("stopRoot", "0399 決定5"),
     // The check that throws it stopped the workspace
     rememberedRepo: decided("nextTick", "0378 決定8"),
     ghVersion: decided("nextTick", "0402 決定3"),
-    stopRaised: lagging("loggedStop", "0549 決定3", 5641),
+    stopRaised: decided("nextTick", "0549 決定3"),
     ...cells(copied("logged", 5112), "drift", "remoteMismatch"),
     // #5077 asks again whether these reach a human
     unclassified: decided("logged", "0229 決定1"),
@@ -621,7 +621,7 @@ const LANDING_TICKS = {
     declaredRepo: decided("stopRoot", "0399 決定5"),
     // The check that throws it stopped the workspace
     rememberedRepo: decided("nextTick", "0378 決定8"),
-    ...cells(lagging("loggedStop", "0549 決定3", 5641), "ghVersion", "stopRaised"),
+    ...cells(decided("nextTick", "0549 決定3"), "ghVersion", "stopRaised"),
     ...cells(copied("logged", 5112), "drift", "remoteMismatch"),
     unclassified: decided("logged", "0229 決定1"),
     ...cells(unreached("logged"), ...notMetByGitHubCalls),
@@ -649,26 +649,23 @@ const LANDING_TICKS = {
       "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark",
     ),
   },
-  /** Asking GitHub to rerun one run's failed jobs. The runs it accepted are recorded before a failure is looked at. The tick that pursues the PR's CI
-   *  then sends the cause on through its own stage, `autoMergeTick` or `outsideScan`. */
+  /** Asking GitHub to rerun one run's failed jobs. The runs it accepted are recorded before a failure is looked at. `nextTick` as in `autoMergeTick`. The
+   *  tick that pursues the PR's CI then sends the cause of either destination on through its own stage, `autoMergeTick` or `outsideScan`. */
   ciRerun: {
     remoteSide: decided("logged", "0549 決定3"),
     declaredRepo: decided("passOn", "0399 決定5"),
     ghVersion: decided("passOn", "0402 決定3"),
-    rememberedRepo: decided("logged", "0378 決定8"),
-    stopRaised: copied("logged", 5034),
+    ...cells(decided("nextTick", "0549 決定3"), "rememberedRepo", "stopRaised"),
     ...cells(copied("logged", 5112), "drift", "remoteMismatch"),
     unclassified: copied("logged", 5129),
     ...cells(unreached("logged"), ...notMetByGitHubCalls),
   },
   /** The watch over one workspace's protected branch CI. A failure leaves that workspace's question as it was, and the other workspaces are still read
-   *  (ADR 0535 決定2). A root whose repo differs is asked about by `outsideScan`. */
+   *  (ADR 0535 決定2). `nextTick` as in `autoMergeTick`; a root whose repo differs is asked about by `autoMergeTick`
+   *  while its PR is queued, and by `outsideScan` otherwise. */
   protectedBranchWatch: {
     remoteSide: decided("logged", "0229 決定3"),
-    declaredRepo: decided("logged", "0399 決定5"),
-    rememberedRepo: decided("logged", "0378 決定8"),
-    ghVersion: decided("logged", "0402 決定3"),
-    stopRaised: copied("logged", 3840),
+    ...cells(decided("nextTick", "0549 決定3"), "declaredRepo", "rememberedRepo", "ghVersion", "stopRaised"),
     ...cells(copied("logged", 5112), "drift", "remoteMismatch"),
     unclassified: decided("logged", "0229 決定1"),
     ...cells(unreached("logged"), ...notMetByGitHubCalls),

@@ -1,5 +1,7 @@
 # 前提の破綻は分解判断の書き手が判断し、root 間の順序は人間に残る
 
+**Status 追記: 決定2 の、自分のタスクの外に効く発見を「直さない」という判断として decision log に残す形は、実装とレビューでは作業記録の指摘になり、扱い(別で追う・残す など)を持つ([ADR 0551](0551-a-worker-notes-open-points-while-working-and-ends-with-a-typed-task-log-and-the-why-is-written-there-alone.md) 決定6、2026-12-30、issue #5247)。**
+
 **Status 追記: 決定2 の「root 間の順序は盤面が持たず、人間に残る」は、issue つき task では改まった —— issue の blocked-by を盤面が pickup のたびに読み、解けるまで始めない。issue の無い task の順序は今も人間が持つ([ADR 0528](0528-a-task-waits-for-the-open-dependencies-of-its-issue-read-live-and-the-board-carries-what-it-waited-for-into-its-branch.md)、2026-12-26、issue #4735)。**
 
 **Status 追記: 計画の work(自分にも祖先にも付帯子が居ない work)が別の workspace に置いた分解元つきの根は、分解元を委譲の側の親に持つ —— 決定1 の「root には兄弟が無いので従来の escalation」は当たらず(付帯子とその子孫の分解から生まれた根は独立した根で、従来の escalation のまま、ADR 0384 決定5)、同じ判断の兄弟と同じに前提の破綻を申告し、分解元の書き手が判断する。分解元は決定2 が退けた root どうしの依存の辺ではなく、分解から生まれた委譲の親で、独立した root どうしの順序は今どおり人間が持つ([ADR 0384](0384-a-child-shares-its-parents-workspace-and-work-in-another-workspace-becomes-a-root-whose-origin-delegates-only-when-it-is-plan-work.md) 決定4、2026-11-19、issue #1796)。**

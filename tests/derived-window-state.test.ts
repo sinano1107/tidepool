@@ -40,17 +40,17 @@ it("ペース線を超えた記録は、時計が再開時刻を過ぎるだけ�
 
 it("閉じた記録は、後から有効にしたその窓の Spend-down で開くが、使用率 100% なら閉じたまま", () => {
   const over = observed(30);
-  setSpendDown(over, "anthropic", "session", at(0.1));
+  setSpendDown(over, "anthropic", "session", "webui", at(0.1));
   expect(blockedProviderUsageResources(over, at(0.1))).toEqual([]);
 
   const full = observed(100);
-  setSpendDown(full, "anthropic", "session", at(0.1));
+  setSpendDown(full, "anthropic", "session", "webui", at(0.1));
   expect(blockedProviderUsageResources(full, at(0.1))).toMatchObject([ANTHROPIC]);
 });
 
 it("閉じた記録は、後から線の内側になる値へ変えたオフセットで開く", () => {
   const db = observed(30);
-  setProviderPaceOffset(db, { provider: "anthropic", window: "session", offset: 10 });
+  setProviderPaceOffset(db, { provider: "anthropic", window: "session", offset: 10 }, "webui", new Date(0));
   expect(blockedProviderUsageResources(db, T0)).toEqual([]);
 });
 

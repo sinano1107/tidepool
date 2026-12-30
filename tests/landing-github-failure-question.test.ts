@@ -6,7 +6,7 @@ import { RemoteSideError } from "../src/github-auth.js";
 import { createLanding, lastPushedHead } from "../src/landing.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { cancelTaskDirectly, clearPendingAutoMerge, issueRepoOf, listBoard } from "../src/tasks.js";
-import { DeclaredRepoMismatchError, UnknownWorkspaceError } from "../src/workspace.js";
+import { DeclaredRepoMismatchError, UnknownWorkspaceError, WorkspaceRepoMismatchError } from "../src/workspace.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, git, settleReviews, whenPrepared } from "./harness.js";
 import {
   answerHoldOnPr, attachUnsettledChild, boardEvents, completeThroughTaskCheckout, escalatedRoot, finish, landingWork, mergeQuestions, openPushedPr, profile, promotionFailures, resolversOf,
@@ -233,10 +233,6 @@ it.each<[string, (pr: Queued) => unknown]>([
 // #5638 のコメント: 原因が届いたので、理由も言い分ける
 it.each<[string, (pr: Queued) => unknown, object]>([
   ["PR の読みの中で起きた registry の停止は question を待つ", ({ github }) => github.scriptUnreadable(1, REGISTRY_STOP), { waiting: "question" }],
-  ["PR 自身の run の再実行の中で起きた registry の停止は question を待つ", ({ github }) => {
-    github.scriptChecks(RED);
-    github.scriptRerunFailures({ "101": REGISTRY_STOP });
-  }, { waiting: "question" }],
   ["届かなかった保護ブランチの run の再実行は失敗", (pr) => {
     cancelledBase(pr);
     pr.github.scriptRerunFailures({ "201": down() });
@@ -267,6 +263,38 @@ it("保護ブランチの run の再実行が届かなくても、後の commit 
   await pr.landing.tick("auto_merge");
 
   expect(boardEvents(pr.db, pr.work.id, "ci_protected_branch_wait_ended")).toHaveLength(1);
+  expect(asked(pr)).toEqual([]);
+});
+
+// ADR 0549 決定3: 止まりは自分の question を持つので log に出さず、計測も戻す
+it.each([REGISTRY_STOP, new WorkspaceRepoMismatchError("remembered another repo")].flatMap((stop) => ([
+  ["PR 自身の run の再実行の依頼", ({ github }) => {
+    github.scriptChecks(RED);
+    github.scriptRerunFailures({ "101": stop });
+  }],
+  ["保護ブランチの run の再実行の依頼", (pr) => {
+    cancelledBase(pr);
+    pr.github.scriptRerunFailures({ "201": stop });
+  }],
+  ["保護ブランチの run の attempt の読み", (pr) => {
+    cancelledBase(pr);
+    pr.github.scriptRunAttempts({ "201": stop });
+  }],
+] satisfies Array<[string, (pr: Queued) => unknown]>).map(([call, arrange]) => [call, stop.constructor.name, arrange] as const)))("%sが %s に当たった PR は、question の答えを待ち、log に出ず、計測も戻る", async (_, __, arrange) => {
+  const pr = await queuedPr("github-failure-rerun-stop");
+  pr.github.scriptUnreadable(1);
+  await pr.landing.tick("auto_merge");
+  pr.github.scriptUnreadable(1, null);
+  await arrange(pr);
+  await pr.clock.advance(5 * MINUTE);
+
+  await pr.landing.tick("auto_merge");
+
+  expect(pr.landing.queueReasonOf(pr.work.id)).toEqual({ waiting: "question" });
+  expect(logged).not.toHaveBeenCalled();
+  pr.github.scriptUnreadable(1);
+  await pr.clock.advance(5 * MINUTE);
+  await pr.landing.tick("auto_merge");
   expect(asked(pr)).toEqual([]);
 });
 
