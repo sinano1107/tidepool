@@ -569,7 +569,7 @@ function initializeDb(db: Db): void {
     -- longer pending notification", however delivered (individual or digest).
     -- Kept a separate table from question_notifications, not a shared one,
     -- because the two notification streams are counted separately in the
-    -- morning digest ("N questions · K your tasks · M new log").
+    -- morning digest ("N questions · K your tasks · M conversations with new messages").
     CREATE TABLE IF NOT EXISTS human_task_notifications (
       task_id     TEXT PRIMARY KEY REFERENCES tasks(id),
       notified_at TEXT NOT NULL

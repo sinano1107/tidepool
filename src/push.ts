@@ -1,7 +1,8 @@
 import webpush from "web-push";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
+import { conversationsUnreadSince } from "./conversations.js";
 import type { Db } from "./db.js";
-import { appendEvent, HUMAN_FACING_KINDS, listEventsOfKinds, SKIM_TASK_SQL } from "./events.js";
+import { appendEvent, listEventsOfKinds } from "./events.js";
 import { recheckGotNoAnswer } from "./harness-containment.js";
 import type { QuarantineKind } from "./quarantine.js";
 import { isQuietHours } from "./quiet-hours.js";
@@ -216,21 +217,11 @@ function getDigestCursor(db: Db): number {
   return last_reported;
 }
 
-function countLogEntriesSince(db: Db, lastReported: number): number {
-  const placeholders = HUMAN_FACING_KINDS.map(() => "?").join(", ");
-  const { count } = db
-    .prepare(
-      `SELECT COUNT(*) AS count FROM events JOIN tasks ON tasks.id = events.task_id
-        WHERE events.id > ? AND events.kind IN (${placeholders}) AND ${SKIM_TASK_SQL}`,
-    )
-    .get(lastReported, ...HUMAN_FACING_KINDS) as { count: number };
-  return count;
-}
-
 /** What the morning digest reports (issue #14 / #116) — folded into one push
  *  instead of N individual ones once quiet hours end. Now three counts:
  *  unnotified questions, unnotified agent-registered human tasks (issue #116),
- *  and new log entries — "the notification text doubles as the morning
+ *  and the conversations that gained unread messages since the last digest (ADR 0552 決定10 —
+ *  a total would repeat every morning while one stays unread) — "the notification text doubles as the morning
  *  session's budget estimate" (GLOSSARY.md's Digest). The triage tab badge
  *  (public/index.html) is deliberately NOT grown to match: it counts the
  *  triage surface (questions to answer + unread log to skim), and your-tasks
@@ -239,19 +230,19 @@ function countLogEntriesSince(db: Db, lastReported: number): number {
 export interface MorningDigest {
   questionCount: number;
   yourTaskCount: number;
-  logCount: number;
+  conversationCount: number;
   text: string;
 }
 
 export function buildMorningDigest(db: Db): MorningDigest {
   const questionCount = listUnnotifiedQuestions(db).length + countQuestionsSentInQuietHours(db);
   const yourTaskCount = listUnnotifiedHumanTasks(db).length;
-  const logCount = countLogEntriesSince(db, getDigestCursor(db));
+  const conversationCount = conversationsUnreadSince(db, getDigestCursor(db));
   return {
     questionCount,
     yourTaskCount,
-    logCount,
-    text: `${questionCount} questions · ${yourTaskCount} your tasks · ${logCount} new log entries`,
+    conversationCount,
+    text: `${questionCount} questions · ${yourTaskCount} your tasks · ${conversationCount} conversations with new messages`,
   };
 }
 
@@ -271,10 +262,10 @@ export function recordDigestSent(db: Db, now: Date): void {
 
 /** Fires the one summary push a quiet-hours-end transition folds everything
  *  into (issue #14) — a no-op if nothing accumulated (a quiet morning stays
- *  quiet, no empty "0 questions, 0 log entries" push). */
+ *  quiet, no empty "0 questions" push). */
 async function fireMorningDigest(db: Db, push: PushClient, now: () => Date): Promise<void> {
   const digest = buildMorningDigest(db);
-  if (digest.questionCount === 0 && digest.yourTaskCount === 0 && digest.logCount === 0) return;
+  if (digest.questionCount === 0 && digest.yourTaskCount === 0 && digest.conversationCount === 0) return;
   const payload: PushPayload = { title: "Good morning", body: digest.text, url: "/" };
   for (const subscription of listPushSubscriptions(db)) await sendOrLog(push, subscription, payload);
   recordDigestSent(db, now());

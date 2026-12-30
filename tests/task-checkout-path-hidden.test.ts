@@ -87,6 +87,8 @@ async function readThroughAdminMcp(board: Tidepool, calls: Array<[string, Record
   }
 }
 
+const conversationIds = async (board: Tidepool): Promise<string[]> => (await api(board.baseUrl, "GET", "/api/conversations")).json.conversations.map(({ id }: { id: string }) => id);
+
 /** 人間が読む面。後の ticket が足す面(取り置きの読みの API など)もここに足す。 */
 const SURFACES: Record<string, (board: Tidepool, scene: Scene) => Promise<unknown>> = {
   // failure・取り置き・Quarantine の題と理由を含む、盤面が今持つ question の行
@@ -96,6 +98,8 @@ const SURFACES: Record<string, (board: Tidepool, scene: Scene) => Promise<unknow
   "GET /api/tasks/:id": async (board, scene) => Promise.all(scene.tasks.map(async (id) => (await api(board.baseUrl, "GET", `/api/tasks/${id}`)).json)),
   "GET /api/tasks/:id/events": async (board, scene) => Promise.all(scene.tasks.map(async (id) => (await api(board.baseUrl, "GET", `/api/tasks/${id}/events`)).json)),
   "GET /api/log": async (board) => (await api(board.baseUrl, "GET", "/api/log")).json,
+  "GET /api/conversations": async (board) => (await api(board.baseUrl, "GET", "/api/conversations")).json,
+  "GET /api/conversations/:id": async (board) => Promise.all((await conversationIds(board)).map(async (id) => (await api(board.baseUrl, "GET", `/api/conversations/${id}`)).json)),
   // ADR 0485 決定3: 盤面が持つ checkout の一覧と中身(一覧の file 全部と、一覧に無い path の拒否)
   "GET /api/tasks/:id/held-checkout": async (board, scene) => Promise.all(scene.tasks.map(async (id) => (await api(board.baseUrl, "GET", `/api/tasks/${id}/held-checkout`)).json)),
   "GET /api/tasks/:id/held-checkout/file": async (board, scene) =>
@@ -118,6 +122,7 @@ const SURFACES: Record<string, (board: Tidepool, scene: Scene) => Promise<unknow
       ["list_queue", {}],
       ["list_your_tasks", {}],
       ["read_decision_log", {}],
+      ...(await conversationIds(board)).map((root_task_id): [string, Record<string, unknown>] => ["read_decision_log", { root_task_id }]),
       ...scene.tasks.map((task_id): [string, Record<string, unknown>] => ["get_task", { task_id }]),
     ]),
 };

@@ -34,7 +34,7 @@ import {
   recordPrompt,
   usagePanelText,
 } from "./fakes.js";
-import { api, bootTidepool, bundledObjection, children, commit, completeByKindViaMcp, completeIntegrationReviews, completeViaMcp, decomposedChild, followedRows, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, haltedRefires, KEEP_FIXTURES, loggedEntry, makeRemoteBackedWorkspace, managementMcpClient, markPickedUp, mcpClient, memoryEntries, nextPoll, object, objectedForDraft, pickedInterviewRoot, propose, QUIET_EXIT, questions, RCA_ROOT_CAUSE, rcaFindings, registerWork, runNow, settleRcaByWorker, settleReview, skillCall, skillsInit, type Tidepool, toolCall, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
+import { api, bootTidepool, bundledObjection, children, commit, completeByKindViaMcp, completeIntegrationReviews, completeViaMcp, decomposedChild, followedRows, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, haltedRefires, KEEP_FIXTURES, loggedEntry, makeRemoteBackedWorkspace, markPickedUp, mcpClient, memoryEntries, nextPoll, object, objectedForDraft, pickedInterviewRoot, propose, QUIET_EXIT, questions, RCA_ROOT_CAUSE, rcaFindings, registerWork, runNow, settleRcaByWorker, settleReview, skillCall, skillsInit, type Tidepool, toolCall, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 let t: Tidepool;
@@ -531,7 +531,7 @@ it("初回で uncertain が無いタスクでは RCA 子がすべて決着して
   expect((await attributions(t, s.task.id)).map((e: any) => e.payload.round)).toEqual(["initial"]);
 });
 
-it("ログの HTTP / 管理 MCP 読取は異議の隣に最新の cause を返す", async () => {
+it("ログの HTTP 読取は異議の隣に最新の cause を返す", async () => {
   const s = await objectedAndCommitted("read attribution");
   t = s.t;
   s.attributionClient.scriptJudgment(s.entry.id, {
@@ -549,18 +549,6 @@ it("ログの HTTP / 管理 MCP 読取は異議の隣に最新の cause を返�
     objections: [{ comment: "bring the fixtures back", session_id: expect.any(Number) }],
     cause: "capability",
   });
-
-  const client = await managementMcpClient(t.baseUrl);
-  try {
-    const result: any = await client.callTool({ name: "read_decision_log", arguments: {} });
-    const log = JSON.parse(result.content[0].text);
-    expect(log.entries.find((entry: any) => entry.id === s.entry.id)).toMatchObject({
-      objections: [{ comment: "bring the fixtures back", session_id: expect.any(Number) }],
-      cause: "capability",
-    });
-  } finally {
-    await client.close();
-  }
 });
 
 // Board call の Behavior candidate 起草(ADR 0120 決定1(b)(c) / issue #617)

@@ -3,6 +3,7 @@ import type { Router } from "express";
 import { z } from "zod";
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import { definitionsOf, withDefinitions } from "./board-terms.js";
+import { listConversations, noConversation, readConversation } from "./conversations.js";
 import { SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
 import { listEventsForHumans } from "./events.js";
@@ -15,7 +16,7 @@ import {
   withAgentTiers,
 } from "./execution-setting.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
-import { type OmissionSource, type questionAnnotations, readBoard, readDecisionLog, readQueue, readTask, readYourTasks } from "./human-reads.js";
+import { type OmissionSource, type questionAnnotations, readBoard, readQueue, readTask, readYourTasks } from "./human-reads.js";
 import { humanSettingsDoor } from "./human-settings-door.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import {
@@ -173,10 +174,10 @@ WebUI themselves. This implies:
   carry a dangerous value (unattended merge, a wildcard, unprotecting, a
   non-empty allowlist, setting a workspace's head repo) are rejected here outright — confirm and save those in
   the WebUI's settings screen instead.
-- Reading the decision log here does NOT mark it as read by the human. The
-  board's unread cursor advances only in the WebUI. If the human relies on
-  you for log awareness, relay what you read; the same entries will still
-  appear the next time they skim the log in the WebUI.`;
+- Reading the decision log here does NOT mark it as read by the human. An
+  entry becomes read only when the WebUI shows it to them. If the human relies
+  on you for log awareness, relay what you read; the same entries will still
+  appear the next time they read the log in the WebUI.`;
 
 /** question の注釈の説明を欄ごとに持つ —— 欄を足して説明を書かなければ型検査が落ちる(ADR 0525 決定8)。説明の無い欄は出所を宣言する。文に並ぶのはこの順。 */
 const QUESTION_ANNOTATION_DESCRIPTIONS: Record<keyof ReturnType<typeof questionAnnotations>, string | OmissionSource> = {
@@ -370,23 +371,36 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         return packItems(read, "events", events, envelope, { resumeByKey: getTaskResumesByKey });
       }),
   );
-  const decisionLogResumesByKey = true;
   server.registerTool(
     "read_decision_log",
     {
-      description: withDefinitions("Read the decision log without marking it read, newest first (entry id descending). Each entry carries every objection ever " +
-        "raised against it (bundled and still commit-pending alike). `cursor` is the human's unread cursor, unrelated to `next`. " +
-        nextDescription("read_decision_log", "entries", "`cursor` comes", decisionLogResumesByKey), "objection"),
-      inputSchema: { next: z.string().optional() },
+      description: withDefinitions(
+        "Read the decision log as conversations, one per root task: the records of that task and of every task below it. Reading does not mark anything read. " +
+        "Without root_task_id, lists the conversations as `conversations`. Those whose `state` is `landing_decision` come first (a question about merging or landing the work waits for a human's answer), then `ended` (nothing in it goes on), " +
+        "then `in_progress` (everything else, such as reviews or repairs that go on after the root task is done, or work that is to land without a human's answer); within each, the one with the newest unread entry comes first. " +
+        "`waiting_for_answer` says that some other question in it is open, `cancelled` that its root task was cancelled, and `conclusion` is what the root task's own completion concluded, null until it is completed. " +
+        "`unread` counts what the human has not read yet: `entries` in all, and of those the workers' `decisions` and `findings`, and the decisions that carry a caution as `cautions`; a count of zero is left out. " +
+        "With root_task_id, returns that conversation: the same fields; `origin`, the task in another conversation that placed this root in this workspace; `placed_roots`, the roots its tasks placed in other workspaces, each a conversation of its own; " +
+        "`tasks`, the tasks its entries name by `task_id`; and `entries`, oldest first. `kind` says what an entry is. `fact`, `decision`, `finding` and `completion` are the records of a task log. On a completion, `passed_completion` says that it is the one that completed the task, " +
+        "`commits` lists the titles of the commits the task had put on its branch by then (null when the board could not read them), and `allowlist_refusals` holds the allowlist refusals of the task's sessions, under `command` for shell commands and under `domain` for network destinations; " +
+        "`unobserved` means that some session was not observed. `line` is one line of text: a notice of the board, the reason a human gave for a split, a parent's choice to continue after a premise breach, or a decision of a task of a kind that writes no task log. " +
+        "`premise_breach` and `memory_write` are one line too, and the completion of a task of such a kind has `line` in place of its fields. All of these except facts carry `objections`, every objection ever raised against the entry, and once one is judged `cause` and `evidence`; " +
+        "`no_work_repair` means that an objection to it files no repair of the work. The other kinds are for reading only: `question` and `answer`; `landing`, whose `result` says how a landing went; `cancelled`; and `session_ended`, a session that ended before any call that ends it, with what ended it in `by`. " +
+        nextDescription("read_decision_log", "conversations or entries", "The other fields of a conversation come"),
+        "objection", "premiseBreach", "allowlistRefusal"),
+      inputSchema: {
+        root_task_id: z.string().optional().describe("The `id` of a conversation in the list, which is its root task's id. Any other task in a conversation opens the same conversation."),
+        next: z.string().optional(),
+      },
     },
     async (input) =>
       readBudgeted("read_decision_log", input, (read) => {
-        const { entries, cursor } = readDecisionLog(deps.db, deps.workspace?.name, {
-          unread: { kind: "undecided", issue: 5101 },
-          passed_completion: { kind: "undecided", issue: 5101 },
-          allowlist_refusals: { kind: "undecided", issue: 5101 },
-        });
-        return packItems(read, "entries", entries.reverse(), { cursor }, { resumeByKey: decisionLogResumesByKey });
+        const { root_task_id } = read.args;
+        if (root_task_id === undefined) return packItems(read, "conversations", listConversations(deps));
+        const conversation = readConversation(deps, root_task_id);
+        if (!conversation) throw new DomainError(noConversation(root_task_id));
+        const { entries, ...envelope } = conversation;
+        return packItems(read, "entries", entries, envelope);
       }),
   );
   server.registerTool(

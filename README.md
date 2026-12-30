@@ -10,7 +10,7 @@ Delegating to an AI agent today means staying in the room: it asks a question, a
 
 **Overnight.** The board runs each task in a sandboxed worker session. A choice inside the agent's authority is made on the spot and logged in one line. A choice outside it becomes a question on the board: the worker gives up its slot, and the board starts the next task. Finished work is read by a reviewer that cannot write; what it finds becomes a repair task.
 
-**Morning.** One notification: "3 questions, 14 new log lines." You answer the questions, skim the *decision log*, and *object* to the lines you disagree with, saying which way to go. Then you decide the merges. Each objection becomes a repair task — nothing is rolled back.
+**Morning.** One notification: "3 questions, 4 conversations with new messages." You answer the questions, skim the *decision log*, and *object* to the lines you disagree with, saying which way to go. Then you decide the merges. Each objection becomes a repair task — nothing is rolled back.
 
 **Over weeks.** Where an objection shows something an agent should learn, it becomes a memory candidate. A periodic *meta-review* reads the candidates and proposes concrete changes — a behaviour to keep, a change to which model runs which kind of work — and each proposal reaches you as a question to approve or reject.
 

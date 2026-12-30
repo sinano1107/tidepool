@@ -420,7 +420,7 @@ it("管理MCP の読取 tool は盤面データを返して DB を変えない(i
       expect.objectContaining({ id: task.id, events: expect.any(Array) }),
     );
     expect(readToolPayload(resultByName.get("read_decision_log"))).toEqual(
-      expect.objectContaining({ entries: expect.any(Array), cursor: expect.any(Number) }),
+      { conversations: expect.any(Array) },
     );
   } finally {
     await client.close();

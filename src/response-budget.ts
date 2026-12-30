@@ -111,7 +111,7 @@ interface PackOptions<T> {
   listOf?: (item: T, index: number) => string;
   /** 続きの応答にも毎回載る欄(封筒と違い最初の応答だけではない)。 */
   every?: Record<string, unknown>;
-  /** 続きを先頭の範囲の digest で照らさず、`at` の鍵で引き直す。先頭に伸びる新しい順の履歴(`get_task` と `read_decision_log`)
+  /** 続きを先頭の範囲の digest で照らさず、`at` の鍵で引き直す。先頭に伸びる新しい順の履歴(`get_task`)
    *  だけが使う —— 照らすと動いている task を読み終えられず、event は消えないので鍵は外れない(ADR 0195 追記 #1399 の3)。 */
   resumeByKey?: boolean;
 }
