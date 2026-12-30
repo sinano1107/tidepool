@@ -4,7 +4,6 @@ import { DomainError } from "../src/domain-error.js";
 import { appendEvent } from "../src/events.js";
 import {
   cancelTaskDirectly,
-  completeIntegrationReview,
   completeTask,
   continueDecomposition,
   declarePremiseBreach,
@@ -17,7 +16,7 @@ import {
   type Task,
   taskVerbSwap,
 } from "../src/tasks.js";
-import { abandonRepair, answerQuestionViaWebui, decomposeTaskViaWorker, endLandingByWorkspaceDeletion, HUMAN_WEBUI, humanDecomposeTaskViaWebui, judgmentRows, markPickedUp, WORK_COMPLETION } from "./harness.js";
+import { abandonRepair, answerQuestionViaWebui, decomposeTaskViaWorker, endLandingByWorkspaceDeletion, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, WORK_COMPLETION } from "./harness.js";
 
 /** 修理子を立てうる review の段階(GLOSSARY.md「レビューの段階」、ADR 0468)—— 修理子1つの床と見届けの床・面。 */
 
@@ -158,18 +157,6 @@ it.each([
   expect(() => decompose(db, review, [FIX])).toThrow("a child's premise breach is open");
 });
 
-it("cancelled の修理子の後に立て直した修理子が完了すれば、統合レビューは repaired と記録する(ADR 0468 決定2・5 / ADR 0278 Status 追記)", () => {
-  const db = openDb(":memory:");
-  const review = integrationReview(db);
-  abandonRepair(db, decompose(db, review, [FIX])[0]!, NOW);
-  const [refiled] = decompose(db, review, [FIX]);
-  completeTask(db, refiled!, WORK_COMPLETION, "reef-crab", NOW, "worker");
-
-  const done = completeIntegrationReview(db, getTask(db, review.id)!, { findings: "fixed on the second try" }, "fugu", NOW, "worker");
-
-  expect(done.status).toBe("done");
-  expect(judgmentRows(db, review.id)[0]!.judgment).toMatchObject({ value: "repaired" });
-});
 
 const SPLIT_VERBS = ["decompose", "redecompose", "continue_decomposition"] as const;
 
@@ -212,12 +199,12 @@ it("修理子が完了せずに決着した review は、帰り先があれば�
   const db = openDb(":memory:");
   const review = integrationReview(db);
   abandonRepair(db, decompose(db, review, [FIX])[0]!, NOW);
-  expect(taskVerbSwap(db, review.id).withheld).toEqual(["complete_task", "propose_from_material"]);
+  expect(taskVerbSwap(db, review.id).withheld).toEqual(["propose_from_material", "log_decision"]);
 
   // 削除の扉が、到達の記録の無い被レビュー task の着地を終えた —— 帰り先の無い系譜(ADR 0421 決定3)
   endLandingByWorkspaceDeletion(db, review.parent_id!, "reef", NOW);
 
-  expect(taskVerbSwap(db, review.id).withheld).toEqual(["decompose", "redecompose", "complete_task", "propose_from_material"]);
+  expect(taskVerbSwap(db, review.id).withheld).toEqual(["decompose", "redecompose", "propose_from_material", "log_decision"]);
 });
 
 it("人間の扉の分解は見届けの床を通らない —— 人間が立てた修理子が完了した後も、人間はもう一度分解できる(ADR 0468 決定6)", () => {

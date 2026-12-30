@@ -7,7 +7,7 @@ import { appendEvent, listEvents, type TaskScopedPayload } from "../src/events.j
 import type { AuthorityProfile } from "../src/registry.js";
 import { assigneeNeedsApproval, editTask, getTask, humanDecomposeTask, listChildren, pickupTask, type RegisterTaskInput, registerTask, returnToQueue, reviewedTaskExecutor } from "../src/tasks.js";
 import { registerRcaReview } from "../src/triage.js";
-import { answerQuestionViaWebui, api, bootTidepool, bundledObjection, HOUR, HUMAN_WEBUI, markPickedUp, mcpClient, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { answerQuestionViaWebui, api, bootTidepool, bundledObjection, HOUR, HUMAN_WEBUI, markPickedUp, mcpClient, repairFiling, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -44,17 +44,7 @@ it("review タスクは実行 assignee 自身の authority profile がどれだ�
   const client = await mcpClient(t.mcpBaseUrl, review.id);
   const res: any = await client.callTool({
     name: "decompose",
-    arguments: {
-      reason: "found an issue that needs a fix in prod",
-      children: [
-        {
-          title: "patch prod directly",
-          purpose: "p",
-          completion_criteria: "c",
-          assignee: "other-agent",
-        },
-      ],
-    },
+    arguments: repairFiling({ title: "patch prod directly", assignee: "other-agent" }),
   });
   await client.close();
   expect(res.isError ?? false).toBe(false);
@@ -86,17 +76,7 @@ it("review タスクの分解子を、レビュー対象タスクの assignee �
   const client = await mcpClient(t.mcpBaseUrl, review.id);
   const res: any = await client.callTool({
     name: "decompose",
-    arguments: {
-      reason: "found a root cause that needs a fix",
-      children: [
-        {
-          title: "fix the root cause",
-          purpose: "p",
-          completion_criteria: "c",
-          assignee: "reef-crab",
-        },
-      ],
-    },
+    arguments: repairFiling({ title: "fix the root cause", assignee: "reef-crab" }),
   });
   await client.close();
   expect(res.isError ?? false).toBe(false);
@@ -139,7 +119,7 @@ it("assignee 未設定の完了タスクを review すると、記録された e
   const roster = JSON.parse(rosterResult.content[0].text).agents;
   // ADR 0468 決定3: review の分解は修理子1つ —— 他の agent 宛ての承認 question を却下してから、Executor 宛てに立て直す
   const decompose = (client: typeof reviewClient, title: string, assignee: string) =>
-    client.callTool({ name: "decompose", arguments: { reason: "repair the finding", children: [{ title, purpose: "p", completion_criteria: "c", assignee }] } });
+    client.callTool({ name: "decompose", arguments: repairFiling({ title, assignee }) });
   await decompose(reviewClient, "repair by another agent", "someone-else");
   await reviewClient.close();
   const approval = listChildren(t.db, review.id).find((task) => task.type === "question")!;
@@ -227,17 +207,7 @@ it("review タスクの分解子を、レビュー対象タスクの assignee �
   const client = await mcpClient(t.mcpBaseUrl, review.id);
   const res: any = await client.callTool({
     name: "decompose",
-    arguments: {
-      reason: "found a root cause that needs a fix, but hands it elsewhere",
-      children: [
-        {
-          title: "fix handed to someone else",
-          purpose: "p",
-          completion_criteria: "c",
-          assignee: "someone-else",
-        },
-      ],
-    },
+    arguments: repairFiling({ title: "fix handed to someone else", assignee: "someone-else" }),
   });
   await client.close();
   expect(res.isError ?? false).toBe(false);

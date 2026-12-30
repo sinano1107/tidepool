@@ -21,7 +21,7 @@ export interface HumanTaskLogInput {
   pr_body?: string;
 }
 
-/** 完了の入力。work を完了する worker は作業記録(ADR 0551)を、人間は `HumanTaskLogInput` を、ほかの worker は完了報告を書く。 */
+/** 完了の入力。work とレビューを完了する worker は作業記録(ADR 0551)を、人間は `HumanTaskLogInput` を、ほかの worker は完了報告を書く。 */
 export interface CompletionInput extends HumanTaskLogInput, TaskLogInput {
   completion_report?: string;
 }
@@ -29,7 +29,7 @@ export interface CompletionInput extends HumanTaskLogInput, TaskLogInput {
 export interface CompletionRecords {
   completion_report: string | null;
   tree_context: TreeContextField[] | null;
-  /** work を完了した worker と人間の作業記録(ADR 0551 決定1・帰結)。event に1件ずつ書き、task の行と承認 question には写さない。 */
+  /** work とレビューを完了した worker と、人間の作業記録(ADR 0551 決定1・帰結)。event に1件ずつ書き、task の行と承認 question には写さない。 */
   task_log?: TaskLog;
   /** 着地する根が宣言された形で書いた PR の説明(ADR 0453 決定6)。 */
   pr_body?: string;

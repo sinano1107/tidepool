@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { api, bootTidepool, HOUR, logLine, mcpClient, registerWork, type Tidepool, workCompletion } from "./harness.js";
+import { rca } from "./releasing-verb-arrangements.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -242,16 +243,10 @@ it("decompose refuses an empty child list and leaves the parent in the slot", as
   expect(board[0].status).toBe("in_progress");
 });
 
-/** log_decision を持つ task(ADR 0551 決定9: work は決定を作業記録に書く): slot に載った独立監査。 */
-async function runningAudit() {
-  const task = (await api(t.baseUrl, "POST", "/api/tasks", { type: "review", title: "audit the parser", purpose: "p", completion_criteria: "c" })).json;
-  await t.clock.advance(HOUR); // picked up into the slot
-  return task;
-}
-
+// log_decision を持つのは、作業記録を書かない種類の task(ADR 0551 決定9)—— slot に載った RCA で言う
 it("log_decision records a one-line decision that appears in the log view", async () => {
   t = await bootTidepool({ auditorName: "keeper" });
-  const task = await runningAudit();
+  const task = await rca(t);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const res: any = await client.callTool({
     name: "log_decision",
@@ -261,9 +256,8 @@ it("log_decision records a one-line decision that appears in the log view", asyn
   await client.close();
 
   const log = (await api(t.baseUrl, "GET", "/api/log")).json;
-  const decisions = log.entries.filter((e: any) => e.kind === "decision_logged");
+  const decisions = log.entries.filter((e: any) => e.kind === "decision_logged" && e.task_id === task.id);
   expect(decisions).toHaveLength(1);
-  expect(decisions[0].task_id).toBe(task.id);
   expect(decisions[0].actor_id).toBe("keeper");
   expect(decisions[0].payload.line).toBe(
     "chose recursive descent over a parser generator: no new build dep",
@@ -272,7 +266,7 @@ it("log_decision records a one-line decision that appears in the log view", asyn
 
 it("log_decision returns the id of the event it appended, distinct per call", async () => {
   t = await bootTidepool();
-  const task = await runningAudit();
+  const task = await rca(t);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   // the same line twice: the id is what tells the two apart, not the text
   const first: any = await client.callTool({
@@ -290,6 +284,6 @@ it("log_decision returns the id of the event it appended, distinct per call", as
   const log = (await api(t.baseUrl, "GET", "/api/log")).json;
   const results = [first, second].map((r) => JSON.parse(r.content[0].text));
   expect(results.map((r) => r.logged)).toEqual([true, true]);
-  expect(results.map((r) => r.event_id)).toEqual(log.entries.map((e: any) => e.id));
+  expect(results.map((r) => r.event_id)).toEqual(log.entries.filter((e: any) => e.task_id === task.id).map((e: any) => e.id));
   expect(results[0].event_id).not.toBe(results[1].event_id);
 });

@@ -5,7 +5,7 @@ import { appendEvent, listEvents } from "../src/events.js";
 import { ITEMS_TO_ANSWER, logTextSchema } from "../src/task-log.js";
 import { assertEndingLog, completeTask, continueDecomposition, declarePremiseBreach, getTask, logDecision, redecompose, registerTask, type Task, writeNote } from "../src/tasks.js";
 import { boardReaders } from "./board-term-check.js";
-import { decomposeTaskViaWorker, HUMAN_WEBUI, humanDecomposeTaskViaWebui, WORK_COMPLETION } from "./harness.js";
+import { decomposeTaskViaWorker, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, WORK_COMPLETION } from "./harness.js";
 
 // 作業記録の検査と、書く event(ADR 0551 決定1・3・4・11 / spec #5662「記録」「答える項目」「分解と修理」)。2回の呼び出しと盤面の応答は tests/task-log-boundary.test.ts。
 
@@ -147,20 +147,21 @@ it("実装の分解は、子の題から組んだ決めたことと、理由を�
   expect([north, south, whole].map((child) => child!.based_on_decision)).toEqual([written[0]!.id, written[0]!.id, written[1]!.id]);
 });
 
-it("人間の分解・レビューの分解・続行の判断は、書いた文の1行のまま残る", () => {
+it("人間の分解・RCA の分解・続行の判断は、書いた文の1行のまま残る", () => {
   const db = openDb(":memory:");
   const work = (title: string) => registerTask(db, { type: "work", ...spec(title), assignee: "deckhand" }, at, ...HUMAN_WEBUI);
   const byHuman = work("split by a human");
   humanDecomposeTaskViaWebui(db, byHuman, { reason: "two basins", children: [spec("north basin")] }, at);
-  const review = new Map(boardReaders(db, at)).get("integration review")!;
-  decomposeTaskViaWorker(db, review, { reason: "repair the chart", children: [spec("repair")] }, "auditor", at);
+  const rca = new Map(boardReaders(db, at)).get("auditor rca")!;
+  markPickedUp(db, rca.parent_id!, at);
+  decomposeTaskViaWorker(db, rca, { reason: "repair the chart", children: [spec("repair")] }, "auditor", at);
   const continued = work("continued");
   const [child] = decomposeTaskViaWorker(db, continued, { reason: "r", children: [spec("north basin")] }, "deckhand", at);
   declarePremiseBreach(db, child!, "a channel joins them", "deckhand", at, "worker");
   continueDecomposition(db, getTask(db, continued.id)!, "the channel is dry", "deckhand", at, "worker");
 
   const last = ({ id }: Task) => decisionsOf(db, id).at(-1)!.payload;
-  expect([byHuman, review, continued].map(last)).toEqual(["two basins", "repair the chart", "the channel is dry"].map((line) => ({ kind: "decision_logged", line })));
+  expect([byHuman, rca, continued].map(last)).toEqual(["two basins", "repair the chart", "the channel is dry"].map((line) => ({ kind: "decision_logged", line })));
 });
 
 it("この session の記憶の書き込みは制約の問いに答えたものと数え、前の session のものは数えない", () => {

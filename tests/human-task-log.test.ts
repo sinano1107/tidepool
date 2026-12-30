@@ -52,3 +52,10 @@ it("答えた項目は項目を名指す判明1件ずつになり、完了を出
     { kind: "task_completed" },
   ]);
 });
+
+it("人間が完了したレビューは、直すものがあるかを訊かれていないので、受理の値を持たない", () => {
+  const { db, task, check } = board({ type: "review" });
+  finishTask(db, task, check({ conclusion: "looks right" }), HUMAN_ACTOR_ID, at, "webui");
+
+  expect(listEvents(db, task.id).find(({ kind }) => kind === "completion_reported")?.payload).not.toHaveProperty("review_outcome");
+});

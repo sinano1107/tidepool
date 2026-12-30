@@ -21,7 +21,7 @@ import {
   WORK_COMPLETION,
 } from "./harness.js";
 
-// work の session を終える verb の2回の呼び出し(ADR 0551 決定3): 1回目が返すもの、2回目が拒むときと終わらせるとき。検査の1つ1つは tests/task-log.test.ts。
+// session を終える verb の2回の呼び出し(ADR 0551 決定3): 1回目が返すもの、2回目が拒むときと終わらせるとき。検査の1つ1つは tests/task-log.test.ts。
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -176,23 +176,27 @@ it("完了のほかの verb の2回目も、検査の拒否でも verb 自身の
   expect(payload(await callOnce(task.id, { ...QUESTION, facts }, "escalate"))).toMatchObject({ parent_status: "blocked" });
 });
 
-it("tools/list は work の読み手にだけ、終える verb に作業記録の欄を出して log_decision を出さず、説明でも触れない(ADR 0438 決定1)", async () => {
+/** 作業記録を書く読み手: work と、統合レビュー・人間が親を名指したレビュー・独立監査(ADR 0551 決定9)。ほかの review の type(RCA・meta-review・出題の監査)は
+ *  今の verb のまま。 */
+const writesTaskLog = (reader: string, type: string) => type === "work" || ["integration review", "review child", "independent audit"].includes(reader);
+
+it("tools/list は作業記録を書く読み手にだけ、終える verb に作業記録の欄を出して log_decision を出さず、説明でも触れない(ADR 0438 決定1)", async () => {
   t = await bootTidepool();
   for (const [reader, task] of boardReaders(t.db, t.clock.now())) {
     const client = await rawMcpClient(t.mcpBaseUrl, task.id);
     const { tools } = await client.listTools();
     await client.close();
-    const work = task.type === "work";
-    expect([reader, tools.some(({ name }) => name === "log_decision")]).toEqual([reader, !work]);
-    if (work) expect([reader, tools.filter((tool) => JSON.stringify(tool).includes("log_decision")).map(({ name }) => name)]).toEqual([reader, []]);
+    const writes = writesTaskLog(reader, task.type);
+    expect([reader, tools.some(({ name }) => name === "log_decision")]).toEqual([reader, !writes]);
+    if (writes) expect([reader, tools.filter((tool) => JSON.stringify(tool).includes("log_decision")).map(({ name }) => name)]).toEqual([reader, []]);
     const verbs: readonly string[] = TASK_LOG_VERBS;
     for (const { name, inputSchema } of tools.filter(({ name }) => verbs.includes(name))) {
-      expect([reader, name, "facts" in (inputSchema.properties ?? {})]).toEqual([reader, name, work]);
+      expect([reader, name, "facts" in (inputSchema.properties ?? {})]).toEqual([reader, name, writes]);
     }
   }
 });
 
-it("tools/list は、作業記録を書く task の終える verb にどの欄も必須と言わず、2回目に要る欄を説明で言う。1回で終わるレビューの verb の欄は必須のまま", async () => {
+it("tools/list は、作業記録を書く task の終える verb にどの欄も必須と言わず、2回目に要る欄を説明で言う。1回で終わる RCA などの verb の欄は必須のまま", async () => {
   t = await bootTidepool();
   const own: Record<string, string[]> = {
     decompose: ["reason", "children"],
@@ -202,19 +206,21 @@ it("tools/list は、作業記録を書く task の終える verb にどの欄�
     continue_decomposition: ["line"],
     hand_conflict_to_human: ["analysis"],
   };
-  const listed = { work: new Set<string>(), review: new Set<string>() };
+  const listed = { twoCalls: new Set<string>(), oneCall: new Set<string>() };
   for (const [reader, task] of boardReaders(t.db, t.clock.now())) {
     if (task.type !== "work" && task.type !== "review") continue;
     const client = await rawMcpClient(t.mcpBaseUrl, task.id);
     const { tools } = await client.listTools();
     await client.close();
-    for (const { name, description, inputSchema } of tools.filter(({ name }) => name in own || (name === "complete_task" && task.type === "work"))) {
-      listed[task.type].add(name);
-      expect([reader, name, inputSchema.required ?? []]).toEqual([reader, name, task.type === "work" ? [] : own[name]]);
-      if (task.type === "work" && name in own) expect(description).toContain(`The second call requires ${own[name]!.join(" and ")}. `);
+    const writes = writesTaskLog(reader, task.type);
+    const required: Record<string, string[]> = task.type === "review" ? { ...own, decompose: ["repair"], redecompose: ["repair"] } : own;
+    for (const { name, description, inputSchema } of tools.filter(({ name }) => name in own || (name === "complete_task" && writes))) {
+      listed[writes ? "twoCalls" : "oneCall"].add(name);
+      expect([reader, name, inputSchema.required ?? []]).toEqual([reader, name, writes ? [] : own[name]]);
+      if (writes && name in own) expect(description).toContain(`The second call requires ${required[name]!.join(" and ")}. `);
     }
   }
-  expect([...listed.work].sort()).toEqual([...TASK_LOG_VERBS].sort());
+  expect([...listed.twoCalls].sort()).toEqual([...TASK_LOG_VERBS].sort());
   // conflict の引き渡しは解き手(work)だけが持つ
-  expect([...listed.review].sort()).toEqual(Object.keys(own).filter((name) => name !== "hand_conflict_to_human").sort());
+  expect([...listed.oneCall].sort()).toEqual(Object.keys(own).filter((name) => name !== "hand_conflict_to_human").sort());
 });

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { api, bootTidepool, checkoutOf, commitWork, completeIntegrationReviews, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeLandingWorkspace, makeWorkspace, mcpClient, registerQuestion, registerWork, type Tidepool, WORK_COMPLETION } from "./harness.js";
+import { api, bootTidepool, checkoutOf, commitWork, completeIntegrationReviews, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeLandingWorkspace, makeWorkspace, mcpClient, REVIEW_COMPLETION, registerQuestion, registerWork, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -70,7 +70,7 @@ it("review タスクの complete_task では PR が作られない", async () =>
   await t.clock.advance(HOUR);
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  const res: any = await client.callTool({ name: "complete_task", arguments: { completion_report: "no findings" } });
+  const res: any = await client.callTool({ name: "complete_task", arguments: REVIEW_COMPLETION });
   expect(res.isError ?? false).toBe(false);
   await client.close();
 

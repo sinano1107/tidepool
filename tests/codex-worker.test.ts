@@ -625,7 +625,7 @@ function rca(kind: "self" | "auditor", objectedTask: (db: ReturnType<typeof open
   };
 }
 
-/** 完了時に盤面が立てた統合レビュー(review_by で codex-agent が担う)—— complete_task の代わりに complete_integration_review を持つ(ADR 0278 決定1)。 */
+/** 完了時に盤面が立てた統合レビュー(review_by で codex-agent が担う)。 */
 function integrationReview(db: ReturnType<typeof openDb>) {
   const work = registerTask(db, { type: "work", assignee: "codex-agent", workspace: "work", title: "reviewed", purpose: "p", completion_criteria: "c", review_by: ["codex-agent"] }, new Date("2026-08-24T00:00:00.000Z"), ...HUMAN_WEBUI);
   completeOnTaskBranch(db, work, "codex-agent", new Date("2026-08-24T00:00:00.000Z"));
