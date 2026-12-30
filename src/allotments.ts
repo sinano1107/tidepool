@@ -85,6 +85,25 @@ export const parseAllotmentStopValue = (value: string) => JSON.parse(value) as A
 
 export const allotmentOf = ({ resource, amount }: Pick<AllotmentHit, "resource" | "amount">): string => showAmount[resource](amount);
 
+/** history の行が言う資源の名前。記録の file はどれも同じ名前にする —— file の名から Harness が分かる(ADR 0111 決定6)。 */
+const LIMIT_IN_HISTORY: { [R in AllotmentHit["resource"]]: R extends RecordFile ? "session_records" : R } = {
+  memory: "memory",
+  pids: "pids",
+  disk: "disk",
+  inodes: "inodes",
+  tip: "tip",
+  transcript: "session_records",
+  stderr: "session_records",
+  hook_ledger: "session_records",
+  subagent_ledger: "session_records",
+};
+
+/** 当たった取り分を、次の session が読む history の行の形で言う。 */
+export function allotmentInHistory({ resource, amount }: Pick<AllotmentHit, "resource" | "amount">) {
+  const limit = LIMIT_IN_HISTORY[resource];
+  return { limit, amount_at_that_time: limit === "session_records" ? mib(amount, "session records") : showAmount[limit](amount) };
+}
+
 /** 取り分の規則(ADR 0477 決定2・5。slot の数で割るのは同 ADR の末尾の段落)。Board call が1つも入らないホストでは投げる ——
  *  弱い縛りへ落とさない(決定7)。Board call が入るホストでは worker session に渡る残りのほうが大きいので、残らないことは別に見ない。 */
 export function allotmentsFrom(host: HostSize): Allotments {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID, NON_AGENT_ACTOR_IDS } from "./actor-id.js";
-import { allotmentOf, parseAllotmentStopValue } from "./allotments.js";
+import { allotmentInHistory, parseAllotmentStopValue } from "./allotments.js";
 import { type AssigneeDeps, assertAssigneeCanTake, whyAssigneeRefused } from "./assignee.js";
 import { definitionsOf, withDefinitions } from "./board-terms.js";
 import type { Cause } from "./cause.js";
@@ -23,7 +23,6 @@ import { INSTRUCTION_STOP_POLICY, type InstructionStop, type PendingInstructionF
 import { classifyIssueTrust, commentRecords, type IssueExpansion, type IssueVersion, issueRecords, issueVersionOf } from "./issue-trust.js";
 import type { MemoryAmendment } from "./memory.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
-import type { AllotmentHit } from "./process-container.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { type PrMergeQuestionContent, type PrMergeReason, type QuestionColumns, type QuestionKind, questionColumns, questionKindOf } from "./question-kind.js";
 import type { MergeDial, RegistryCandidates, RosterAgent } from "./registry.js";
@@ -6625,18 +6624,15 @@ function logHistoryEntry({ id, payload }: DecisionLogEntry): LogHistoryEntry {
 }
 
 /** 走っていた session を切った上限(ADR 0104 決定4)。provider・model と event の `reason` は載せない(ADR 0111 決定6)。 */
-type LimitReached = { limit: "usage" } | { limit: AllotmentHit["resource"]; amount_at_that_time: string };
+type LimitReached = { limit: "usage" } | ReturnType<typeof allotmentInHistory>;
 
 /** `todo` への復帰が、走っていた session を上限で切ったものなら、その上限。種類を足してここで決めなければ型で落ちる。 */
 function limitReached(payload: QueueReturnPayload): LimitReached | null {
   switch (payload.kind) {
     case "cap_interrupted":
       return { limit: "usage" };
-    case "session_stopped_by_resource": {
-      if (payload.quarantine !== "workerAllotment") return null;
-      const stop = parseAllotmentStopValue(payload.value!);
-      return { limit: stop.resource, amount_at_that_time: allotmentOf(stop) };
-    }
+    case "session_stopped_by_resource":
+      return payload.quarantine === "workerAllotment" ? allotmentInHistory(parseAllotmentStopValue(payload.value!)) : null;
     case "row_refused":
     case "target_refused":
     case "record_container_unwritable":

@@ -1,6 +1,7 @@
 import { expect, it, onTestFinished } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, type EventPayload, listEvents, type TaskScopedPayload } from "../src/events.js";
+import type { AllotmentHit } from "../src/process-container.js";
 import { registerAllotmentStop } from "../src/quarantine.js";
 import { getTask, logDecision, pickupTask, type QueueReturnPayload, registerTask, returnToQueue, type Task, taskHistoryRows } from "../src/tasks.js";
 import { decomposeTaskViaWorker, HUMAN_WEBUI, QUIET_EXIT, WORKER_SPAWNED } from "./harness.js";
@@ -30,10 +31,10 @@ function runSession(db: Db, task: Task, observation: Observation = { turn_ran: t
 }
 
 /** 盤面が書くのと同じ形の、取り分の停止による復帰。 */
-const allotmentStop = (db: Db, task: Task, spawned: number, amount = 5511 * MIB): QueueReturnPayload => ({
+const allotmentStop = (db: Db, task: Task, spawned: number, resource: AllotmentHit["resource"] = "memory", amount = 5511 * MIB): QueueReturnPayload => ({
   kind: "session_stopped_by_resource",
   worker_spawned_event_id: spawned,
-  ...registerAllotmentStop(db, { unit: "worker_session", resource: "memory", amount, task_id: task.id }, "The worker session", at),
+  ...registerAllotmentStop(db, { unit: "worker_session", resource, amount, task_id: task.id }, "The worker session", at),
 });
 
 /** 復帰の event を刻み、その id を返す。 */
@@ -60,6 +61,13 @@ it("上限で切られた session ごとに、自分の event の id を持つ�
   ]);
   // 行の `id` は続きの読みの鍵(ADR 0195)
   expect(rows.map(({ id }) => id)).toEqual([capped, decided, stopped]);
+});
+
+it.each(["transcript", "stderr", "hook_ledger", "subagent_ledger"] as const)("記録の file %s の上限で切られた行は、どの file かを言わない —— file の名から Harness が分かる(ADR 0111 決定6)", (file) => {
+  const { db, task } = board();
+  const stopped = returned(db, task, allotmentStop(db, task, runSession(db, task), file, 500 * MIB));
+
+  expect(entries(db, task)).toEqual([{ id: stopped, interrupted_by_limit: { limit: "session_records", amount_at_that_time: "500 MiB of session records" } }]);
 });
 
 it("子が読む親の history にも同じ行が出る", () => {
