@@ -6,7 +6,7 @@ import { answerExec, boardCallStream, boardCallSystemPrompt, CLI_ENVELOPE_USAGE 
 
 const input: AllocationReviewInput = {
   verdict: "repair_not_completed",
-  findings: "## Outcome\n\nfine",
+  review_log: [{ id: 3, line: "fine" }],
   setting: {
     provider: "anthropic",
     model: "sonnet",

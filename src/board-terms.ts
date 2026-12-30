@@ -19,13 +19,13 @@ export const BOARD_TERMS = {
   },
   objection: {
     glossary: "Objection",
-    definition: "An objection is a human's challenge to one row of a worker's decision log, with a steering comment saying which way it should have gone",
+    definition: "An objection is a human's challenge to one entry of a worker's log (a decision, a finding, a completion, or a one-line row), with a steering comment saying which way it should have gone",
   },
   /** cause の値の出所(#3977): 値を選ぶ読み手(記憶を落とす理由・帰責の行を読む review)に運ぶ。 */
   attribution: {
     glossary: "Attribution",
     definition:
-      "An attribution is the board's judgment of what caused a human's challenge to a decision-log row, or a human stop, as one cause: capability (the worker's own judgment fell short), " +
+      "An attribution is the board's judgment of what caused a human's challenge to one entry of a worker's log, or a human stop, as one cause: capability (the worker's own judgment fell short), " +
       "task_ambiguity or missing_information (the task's framing left room for misreading, or omitted a fact the worker needed), " +
       "environment (board tooling, network or sandbox trouble, or an upstream change, while the worker's judgment was sound), " +
       "preference (how the human wants such work done from now on, where the worker's choice was equally valid), requirement_change (a requirement changed or added after the fact for that task alone), " +

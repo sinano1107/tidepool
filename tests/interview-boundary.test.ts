@@ -16,7 +16,7 @@ import { UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js
 import type { WorkspaceDeletionReferences } from "../src/workspace-create.js";
 import { leaks } from "./board-term-check.js";
 import { FakeContainerRuntime, noSkillPings, recordingSpawn, withHealthyUsage } from "./fakes.js";
-import { addSubmodule, api, type BootOptions, bootTidepool, breakCheckoutStaging, callAsTask, checkoutOf, children, claudeWorkerOnBoard, commit, commitWork, completeMetaReviews, driftable, expectPoseReclaimed, failGitCommits, GIT_FIXTURE_TEST_TIMEOUT, git, gitObjectFileCount, HOUR, leaveBaseline, logLine, makeRemoteBackedWorkspace, makeWorkspace, managementMcpClient, mcpClient, object, poseThroughAudit, QUIET_EXIT, questions, readFollowingNext, registerQuestion, rewriteTreeContext, routingMaterialViaWebui, runNow, STAGING_FAILURES, STORED_TREE_CONTEXT_RENDERED, servedQuarantineQuestion, sessionId, shimGit, startFirstMetaReviewViaWebui, submoduleSource, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
+import { addSubmodule, api, type BootOptions, bootTidepool, breakCheckoutStaging, callAsTask, checkoutOf, children, claudeWorkerOnBoard, commit, commitWork, completeMetaReviews, driftable, expectPoseReclaimed, failGitCommits, GIT_FIXTURE_TEST_TIMEOUT, git, gitObjectFileCount, HOUR, leaveBaseline, logLine, makeRemoteBackedWorkspace, makeWorkspace, managementMcpClient, mcpClient, object, poseThroughAudit, QUIET_EXIT, questions, readFollowingNext, registerQuestion, routingMaterialViaWebui, runNow, STAGING_FAILURES, servedQuarantineQuestion, sessionId, shimGit, startFirstMetaReviewViaWebui, submoduleSource, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -271,7 +271,7 @@ it("管理 MCP の register_task に空の測る仕事を渡すと、root の ge
   expect(interview).not.toHaveProperty("measured_work");
 });
 
-it("根拠の history の読み口は根拠の task の判断・記憶の書き込み・完了報告と保存した欄名で描いた木の文脈・配分評価を history の行で返し、根拠でない task は拒む(ADR 0273 決定9)", async () => {
+it("根拠の history の読み口は根拠の task の判断・記憶の書き込み・作業記録・配分評価を history の行で返し、根拠でない task は拒む(ADR 0273 決定9)", async () => {
   t = await boot();
   const evidence = (await api(t.baseUrl, "POST", "/api/tasks", { type: "work", ...CHILD })).json;
   const other = (await api(t.baseUrl, "POST", "/api/tasks", { type: "work", ...CHILD })).json;
@@ -280,8 +280,7 @@ it("根拠の history の読み口は根拠の task の判断・記憶の書き�
   // setup のみ: 記憶の書き込みの行(書く経路は tests/memory-write-record.test.ts)
   appendEvent(t.db, { taskId: evidence.id, actorId: "tako", origin: "worker", at: t.clock.now(), payload: { kind: "memory_written", line: "wrote knowledge #1 \"lexer\" at build (whole board)", created: [1], invalidated: [] } });
   commitWork(checkoutOf(t.db, evidence.id), "lexer.txt", "lexer\n");
-  await callAsTask(t, evidence.id, "complete_task", WORK_COMPLETION);
-  rewriteTreeContext(t.db, evidence.id);
+  await callAsTask(t, evidence.id, "complete_task", { ...WORK_COMPLETION, findings: [{ finding: "The grammar is ambiguous.", handling: "left", reason: "Not asked for." }] });
   // setup のみ: 報告の後に盤面が戻した指示の file(写す経路は tests/completion-reported.test.ts)—— 完了の行に task の行の成果として付く(ADR 0466 決定9)
   const reverted = { commit: "abc123", paths: ["CLAUDE.md"] };
   t.db.prepare("UPDATE tasks SET instruction_files_reverted_by_board = ? WHERE id = ?").run(JSON.stringify(reverted), evidence.id);
@@ -300,7 +299,8 @@ it("根拠の history の読み口は根拠の task の判断・記憶の書き�
   expect(JSON.parse(read.content[0].text).history).toEqual([
     { id: decided, decision: "chose a hand-written lexer" },
     { id: written, memory_written: "wrote knowledge #1 \"lexer\" at build (whole board)" },
-    { id: completed, completion: WORK_COMPLETION.completion.conclusion, tree_context: STORED_TREE_CONTEXT_RENDERED, instruction_files_reverted_by_board: reverted },
+    { id: expect.any(Number), finding: "The grammar is ambiguous.", handling: "left", reason: "Not asked for." },
+    { id: completed, ...WORK_COMPLETION.completion, instruction_files_reverted_by_board: reverted },
     { id: reviewed, allocation_review: { allocation: "overpowered", cause: "capability", evidence: "a cheaper row would do" } },
   ]);
   const refused: any = await callAsTask(t, root.id, "read_evidence_history", { task_id: other.id });
@@ -1495,7 +1495,7 @@ it("盤面の行は root と受験者の実環境の名前(workspace)と root �
   expect((await api(t.baseUrl, "GET", `/api/tasks/${root.id}`)).json).toMatchObject({ interview_room: roomOf(root.id), posed_head: head });
 });
 
-it("出題で立った受験者は対象で spawn され、PR も完了時レビューも生まれず、統合復帰した root が伏せた完了報告と木の文脈を採点完了で採点して完了する", async () => {
+it("出題で立った受験者は対象で spawn され、PR も完了時レビューも生まれず、統合復帰した root が伏せた作業記録を採点完了で採点して完了する", async () => {
   t = await boot();
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
   // ADR 0362 決定2: 受験者の fork 元は出題の head —— そこに在る settings は受験者の delta ではない
@@ -1523,7 +1523,7 @@ it("出題で立った受験者は対象で spawn され、PR も完了時レビ
   expect((await questions(t)).filter(({ id }) => id !== kept!.id)).toEqual([]);
   expect(t.github.requests).toEqual([]);
 
-  // 統合復帰: 採点の読み口(get_current_task の応答の全体)は agent 名も model id も持たない(伏せた完了報告と木の文脈)
+  // 統合復帰: 採点の読み口(get_current_task の応答の全体)は agent 名も model id も持たない(伏せた作業記録)
   await t.clock.advance(HOUR);
   expect(t.worker.started.at(-1)!.id).toBe(root.id);
   const scoringInput = (await callAsTask(t, root.id, "get_current_task", {})).content[0].text;

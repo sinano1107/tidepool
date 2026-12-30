@@ -1,10 +1,10 @@
 import { expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
-import { appendEvent, latestEventOfTask } from "../src/events.js";
+import { appendEvent, latestEventOfTask, passedCompletionId } from "../src/events.js";
 import { listPrecedents } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
-import { completeReportedTask, evidenceHistoryRows, finishTask, getTask, passedCompletionId, registerTask, reportCompletion, type Task } from "../src/tasks.js";
+import { completeReportedTask, evidenceHistoryRows, finishTask, getTask, registerTask, reportCompletion, type Task } from "../src/tasks.js";
 import { attributedObjection, HUMAN_WEBUI, markPickedUp, QUIET_EXIT, WORKER_SPAWNED } from "./harness.js";
 
 // ADR 0466 決定6・9: task の行が持つ通した完了 —— 最後の完了を出した記録の後に盤面が戻した指示の file を写す規則と、task の行の通した完了を
@@ -120,7 +120,7 @@ it("完了の門が止めた session の完了の行への異議は、meta-revie
   const { precedents } = listPrecedents(db, reader, {}, AT);
 
   expect(precedents).toEqual([
-    expect.objectContaining({ decision_event_id: reported, agent: "tako", completed: { completion_report: FIRST.completion_report, tree_context_present: true } }),
+    expect.objectContaining({ decision_event_id: reported, agent: "tako", task_log: [{ id: reported, line: `completion report: ${FIRST.completion_report}` }] }),
   ]);
   expect(JSON.stringify(precedents)).not.toContain("instruction_files_reverted_by_board");
 });

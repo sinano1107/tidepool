@@ -763,3 +763,40 @@ it("Codex は transcript と Hook の台帳のどちらが切れていても、�
   const cutLedger = projectEpisode({ transcriptLines: codexTranscriptLines(), hookLedgerLines: [cutMarkLine()], events: codexEvents(), workerSpawnedEventId: 400, extractorVersion: "test" });
   expect(cutLedger.lines).toMatchObject({ cut: true, unknown: 0 });
 });
+
+it("作業記録の決定と指摘は、指すこの session のメモのうち一番遅いものの位置を持ち、メモを指さなければ session 全体の後になる(ADR 0551 帰結)", () => {
+  const event = (id: number, payload: EventRow["payload"], origin: EventRow["origin"] = "worker"): EventRow =>
+    ({ id, task_id: "t", actor_id: "tako", origin, kind: payload.kind, payload, created_at: "2026-12-31T00:00:00.000Z" }) as EventRow;
+  const pull = (id: number, entry: number) => event(id, { kind: "memory_pulled", verb: "read_memory", input: {}, returned_ids: [entry], watermark: 3 });
+  const decided = (id: number, notes?: number[]) => event(id, { kind: "decision_logged", line: "bridge", decision: { decision: "d", why: "w", ...(notes && { notes }) } });
+  const note = (id: number) => event(id, { kind: "note_written", body: "open point" });
+  const events = [
+    note(3),
+    event(5, WORKER_SPAWNED, "board"),
+    pull(6, 101), note(7), pull(8, 102), note(9), pull(10, 103),
+    decided(20, [9, 7]), decided(21), decided(22, [3]), decided(23, [11]),
+    event(24, { kind: "finding_recorded", finding: "f", handling: "left", reason: "r", notes: [7] }),
+    note(11),
+  ];
+  const episode = project({
+    events,
+    transcriptLines: [
+      ...toolCall(1, "mcp__tidepool__read_memory", 6), ...toolCall(2, "mcp__tidepool__note", 7), ...skillCall(3, "tdd", "Red first."),
+      ...toolCall(4, "mcp__tidepool__read_memory", 8), ...toolCall(5, "mcp__tidepool__note", 9), ...toolCall(6, "mcp__tidepool__read_memory", 10),
+      ...toolCall(7, "mcp__tidepool__complete_task", null),
+    ],
+  });
+  const read = (id: number) => entriesReadBefore(episode, events, id);
+  expect(read(20)).toEqual([101, 102]);
+  expect(read(21)).toEqual([101, 102, 103]);
+  // 前の session のメモは、この session の中の時点を言わない
+  expect(read(22)).toEqual([101, 102, 103]);
+  expect(read(24)).toEqual([101]);
+  // 行動列に結べないメモを指す決定は、位置を持たない
+  expect(read(23)).toBeNull();
+  expect(episode.markers.filter((m) => m.kind === "note").map((m) => [m.eventId, m.position])).toEqual([[7, 1], [9, 4], [11, null]]);
+  const skills = (id: number) => skillsFollowed(episode, null, events.find((e) => e.id === id)!).map((s) => s.name);
+  expect(skills(24)).toEqual([]);
+  expect(skills(20)).toEqual(["tdd"]);
+  expect(skills(21)).toEqual(["tdd"]);
+});

@@ -785,8 +785,8 @@ export type EventPayload =
       /** cause `memory` のとき名指された誤った entry の id(読んだ集合の内側、ADR 0166 決定3)。他の cause は null。 */
       wrong_memory_entries: number[] | null;
       round: "initial" | "after_rca";
-      /** 初回だけ: 判定が読んだ decision log の最後の entry の id(#1572)。判定の入力を組んだ後、commit までに異議された
-       *  task へ entry が書かれたときだけ持つ —— 無ければこの event の id より前が当時の decision log(#1572 より前の記録も同じ)。 */
+      /** 初回だけ: 判定が読んだ作業記録の最後の行の id(#1572)。判定の入力を組んだ後、commit までに異議された
+       *  task へ entry が書かれたときだけ持つ —— 無ければこの event の id より前が当時の作業記録(#1572 より前の記録も同じ)。 */
       decision_log_through?: number;
     }
   // ADR 0110 決定5 / issue #545: 人間が settings タブ / 管理MCP から実行設定(表の
@@ -1224,6 +1224,32 @@ export type DecisionLogEntry = Omit<EventRow, "payload" | "task_id"> & {
 export const isDecisionLogEntry = (e: EventRow | undefined): e is DecisionLogEntry =>
   HUMAN_FACING_KINDS.some((k) => k === e?.kind);
 
+/** 異議を打てる行(ADR 0551 決定1): 判断ログの行と、作業記録の指摘1件。流し読みの一覧はまだ指摘を出さない(#5676)ので、判断ログの行とは別に置く。 */
+export type ObjectableEntry = Omit<DecisionLogEntry, "payload"> & {
+  payload: DecisionLogEntry["payload"] | Extract<EventRow["payload"], { kind: "finding_recorded" }>;
+};
+
+export const isObjectableEntry = (e: EventRow | undefined): e is ObjectableEntry => isDecisionLogEntry(e) || e?.kind === "finding_recorded";
+
+/** 作業記録の読み手に届く1件: 異議を打てる行と判明。 */
+export type TaskLogEntry = Omit<DecisionLogEntry, "payload"> & {
+  payload: ObjectableEntry["payload"] | Extract<EventRow["payload"], { kind: "fact_recorded" }>;
+};
+
+export const taskLogEntries = (events: readonly EventRow[]): TaskLogEntry[] =>
+  events.filter((e): e is TaskLogEntry => isObjectableEntry(e) || e.kind === "fact_recorded");
+
+/** `anchor` を決めた時点 —— session が読んだ記憶と skill は、これより前のものを数える(ADR 0551 帰結)。作業記録は session の終わりにまとめて
+ *  書かれるので、決定と指摘は、指すメモのうち一番遅いもので決まり、無ければ session 全体。ほかの行と停止はその event 自身。`inSession` の外の
+ *  (前の session の)メモは、この session の中の時点を言わないので数えない。 */
+export function decidedAt(anchor: Pick<EventRow, "id" | "payload">, events: readonly EventRow[], inSession: (e: EventRow) => boolean): number {
+  const { payload } = anchor;
+  const record = payload.kind === "finding_recorded" ? payload : payload.kind === "decision_logged" ? payload.decision : undefined;
+  if (!record) return anchor.id;
+  const notes = events.filter((e) => e.kind === "note_written" && record.notes?.includes(e.id) && inSession(e)).map((e) => e.id);
+  return notes.length > 0 ? Math.max(...notes) : Number.POSITIVE_INFINITY;
+}
+
 /** 帰責の回(異議群の帰責・停止の帰責に共通): 初回か、RCA の決着後の第2回か。 */
 export type AttributionRound = "initial" | "after_rca";
 
@@ -1366,6 +1392,11 @@ export function latestEventOfTask<K extends EventKind>(
     .prepare("SELECT * FROM events WHERE task_id = ? AND kind = ? AND id < ? ORDER BY id DESC LIMIT 1")
     .get(taskId, kind, before);
   return row === undefined ? undefined : (parseEventRow(row) as EventRowOf<K>);
+}
+
+/** task の行が持つ報告の完了を出した記録(ADR 0466 決定6): done の task の最新の completion_reported。完了していなければ無い。 */
+export function passedCompletionId(db: Db, task: { id: string; status: TaskStatus }): number | undefined {
+  return task.status === "done" ? latestEventOfTask(db, task.id, "completion_reported")?.id : undefined;
 }
 
 /** 最新の pickup が task の checkout に書いた ref の名前と値(ADR 0457 決定3 / ADR 0481 決定6)。記録が無ければ空。 */

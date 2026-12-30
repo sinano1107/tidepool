@@ -4,12 +4,11 @@ import { z } from "zod";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import { definitionsOf, withDefinitions } from "./board-terms.js";
 import type { Cause } from "./cause.js";
-import { renderTreeContext } from "./completion-records.js";
 import { type Db, MEMORY_FTS_DDL, MEMORY_FTS_TOKEN_CLASS, MEMORY_FTS_TOKENIZER, MEMORY_PREPROCESS_VERSION } from "./db.js";
 import { type Declaration, type Declarations, type DeclaredSight, declaredSight, type Recorded, standingCommit } from "./declarations.js";
 import { getDisplayLanguage, SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
-import { appendEvent, currentAttributions, type EventOrigin, type EventPayload, type EventRow, type EventRowOf, getEvent, isDecisionLogEntry, latestEventOfTask, listEvents, listEventsOfKinds, sessionOf, sessionSpawnOf, stopJudgments } from "./events.js";
+import { appendEvent, currentAttributions, type EventOrigin, type EventPayload, type EventRow, type EventRowOf, getEvent, isObjectableEntry, latestEventOfTask, listEvents, listEventsOfKinds, sessionOf, sessionSpawnOf, stopJudgments } from "./events.js";
 import { protectedCommitSource, recordedForm } from "./github-auth.js";
 import {
   attributionParts,
@@ -42,8 +41,9 @@ import { requiredTextSchema } from "./required-text-schema.js";
 import { type Packed, packItems, readPosition } from "./response-budget.js";
 import { type RegistryAgent, routingMaterial } from "./routing-review.js";
 import { changeSetting } from "./setting-change.js";
+import { type LogRow, logRow, logRows, rowText, sessionLogRows, withoutNotes } from "./task-log-rows.js";
 import { ancestorsSql, derivedWorkspace, getTask, humanStopReason, INTERVIEW_TREE_SQL, interviewTargets, lineageSubjectOf, listChildren, type MemoryProposal, metaReviewSubjectOf, type QuestionProposal, registerTask, settleQuestionAsObserved, subtreeSql, type Task, type TierRef } from "./tasks.js";
-import { entryObjections, logRow, objectionsById } from "./triage.js";
+import { entryObjections, objectionsById } from "./triage.js";
 import { copiedOriginalLanguage } from "./webui-rules.js";
 import { buildWorkspaceResolver, resolveExecutionWorkspace, resolveUnlessDrifted, type WorkspaceConfig, type WorkspaceResolver } from "./workspace.js";
 
@@ -1369,8 +1369,8 @@ export const humanBehaviorSchema = humanKnowledgeSchema.extend({
   source_event_id: z.number().int().positive().optional(),
 }).strict();
 /** Exemplar の anchor が結べる case 描画の欄(ADR 0153 決定3 / ADR 0453 決定4)。schema・検査・verb の説明はこれから引く。 */
-export const ANCHOR_FIELDS = ["decision", "steering", "tree_context", "completion_report"] as const;
-/** Exemplar の注釈(ADR 0153 決定1・3)。anchor は case 描画の欄に結ぶ —— `whole` か、欄(ANCHOR_FIELDS)とその逐語部分文字列(tree_context は記録全体の描画、ADR 0453 決定4)。text は英語の正文、original は人間の原文で、original_language はその申告(注釈ごと —— ADR 0230)。 */
+export const ANCHOR_FIELDS = ["decision", "steering", "task_log"] as const;
+/** Exemplar の注釈(ADR 0153 決定1・3)。anchor は case 描画の欄に結ぶ —— `whole` か、欄(ANCHOR_FIELDS)とその逐語部分文字列(`task_log` は記録1件の描画)。text は英語の正文、original は人間の原文で、original_language はその申告(注釈ごと —— ADR 0230)。 */
 export const exemplarAnnotationSchema = z.object({
   anchor: z.union([z.literal("whole"), z.object({ field: z.enum(ANCHOR_FIELDS), quote: requiredTextSchema })]),
   polarity: z.enum(["imitate", "avoid"]),
@@ -1520,13 +1520,11 @@ function checkedAnnotations<T extends z.infer<typeof metaReviewAnnotationSchema>
   }
   const rendered = renderCase(db, source);
   if (!rendered) throw new DomainError(`an exemplar's source must be a case the board can render: ${source.kind} ${source.ref}`);
-  const { tree_context, completion_report } = rendered;
-  const fieldTexts: Record<(typeof ANCHOR_FIELDS)[number], Array<string | null>> =
-    "decisions" in rendered
-      ? { decision: rendered.decisions, steering: [], tree_context: [tree_context], completion_report: [completion_report] }
-      : { decision: [rendered.decision], steering: rendered.steering, tree_context: [tree_context], completion_report: [completion_report] };
+  const { task_log } = rendered;
+  const fieldTexts: Record<(typeof ANCHOR_FIELDS)[number], string[]> =
+    rendered.decision === undefined ? { decision: [], steering: [], task_log } : { decision: [rendered.decision], steering: rendered.steering, task_log };
   for (const { anchor } of parsed.data) {
-    if (anchor !== "whole" && !fieldTexts[anchor.field].some((text) => text?.includes(anchor.quote))) {
+    if (anchor !== "whole" && !fieldTexts[anchor.field].some((text) => text.includes(anchor.quote))) {
       throw new DomainError(`the quote is not verbatim in the case's ${anchor.field}: ${JSON.stringify(anchor.quote)}`);
     }
   }
@@ -1568,7 +1566,7 @@ export function previewCase(db: Db, eventId: number): MemoryCase {
   return previewCaseWithLineIds(db, eventId).rendered;
 }
 
-/** previewCase に、steering か decisions の各行の event id を同じ順で添える —— 管理MCP の preview_case の続きの鍵(issue #1399)。 */
+/** previewCase に、steering か task_log の各行の event id を同じ順で添える —— 管理MCP の preview_case の続きの鍵(issue #1399)。 */
 export function previewCaseWithLineIds(db: Db, eventId: number): { rendered: MemoryCase; lineIds: number[] } {
   if (getEvent(db, eventId)?.kind !== "objection_attributed") citedEpisode(db, eventId);
   const keyed = renderCaseWithLineIds(db, { kind: "event", ref: eventId });
@@ -1901,11 +1899,8 @@ function caseLines(db: Db, row: EntryRow): string[] {
   if (!rendered) return [];
   return [
     "Case:",
-    ...("decisions" in rendered
-      ? ["Decisions:", ...rendered.decisions.map((decision) => `- ${decision}`)]
-      : [`Decision: ${rendered.decision}`, ...rendered.steering.map((steering) => `Steering: ${steering}`)]),
-    `Tree context: ${rendered.tree_context ?? "(none)"}`,
-    `Completion report: ${rendered.completion_report ?? "(none)"}`,
+    ...(rendered.decision !== undefined ? [`Decision: ${rendered.decision}`, ...rendered.steering.map((steering) => `Steering: ${steering}`)] : []),
+    ...(rendered.task_log.length === 0 ? ["Task log: (none)"] : ["Task log:", ...rendered.task_log.map((record) => `- ${record}`)]),
   ];
 }
 
@@ -2895,7 +2890,7 @@ const precedentEntryIds = (rows: ReturnType<typeof precedentRows>) => [...new Se
 
 /** list_precedents の行: 異議の帰責(`objection_attributed`)が窓 `(after, upTo]` にある log entry —— 帰責の無い異議は cause も
  *  wrong_memory_entries も持たないので載らない(ADR 0312 決定5)。行は Episode のマーカーでなく帰責 event から選び、異議を打てる4種
- *  (判断・完了・前提破れ・記憶の書き込み)のどれでも載る(ADR 0312 追記・ADR 0252 追記)。Episode は読んだ / 見た記憶にだけ使い、
+ *  (判断・完了・前提破れ・記憶の書き込み)と作業記録の指摘のどれでも載る(ADR 0312 追記・ADR 0252 追記)。Episode は読んだ / 見た記憶にだけ使い、
  *  マーカーの位置が無ければその2欄は null、session の spawn が無ければ spawn の id と agent も null(停止の行と同じ)。行の判定は窓の
  *  上限までの最新(ADR 0312 決定6)で、verb は上限を持たず、材料の節は読み手の登録の watermark を上限にする(ADR 0180 決定2)。行は
  *  task の主題(lineageSubjectOf)が読み手の主題と同じものだけ —— 主題の無い行(worker・work の修理子)は memory の読み手に載り、
@@ -2909,12 +2904,10 @@ function precedentRows(db: Db, window: MetaReviewWindow, readerSubject: MetaRevi
   const episodes = episodesOfMarkers(db, objected);
   return objected.flatMap((id) => {
     const entry = getEvent(db, id);
-    if (!isDecisionLogEntry(entry)) return [];
+    if (!isObjectableEntry(entry)) return [];
     const events = listEvents(db, entry.task_id);
-    // 完了は Episode の投影と同じ読み(sessionOf)
     const session = sessionOf(events, entry);
     const spawned = session?.spawned;
-    const completed = session?.completed?.payload;
     const episode = episodes.get(id);
     const task = getTask(db, entry.task_id);
     return [{
@@ -2924,12 +2917,12 @@ function precedentRows(db: Db, window: MetaReviewWindow, readerSubject: MetaRevi
       agent: spawned?.actor_id ?? null,
       worker_spawned_event_id: spawned?.id ?? null,
       decision_event_id: id,
-      line: logRow(entry).line,
+      entry: withoutNotes(logRows(db, [entry]))[0]!,
       displayed: displayed.has(id),
       objections: entryObjections(db, [id]).map((o) => o.comment),
       cause: judged.get(id)?.cause ?? null,
       wrong_memory_entries: judged.get(id)?.wrong_memory_entries ?? null,
-      completed: completed ? { completion_report: completed.completion_report, tree_context_present: completed.tree_context !== null } : null,
+      task_log: session ? sessionLog(db, events, session.inSession) : [],
       pr_merged: mergedPr(db, entry.task_id),
       memory_entries_read: episode ? entriesReadBefore(episode, events, id) : null,
       memory_entries_seen: episode ? entriesSeenBefore(episode, events, id) : null,
@@ -2937,16 +2930,18 @@ function precedentRows(db: Db, window: MetaReviewWindow, readerSubject: MetaRevi
   });
 }
 
-/** case 描画(ADR 0153 決定3): 出所の decision なら本文・steering(event 順。帰責が出所ならその帰責の異議だけ、
- *  decision を直接指すなら entry への全異議)・
- *  Episode の木の文脈(保存した欄名で描く、ADR 0453 決定4)と完了報告、出所の session なら decision 列・木の文脈・完了報告(停止の帰責が出所なら止められた session のそれに停止の行)。transcript は含まない。 */
-type MemoryCase =
-  | { decision: string; steering: string[]; tree_context: string | null; completion_report: string | null; human_stop?: { reason: string } }
-  | { decisions: string[]; tree_context: string | null; completion_report: string | null; human_stop?: { reason: string } };
+/** case 描画(ADR 0153 決定3): 出所の行なら本文・steering(event 順。帰責が出所ならその帰責の異議だけ、行を直接指すなら entry への全異議)と
+ *  その session の記録の全部、出所の session ならその記録の全部(停止の帰責が出所なら止められた session のそれに停止の行)。記録は1件1つの文で、
+ *  メモと transcript は含まない(ADR 0551 決定5)。 */
+type MemoryCase = { task_log: string[]; human_stop?: { reason: string } } & ({ decision: string; steering: string[] } | { decision?: undefined });
+
+/** session の記録(判断の行・作業記録・完了)。記憶の書き込みと前提の破綻の行は、session の仕事の経緯ではないので入れない。 */
+const sessionLog = (db: Db, events: readonly EventRow[], inSession: (e: EventRow) => boolean): LogRow[] =>
+  withoutNotes(sessionLogRows(db, { events: events.filter(({ kind }) => kind !== "memory_written" && kind !== "premise_breached"), inSession }));
 
 /** 出所から case を描く。帰責 event は異議された entry へ辿る。事例に辿れない出所(commit、自身の作成
  *  event など)は null。decision 種別の出所は書き手(meta-review)自身の推論で事例ではないので null —— RCA / Board call の
- *  起草の出所は帰責 event(issue #954)。木の文脈 / 完了報告 / decision 列は Episode の投影表でなく、anchor を含む session の窓
+ *  起草の出所は帰責 event(issue #954)。session の記録は Episode の投影表でなく、anchor を含む session の窓
  *  (`sessionOf`)の events から読む —— Harness にも投影の有無にも依らない(issue #960)。 */
 function renderCase(db: Db, source: MemorySource): MemoryCase | null {
   return renderCaseWithLineIds(db, source)?.rendered ?? null;
@@ -2957,37 +2952,30 @@ function caseForKind(db: Db, kind: EntryRow["kind"], source: MemorySource): Memo
   return kind === "behavior" || kind === "exemplar" ? renderCase(db, source) : null;
 }
 
-/** renderCase に、steering か decisions の各行の event id(`decision_logged` か `objection_raised`)を同じ順で添える。 */
+/** renderCase に、steering か、steering の無い session の case では task_log の各行の event id を同じ順で添える。 */
 function renderCaseWithLineIds(db: Db, source: MemorySource): { rendered: MemoryCase; lineIds: number[] } | null {
   if (source.kind !== "event") return null;
   const event = getEvent(db, source.ref);
-  // 停止の帰責が出所なら、止められた session の decision 列 + 停止の行(行動列は描かない、ADR 0310 決定5)
+  // 停止の帰責が出所なら、止められた session の記録 + 停止の行(行動列は描かない、ADR 0310 決定5)
   const stopped = event?.payload.kind === "stop_attributed" ? getEvent(db, event.payload.stop_event_id) : undefined;
   const sessionAnchor = event?.payload.kind === "worker_spawned" ? event : stopped;
   if (sessionAnchor) {
-    const session = caseSession(db, sessionAnchor);
-    const decisions = session.events.filter(isDecisionLogEntry).filter((e) => e.kind === "decision_logged");
-    return {
-      rendered: {
-        decisions: decisions.map((e) => logRow(e).line), tree_context: session.tree_context, completion_report: session.completion_report,
-        ...humanStopLine(db, stopped?.payload),
-      },
-      lineIds: decisions.map((e) => e.id),
-    };
+    const { log } = caseSession(db, sessionAnchor);
+    return { rendered: { task_log: log.map(rowText), ...humanStopLine(db, stopped?.payload) }, lineIds: log.map((row) => row.id) };
   }
   const entryId = event?.payload.kind === "objection_attributed" ? event.payload.entry_id : source.ref;
   const entry = getEvent(db, entryId);
-  if (!isDecisionLogEntry(entry)) return null;
+  if (!isObjectableEntry(entry)) return null;
   // 帰責が出所なら、その帰責が入力に使った steering だけ(AttributionInput.steering と同じ列、#958)
   const steering =
     event?.payload.kind === "objection_attributed"
       ? objectionsById(db, entryId, event.payload.objection_event_ids)
       : entryObjections(db, [entryId]);
-  const { tree_context, completion_report, stopped: sessionStop } = caseSession(db, entry);
+  const { log, stopped: sessionStop } = caseSession(db, entry);
   const stop = event?.payload.kind === "objection_attributed" ? sessionStop?.payload : undefined;
   return {
     rendered: {
-      decision: logRow(entry).line, steering: steering.map((s) => s.comment), tree_context, completion_report,
+      decision: rowText(logRow(entry)), steering: steering.map((s) => s.comment), task_log: log.map(rowText),
       ...humanStopLine(db, stop),
     },
     lineIds: steering.map((s) => s.id),
@@ -2998,25 +2986,13 @@ function renderCaseWithLineIds(db: Db, source: MemorySource): { rendered: Memory
 const humanStopLine = (db: Db, stop: EventRow["payload"] | undefined) =>
   stop?.kind === "session_stopped_by_human" ? { human_stop: { reason: humanStopReason(db, stop) } } : {};
 
-/** anchor を含む worker session(`sessionOf`)の events(id 順)と、その窓の完了の木の文脈 / 完了報告と人間の停止 ——
- *  窓の外(session 無しに書かれた entry)なら空。 */
-function caseSession(
-  db: Db,
-  anchor: EventRow,
-): { events: EventRow[]; tree_context: string | null; completion_report: string | null; stopped?: EventRowOf<"session_stopped_by_human"> } {
-  const empty = { events: [], tree_context: null, completion_report: null };
-  if (anchor.task_id === null) return empty;
+/** anchor を含む worker session(`sessionOf`)の記録と人間の停止 —— 窓の外(session 無しに書かれた entry)なら空。ADR 0466 決定1: task の行でなく
+ *  その session が書いたもの —— rework を挟めば task の行は別の session の中身になる。 */
+function caseSession(db: Db, anchor: EventRow): { log: LogRow[]; stopped?: EventRowOf<"session_stopped_by_human"> } {
+  if (anchor.task_id === null) return { log: [] };
   const events = listEvents(db, anchor.task_id);
   const session = sessionOf(events, anchor);
-  if (!session) return empty;
-  const completed = session.completed?.payload;
-  return {
-    events: events.filter(session.inSession),
-    // ADR 0466 決定1: その session が書いた木の文脈 —— task の行は止まっている間は空で、rework を挟めば別の session の中身になる
-    tree_context: renderTreeContext(completed?.tree_context ?? null),
-    completion_report: completed?.completion_report ?? null,
-    stopped: session.stopped,
-  };
+  return session ? { log: sessionLog(db, events, session.inSession), stopped: session.stopped } : { log: [] };
 }
 
 /** id で本文を読む(ADR 0167)。無効化済みの id は本文が同じ後継(`path_moved` の鎖・復元の複製)を見える行の内側でたどり、

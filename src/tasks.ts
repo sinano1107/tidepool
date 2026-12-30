@@ -13,7 +13,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
-import { type AuditVerdict, appendEvent, type CiPursuitStop, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, type EventRow, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type PickupProviderUsage, RESOLVER_COUNTERPART_REF, type ReadCheckout, type RefWriteReason, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, type ReviewOutcome, sessionRan, sessionTurnObservationsBySpawn, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
+import { type AuditVerdict, appendEvent, type CiPursuitStop, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, type EventRow, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type PickupProviderUsage, passedCompletionId, RESOLVER_COUNTERPART_REF, type ReadCheckout, type RefWriteReason, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, type ReviewOutcome, sessionRan, sessionTurnObservationsBySpawn, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
 import { fenced } from "./fence.js";
 import { shortRef } from "./git.js";
@@ -31,7 +31,8 @@ import { RegistryUnreadableError } from "./registry-unreadable-error.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
 import { CONSTRAINTS_ITEM, type CompletionRecord, checkEndingLog, checkTaskLog, type DecisionRecord, displayOrder, type EndingLog, type FactRecord, type FindingRecord, ITEMS_TO_ANSWER, type ItemToAnswer, NEEDS_REPAIR_ITEM, type ReviewLogRules, type TaskLog, type TaskLogContext, type TaskLogInput, type TaskLogVerb, unknownItem } from "./task-log.js";
-import { bridgedCompletion, bridgedHumanCompletion, decisionLine, withBridgedDecisions } from "./task-log-bridge.js";
+import { bridgedCompletion, bridgedHumanCompletion, decisionLine } from "./task-log-bridge.js";
+import { type LogRow, sessionNoteRows, taskLogRows, withoutNotes } from "./task-log-rows.js";
 import { isSettled, type TaskStatus, unsettledSql } from "./task-status.js";
 import { assertKnownTier, liveTierId, PRIORITIES, type Priority, proposalTierNames, type Tier, type TierId, tierNames } from "./tier.js";
 import {
@@ -2092,7 +2093,7 @@ export function itemsToAnswerOf(db: Db, task: Task, items: readonly ItemToAnswer
 /** この session のメモを書いた順に。 */
 export function sessionNotes(db: Db, taskId: string): Array<{ id: number; note: string }> {
   const start = sessionStart(db, taskId);
-  return listEvents(db, taskId).flatMap(({ id, payload }) => (id > start && payload.kind === "note_written" ? [{ id, note: payload.body }] : []));
+  return sessionNoteRows({ events: listEvents(db, taskId), inSession: ({ id }) => id > start });
 }
 
 /** session を終える verb の1回目を、この session が済ませたか(ADR 0551 決定3)—— 盤面の記録なので再起動をまたぐ。 */
@@ -4575,11 +4576,6 @@ export function reviewedTaskExecutor(db: Db, task: Task, spawnedEventId?: number
   return executionEvent(db, task.parent_id, cutoff)?.actor_id;
 }
 
-/** task の行が持つ報告の完了を出した記録(ADR 0466 決定6): done の task の最新の completion_reported。完了していなければ無い。 */
-export function passedCompletionId(db: Db, task: Pick<Task, "id" | "status">): number | undefined {
-  return task.status === "done" ? latestEventOfTask(db, task.id, "completion_reported")?.id : undefined;
-}
-
 /** 実行の事実(ADR 0054 / ADR 0466 決定5): `before` より前の最新の completion_reported、無ければ最新の task_picked_up。 */
 export function executionEvent(db: Db, taskId: string, before?: number) {
   return latestEventOfTask(db, taskId, "completion_reported", before) ?? latestEventOfTask(db, taskId, "task_picked_up", before);
@@ -6785,11 +6781,11 @@ export function latestChild(db: Db, parentId: string): Task | undefined {
 }
 
 /** The type-specific fields a settled child contributes to history: a done
- *  question's answer, a done examinee's completion report and rendered tree context, or why a cancelled
- *  child was cancelled (exactly one `origin_*` key). HistoryChildContext
+ *  question's answer, or why a cancelled child was cancelled
+ *  (exactly one `origin_*` key). HistoryChildContext
  *  inherits this shape so replacing the old settled-only bundle cannot drop
  *  a field. */
-interface SettledChildContext extends Partial<PassedCompletionView> {
+interface SettledChildContext extends Pick<PassedCompletionView, "instruction_files_reverted_by_board"> {
   title: string;
   status: "done" | "cancelled";
   /** A done question's bundle (issue #30), one per item, in item order. */
@@ -6816,6 +6812,8 @@ type HistoryChildContext = TaskContent &
     premise_breach?: string;
     /** 決着した監査だけ(ADR 0273 決定3)。 */
     audit?: AuditVerdict;
+    /** 完了した受験者だけ: その作業記録。 */
+    task_log?: LogRow[];
   };
 
 /** 決着した監査 review の受理 / 却下と findings。他の task は何も足さない。 */
@@ -6972,7 +6970,16 @@ export function joinHistory(rows: readonly Omit<HistoryRow, "id">[]): TaskHistor
   return out;
 }
 
-/** 根拠の task の history(ADR 0273 決定9): その task 自身の判断ログの行(完了は描いた木の文脈つき)・配分評価の行を event の順に。子や
+/** task の作業記録の全部を event の順に。採点役と根拠の読み手の分なので、メモは指さない(ADR 0551 決定5)。 */
+const wholeLogWithoutNotes = (db: Db, taskId: string): LogRow[] => withoutNotes(taskLogRows(db, taskId));
+
+/** 採点される答案(ADR 0253 決定4): 完了した受験者の作業記録と、完了の後に盤面が戻した指示の file(ADR 0466 決定9)。 */
+function scoredLog(db: Db, examinee: Task): Pick<HistoryChildContext, "task_log" | "instruction_files_reverted_by_board"> {
+  const reverted = examinee.instruction_files_reverted_by_board;
+  return examinee.status === "done" ? { task_log: wholeLogWithoutNotes(db, examinee.id), ...(reverted && { instruction_files_reverted_by_board: reverted }) } : {};
+}
+
+/** 根拠の task の history(ADR 0273 決定9): その task 自身の判断ログの行と作業記録(1行の完了は描いた木の文脈つき)・配分評価の行を event の順に。子や
  *  受験者の行は載せない。Interview の根拠でない task は拒む。 */
 export function evidenceHistoryRows(db: Db, rootId: string, taskId: string) {
   const evidence = interviewFields(db, rootId)?.evidence_task_ids ?? [];
@@ -6982,8 +6989,12 @@ export function evidenceHistoryRows(db: Db, rootId: string, taskId: string) {
   const task = getTask(db, taskId)!;
   const passed = passedCompletionId(db, task);
   const { completion_report: _, ...view } = passedCompletionView(task);
+  const { tree_context: __, ...reverted } = view;
+  const log = new Map(wholeLogWithoutNotes(db, taskId).map((row) => [row.id, row]));
   return listEvents(db, taskId).flatMap((event): Array<{ id: number; entry: object }> => {
     const { id, payload } = event;
+    const record = log.get(id);
+    if (record && !("line" in record)) return [{ id, entry: id === passed ? { ...record, ...reverted } : record }];
     if (isDecisionLogEntry(event)) {
       const entry = logHistoryEntry(event);
       return [{ id, entry: id === passed ? { ...entry, ...view } : entry }];
@@ -7072,8 +7083,7 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string,
       // 誰がどの model で走ったかは載せない(伏せた完了報告と木の文脈は agent / model を伏せる、ADR 0111 決定6)。id は伏せない(ADR 0322 決定1)
       id: child.id,
       ...(child.premise_breach_decision !== null && { premise_breach: premiseBreachReason(db, child.id) }),
-      // BRIDGE(#5682): 受験者を採点する root は、まだ作業記録を読まない(#5672)
-      ...(child.status === "done" && child.interview_target_id !== null ? passedCompletionView(withBridgedDecisions(db, child)) : {}),
+      ...(child.interview_target_id !== null && scoredLog(db, child)),
       // 監査の受理 / 却下と findings(ADR 0273 決定3): 却下された root はこれを読んで出題し直す
       ...auditVerdict(db, child.id),
       ...(child.status === "done" && child.type === "question"

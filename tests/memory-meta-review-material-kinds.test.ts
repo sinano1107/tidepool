@@ -378,12 +378,16 @@ it.each(["decision_logged", "completion_reported", "premise_breached", "memory_w
       agent: "deckhand",
       worker_spawned_event_id: listEventsOfKinds(db, ["worker_spawned"]).at(-1)!.id,
       decision_event_id: objected.decision,
-      line: objected.line,
+      entry: { id: objected.decision, line: objected.line },
       displayed: false,
       objections: ["redo it"],
       cause: "memory",
       wrong_memory_entries: [followed],
-      completed: kind === "completion_reported" ? { completion_report: "parsed the charts", tree_context_present: false } : null,
+      // 前提の破綻と記憶の書き込みの行は、session の仕事の経緯には入らない —— 前提の破綻の session は、破れた分解の判断を持つ
+      task_log:
+        kind === "premise_breached" ? [{ id: objected.decision - 1, line: "module M parses" }]
+        : kind === "memory_written" ? []
+        : [{ id: objected.decision, line: objected.line }],
       pr_merged: null,
       memory_entries_read: null,
       memory_entries_seen: null,
@@ -413,12 +417,12 @@ it.each(["memory", "routing"] as const)(
       agent: null,
       worker_spawned_event_id: null,
       decision_event_id: objected.decision,
-      line: "deleted the fixtures",
+      entry: { id: objected.decision, line: "deleted the fixtures" },
       displayed: false,
       objections: ["redo it"],
       cause: "memory",
       wrong_memory_entries: [followed],
-      completed: null,
+      task_log: [],
       pr_merged: null,
       memory_entries_read: null,
       memory_entries_seen: null,

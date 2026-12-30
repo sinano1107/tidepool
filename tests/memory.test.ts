@@ -42,7 +42,7 @@ import {
 import { completeTask, countUnsettledAttachedChildren, getTask, logDecision, type MemoryProposal, pickupTask, registerTask } from "../src/tasks.js";
 import { listLog } from "../src/triage.js";
 import { declared, FIXTURE_COMMIT_OID, fixtureMemoryWrites } from "./declared.js";
-import { approveCandidateForTest, bundledObjection, examineeRootId, HUMAN_WEBUI, interviewExaminee, QUIET_EXIT, rewriteTreeContext, WORK_COMPLETION, WORKER_SPAWNED, writerTask } from "./harness.js";
+import { approveCandidateForTest, bundledObjection, examineeRootId, HUMAN_WEBUI, interviewExaminee, QUIET_EXIT, WORK_COMPLETION, WORKER_SPAWNED, writerTask } from "./harness.js";
 
 
 const at = new Date("2026-09-14T00:00:00.000Z");
@@ -806,7 +806,7 @@ it.each([
   ["text が空白だけ", "decision", [{ anchor: "whole", polarity: "imitate", text: " " }]],
   ["quote が decision の逐語部分文字列でない", "decision", [whole, { anchor: { field: "decision", quote: "three commits" }, polarity: "avoid", text: "x" }]],
   ["quote の欄が空(steering 無し)", "decision", [{ anchor: { field: "steering", quote: "two" }, polarity: "avoid", text: "x" }]],
-  ["quote の欄が無い(木の文脈無し)", "decision", [{ anchor: { field: "tree_context", quote: "two" }, polarity: "avoid", text: "x" }]],
+  ["quote の欄が空(session の記録無し)", "decision", [{ anchor: { field: "task_log", quote: "two" }, polarity: "avoid", text: "x" }]],
 ] as const)("Exemplar の%sは domain error で何も書かない(ADR 0153 決定3)", (_, source, annotations) => {
   const { db, task } = board();
   const registered = listEvents(db, task.id)[0]!.id;
@@ -816,7 +816,7 @@ it.each([
   expect(approvedMemoryEntries(db)).toEqual([]);
 });
 
-it("worker_spawned を出所に持つ Exemplar の decision の quote はその session のどの decision に当たってもよく、steering の anchor は domain error(ADR 0153 決定3)", () => {
+it("worker_spawned を出所に持つ Exemplar の task_log の quote はその session のどの記録に当たってもよく、steering と decision の anchor は domain error(ADR 0153 決定3)", () => {
   const { db, task } = board();
   // setup のみ: worker session の開始 event
   const spawned = appendEvent(db, {
@@ -829,26 +829,25 @@ it("worker_spawned を出所に持つ Exemplar の decision の quote はその 
   logDecision(db, task, "read the schema first", "deckhand", at, "worker");
   logDecision(db, task, "split the migration into two commits", "deckhand", at, "worker");
 
-  expect(() => exemplar(db, spawned, [{ anchor: { field: "steering", quote: "split" }, polarity: "avoid", text: "x" }])).toThrow(DomainError);
-  const id = exemplar(db, spawned, [{ anchor: { field: "decision", quote: "two commits" }, polarity: "imitate", text: "Split it." }]);
+  for (const field of ["steering", "decision"]) expect(() => exemplar(db, spawned, [{ anchor: { field, quote: "split" }, polarity: "avoid", text: "x" }])).toThrow(DomainError);
+  const id = exemplar(db, spawned, [{ anchor: { field: "task_log", quote: "two commits" }, polarity: "imitate", text: "Split it." }]);
   expect(approvedMemoryEntries(db)).toMatchObject([{ id, source: { kind: "event", ref: spawned } }]);
 });
 
-it("Exemplar の tree_context / completion_report の anchor は、その session の完了の木の文脈を保存した欄名で描いたものと完了報告に逐語で含まれる quote だけを受け、含まれない quote は domain error で何も書かない(ADR 0153 決定3 / ADR 0453 決定4)", () => {
+it("Exemplar の task_log の anchor は、その session の作業記録を描いた文に逐語で含まれる quote だけを受け、含まれない quote は domain error で何も書かない(ADR 0153 決定3 / ADR 0453 決定4)", () => {
   const { db, task } = board();
   pickupTask(db, task, "deckhand", at);
   // setup のみ: worker session の開始 event
   const spawned = appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
   completeTask(db, getTask(db, task.id)!, WORK_COMPLETION, "deckhand", at, "worker");
-  rewriteTreeContext(db, task.id);
 
-  expect(() => exemplar(db, spawned, [{ anchor: { field: "tree_context", quote: "## Verification" }, polarity: "avoid", text: "x" }])).toThrow(
+  expect(() => exemplar(db, spawned, [{ anchor: { field: "task_log", quote: "Checked by hand" }, polarity: "avoid", text: "x" }])).toThrow(
     /the quote is not verbatim in the case's/,
   );
   expect(approvedMemoryEntries(db)).toEqual([]);
   const id = exemplar(db, spawned, [
-    { anchor: { field: "tree_context", quote: "## Checked by hand" }, polarity: "imitate", text: "Say how it was checked." },
-    { anchor: { field: "completion_report", quote: "done as specified" }, polarity: "imitate", text: "Report against the criteria." },
+    { anchor: { field: "task_log", quote: "Checked: checked against the completion criteria" }, polarity: "imitate", text: "Say how it was checked." },
+    { anchor: { field: "task_log", quote: "Completion: done as specified" }, polarity: "imitate", text: "Report against the criteria." },
   ]);
   expect(approvedMemoryEntries(db)).toMatchObject([{ id, source: { kind: "event", ref: spawned } }]);
 });
@@ -1438,7 +1437,7 @@ it("Behavior の candidate への修正値の注釈は domain error で何も変
 
 it("case preview は帰責 event も描く —— RCA 起草の出所を継いだ Exemplar の candidate の case で、修正値の anchor はそこから選ぶ", () => {
   const { db, attributed } = exemplarProposal();
-  expect(previewCase(db, attributed)).toEqual({ decision: "split the migration into two commits", steering: ["redo it"], tree_context: null, completion_report: null });
+  expect(previewCase(db, attributed)).toEqual({ decision: "split the migration into two commits", steering: ["redo it"], task_log: [] });
 });
 
 /** 移動(ADR 0162 決定4・5)の4種別のエントリ: 出所の違う Knowledge 2つ(worker の commit・人間の自身の宣言)、Definition、

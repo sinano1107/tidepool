@@ -66,7 +66,7 @@ it("advisor のマーカーを持つ過去の Episode も、Precedent と配分�
   expect(episode!.markers.filter((m) => m.kind === "decision").map((m) => m.eventId)).toEqual([6, 7, 8]);
   expect([...episodesOfMarkers(db, [6]).keys()]).toEqual([6]);
   const markers = episodeMarkerKinds(db, FIXTURE_SPAWNED_EVENT_ID);
-  expect(buildAllocationReviewInput({ verdict: null, findings: null, tier: "economy", spawned: WORKER_SPAWNED, exited: undefined, markers }).actions).toEqual({ compactions: 0, commits: 1 });
+  expect(buildAllocationReviewInput({ verdict: null, review_log: [], tier: "economy", spawned: WORKER_SPAWNED, exited: undefined, markers }).actions).toEqual({ compactions: 0, commits: 1 });
 });
 
 it("同じ session を同じ extractor_version で二度投影しても Episode は増えない", async () => {
@@ -169,7 +169,7 @@ it("decision マーカーの outcome は読み出し時に entry_id で結ばれ
 
   const [episode] = listEpisodes(db, { workspace: "sandbox", agent: "tako" });
   const decisions = episode!.markers.filter((m) => m.kind === "decision");
-  expect(episode!.extractorVersion).toBe("11");
+  expect(episode!.extractorVersion).toBe("12");
   expect(decisions.map((m) => [m.eventId, m.line, m.displayed, m.objections, m.cause])).toEqual([
     [6, "kept the note to three bullets", true, [], null],
     [7, "kept the note to three bullets", true, ["2回目は要らない"], "preference"],
@@ -247,16 +247,17 @@ it("list_precedents は異議つき decision を cause・outcome・読んだ / �
         agent: "tako",
         worker_spawned_event_id: FIXTURE_SPAWNED_EVENT_ID,
         decision_event_id: 7,
-        line: "kept the note to three bullets",
+        entry: { id: 7, line: "kept the note to three bullets" },
         displayed: false,
         objections: ["2回目は要らない"],
         cause: "preference",
         wrong_memory_entries: null,
-        completed: {
-          completion_report:
-            "Created notes.md with 3 bullets on tide pools; logged 3 decisions (2 identical); used 1 subagent and 1 advisor consult.",
-          tree_context_present: true,
-        },
+        task_log: [
+          { id: 6, line: "kept the note to three bullets" },
+          { id: 7, line: "kept the note to three bullets" },
+          { id: 8, line: "subagent reported notes.md word count as 62" },
+          { id: 9, line: "completion report: Created notes.md with 3 bullets on tide pools; logged 3 decisions (2 identical); used 1 subagent and 1 advisor consult." },
+        ],
         pr_merged: null,
         memory_entries_read: [],
         memory_entries_seen: [42],

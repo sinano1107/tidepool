@@ -19,6 +19,7 @@ import { requiredTextSchema } from "../../../src/required-text-schema.js";
 import { listRoutingShadow } from "../../../src/routing-review.js";
 import { declaredRegistryMode } from "../../../src/server-options.js";
 import { parseStreamLine } from "../../../src/stream-json.js";
+import { type LogRow, rowText, sessionLogRows, sessionNoteRows } from "../../../src/task-log-rows.js";
 import { isSettled } from "../../../src/task-status.js";
 import { getTask, interviewRoomPath, isIntegrationReview, isRca, isRepairType, latestPosedProbe, listChildren, listExaminees, type Task } from "../../../src/tasks.js";
 import { type PromptRecord, TranscriptStore } from "../../../src/transcript-store.js";
@@ -234,7 +235,7 @@ function sessionMemory(db: Db, events: ReturnType<typeof listEvents>, spawned: (
 }
 
 /** worker session 1本: 走らせた agent・Harness・費用(worker_exited の値 = Claude の result 行の total_cost_usd、Codex は null)と、
- *  transcript から読んだ盤面の verb の列、記憶(sessionMemory)、session のファイル(`files` に書く)の相対 path。transcript は盤面が書く名前
+ *  transcript から読んだ盤面の verb の列、記憶(sessionMemory)、書いた記録(task_log)とメモ、session のファイル(`files` に書く)の相対 path。transcript は盤面が書く名前
  *  (`<task>.<worker_spawned の id>.stream.jsonl` / `.prompt.json`)で開き、dir を一覧しない —— 同じ dir の `.stderr.log` は秘密を
  *  含みうるので開かない(ADR 0313 決定6)。 */
 function sessions(db: Db, logDir: string, task: Task, files: Map<string, string>) {
@@ -242,6 +243,7 @@ function sessions(db: Db, logDir: string, task: Task, files: Map<string, string>
   return events.flatMap((spawned) => {
     if (spawned.payload.kind !== "worker_spawned") return [];
     const exited = events.find((e) => e.payload.kind === "worker_exited" && e.payload.worker_spawned_event_id === spawned.id)?.payload;
+    const { inSession } = sessionOf(events, spawned)!;
     const base = join(logDir, `${task.id}.${spawned.id}`);
     const lines = existsSync(`${base}.stream.jsonl`) ? readFileSync(`${base}.stream.jsonl`, "utf8").split("\n") : null;
     const calls =
@@ -257,6 +259,8 @@ function sessions(db: Db, logDir: string, task: Task, files: Map<string, string>
       cost_usd: exited?.kind === "worker_exited" ? (exited.usage?.estimated_cost_usd ?? null) : null,
       verbs: calls?.map((a) => a.tool.slice(VERB_PREFIX.length)) ?? null,
       memory: sessionMemory(db, events, spawned),
+      task_log: sessionLogRows(db, { events, inSession }),
+      notes: sessionNoteRows({ events, inSession }),
       record: `sessions/${task.id}.${spawned.id}.md`,
     };
     files.set(row.record, sessionFile(row, spawned.id, new TranscriptStore(logDir).readPrompt(task.id, spawned.id), lines && calls && verbCalls(row.harness, lines, calls)));
@@ -292,9 +296,11 @@ function verbCalls(harness: string, lines: readonly string[], calls: readonly Ep
 
 const json = (value: unknown) => fenced(JSON.stringify(value ?? null, null, 2), "json");
 
-/** session のファイル(ADR 0313 決定4): 見出し、受けた prompt、盤面 verb の往復を transcript の順に。 */
+const recorded = (texts: string[]) => (texts.length === 0 ? ["none recorded"] : texts.map((text) => fenced(text)));
+
+/** session のファイル(ADR 0313 決定4): 見出し、受けた prompt、メモと作業記録、盤面 verb の往復を transcript の順に。 */
 function sessionFile(
-  row: { task_id: string; agent: string; harness: string },
+  row: { task_id: string; agent: string; harness: string; task_log: LogRow[]; notes: { id: number; note: string }[] },
   spawnedId: number,
   prompt: PromptRecord | null,
   calls: ReturnType<typeof verbCalls> | null,
@@ -315,7 +321,7 @@ function sessionFile(
   const verbs = calls
     ? calls.flatMap((call, i) => [`### ${i + 1}. ${call.verb}${call.failed ? " (error)" : ""}`, "Arguments:", json(call.input), "Response:", json(call.result)])
     : ["transcript not recorded"];
-  return [`# ${row.task_id} · worker_spawned ${spawnedId}`, `agent: ${row.agent}, harness: ${row.harness}`, ...parts, "## Board verbs", ...verbs, ""].join("\n\n");
+  return [`# ${row.task_id} · worker_spawned ${spawnedId}`, `agent: ${row.agent}, harness: ${row.harness}`, ...parts, "## Notes", ...recorded(row.notes.map(({ note }) => note)), "## Task log", ...recorded(row.task_log.map(rowText)), "## Board verbs", ...verbs, ""].join("\n\n");
 }
 
 /** 費用を Harness(Provider)ごとに足し、費用の無いものは和に入れず数える —— 部分和を全額と読ませない。 */
