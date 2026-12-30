@@ -1188,6 +1188,7 @@ export class GhCliClient implements GitHubClient {
     const query = `query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
       repository(owner: $owner, name: $name) {
         issue(number: $number) {
+          id
           state
           issueDependenciesSummary { blockedBy }
           blockedBy(first: 100, after: $endCursor) {
@@ -1204,7 +1205,7 @@ export class GhCliClient implements GitHubClient {
       if (/could not resolve to an? (Issue|Repository)\b/i.test(stderrOf(err))) throw new IssueGoneError(ref, "not_found");
       throw err;
     }
-    type Page = { state: string; issueDependenciesSummary: { blockedBy: number }; blockedBy: { nodes: DependencyTarget[] } };
+    type Page = { id: string; state: string; issueDependenciesSummary: { blockedBy: number }; blockedBy: { nodes: DependencyTarget[] } };
     const pages = JSON.parse(output) as Array<{ data: { repository: { issue: Page } } }>;
     const issues = pages.map(page => page.data.repository.issue);
     if (issueState(issues[0]!.state) === "closed") throw new IssueGoneError(ref, "closed");
@@ -1218,7 +1219,9 @@ export class GhCliClient implements GitHubClient {
           unseen--;
           continue;
         }
-        const target = await this.followDuplicate(repo, ref, node);
+        const followed = await this.followDuplicate(repo, ref, node);
+        // ADR 0528 決定2: what is left of a duplicate of this very issue is this issue's own work, so the dependency was met when it closed
+        const target = followed?.id === issues[0]!.id ? node : followed;
         if (!target) waiting.push({ kind: "unreadable" });
         else if (issueState(target.state) === "open") waiting.push(issueTarget(target));
         else if (target.closedAt) waiting.push({ ...issueTarget(target), closedAt: target.closedAt });
