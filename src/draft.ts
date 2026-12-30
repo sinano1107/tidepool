@@ -1,6 +1,6 @@
 import { type BoardCallAnswer, recordedAnswer } from "./board-call-usage.js";
 import { quarantineBoardCallRefusal } from "./cli-auth.js";
-import type { HumanCompletionReport } from "./completion-records.js";
+import type { HumanTaskLogInput } from "./completion-records.js";
 import type { Db } from "./db.js";
 import type { DeliveredIssue } from "./issue-trust.js";
 import type { ItemToAnswer } from "./task-log.js";
@@ -59,7 +59,7 @@ export interface DraftClient {
   /** What a human's dump covers of the completion they would write (ADR 0551 帰結): the completion record and a text for each item to
    *  answer the task's workspace declares (決定4), every one optional — a field the dump does not cover is omitted, never invented. `prBodyForm`
    *  is the instructions of the PR body, for a task that takes one (ADR 0453 決定6). */
-  draftCompletion(dump: string, language: string, items: readonly ItemToAnswer[], prBodyForm?: string): Promise<BoardCallAnswer<HumanCompletionReport>>;
+  draftCompletion(dump: string, language: string, items: readonly ItemToAnswer[], prBodyForm?: string): Promise<BoardCallAnswer<HumanTaskLogInput>>;
   inspectIssue(issue: DeliveredIssue): Promise<BoardCallAnswer<IssueInspection>>;
 }
 
@@ -88,8 +88,8 @@ export async function draftCompletion(
   client: DraftClient,
   { dump, language, task, items, prBodyForm }: { dump: string; language: string; task: Task; items: readonly ItemToAnswer[]; prBodyForm?: string },
   now: () => Date,
-): Promise<HumanCompletionReport & { missing: string[] }> {
-  let draft: HumanCompletionReport;
+): Promise<HumanTaskLogInput & { missing: string[] }> {
+  let draft: HumanTaskLogInput;
   try {
     draft = await recordedAnswer(db, "completion_draft", now, client.draftCompletion(dump, language, items, prBodyForm));
   } catch (err) {

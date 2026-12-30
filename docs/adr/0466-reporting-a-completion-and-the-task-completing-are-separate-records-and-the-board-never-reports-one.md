@@ -2,6 +2,8 @@
 
 **Status 追記: 決定1 の `completion_reported` が持つ完了報告と木の文脈は、作業記録になる。完了を出すことと task の完了を分けることは変わらない([ADR 0551](0551-a-worker-notes-open-points-while-working-and-ends-with-a-typed-task-log-and-the-why-is-written-there-alone.md) 決定1・5、2026-12-30、issue #5247)。**
 
+**Status 追記: 決定1 が挙げる完了報告が任意の経路から、タスクブランチを持たない人間の task が外れる —— 結論が必須になる([ADR 0551](0551-a-worker-notes-open-points-while-working-and-ends-with-a-typed-task-log-and-the-why-is-written-there-alone.md) 帰結、2026-12-30、issue #5247)。**
+
 **Status 追記: 決定2 の「tip が動いて承認 question を立て直すときも書き直さない」は、立て直しそのものが無くなった —— tip が動いていれば question を閉じて task を queue へ戻す。`completion_reported` を盤面が書かない点は保つ([ADR 0483](0483-a-completion-stopped-for-instruction-approval-releases-like-a-completion-and-a-moved-tip-goes-back-to-the-queue.md) 決定2、2026-12-10、issue #4203)。**
 
 **Status 追記: 決定2 の `task_completed` は、`fork_source` と対に門の tip も持つ —— 門が判じた値で、通す出口のすべてで書く([ADR 0478](0478-the-baseline-only-compares-the-current-value-and-past-facts-are-written-as-events-in-the-transaction-where-they-happen.md) 決定5、2026-12-10、issue #3156)。**

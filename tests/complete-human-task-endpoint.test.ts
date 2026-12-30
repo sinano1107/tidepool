@@ -95,22 +95,3 @@ it("assignee が human 以外のタスクは /complete で完了できない —
   expect(res.status).toBe(409);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${agentTask.id}`)).json.status).toBe("todo");
 });
-
-it("work 以外の人間の task も結論だけで完了し、答えた項目は記録に残り、木の文脈は保存されない", async () => {
-  t = await bootTidepool();
-  const orphan = (
-    await api(t.baseUrl, "POST", "/api/tasks", {
-      type: "review",
-      title: "look over the vendor invoice",
-      purpose: "p",
-      completion_criteria: "c",
-      assignee: "human",
-    })
-  ).json;
-
-  const completed = await api(t.baseUrl, "POST", `/api/tasks/${orphan.id}/complete`, { conclusion: "the sums hold", answers: { known_issues: "the date is missing" } });
-  expect(completed.status).toBe(200);
-  expect(completed.json).toMatchObject({ status: "done", completion_report: "the sums hold", tree_context: null });
-  const { json: events } = await api(t.baseUrl, "GET", `/api/tasks/${orphan.id}/events`);
-  expect(events.find((event: any) => event.kind === "fact_recorded").payload).toMatchObject({ fact: "the date is missing", answers: ["known_issues"] });
-});

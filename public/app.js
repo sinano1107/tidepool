@@ -5420,7 +5420,6 @@ function StopTaskDialog({ task, onStopped, onClose, say }) {
   };
   return /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px" } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-xl)" } }, "Stop session"), /* @__PURE__ */ React.createElement("p", null, 'Stop "', task.title, '" now. Choose retry or abandon in the question that follows.'), /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, /* @__PURE__ */ React.createElement(Input, { label: "Reason (optional)", error: reasonError, multiline: true, rows: 2, value: reason, onChange: (e) => setReason(e.target.value) }), /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, disabled: busy || !!reasonError, onClick: submit }, "Stop this session"), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, disabled: busy, onClick: onClose }, "Keep running")));
 }
-const completionLines = (text) => (text ?? "").split("\n").map(TidepoolRules.normalizeText).filter(Boolean);
 function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
   const { Button, Card, Checkbox, Input, Select } = window.TidepoolDesignSystem_8a0ead;
   const [dump, setDump] = React.useState("");
@@ -5460,10 +5459,11 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
     setDrafting(true);
     try {
       const d = await api("POST /api/tasks/:id/complete/draft", { params: { id: task.id }, body: { dump: TidepoolRules.normalizeText(dump) } });
+      const lines = (entries) => entries?.map((entry) => entry.replace(/\s*\n\s*/g, " ")).join("\n");
       const drafted = Object.fromEntries(Object.entries({
         conclusion: d.conclusion,
-        checked: d.checked?.join("\n"),
-        not_done: d.not_done?.join("\n"),
+        checked: lines(d.checked),
+        not_done: lines(d.not_done),
         pr_body: d.pr_body,
         ...Object.fromEntries(Object.entries(d.answers ?? {}).map(([item, text]) => [`answers.${item}`, text]))
       }).flatMap(([name, text]) => text ? [[name, text]] : []));
@@ -5482,8 +5482,8 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
       const pr_body = TidepoolRules.normalizeText(fields.pr_body ?? "");
       const body = {
         conclusion: fields.conclusion,
-        checked: completionLines(fields.checked),
-        not_done: completionLines(fields.not_done),
+        checked: fields.checked?.split("\n"),
+        not_done: fields.not_done?.split("\n"),
         answers,
         ...pr_body && { pr_body },
         ...review.flag && reviewFlag && { review_flag: true },
@@ -5813,7 +5813,7 @@ function App() {
     try {
       setCompleteHumanCard({ ...await api("GET /api/tasks/:id", { params: { id } }), title, blocking });
     } catch (err) {
-      say("danger", "complete failed", String(err.message || err));
+      say("danger", "could not open the completion dialog", String(err.message || err));
     }
   };
   const togglePause = async () => {

@@ -1,11 +1,11 @@
 import { expect, it } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
-import type { HumanCompletionReport } from "../src/completion-records.js";
+import type { HumanTaskLogInput } from "../src/completion-records.js";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { listEvents } from "../src/events.js";
 import { ITEMS_TO_ANSWER } from "../src/task-log.js";
-import { assertCompletable, finishTask, getTask, type PrBodyDemand, registerTask } from "../src/tasks.js";
+import { assertCompletable, finishTask, getTask, registerTask } from "../src/tasks.js";
 import { HUMAN_WEBUI, recordTaskBranchCreated } from "./harness.js";
 
 // 人間の完了が書く作業記録(ADR 0551 帰結 / spec #5662「人間の完了と PR」)。2つの扉の写像は tests/complete-human-task-endpoint.test.ts。
@@ -19,11 +19,11 @@ function board({ type = "work" as "work" | "review", branch = false } = {}) {
   const db = openDb(":memory:");
   const task = registerTask(db, { type, title: "chart the reef", purpose: "p", completion_criteria: "c", assignee: HUMAN_ACTOR_ID }, at, ...HUMAN_WEBUI);
   if (branch) recordTaskBranchCreated(db, task.id);
-  const check = (input: HumanCompletionReport, prBody?: PrBodyDemand) => assertCompletable(db, getTask(db, task.id)!, input, ITEMS_TO_ANSWER, prBody);
+  const check = (input: HumanTaskLogInput) => assertCompletable(db, getTask(db, task.id)!, input, ITEMS_TO_ANSWER);
   return { db, task, check };
 }
 
-it.each<[string, Parameters<typeof board>[0], HumanCompletionReport, string | undefined]>([
+it.each<[string, Parameters<typeof board>[0], HumanTaskLogInput, string | undefined]>([
   ["ブランチの無い work は結論だけで足りる", {}, { conclusion: "charted" }, undefined],
   ["work 以外も結論だけで足りる", { type: "review" }, { conclusion: "looks right" }, undefined],
   ["結論はブランチの無い task でも要る", {}, {}, "completion requires: conclusion"],

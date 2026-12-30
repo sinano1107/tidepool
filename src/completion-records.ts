@@ -11,8 +11,9 @@ export interface TreeContextField {
   text: string;
 }
 
-/** 人間の完了の入力(ADR 0551 帰結): 作業記録の「完了」の欄と、答える項目ごとの本文(`answers`)。どれが要るかは `checkHumanCompletion`。 */
-export interface HumanCompletionReport {
+/** 人間が書く作業記録の入力と PR 本文(ADR 0551 帰結): 「完了」の欄と、答える項目ごとの本文(`answers`)。worker の `TaskLogInput` に当たる。どれが要るかは
+ *  `checkHumanCompletion`。2つの扉が受ける `HumanCompletionInput`(src/human-verbs.ts)は、これに review の指名を足したもの。 */
+export interface HumanTaskLogInput {
   conclusion?: string;
   checked?: string[];
   not_done?: string[];
@@ -20,8 +21,8 @@ export interface HumanCompletionReport {
   pr_body?: string;
 }
 
-/** 完了の入力。work を完了する worker は作業記録(ADR 0551)を、人間は `HumanCompletionReport` を、ほかの worker は完了報告を書く。 */
-export interface CompletionInput extends HumanCompletionReport, TaskLogInput {
+/** 完了の入力。work を完了する worker は作業記録(ADR 0551)を、人間は `HumanTaskLogInput` を、ほかの worker は完了報告を書く。 */
+export interface CompletionInput extends HumanTaskLogInput, TaskLogInput {
   completion_report?: string;
 }
 

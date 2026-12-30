@@ -29,6 +29,7 @@ describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0551)", () => {
 
     for (const field of ["conclusion", "checked", "not_done", "answers"]) expect(calls[0]).toContain(`"${field}" (`);
     for (const { item, question } of items) expect(calls[0]).toContain(`${item}: ${question}`);
+    expect(calls[0]).toContain('What was checked always goes in "checked"');
   });
 
   it("PR 本文の形を渡されると、その形をプロンプトに載せて pr_body も起草し、渡されなければ求めない(ADR 0453 決定6)", async () => {

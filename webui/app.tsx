@@ -1284,9 +1284,6 @@ type HumanCompletionTask = Pick<WireContract['GET /api/tasks/:id'],
   'id' | 'title' | 'type' | 'assignee' | 'parent_id' | 'risk_flag' | 'interview_root_id' | 'has_task_branch' | 'workbench' | 'items_to_answer' | 'pr_body_form'>
   & { blocking: string | null };
 
-/** 1行に1件ずつ書く欄の、空でない行。 */
-const completionLines = (text: string | undefined) => (text ?? '').split('\n').map(TidepoolRules.normalizeText).filter(Boolean);
-
 // ADR 0551 帰結: 人間の完了は結論が、タスクブランチを持つなら確かめたことも要る。答える項目(決定4)は任意の欄で並べる。
 function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
   task: HumanCompletionTask;
@@ -1332,9 +1329,11 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
     setDrafting(true);
     try {
       const d = await api('POST /api/tasks/:id/complete/draft', { params: { id: task.id }, body: { dump: TidepoolRules.normalizeText(dump) } });
+      // 1行が1件になる欄なので、1件の中の改行は空白にする
+      const lines = (entries: string[] | undefined) => entries?.map((entry) => entry.replace(/\s*\n\s*/g, ' ')).join('\n');
       // 下書きが埋めた欄だけを写す —— 人間が打った欄を空の下書きで消さない
       const drafted = Object.fromEntries(Object.entries({
-        conclusion: d.conclusion, checked: d.checked?.join('\n'), not_done: d.not_done?.join('\n'), pr_body: d.pr_body,
+        conclusion: d.conclusion, checked: lines(d.checked), not_done: lines(d.not_done), pr_body: d.pr_body,
         ...Object.fromEntries(Object.entries(d.answers ?? {}).map(([item, text]) => [`answers.${item}`, text])),
       }).flatMap(([name, text]) => (text ? [[name, text]] : [])));
       setFields((current) => ({ ...current, ...drafted }));
@@ -1353,8 +1352,8 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
       const pr_body = TidepoolRules.normalizeText(fields.pr_body ?? '');
       const body = {
         conclusion: fields.conclusion,
-        checked: completionLines(fields.checked),
-        not_done: completionLines(fields.not_done),
+        checked: fields.checked?.split('\n'),
+        not_done: fields.not_done?.split('\n'),
         answers,
         ...(pr_body && { pr_body }),
         ...(review.flag && reviewFlag && { review_flag: true }),
@@ -1778,7 +1777,7 @@ function App() {
     try {
       setCompleteHumanCard({ ...await api('GET /api/tasks/:id', { params: { id } }), title, blocking });
     } catch (err) {
-      say('danger', 'complete failed', String((err as Error).message || err));
+      say('danger', 'could not open the completion dialog', String((err as Error).message || err));
     }
   };
 

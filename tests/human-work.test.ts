@@ -643,7 +643,7 @@ const untouched = (b: Board, h: Task) => [git(b.ws.path, "rev-parse", `task/${h.
 
 const takenIn = (db: Db) => listEventsOfKinds(db, ["workbench_taken_in"]).map((e) => e.payload);
 
-it("タスクブランチを持つ H の完了は作業台の tip を包む commit で task/<H> に取り込み、done にし、作業台を消す —— 完了報告が要る(pin C7・C11)", async () => {
+it("タスクブランチを持つ H の完了は作業台の tip を包む commit で task/<H> に取り込み、done にし、作業台を消す —— 結論と確かめたことが要る(pin C7・C11)", async () => {
   const b = await board("complete-intake");
   const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
   const path = await startedWithCommit(b, h);

@@ -3,7 +3,7 @@ import type { BoardCallAnswer } from "./board-call-usage.js";
 import { definitionsOf } from "./board-terms.js";
 import { runClaudeBoardCallJson } from "./claude-board-call-runner.js";
 import type { ExecFn } from "./claude-worker.js";
-import type { HumanCompletionReport } from "./completion-records.js";
+import type { HumanTaskLogInput } from "./completion-records.js";
 import type { Db } from "./db.js";
 import type { ChildDraftContext, DraftClient, IssueInspection, TaskDraft } from "./draft.js";
 import { boardDefaultTier } from "./execution-setting.js";
@@ -39,10 +39,10 @@ const issueInspectionSchema = z.discriminatedUnion("ok", [
   }),
 ]);
 
-// mirrors HumanCompletionReport (src/completion-records.ts): every field optional — a dump that covers only some drafts only those, and
+// mirrors HumanTaskLogInput (src/completion-records.ts): every field optional — a dump that covers only some drafts only those, and
 // what completion still needs comes back as `missing` from the caller
 const optionalText = z.string().min(1).optional();
-const completionDraftSchema = (items: readonly ItemToAnswer[]): z.ZodType<HumanCompletionReport> => z.object({
+const completionDraftSchema = (items: readonly ItemToAnswer[]): z.ZodType<HumanTaskLogInput> => z.object({
   conclusion: optionalText,
   checked: z.array(z.string()).optional(),
   not_done: z.array(z.string()).optional(),
@@ -131,6 +131,7 @@ function buildCompletionPrompt(dump: string, language: string, items: readonly I
     "strings — what was not checked, and what the task asked for that is not met, one per entry) and \"answers\" (an object with " +
     "these optional string fields, each the answer to its question:\n" +
     `${items.map(({ item, question }) => `- ${item}: ${question}`).join("\n")}\n). ` +
+    "What was checked always goes in \"checked\", even when an item of \"answers\" asks about it too. " +
     (prBodyForm === undefined ? "" : `Also "pr_body" (string — the description of the pull request that carries this work, in this form:\n${prBodyForm}\n). `) +
     "Never invent content for a field the dump doesn't cover — omit it instead.\n\n" +
     `${languageInstruction(language)}\n\n` +
@@ -202,7 +203,7 @@ export class ClaudeDraftClient implements DraftClient {
     return (await this.run(buildPrompt(dump, language, this.candidates?.(), context), taskDraftSchema)) as BoardCallAnswer<TaskDraft>;
   }
 
-  async draftCompletion(dump: string, language: string, items: readonly ItemToAnswer[], prBodyForm?: string): Promise<BoardCallAnswer<HumanCompletionReport>> {
+  async draftCompletion(dump: string, language: string, items: readonly ItemToAnswer[], prBodyForm?: string): Promise<BoardCallAnswer<HumanTaskLogInput>> {
     return this.run(buildCompletionPrompt(dump, language, items, prBodyForm), completionDraftSchema(items));
   }
 

@@ -1331,8 +1331,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
   // /tasks/draft — drafts the human's completion from a free-text/voice dump but
   // never completes the task itself; the human reviews/edits, then calls
   // /complete separately. `missing` names what /complete would refuse for this task.
-  // Gated to `assignee === human` (code review, issue #13), same reasoning
-  // and same "not also blocking a parent" carve-out as /complete above.
+  // Gated to `assignee === human` (code review, issue #13), as /complete is.
   router.post("/tasks/:id/complete/draft", async (req, res) => {
     const parsed = draftTaskSchema.safeParse(req.body);
     if (!parsed.success) {

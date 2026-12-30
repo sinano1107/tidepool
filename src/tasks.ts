@@ -8,7 +8,7 @@ import type { Cause } from "./cause.js";
 import type { CiFailureLogs } from "./ci-log.js";
 import { isClaudeModelAlias } from "./claude-model-alias.js";
 import type { MergeReferenceWarning } from "./commit-references.js";
-import { type CompletionInput, type CompletionRecords, completionReportRecords, type HumanCompletionReport, type InstructionFilesReverted, type PassedCompletion, type PassedCompletionView, passedCompletionView, type TreeContextField } from "./completion-records.js";
+import { type CompletionInput, type CompletionRecords, completionReportRecords, type HumanTaskLogInput, type InstructionFilesReverted, type PassedCompletion, type PassedCompletionView, passedCompletionView, type TreeContextField } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
@@ -2138,7 +2138,7 @@ function taskLogRecords(db: Db, task: Task, { pr_body: given, ...input }: Comple
 
 /** 人間の完了の記録と、完了が受け取れない理由(`refused`)と、欠けた欄の名前(`missing`)。完了の扉と、何も保存しない起草の補助が同じこれを読む。
  *  ADR 0551 帰結: 必須は結論と、タスクブランチを持つなら確かめたことだけ。答える項目は空でも拒まず、空なら記録しない。字数の上限は worker にだけ掛かる。 */
-export function checkHumanCompletion(db: Db, task: Task, input: HumanCompletionReport, items: readonly ItemToAnswer[], prBody?: PrBodyDemand): { records: CompletionRecords; refused: string[]; missing: string[] } {
+export function checkHumanCompletion(db: Db, task: Task, input: HumanTaskLogInput, items: readonly ItemToAnswer[], prBody?: PrBodyDemand): { records: CompletionRecords; refused: string[]; missing: string[] } {
   const texts = (values: string[] = []) => values.map(normalizeText).filter(Boolean);
   const conclusion = normalizeText(input.conclusion ?? "");
   const checked = texts(input.checked).map((check) => ({ check }));

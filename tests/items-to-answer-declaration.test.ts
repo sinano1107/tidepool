@@ -5,7 +5,7 @@ import { appendEvent } from "../src/events.js";
 import { declaredItemsToAnswer, loadRegistry, workspaceEntryAt } from "../src/registry.js";
 import { updateWorkspace } from "../src/workspace-create.js";
 import { FakeClock } from "./fakes.js";
-import { restedInterviewRoom, WORKER_SPAWNED } from "./harness.js";
+import { GIT_FIXTURE_TEST_TIMEOUT, restedInterviewRoom, WORKER_SPAWNED } from "./harness.js";
 import { makeRegistry, setWorkspaceEntry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -53,7 +53,7 @@ it("an examinee takes the items its interview's workspace declared in the commit
   expect(items()).toEqual([PROOF]);
   spawn();
   expect(items()).toEqual([{ ...PROOF, item: "sources" }]);
-});
+}, GIT_FIXTURE_TEST_TIMEOUT);
 
 it("the workspace update writes a declaration, refuses an invalid one without a commit, and null goes back to the defaults", async () => {
   const dir = await makeRegistry();

@@ -52,7 +52,7 @@ it("人間の完了は、確信度を言わず、答えを項目の名前の欄�
       { name: "choices", title: "choices", text: "none" },
     ],
   });
-  expect(complete("review")).toMatchObject({ completion_report: "Charted.", tree_context: null });
+  expect(complete("review")).toMatchObject({ status: "done", completion_report: "Charted.", tree_context: null });
 });
 
 it("親が読む子の成果には決定も載り、その task 自身の history では決定は1行として1度だけ載る", () => {

@@ -31,7 +31,7 @@ test("親を塞ぐ human タスクの Done は完了ダイアログを開き、d
   const draftClient = new FakeDraftClient();
   draftClient.scriptCompletionDraft({
     conclusion: "greenhouse watered — criteria met",
-    checked: ["read the moisture meter", "looked at the beds"],
+    checked: ["read the moisture meter:\n  42%", "looked at the beds"],
     answers: { dead_ends: "the hose kinked at the spigot" },
   });
   const t = await boot({ draftClient });
@@ -49,7 +49,8 @@ test("親を塞ぐ human タスクの Done は完了ダイアログを開き、d
   await page.getByRole("button", { name: "Draft completion" }).click();
 
   await expect(page.getByLabel("Conclusion")).toHaveValue("greenhouse watered — criteria met");
-  await expect(page.getByLabel(/^Checked/)).toHaveValue("read the moisture meter\nlooked at the beds");
+  // 1件が1行になる —— 1件の中の改行が2件に割れない
+  await expect(page.getByLabel(/^Checked/)).toHaveValue("read the moisture meter: 42%\nlooked at the beds");
   await expect(page.getByLabel("dead_ends")).toHaveValue("the hose kinked at the spigot");
   await expect(page.getByLabel("choices")).toHaveValue("");
   await expect(page.getByText("the draft found nothing for this")).toHaveCount(0);
