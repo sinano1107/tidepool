@@ -162,7 +162,7 @@ const commitBeforeSessionEnds = (holdsDecompose: boolean) =>
 const NOTES_RULE =
   "While you work, keep the open points of the work with `note`. When you meet something the task, the code or the documents leave open or contradict, " +
   "write what is open and what would answer it. When it is answered, write a note with the answer and what gave it. When you go on without an answer, " +
-  "write what you went on with. Write each at that moment, not afterwards. A subagent cannot write notes: when its result matters here, write that note yourself.";
+  "write what you went on with. Write each at that moment, not afterwards. When a subagent's result matters here, write that note yourself.";
 
 // ADR 0017: the worker protocol (rules of the road for a board worker) is a
 // board-wide doctrine, so it lives here and is injected into every session —

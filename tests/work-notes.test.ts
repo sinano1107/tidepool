@@ -1,10 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
-import { evidenceHistoryRows, logDecision, writeNote } from "../src/tasks.js";
+import { evidenceHistoryRows, logDecision, taskVerbSwap, writeNote } from "../src/tasks.js";
 import { boardReaders } from "./board-term-check.js";
 import { api, bootTidepool, callAsTask, GIT_FIXTURE_TEST_TIMEOUT, HOUR, mcpClient, memoryEntries, RESPONSE_BUDGET_BYTES, readFollowingNext, registerWork, runNow, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
-// メモ(ADR 0551 決定1): 書いた task の次の session にだけ届く。subagent の呼び出しを止める hook は盤面の verb 全部を選ぶ(sandbox-settings / codex-worker のテスト)
+// メモ(ADR 0551 決定1): history では、書いた task の session に届き、別の task の worker には届かない(決定5)。subagent の呼び出しを止める hook は盤面の verb 全部を選ぶ(sandbox-settings / codex-worker のテスト)
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -77,23 +77,22 @@ it("中断・質問・分解の後に同じ task を引き継いだ session は�
   }
 });
 
-/** メモを書く読み手(`boardReaders` の名前): 実装(解き手と受験者を含む)と、RCA・meta-review・出題の監査でないレビュー。 */
-const NOTE_WRITERS = ["work", "conflict resolver", "integration review", "examinee", "review child", "independent audit"];
+it("note を伏せないのは実装(解き手と受験者を含む)と、RCA・meta-review・出題の監査でないレビューだけ(ADR 0551 決定9)", () => {
+  const db = openDb(":memory:");
+  const holders = boardReaders(db, new Date("2026-12-30T00:00:00.000Z")).filter(([, task]) => !taskVerbSwap(db, task.id).withheld.includes("note"));
+  expect(holders.map(([reader]) => reader)).toEqual(["work", "conflict resolver", "integration review", "examinee", "review child", "independent audit"]);
+});
 
-it("tools/list の note は実装とレビューの task にだけ出る —— RCA・meta-review・出題の監査・記憶と routing の修理・Interview の root には出ない", async () => {
+it("tools/list は taskVerbSwap が伏せない読み手にだけ note を出し、伏せた読み手のほかの verb の説明は note に触れない(ADR 0438 決定1)", async () => {
   t = await bootTidepool();
-  const holders: string[] = [];
-  const mentions: string[] = [];
   for (const [reader, task] of boardReaders(t.db, t.clock.now())) {
     const client = await mcpClient(t.mcpBaseUrl, task.id);
     const { tools } = await client.listTools();
     await client.close();
-    if (tools.some(({ name }) => name === "note")) holders.push(reader);
-    // 伏せた読み手の、ほかの verb の説明は note に触れない(ADR 0438 決定1)
-    else if (tools.some(({ description }) => /\bnotes?\b/.test(description ?? ""))) mentions.push(reader);
+    const holds = !taskVerbSwap(t.db, task.id).withheld.includes("note");
+    expect([reader, tools.some(({ name }) => name === "note")]).toEqual([reader, holds]);
+    if (!holds) expect([reader, tools.filter(({ description }) => /\bnotes?\b/.test(description ?? "")).map(({ name }) => name)]).toEqual([reader, []]);
   }
-  expect(holders).toEqual(NOTE_WRITERS);
-  expect(mentions).toEqual([]);
 });
 
 it("record_knowledge はメモの id を出所に取り、自身の task のメモは推論、別の task のメモは記録になる —— 今の event の id と同じ規則", async () => {

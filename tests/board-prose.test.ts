@@ -1494,18 +1494,17 @@ it("自タスク外の発見の1文は、decompose を持つ読み手にだけ�
 const NOTES =
   "While you work, keep the open points of the work with `note`. When you meet something the task, the code or the documents leave open or contradict, " +
   "write what is open and what would answer it. When it is answered, write a note with the answer and what gave it. When you go on without an answer, " +
-  "write what you went on with. Write each at that moment, not afterwards. A subagent cannot write notes: when its result matters here, write that note yourself.";
+  "write what you went on with. Write each at that moment, not afterwards. When a subagent's result matters here, write that note yourself.";
 
 it("規則の節は、note を持つ読み手にだけ、未決の点とその答えをその時にメモせよと言う(ADR 0551 決定1 / ADR 0438 決定1)", async () => {
   const db = openDb(":memory:");
   const at = new Date("2026-12-30T00:00:00.000Z");
   const dirs = await boardDirs();
-  const told = boardReaders(db, at).filter(([, task]) => {
+  for (const [reader, task] of boardReaders(db, at)) {
     const prose = reviewProse(db, dirs, task, spawn(db, task, at));
-    expect(prose.includes("`note`")).toBe(prose.includes(NOTES));
-    return prose.includes(NOTES);
-  });
-  expect(told.map(([reader]) => reader)).toEqual(["work", "conflict resolver", "integration review", "examinee", "review child", "independent audit"]);
+    const holds = !taskVerbSwap(db, task.id).withheld.includes("note");
+    expect([reader, prose.includes(NOTES), prose.includes("`note`")]).toEqual([reader, holds, holds]);
+  }
 });
 
 /** 宛先を持つ profile と持たない profile(rosterOf の読み手の profile)。 */
