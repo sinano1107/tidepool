@@ -1,5 +1,7 @@
 # 着地を終えた記録は着地した tip を持ち、盤面はそれを内容で読み直さない —— その tip の外の子孫は自分で根になって運ぶ
 
+**Status 追記: 決定7 の「閉じた PR の根は今のまま」は、merge を観測するまでの規則になる —— 根の下に未決着の task が残る間は盤面がその PR を読み、reopen して merge されていれば merge を刻むので、根は決定4 で着地を終え、子孫は決定2・3 で読まれる([ADR 0265](0265-a-prs-outcome-is-recorded-on-the-root-that-opened-it-and-every-reader-goes-through-one-predicate.md) 決定6 の Status 追記、2026-12-30、issue #2122)。**
+
 **Status 追記: 決定8 の「書く先が着地を終えていればその解決は運ばない」解き手は、そこで終わる —— 収束が (書く先, 運ばれる側) をもう導かないので、盤面が解き手を cancel し作業台の question を閉じる([ADR 0504](0504-a-conflict-receiver-lives-only-while-convergence-still-derives-its-write-target-and-carried-side-as-undelivered-content.md)、2026-12-16、issue #4689)。**
 
 **Status 追記: 決定1 の merge で着地した tip は、後で object として読む記録の sha の一般則として盤面が `refs/keep-around/<sha>` で持ち続け、それでも引けなければ内容で読み `landed_tip_missing` を記録する([ADR 0508](0508-a-recorded-sha-read-later-as-an-object-is-held-under-keep-around-when-no-ref-holds-it-and-an-unreadable-landed-tip-is-recorded.md)、2026-12-16、issue #4765)。**
