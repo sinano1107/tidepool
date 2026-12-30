@@ -1,5 +1,7 @@
 # 着地 question の通知は回答の面へ開かず盤面へ導く
 
+**Status 追記: 決定2 の「盤面は、人間が流し読みを済ませたかを状態として持たない」は、会話ごとの既読を盤面が持つので変わる。それでも着地の回答を縛る根拠には使わず、線の引き方は変わらない([ADR 0552](0552-the-decision-log-is-read-as-one-conversation-per-root-whose-messages-are-written-when-a-session-ends-and-reading-advances-only-over-what-was-shown.md) 決定2、2026-12-30、issue #5247)。**
+
 2026-10-02 の triage / grilling(issue #828)で決定。push 通知の deep-link は、着地 question を含むすべての
 question を単体の回答ビューへ開いていた。単体ビューは `landing` 注釈を持たないため、回答不能な着地 question も
 通常のカードとして出て、merge は押した後に拒否される。ただし、より根の深い問題は回答不能かどうかに関係ない。

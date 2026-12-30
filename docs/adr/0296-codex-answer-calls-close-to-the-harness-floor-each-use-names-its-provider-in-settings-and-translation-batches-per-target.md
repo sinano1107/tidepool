@@ -1,5 +1,7 @@
 # Codex の答えを取りに行く Board call は Harness の床まで閉じ、用途ごとの Provider は盤面設定の欄が名指し、翻訳は対象1つにつき1回にまとめる
 
+**Status 追記: 決定4 の「1回に載せる断片数の上限」と断片ごとの cache は、判断ログの会話の文には当てない —— session の分を1回で作り、記録の id で引く。用途と設定の欄も翻訳とは別になる([ADR 0552](0552-the-decision-log-is-read-as-one-conversation-per-root-whose-messages-are-written-when-a-session-ends-and-reading-advances-only-over-what-was-shown.md) 決定4・5、2026-12-30、issue #5247)。**
+
 **Status 追記: 決定5 の `translation_calls` は ADR 0299 決定2 で Board call 全体の表 `board_calls` に畳んだ** —— 呼び出し1回 = 1行と
 費用の null の意味はそのままで、用途の欄を足し、断片数は翻訳の行だけが持つ(2026-10-22 の grilling、issue #2447)。
 

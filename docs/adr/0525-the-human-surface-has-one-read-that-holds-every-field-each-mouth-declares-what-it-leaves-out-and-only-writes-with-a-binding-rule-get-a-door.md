@@ -1,5 +1,7 @@
 # 人間面の読みは1か所が全部の欄を持ち、口は返さない欄だけを宣言し、書き込みは束ね方に規則があるものだけを扉にする
 
+**Status 追記: 判断ログの読みは、会話の一覧と1つの会話の2つになる。作った文を管理MCP が返さないことは「決定」の宣言になる([ADR 0552](0552-the-decision-log-is-read-as-one-conversation-per-root-whose-messages-are-written-when-a-session-ends-and-reading-advances-only-over-what-was-shown.md) 決定11、2026-12-30、issue #5247)。**
+
 2026-12-23 の architecture review → grilling(issue #5045)で決定。人間面には HTTP と管理MCP の2つの口があり、同格である(ADR 0032)。
 task の操作には共有の扉があるが、読みと、記憶・設定の書き込みは、口ごとに組んでいた。書き忘れた欄は意図して省いた欄と見分けが
 つかず、同じ抜けが3回起きた(#1179・#1304・#3817)。持ち主が1つある question の注釈では、値の抜けは起きていない。数えた箇所、
