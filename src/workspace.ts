@@ -246,6 +246,7 @@ import { isSettled, unsettledSql } from "./task-status.js";
 import {
   ancestorsFromTop,
   ancestorsSql,
+  type CommitSubjects,
   cancelResolverByBoard,
   carriesReadOnly,
   checkoutPickup,
@@ -5981,6 +5982,24 @@ export function resolveUnlessDrifted(
     if (!(err instanceof UnknownWorkspaceError)) throw err;
     return undefined;
   }
+}
+
+/** 盤面の書き込み1つが `task/<id>` に運んだ commit の題を、1行に1つ、古い順に読む手(spec #5662「後の worker と判事」)。first-parent だけをたどり、取り込んだ `main` の
+ *  commit を数えない(決定10)。人間の作業台の取り込みは盤面の包む commit なので、第2親の人間の tip から読む(ADR 0371 決定4)。読めなければ null。
+ *  shortcut: 書き込み1つに git を1度起こす —— 書き込みの多い木で読みが遅くなれば、まとめて読む。 */
+export function commitSubjects(db: Db, resolve: WorkspaceResolver | undefined): CommitSubjects {
+  const places = new Map<string, WorkspaceConfig | undefined>();
+  const placeOf = (name: string) => {
+    if (!places.has(name)) places.set(name, recordedInterviewRoom(db, name) ?? resolve?.(name));
+    return places.get(name);
+  };
+  return ({ workspace, old, new: tip, reason }) => {
+    const read = tryRead("historyCommits", () => {
+      const named = placeOf(workspace);
+      return named && gitWithoutHistoryOverrides(named.path, "log", "--first-parent", "--reverse", "--no-show-signature", "--format=%s", reason === "take_in" ? `${tip}^2` : tip, `^${old}`, "--");
+    });
+    return (read.ok ? read.value : undefined) ?? null;
+  };
 }
 
 /** 解放が checkout をどう扱うか(ADR 0359 決定1・2・5 / ADR 0483 決定1)。`false` は完了の報告を受け取っていない解放で、checkout の作業を

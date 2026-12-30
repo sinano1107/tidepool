@@ -85,9 +85,12 @@ it("「取り分を広げた」は、導き直した取り分が広がってい�
   await vi.waitFor(() => expect(t.worker.started.map((x) => x.id)).toEqual([task.id, task.id]), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
   expect((await queueOrder()).indexOf(task.id)).toBeLessThan((await queueOrder()).indexOf(next.id));
 
-  // 走り直した session は、広げる前の値で切られたことを読む(ADR 0104 決定4)
+  // 走り直した session は、広げる前の値で切られたこと(ADR 0104 決定4)と、残した commit の題を読む
   const { history } = JSON.parse((await callAsTask(t, task.id, "get_current_task", {})).content[0].text);
-  expect(history).toEqual([{ id: expect.any(Number), interrupted_by_limit: { limit: "memory", amount_at_that_time: "4096 MiB of memory" } }]);
+  expect(history).toEqual([
+    { id: expect.any(Number), interrupted_by_limit: { limit: "memory", amount_at_that_time: "4096 MiB of memory" } },
+    { id: expect.any(Number), commits: `WIP: task ${task.id} — eats memory` },
+  ]);
 });
 
 it("どちらの選択肢でもない回答は「取り分を広げた」と同じ検査に掛かる", async () => {

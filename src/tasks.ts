@@ -13,7 +13,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
-import { type AuditVerdict, appendEvent, type CiPursuitStop, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, type EventRow, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type PickupProviderUsage, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, type ReviewOutcome, sessionRan, sessionTurnObservationsBySpawn, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
+import { type AuditVerdict, appendEvent, type CiPursuitStop, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, type EventRow, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type PickupProviderUsage, RESOLVER_COUNTERPART_REF, type ReadCheckout, type RefWriteReason, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, type ReviewOutcome, sessionRan, sessionTurnObservationsBySpawn, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
 import { fenced } from "./fence.js";
 import { shortRef } from "./git.js";
@@ -30,8 +30,8 @@ import type { MergeDial, RegistryCandidates, RosterAgent } from "./registry.js";
 import { RegistryUnreadableError } from "./registry-unreadable-error.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
-import { CONSTRAINTS_ITEM, checkEndingLog, checkTaskLog, type DecisionRecord, displayOrder, type EndingLog, ITEMS_TO_ANSWER, type ItemToAnswer, NEEDS_REPAIR_ITEM, type ReviewLogRules, type TaskLog, type TaskLogContext, type TaskLogInput, type TaskLogVerb, unknownItem } from "./task-log.js";
-import { bridgedCompletion, bridgedHumanCompletion, decisionLine, recordsOutsideCompletions, withBridgedDecisions } from "./task-log-bridge.js";
+import { CONSTRAINTS_ITEM, type CompletionRecord, checkEndingLog, checkTaskLog, type DecisionRecord, displayOrder, type EndingLog, type FactRecord, type FindingRecord, ITEMS_TO_ANSWER, type ItemToAnswer, NEEDS_REPAIR_ITEM, type ReviewLogRules, type TaskLog, type TaskLogContext, type TaskLogInput, type TaskLogVerb, unknownItem } from "./task-log.js";
+import { bridgedCompletion, bridgedHumanCompletion, decisionLine, withBridgedDecisions } from "./task-log-bridge.js";
 import { isSettled, type TaskStatus, unsettledSql } from "./task-status.js";
 import { assertKnownTier, liveTierId, PRIORITIES, type Priority, proposalTierNames, type Tier, type TierId, tierNames } from "./tier.js";
 import {
@@ -6785,7 +6785,7 @@ export function latestChild(db: Db, parentId: string): Task | undefined {
 }
 
 /** The type-specific fields a settled child contributes to history: a done
- *  question's answer, a done work's completion report and rendered tree context, or why a cancelled
+ *  question's answer, a done examinee's completion report and rendered tree context, or why a cancelled
  *  child was cancelled (exactly one `origin_*` key). HistoryChildContext
  *  inherits this shape so replacing the old settled-only bundle cannot drop
  *  a field. */
@@ -6862,16 +6862,85 @@ function limitReached(payload: QueueReturnPayload): LimitReached | null {
   }
 }
 
-/** 行の `id` はその行の event id(ADR 0322 決定2): 判断は decision_logged、停止と上限による中断とメモと判明と指摘はその event、retry は interview_retried、分解外の子は登録 event。 */
-type TaskHistoryEntry = Exclude<LogHistoryEntry, { decision: string }> | ({ id: number } & (
-  | { decision: string; children: HistoryChildContext[] }
+/** history が運ぶ作業記録の1件(ADR 0551 決定5)か、タスクブランチへの書き込み1つが運んだ commit の題(1行に1つ、古い順。読めなければ null)。1つの session が複数の行を残し得る。
+ *  1件が1行なので、記録の多い task も `next` で続きを読める(ADR 0195)。`child_id` は、親の history に並ぶ決着した子の分。 */
+type TaskLogEntry = { id: number; child_id?: string } & (
+  | Omit<FactRecord, "name">
+  | DecisionRecord
+  | FindingRecord
+  | (Omit<CompletionRecord, "conclusion"> & { completion: string; not_accepted?: true; instruction_files_reverted_by_board?: InstructionFilesReverted })
+  | { commits: string | null }
+);
+
+/** `ref_written` の1つが運んだ commit の題を読む手 —— 作るのは workspace.ts の `commitSubjects`。 */
+export type CommitSubjects = (write: Extract<EventPayload, { kind: "ref_written" }>) => string | null;
+/** task 自身の仕事を `task/<id>` に運ぶ書き込みの理由(ADR 0551 決定10)—— 祖先や子の内容を運ぶ merge は入れない。 */
+const OWN_WORK_WRITES: readonly RefWriteReason[] = ["completion_gate", "conflict_handoff", "release", "take_in"];
+
+/** 完了 `completed` の後に盤面が戻した指示の file(ADR 0466 決定9)—— 次の pickup か次の完了より後のものは、この完了の後と数えない。worker が読む history では、
+ *  通らなかった完了の行にも付ける(ADR 0466 Status 追記 / ADR 0551 決定5)。 */
+function revertedAfter(events: readonly EventRow[], completed: EventRow): InstructionFilesReverted | undefined {
+  const later = events.filter(({ id }) => id > completed.id);
+  const end = later.findIndex(({ kind }) => kind === "task_picked_up" || kind === "completion_reported");
+  return later.slice(0, end === -1 ? undefined : end).flatMap(({ payload }) => (payload.kind === "instruction_reverted" ? [{ commit: payload.commit, paths: payload.paths }] : [])).at(-1);
+}
+
+/** その task の作業記録の全部と、work の session が残した commit の題を、event の順に。どの終わり方の session の分も、通らなかった完了の分も持つ。
+ *  「該当なし」は載せない —— 答えの無い項目と同じ「worker は書かなかった」である(ADR 0551 決定4)。`toOthers` は別の task が読む分で、届かない
+ *  メモの id を外す(決定5)。 */
+function taskLogEntries(db: Db, task: Task, commitSubjects: CommitSubjects | undefined, toOthers: boolean): TaskLogEntry[] {
+  const events = listEvents(db, task.id);
+  const passed = passedCompletionId(db, task);
+  // 修理に渡した指示は、修理の task の本文にある
+  const filed = new Set(events.flatMap(({ payload }) => (payload.kind === "repair_filed" ? payload.findings : [])));
+  const entries = events.flatMap((event): TaskLogEntry[] => {
+    const { id, payload } = event;
+    switch (payload.kind) {
+      case "fact_recorded": {
+        // 名前は同じ呼び出しの決定が指すためのもので、決定の `based_on` は行の id に置き換えてある
+        const { kind: _kind, name: _name, ...fact } = payload;
+        return [{ id, ...fact }];
+      }
+      case "finding_recorded": {
+        const { kind: _kind, repair_instruction, ...finding } = payload;
+        return [{ id, ...finding, ...(repair_instruction !== undefined && !filed.has(id) && { repair_instruction }) }];
+      }
+      case "decision_logged":
+        return payload.decision ? [{ id, ...payload.decision }] : [];
+      case "completion_reported": {
+        if (!payload.completion) return [];
+        const { conclusion, ...rest } = payload.completion;
+        const reverted = revertedAfter(events, event);
+        return [{ id, completion: conclusion, ...rest, ...(id !== passed && { not_accepted: true as const }), ...(reverted && { instruction_files_reverted_by_board: reverted }) }];
+      }
+      case "ref_written": {
+        if (!commitSubjects || task.type !== "work" || payload.ref !== `refs/heads/task/${task.id}` || !OWN_WORK_WRITES.includes(payload.reason)) return [];
+        const commits = commitSubjects(payload);
+        return commits === "" ? [] : [{ id, commits }];
+      }
+      default:
+        return [];
+    }
+  });
+  if (!toOthers) return entries;
+  return entries.map((entry) => {
+    const { notes: _notes, ...rest } = entry as TaskLogEntry & { notes?: number[] };
+    return rest as TaskLogEntry;
+  });
+}
+
+/** 親の欄に置く、history の行が運ばない成果 —— work と、作業記録で完了した task の成果は、history の行が全部運ぶ。 */
+export function completionOutsideHistory(db: Db, task: Task): Partial<PassedCompletionView> {
+  return task.type === "work" || latestEventOfTask(db, task.id, "completion_reported")?.payload.completion ? {} : passedCompletionView(task);
+}
+
+/** 行の `id` はその行の event id(ADR 0322 決定2): 判断は decision_logged、停止と上限による中断とメモと作業記録と commit の題はその event、retry は interview_retried、分解外の子は登録 event。 */
+type TaskHistoryEntry = Exclude<LogHistoryEntry, { decision: string }> | TaskLogEntry | ({ id: number } & (
+  | ({ decision: string; children: HistoryChildContext[] } & Partial<DecisionRecord>)
   /** cause / evidence は停止の帰責があるときだけ(ADR 0310 決定5)。 */
   | { stopped_by_human: { reason: string; cause?: Cause; evidence?: string } }
   | { interrupted_by_limit: LimitReached }
   | { note: string }
-  /** BRIDGE(#5682): 完了せずに終わった session の作業記録の判明と指摘。 */
-  | { fact: string }
-  | { finding: string; repair_instruction?: string }
   /** retry が登録した Interview の root だけ(ADR 0248 決定3): 測り直す前の root と、その壊れた probe・rubric・破綻の理由・人間のコメント。 */
   | { retry_of: Omit<Extract<EventPayload, { kind: "interview_retried" }>, "kind"> }
   | { child_outside_the_decomposition: HistoryChildContext }
@@ -6924,13 +6993,14 @@ export function evidenceHistoryRows(db: Db, rootId: string, taskId: string) {
   });
 }
 
-/** 1つの task の worker が読む history(event の順)を、decision の子ごとに分けた行の列(ADR 0195: 兄弟の木の文脈の群が応答予算を超えても続きで読めるように)。
+/** 1つの task の worker が読む history(event の順)を、decision の子ごとに分けた行の列(ADR 0195: 兄弟の作業記録の群が応答予算を超えても続きで読めるように)。
  *  子を持つ decision は子1件ごとに `{ decision, children: [子] }` の行になり、`id` はその子の登録 event。子の無い decision・完了・
- *  分解外の子・人間の停止・上限による中断・メモ(`readingChildId` の無い読みだけ)・完了せずに終わった session の判明と指摘・retry が登録した Interview の root の `retry_of`(ADR 0248 決定3)は1行で、`id` はそれぞれの event。`readingChildId` は親の
+ *  作業記録の判明と指摘・commit の題(`commitSubjects` を渡した読みだけ)・決着した子の作業記録と commit の題(`child_id` つき)・
+ *  分解外の子・人間の停止・上限による中断・メモ(`readingChildId` の無い読みだけ)・retry が登録した Interview の root の `retry_of`(ADR 0248 決定3)は1行で、`id` はそれぞれの event。`readingChildId` は親の
  *  history を読む子: その子に `you` を付ける。受験者自身の history の failure と escalation の question は、盤面が人間に足した
  *  「この対象にだけ届く」と failure の Interview の帰結の一文だけを外す(issue #1932 / ADR 0263 決定9)。 */
-export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string): HistoryRow[] {
-  type WorkingDecision = {
+export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string, commitSubjects?: CommitSubjects): HistoryRow[] {
+  type WorkingDecision = Partial<DecisionRecord> & {
     id: number;
     decision: string;
     children: Array<{ eventId: number; child: HistoryChildContext }>;
@@ -6942,8 +7012,10 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string)
   const decisions = new Map<number, WorkingDecision>();
   // 受験者は出題の判断の下に並べる(対象 → root で引く、ADR 0267 決定1)
   let posed: number | undefined;
+  const recorded = new Map(taskLogEntries(db, getTask(db, taskId)!, commitSubjects, readingChildId !== undefined).map((entry) => [entry.id, entry]));
   for (const event of taskDecisionLog(db, taskId)) {
-    const entry = logHistoryEntry(event);
+    const entry = recorded.get(event.id) ?? logHistoryEntry(event);
+    recorded.delete(event.id);
     if ("decision" in entry) {
       const decision = { ...entry, children: [] };
       decisions.set(event.id, decision);
@@ -6953,6 +7025,8 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string)
       timeline.push({ eventId: event.id, kind: "entry", value: entry });
     }
   }
+  // 判断ログの行でない、判明・指摘・commit の題
+  for (const entry of recorded.values()) timeline.push({ eventId: entry.id, kind: "entry", value: entry });
   const retried = latestEventOfTask(db, taskId, "interview_retried");
   if (retried) {
     const { kind: _, ...retry_of } = retried.payload;
@@ -6965,8 +7039,6 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string)
     decisions.set(id, decision);
     timeline.push({ eventId: id, kind: "decision", value: decision });
   }
-  // BRIDGE(#5682)
-  for (const record of recordsOutsideCompletions(events)) timeline.push({ eventId: record.id, kind: "entry", value: record });
   const judgments = stopJudgments(events);
   const turnsBySpawn = sessionTurnObservationsBySpawn(events);
   let opened: EventRow | undefined;
@@ -7000,8 +7072,8 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string)
       // 誰がどの model で走ったかは載せない(伏せた完了報告と木の文脈は agent / model を伏せる、ADR 0111 決定6)。id は伏せない(ADR 0322 決定1)
       id: child.id,
       ...(child.premise_breach_decision !== null && { premise_breach: premiseBreachReason(db, child.id) }),
-      // BRIDGE(#5682): 子の決定の行はこの読み手に届かないので、木の文脈に添える
-      ...(child.status === "done" && child.type === "work" ? passedCompletionView(withBridgedDecisions(db, child)) : {}),
+      // BRIDGE(#5682): 受験者を採点する root は、まだ作業記録を読まない(#5672)
+      ...(child.status === "done" && child.interview_target_id !== null ? passedCompletionView(withBridgedDecisions(db, child)) : {}),
       // 監査の受理 / 却下と findings(ADR 0273 決定3): 却下された root はこれを読んで出題し直す
       ...auditVerdict(db, child.id),
       ...(child.status === "done" && child.type === "question"
@@ -7013,6 +7085,9 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string)
         : {}),
       ...(child.status === "cancelled" ? cancelOrigin(db, child.id) : {}),
     };
+    if (isSettled(child.status) && child.interview_target_id === null) {
+      for (const { id, ...entry } of taskLogEntries(db, child, commitSubjects, true)) timeline.push({ eventId: id, kind: "entry", value: { id, child_id: child.id, ...entry } });
+    }
     const decision =
       based_on_decision === undefined ? undefined : decisions.get(based_on_decision);
     if (decision) {
@@ -7029,12 +7104,12 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string)
     .sort((a, b) => a.eventId - b.eventId)
     .flatMap((item): HistoryRow[] => {
       if (item.kind === "entry") return [{ id: item.eventId, entry: item.value }];
-      const { id, decision, children } = item.value;
-      if (children.length === 0) return [{ id: item.eventId, decision: item.eventId, entry: { id, decision, children: [] } }];
+      const { children, ...decision } = item.value;
+      if (children.length === 0) return [{ id: item.eventId, decision: item.eventId, entry: { ...decision, children: [] } }];
       // 行の `id`(paging の鍵)は子の登録 event、entry の `id` は判断の event(ADR 0322 決定2)
       return children
         .sort((a, b) => a.eventId - b.eventId)
-        .map(({ eventId, child }) => ({ id: eventId, decision: item.eventId, entry: { id, decision, children: [child] } }));
+        .map(({ eventId, child }) => ({ id: eventId, decision: item.eventId, entry: { ...decision, children: [child] } }));
     });
 }
 

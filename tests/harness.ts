@@ -2620,6 +2620,8 @@ export const workCompletion = (conclusion: string, check: string) => ({
   nothing_to_report: ITEMS_TO_ANSWER.flatMap(({ item }) => (item === "verification" ? [] : [item])),
 });
 export const WORK_COMPLETION = workCompletion(REPORT_ONLY_COMPLETION.completion_report, "checked against the completion criteria");
+/** `completion` を history が運ぶ完了の行の欄(`id` は別に言う)。 */
+export const completionRow = ({ completion: { conclusion, ...rest } }: Pick<ReturnType<typeof workCompletion>, "completion">) => ({ completion: conclusion, ...rest });
 /** BRIDGE(#5682): `workCompletion` から盤面が描く木の文脈と、その描画。 */
 export const bridgedTreeContext = (check: string): TreeContextField[] => [{ name: "checked", title: "Checked", text: `- ${check} (confidence: high)` }];
 export const bridgedTreeContextRendered = (check: string) => `## Checked\n\n- ${check} (confidence: high)`;

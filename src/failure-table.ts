@@ -1445,6 +1445,11 @@ const GIT_READS = {
     // `checkoutUnreadable`: only the time limit
     ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host", "checkoutUnreadable"),
   },
+  /** The titles of the commits one write put on a task branch, for the history a worker reads. Unreadable is null, an answer of its own. */
+  historyCommits: {
+    ...untypedOnly({ kind: "decided", adr: "0551 決定10" }),
+    ...counted({ kind: "decided", adr: "0551 決定10" }, "gitTool", "host", "drift", "stopRaised"),
+  },
 } satisfies Record<string, ReadDeclaration>;
 
 /** The reads of a broker's response, and of which repo a call or a record belongs to; of the registry, its stop, and what an agent may do by it; and

@@ -262,8 +262,8 @@ it("修理が基づく決定は人間の判断ログに出ず、レビューの 
   expect(listEvents(db, review.id).find(({ id }) => id === repair.based_on_decision)!.payload).toEqual({ kind: "repair_filed", findings: [tabs.id] });
   expect(taskDecisionLog(db, review.id)).toEqual([]);
   expect(taskHistoryRows(db, review.id).map(({ entry }) => entry)).toEqual([
-    { id: expect.any(Number), finding: "the parser drops tabs (repair)" },
-    { id: expect.any(Number), finding: "the docs name the old flag (tracked: #12)" },
+    { id: expect.any(Number), finding: TABS.finding, handling: "repair" },
+    { id: expect.any(Number), ...ELSEWHERE },
     { id: repair.based_on_decision, decision: "Filed the findings to repair as one repair task.", children: [expect.objectContaining({ id: repair.id })] },
   ]);
 });
@@ -273,7 +273,7 @@ it("質問で終わった session が残した直す指摘は、次の session �
   recordTaskLog(db, review, { findings: [TABS] }, "fugu", NOW, "worker");
 
   expect(taskHistoryRows(db, review.id).map(({ entry }) => entry)).toEqual([
-    { id: expect.any(Number), finding: "the parser drops tabs (repair)", repair_instruction: TABS.repair_instruction },
+    { id: expect.any(Number), ...TABS },
   ]);
 });
 

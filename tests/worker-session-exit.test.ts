@@ -462,10 +462,13 @@ describe("exit で見つけた停止と、記録の撃ち直し(ADR 0544 決定3
     expect(await questions(t)).toEqual([]);
     expect(git(workspace.path, "show", `task/${task.id}:wip.txt`)).toBe("half-done work");
     expect(git(workspace.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
-    // ほかに候補が無いので、todo へ戻った task がそのまま拾い直され、次の session は切られた理由を history で読む(ADR 0104 決定4)
+    // ほかに候補が無いので、todo へ戻った task がそのまま拾い直され、次の session は、残した commit の題と、切られた理由(ADR 0104 決定4)を history で読む
     await until(() => expect(proc.calls).toHaveLength(2));
     const { history } = JSON.parse((await callAsTask(t, task.id, "get_current_task", {})).content[0].text);
-    expect(history).toEqual([{ id: (await event(task.id, "cap_interrupted"))[0].id, interrupted_by_limit: { limit: "usage" } }]);
+    expect(history).toEqual([
+      { id: expect.any(Number), commits: `WIP: task ${task.id} — capped` },
+      { id: (await event(task.id, "cap_interrupted"))[0].id, interrupted_by_limit: { limit: "usage" } },
+    ]);
   });
 
   it("行の拒否は、同じ session の停止より優先して spawn の id つきで盤面に渡り、停止の登録も行う(ADR 0338 決定1)", async () => {
