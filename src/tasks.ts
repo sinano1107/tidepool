@@ -13,7 +13,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
-import { type AuditVerdict, appendEvent, type CiPursuitStop, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, type EventRow, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type PickupProviderUsage, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, sessionRan, sessionTurnObservationsBySpawn, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
+import { type AuditVerdict, appendEvent, type CiPursuitStop, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, type EventRow, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type PickupProviderUsage, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, type ReviewOutcome, sessionRan, sessionTurnObservationsBySpawn, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
 import { fenced } from "./fence.js";
 import { shortRef } from "./git.js";
@@ -30,7 +30,7 @@ import type { MergeDial, RegistryCandidates, RosterAgent } from "./registry.js";
 import { RegistryUnreadableError } from "./registry-unreadable-error.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
-import { CONSTRAINTS_ITEM, checkEndingLog, checkTaskLog, type DecisionRecord, displayOrder, type EndingLog, ITEMS_TO_ANSWER, type ItemToAnswer, type TaskLogContext, type TaskLogVerb } from "./task-log.js";
+import { CONSTRAINTS_ITEM, checkEndingLog, checkTaskLog, type DecisionRecord, displayOrder, type EndingLog, ITEMS_TO_ANSWER, type ItemToAnswer, NEEDS_REPAIR_ITEM, type ReviewLogRules, type TaskLogContext, type TaskLogInput, type TaskLogVerb } from "./task-log.js";
 import { bridgedCompletion, decisionLine, recordsOutsideCompletions, withBridgedDecisions } from "./task-log-bridge.js";
 import { isSettled, type TaskStatus, unsettledSql } from "./task-status.js";
 import { assertKnownTier, liveTierId, PRIORITIES, type Priority, proposalTierNames, type Tier, type TierId, tierNames } from "./tier.js";
@@ -861,7 +861,6 @@ export interface TaskVerbSwap {
   )[];
   added: readonly (
     | "complete_audit"
-    | "complete_integration_review"
     | "complete_memory_review"
     | "complete_routing_review"
     | "complete_rca"
@@ -890,8 +889,8 @@ const WORKER_PULL_VERBS = ["browse_memory", "search_memory", "read_memory"] as c
  *  —— 祖先の cancel の下でも同じなので先に見る。
  *  routing_repair は基本の面(get_current_task / log_decision / escalate / complete_task)の外の worker の verb を伏せる(ADR 0279 決定4 ——
  *  routing の判断の行を運ぶ修理子の読み口と提案 verb は routingRepairVerbs が足す)。
- *  統合レビューは complete_task を伏せ、判断を値で運ぶ complete_integration_review を足す(ADR 0278 決定1)。meta-review も同じ形で
- *  主題ごとの complete_memory_review / complete_routing_review を足し、RCA は complete_rca を足す —— どれも帰り先の無い系譜で走りうるので、分解の verb の伏せと重ねる。
+ *  meta-review は complete_task を伏せ、主題ごとの complete_memory_review / complete_routing_review を足す(ADR 0278 決定1)。RCA も同じ形で
+ *  complete_rca を足す —— どれも帰り先の無い系譜で走りうるので、分解の verb の伏せと重ねる。
  *  行の主題を持つ RCA は worker の pull verb と新規の記憶の書き込みも伏せる(ADR 0283 追記1 —— 指針の節の id 読みは isSubjectReaderRca で別に登録する)。
  *  メモの verb は実装とレビューの外(RCA・meta-review・出題の監査・修理子の type・interview の root)で伏せ、log_decision は決定を
  *  作業記録に書く task で伏せる(ADR 0551 決定9)。 */
@@ -899,12 +898,10 @@ export function taskVerbSwap(db: Db, taskId: string): TaskVerbSwap {
   const { withheld, ...swap } = verbSwapOf(db, taskId);
   const rca = isRca(db, taskId);
   const task = getTask(db, taskId);
-  // ADR 0551 決定9: メモを書くのは実装とレビューだけ —— RCA・meta-review・出題の監査は review の type でも書かない
-  const writesNotes = task?.type === "work" || (task !== undefined && reviewOtherThanRcaOrProbeAudit(db, task) && !task.meta_review_subject);
   return {
     ...swap,
     // ADR 0438 決定1: 起草 verb は RCA にだけ見せる —— 床(retrospective.ts の proposeFromMaterial)と同じ isRca を読む(#2201)
-    withheld: [...withheld, ...(rca ? [] : (["propose_from_material"] as const)), ...(writesNotes ? [] : (["note"] as const)), ...(task && writesTaskLog(task) ? (["log_decision"] as const) : [])],
+    withheld: [...withheld, ...(rca ? [] : (["propose_from_material"] as const)), task && writesTaskLog(db, task) ? "log_decision" : "note"],
   };
 }
 
@@ -954,8 +951,6 @@ function verbSwapOf(db: Db, taskId: string): TaskVerbSwap {
     const reader = lineageSubjectOf(db, taskId) === null ? [] : (["record_knowledge", "define_memory_branch", ...WORKER_PULL_VERBS] as const);
     return { withheld: [...splitVerbs, "complete_task", ...reader], added: ["complete_rca"] };
   }
-  // 統合レビュー(ADR 0278 決定1): 判断を値で運ぶ専用の完了 verb
-  if (isIntegrationReview(db, taskId)) return { withheld: [...splitVerbs, "complete_task"], added: ["complete_integration_review"] };
   // 自身の列: 問いは「この task は meta-review か」で、行の主題ではない(ADR 0283 決定1)
   if (task?.meta_review_subject) return { withheld: [...splitVerbs, "complete_task"], added: [META_REVIEW_COMPLETION[task.meta_review_subject]] };
   return { withheld: splitVerbs, added: [] };
@@ -2040,15 +2035,13 @@ export function assertCompletable(db: Db, task: Task, input: CompletionInput = {
       `an Interview root does not complete with complete_task: ${probeAccepted(db, task.id) ? POSED_INTERVIEW_EXITS : "pose its probe with pose_probe first"}`,
     );
   }
-  // ADR 0278 決定1: 統合レビューと meta-review も扉を問わず専用の verb でだけ終わる
-  if (isIntegrationReview(db, task.id)) throw new DomainError("an integration review does not complete with complete_task: complete it with complete_integration_review");
-  // 自身の列: 問いは「この task は meta-review か」で、行の主題ではない(ADR 0283 決定1)
+  // ADR 0278 決定1: meta-review と RCA も扉を問わず専用の verb でだけ終わる。自身の列: 問いは「この task は meta-review か」で、行の主題ではない(ADR 0283 決定1)
   if (task.meta_review_subject) {
     throw new DomainError(`a ${task.meta_review_subject} meta-review does not complete with complete_task: complete it with ${META_REVIEW_COMPLETION[task.meta_review_subject]}`);
   }
   if (isRca(db, task.id)) throw new DomainError("an RCA does not complete with complete_task: complete it with complete_rca");
   assertCompletionState(db, task);
-  if (writesTaskLog(task)) return taskLogRecords(db, task, input, items, prBody);
+  if (writesTaskLog(db, task)) return taskLogRecords(db, task, input, items, prBody);
   // 人間の扉は宣言を知る前に入力を受けるので、宣言に無い項目はここで拒む
   const unknown = Object.keys(input.tree_context ?? {}).filter((name) => !items.some(({ item }) => item === name));
   if (unknown.length > 0) throw new DomainError(`tree_context has no field ${unknown.join(", ")}; the fields are ${items.map(({ item }) => item).join(", ")}`);
@@ -2073,14 +2066,18 @@ function prBodyRecord(given: unknown, demand: PrBodyDemand | undefined): { recor
   };
 }
 
-/** 作業記録を書く task か(ADR 0551 決定9): worker が担当する work —— 修理・解き手・受験者を含む。 */
-export const writesTaskLog = (task: Pick<Task, "type" | "assignee">): boolean => task.type === "work" && task.assignee !== HUMAN_ACTOR_ID;
+/** メモと作業記録を書く task か(ADR 0551 決定9): worker が担当する work(修理・解き手・受験者を含む)と、レビュー —— RCA・meta-review・出題の監査は review の
+ *  type でも書かない。 */
+export const writesTaskLog = (db: Db, task: Task): boolean =>
+  task.assignee !== HUMAN_ACTOR_ID && (task.type === "work" || (reviewOtherThanRcaOrProbeAudit(db, task) && !task.meta_review_subject));
 
 /** 今の session の始まり(最新の pickup)—— session の中の記録はこれより後の event。 */
 const sessionStart = (db: Db, taskId: string) => latestEventOfTask(db, taskId, "task_picked_up")?.id ?? 0;
 
-/** 答える項目を、記録が既に示す行為が答えたものは印つきで(ADR 0551 決定4・spec #5662「答える項目」): この session の記憶の書き込みは、制約の問いの答え。 */
+/** 答える項目を、記録が既に示す行為が答えたものは印つきで(ADR 0551 決定4・spec #5662「答える項目」): この session の記憶の書き込みは、制約の問いの答え。
+ *  レビューの項目は宣言でなく段階が決める —— 初回は「直すものがあるか」の1つ、ほかの段階には無い。 */
 export function itemsToAnswerOf(db: Db, task: Task, items: readonly ItemToAnswer[]): Array<ItemToAnswer & { answered_by_memory_writes?: number[] }> {
+  if (task.type === "review") return reviewRepairHistory(db, task.id).stage === "first" ? [NEEDS_REPAIR_ITEM] : [];
   const start = sessionStart(db, task.id);
   const writes = listEvents(db, task.id).flatMap(({ id, kind }) => (id > start && kind === "memory_written" ? [id] : []));
   return items.map((item) => (item.question === CONSTRAINTS_ITEM.question && writes.length > 0 ? { ...item, answered_by_memory_writes: writes } : item));
@@ -2095,11 +2092,26 @@ export function sessionNotes(db: Db, taskId: string): Array<{ id: number; note: 
 /** session を終える verb の1回目を、この session が済ませたか(ADR 0551 決定3)—— 盤面の記録なので再起動をまたぐ。 */
 export const firstCallMade = (db: Db, taskId: string): boolean => (latestEventOfTask(db, taskId, "items_to_answer_returned")?.id ?? 0) > sessionStart(db, taskId);
 
+/** レビューの作業記録に、今の段階と呼んだ verb が許すもの。レビューでない task は undefined。 */
+export function reviewLogRules(db: Db, task: Task, verb: TaskLogVerb): ReviewLogRules | undefined {
+  if (task.type !== "review") return undefined;
+  const { stage } = reviewRepairHistory(db, task.id);
+  const exits = "Choose tracked and say where, or left.";
+  // ADR 0301 決定3 / ADR 0468 決定4: 分解の verb を持たない2つの場合
+  if (whyNoReturnDestination(db, task.id) !== undefined) return { stage, repair: { refused: `this review can file no repair, because its result has nowhere to go. ${exits}` } };
+  if (stage === "inspection") return { stage, repair: { refused: `this review is in inspection, where it files no new repair. ${exits}` } };
+  const repairVerb = stage === "premise_breach_judgment" ? "redecompose" : "decompose";
+  const repair = verb === "decompose" || verb === "redecompose" ? "filed" : verb === "escalate" ? "recorded" : { refused: `${verb} files no repair; a finding to repair goes in ${repairVerb}` };
+  return { stage, repair, repairVerb };
+}
+
 /** 作業記録の検査が照らす、この task の記録。 */
-function taskLogContext(db: Db, task: Task, items: readonly ItemToAnswer[]): TaskLogContext {
+function taskLogContext(db: Db, task: Task, verb: TaskLogVerb, declared: readonly ItemToAnswer[]): TaskLogContext {
+  const items = itemsToAnswerOf(db, task, declared);
   return {
     items,
-    answeredByActs: new Set(itemsToAnswerOf(db, task, items).filter(({ answered_by_memory_writes }) => answered_by_memory_writes).map(({ item }) => item)),
+    review: reviewLogRules(db, task, verb),
+    answeredByActs: new Set(items.filter(({ answered_by_memory_writes }) => answered_by_memory_writes).map(({ item }) => item)),
     isOwnNote: (id) => {
       const event = getEvent(db, id);
       return event?.kind === "note_written" && event.task_id === task.id;
@@ -2116,14 +2128,14 @@ const taskLogRefusal = (verb: TaskLogVerb, violations: readonly string[]) =>
 
 /** 完了のほかの verb の2回目の入力を、その verb の欄 `shape` と作業記録として検査して返す。違反は全部を1度に拒む(ADR 0551 決定3)。 */
 export function assertEndingLog<Shape extends ZodRawShape>(db: Db, task: Task, verb: TaskLogVerb, shape: Shape, input: unknown, items: readonly ItemToAnswer[]) {
-  const { log, violations } = checkEndingLog(shape, input, taskLogContext(db, task, items));
+  const { log, violations } = checkEndingLog(shape, input, taskLogContext(db, task, verb, items));
   if (log === undefined) throw taskLogRefusal(verb, violations);
   return log;
 }
 
 /** 作業記録の完了の記録。違反は PR 本文の分も含めて全部を1度に拒む(ADR 0551 決定3)。 */
 function taskLogRecords(db: Db, task: Task, { pr_body: given, ...input }: CompletionInput, items: readonly ItemToAnswer[], prBody: PrBodyDemand | undefined): CompletionRecords {
-  const { log, violations } = checkTaskLog(input, taskLogContext(db, task, items));
+  const { log, violations } = checkTaskLog(input, taskLogContext(db, task, "complete_task", items));
   const body = prBodyRecord(given, prBody);
   const refused = [...violations, ...(body.refused === undefined ? [] : [body.refused]), ...(body.missing ? ["completion requires: pr_body"] : [])];
   if (log === undefined || refused.length > 0) throw taskLogRefusal("complete_task", refused);
@@ -2221,9 +2233,10 @@ export function reportCompletion(db: Db, task: Task, { completion_report, tree_c
   const append = (payload: TaskScopedPayload) => appendEvent(db, { taskId: task.id, actorId, origin, payload, at: now });
   db.transaction(() => {
     if (!task_log) return append({ kind: "completion_reported", completion_report, tree_context });
-    const { completion, nothing_to_report } = task_log;
+    const { completion, nothing_to_report, needs_repair } = task_log;
     recordTaskLog(db, task, task_log, actorId, now, origin);
-    append({ kind: "completion_reported", completion_report, tree_context, completion, ...(nothing_to_report && { nothing_to_report }) });
+    const review_outcome = task.type === "review" ? reviewOutcome(db, task.id, needs_repair) : undefined;
+    append({ kind: "completion_reported", completion_report, tree_context, completion, ...(nothing_to_report && { nothing_to_report }), ...(review_outcome && { review_outcome }) });
   })();
 }
 
@@ -3922,43 +3935,41 @@ function assertOneRepair(db: Db, parent: Task, children: DecomposeInput["childre
   if (pending) throw new DomainError(`a review files one repair task, and question ${pending.id} would register this review's repair task: wait for it to settle`);
 }
 
-/** 統合レビューの完了(ADR 0278 決定2〜5): findings は必須。修理子(review が分解した work —— 完了が待つ子と同じ鍵、`awaitedChildSql`)が
- *  無ければ nothing_to_repair の印が要り、あれば最後の修理子の status から値を導き(ADR 0278 Status 追記)、全修理子の id と status を書く。
- *  判断は成果物(被レビュー task)を名指す型つきの判断ログ1行で、文は盤面が組み、完了と同じ transaction で書く。未決着の修理子は
- *  finishTask が拒み、行ごと巻き戻る。 */
-export function completeIntegrationReview(
+/** レビューの受理の値(ADR 0551 決定6 / ADR 0278 Status 追記): 最後の修理子の決着から、修理子が無ければ「直すものがあるか」の答えから導く。直すものが
+ *  あるのに修理を立てられなかった review(ADR 0301)は、修理が完了しなかったものと同じ値。未決着の修理子は完了が先に拒む。 */
+function reviewOutcome(db: Db, reviewId: string, needsRepair: TaskLogInput["needs_repair"]): ReviewOutcome {
+  const { lastRepair, stage } = reviewRepairHistory(db, reviewId);
+  if (!lastRepair) return needsRepair === "yes" ? "repair_not_completed" : "nothing_to_repair";
+  return stage === "inspection" ? "repaired" : "repair_not_completed";
+}
+
+/** レビューの worker の分解(ADR 0551 決定6・11 / spec #5662「分解と修理」): 受け取るのは修理の task の題と走らせ方だけで、本文と完了基準は、この呼び出しが
+ *  書いた「直す」の指摘と共通の前提から盤面が組む。`recordTaskLog` と同じ transaction で、その後に呼ぶ。 */
+export function repairDecomposition(
   db: Db,
   review: Task,
-  { findings, nothing_to_repair }: { findings: string; nothing_to_repair?: true },
-  actorId: string,
-  now: Date,
-  origin: EventOrigin,
-): Task {
-  if (!isIntegrationReview(db, review.id)) throw new DomainError("only an integration review completes with complete_integration_review");
-  if (whyBlank(findings)) throw new DomainError("complete_integration_review requires findings");
-  findings = normalizeText(findings);
-  const { repairs, lastRepair, stage } = reviewRepairHistory(db, review.id);
-  if (!lastRepair && !nothing_to_repair) {
-    // ADR 0461 決定5: nothing_to_repair は「範囲内に直すものが無い」—— 範囲外の指摘だけなら findings に書いて閉じる
-    throw new DomainError(
-      "this review filed no repair task: pass nothing_to_repair: true if nothing within the review's scope needs repair " +
-        "(findings outside it go in findings only), or first file the findings within it as one repair task with decompose",
-    );
-  }
-  // ADR 0468 決定2: 値は段階と同じ導出を読む —— 未決着の修理子(破綻の判断待ちを含む)は finishTask が拒む
-  const value = !lastRepair ? "nothing_to_repair" : stage === "inspection" ? "repaired" : "repair_not_completed";
-  const deliverable = review.parent_id!;
-  const line = `${value}: deliverable ${deliverable}${repairs.length ? ` (${repairs.map(({ id, status }) => `${id} ${status}`).join(", ")})` : ""} — ${findings}`;
-  return db.transaction(() => {
-    appendEvent(db, {
-      taskId: review.id,
-      actorId,
-      origin,
-      payload: { kind: "decision_logged", line, judgment: { kind: "integration_review", deliverable, value, findings, repairs } },
-      at: now,
-    });
-    return finishTask(db, review, completionReportRecords(findings), actorId, now, origin);
-  })();
+  { repair, shared_premise }: { repair: Omit<ChildSpec, "purpose" | "completion_criteria">; shared_premise?: string },
+): Extract<DecomposeInput, { repair_findings: number[] }> {
+  const start = sessionStart(db, review.id);
+  const findings = listEvents(db, review.id).flatMap(({ id, payload }) => (id > start && payload.kind === "finding_recorded" && payload.handling === "repair" ? [{ id, ...payload }] : []));
+  const purpose = [
+    `Repair these findings of the review "${review.title}".`,
+    ...(shared_premise === undefined ? [] : [`True for all of them: ${normalizeText(shared_premise)}`]),
+    ...findings.map(({ finding, repair_instruction }, i) => `${i + 1}. ${finding}\nRepair: ${repair_instruction}`),
+  ].join("\n\n");
+  const completion_criteria = "Each finding in the purpose is fixed as its repair instruction says, or declined with a reason that can be checked.";
+  return { children: [{ ...repair, purpose, completion_criteria }], repair_findings: findings.map(({ id }) => id) };
+}
+
+/** 破綻の判断待ちの review に見せる、破綻した修理に渡した指摘(spec #5662「答える項目」)。その段階でないか、人間が立てた修理なら undefined。 */
+export function breachedRepairFindings(db: Db, task: Task): Array<{ id: number; finding: string; repair_instruction?: string }> | undefined {
+  const breached = openPremiseBreachChildId(db, task.id);
+  const filed = breached === undefined ? undefined : getEvent(db, getTask(db, breached)!.premise_breach_decision!)?.payload;
+  if (filed?.kind !== "repair_filed") return undefined;
+  return filed.findings.map((id) => {
+    const { finding, repair_instruction } = getEvent(db, id)!.payload as Extract<EventPayload, { kind: "finding_recorded" }>;
+    return { id, finding, repair_instruction };
+  });
 }
 
 /** 出題済みの Interview の root の出口(ADR 0251 決定5): 拒否文は escalate でなくこの2つを指す。 */
@@ -4735,20 +4746,24 @@ function registerChildApproval(
   }, now, actorId, origin);
 }
 
-interface DecomposeInput {
-  reason: string;
+type DecomposeInput = {
   /** `assignee_from_lineage` is board-internal: decomposeTask writes it with the copied name (ADR 0459 決定1). */
   children: (ChildSpec & { place_in_workspace?: string; assignee_from_lineage?: LineageCopy })[];
   /** ADR 0448 決定4 ④: board-internal —— the worker's verbs judge the lineage before the transaction. */
   untrusted_lineage?: UntrustedLineage;
   /** board-internal: the breached decision a redecomposition replaces. */
   amends?: number;
-}
+} & (
+  | { reason: string; repair_findings?: undefined }
+  /** ADR 0551 決定11: a review's worker gives no reason —— the findings to repair, by event id, are it (`repairDecomposition`). */
+  | { reason?: undefined; repair_findings: number[] }
+);
 
-/** 分解の判断を親の判断ログに書き、子が持つその id を返す。作業記録を書く task の agent の分解は「決定」1件で、決めたことの文は盤面が子の題から組み、理由が
- *  「なぜ」になる(ADR 0551 決定11)。人間の分解とレビューの分解の理由は、書いた1行のまま。 */
-function logDecomposition(db: Db, parent: Task, { reason, children, amends }: DecomposeInput, actorId: string, now: Date, origin: EventOrigin): number {
-  if (actorId === HUMAN_ACTOR_ID || !writesTaskLog(parent)) return logDecision(db, parent, reason, actorId, now, origin);
+/** 分解の判断を書き、子が持つその id を返す。work の worker の分解は「決定」1件で、決めたことの文は盤面が子の題から組み、理由が「なぜ」になる。レビューの
+ *  worker の分解は、直す指摘を指すだけの、人間の判断ログに出ない記録(ADR 0551 決定11)。人間と RCA の分解の理由は、書いた1行のまま。 */
+function logDecomposition(db: Db, parent: Task, { reason, repair_findings, children, amends }: DecomposeInput, actorId: string, now: Date, origin: EventOrigin): number {
+  if (repair_findings) return appendEvent(db, { taskId: parent.id, actorId, origin, payload: { kind: "repair_filed", findings: repair_findings }, at: now });
+  if (actorId === HUMAN_ACTOR_ID || parent.type !== "work") return logDecision(db, parent, reason, actorId, now, origin);
   const payload = decisionLogged({
     decision: `Split the remaining work into ${children.length === 1 ? "1 task" : `${children.length} tasks`}: ${children.map(({ title }) => `"${title}"`).join(", ")}`,
     why: normalizeText(reason),
@@ -4823,7 +4838,7 @@ export function decomposeTask(
     assertReviewFieldsTakeEffectWithCopy(work, child.review_by, child.review_tier, child.assignee_from_lineage);
     assertReviewByDistinct(child.review_by);
   }
-  if (whyBlank(input.reason)) {
+  if (input.reason !== undefined && whyBlank(input.reason)) {
     throw new DomainError("a decomposition requires a reason");
   }
   const children: Task[] = [];
@@ -6822,7 +6837,7 @@ type TaskHistoryEntry = Exclude<LogHistoryEntry, { decision: string }> | ({ id: 
   | { note: string }
   /** BRIDGE(#5682): 完了せずに終わった session の作業記録の判明と指摘。 */
   | { fact: string }
-  | { finding: string }
+  | { finding: string; repair_instruction?: string }
   /** retry が登録した Interview の root だけ(ADR 0248 決定3): 測り直す前の root と、その壊れた probe・rubric・破綻の理由・人間のコメント。 */
   | { retry_of: Omit<Extract<EventPayload, { kind: "interview_retried" }>, "kind"> }
   | { child_outside_the_decomposition: HistoryChildContext }
@@ -6910,6 +6925,12 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string)
     timeline.push({ eventId: retried.id, kind: "entry", value: { id: retried.id, retry_of } });
   }
   const events = listEvents(db, taskId);
+  for (const { id, kind } of events) {
+    if (kind !== "repair_filed") continue;
+    const decision = { id, decision: "Filed the findings to repair as one repair task.", children: [] };
+    decisions.set(id, decision);
+    timeline.push({ eventId: id, kind: "decision", value: decision });
+  }
   // BRIDGE(#5682)
   for (const record of recordsOutsideCompletions(events)) timeline.push({ eventId: record.id, kind: "entry", value: record });
   const judgments = stopJudgments(events);

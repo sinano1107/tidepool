@@ -31,6 +31,7 @@ import {
   prepareAtPickup,
   QUIET_EXIT,
   questions,
+  REVIEW_COMPLETION,
   registerWork,
   SETUP_REF_WRITE,
   seedOtherTaskBranch,
@@ -897,7 +898,7 @@ it("review タスクの完了は dirty でも拒否されない", async () => {
 
   writeFileSync(join(checkoutOf(t.db, task.id), "scratch.txt"), "reviewer leavings\n");
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  const res: any = await client.callTool({ name: "complete_task", arguments: { completion_report: "no findings" } });
+  const res: any = await client.callTool({ name: "complete_task", arguments: REVIEW_COMPLETION });
   await client.close();
 
   expect(res.isError ?? false).toBe(false);

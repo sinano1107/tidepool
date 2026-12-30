@@ -167,9 +167,12 @@ export type EventPayload =
   | { kind: "decision_logged"; line: string; interview_probe: InterviewProbe; head: string; judgment?: undefined; decision?: undefined }
   // 作業記録の決定(ADR 0551 決定1): `decision` が記録。BRIDGE(#5682): `line` は盤面がそこから描いた文で、新しい読み手は読まない
   | { kind: "decision_logged"; line: string; decision: DecisionRecord; interview_probe?: undefined; head?: undefined; judgment?: undefined }
-  // 作業記録の判明と指摘(ADR 0551 決定1): work の session を終える呼び出しが、終わる効果の記録の前に書く。まだ判断ログの行ではない
+  // 作業記録の判明と指摘(ADR 0551 決定1): session を終える呼び出しが、終わる効果の記録の前に書く。まだ判断ログの行ではない
   | ({ kind: "fact_recorded" } & FactRecord)
   | ({ kind: "finding_recorded" } & FindingRecord)
+  // レビューの worker が修理の task を立てた分解の判断(ADR 0551 決定11): 子の based_on_decision が指すだけで、判断ログの行ではない。findings は
+  // 修理に渡した指摘(finding_recorded)の id を渡した順に
+  | { kind: "repair_filed"; findings: number[] }
   // メモ(ADR 0551 決定1): 実装とレビューの worker が作業中に書いた1つ。判断ログの行ではない
   | { kind: "note_written"; body: string }
   // session を終える verb の1回目の呼び出し(ADR 0551 決定3): 盤面がメモと答える項目を返し、session は続く。同じ session の次の呼び出しが2回目
@@ -204,9 +207,10 @@ export type EventPayload =
   | { kind: "task_moved"; after: string | null }
   // ADR 0466 決定1: 完了を出した記録 —— 盤面が完了の呼び出しを受け取った(完了の門が止めた呼び出しも含む、拒んだ呼び出しは含まない)。
   // 完了報告と書いたときの木の文脈を持ち、session の読み手はここから読む。主体は event の actor と origin。盤面は書かない(決定2)
-  // 作業記録(ADR 0551)で完了を出した work では、`completion` が記録で、`nothing_to_report` は「該当なし」と答えた項目(worker は書かなかった、と読む)。
+  // 作業記録(ADR 0551)で完了を出した work とレビューでは、`completion` が記録で、`nothing_to_report` は「該当なし」と答えた項目(worker は書かなかった、と読む)。
+  // `review_outcome` はレビューだけが持つ受理の値。
   // BRIDGE(#5682): そのとき `completion_report` と `tree_context` は盤面が記録から描いた文で、新しい読み手は読まない
-  | { kind: "completion_reported"; completion_report: string | null; tree_context: TreeContextField[] | null; completion?: CompletionRecord; nothing_to_report?: string[] }
+  | { kind: "completion_reported"; completion_report: string | null; tree_context: TreeContextField[] | null; completion?: CompletionRecord; nothing_to_report?: string[]; review_outcome?: ReviewOutcome }
   // ADR 0466 決定2: task が完了した状態の移り変わりだけ。fork_source は work の完了の門が判じた fork 元 —— 親のブランチへ戻す前に解いた値で、
   // task の差分の始点を凍らせる(ADR 0457 決定2)。完了後の task の差分の始点は、これとタスクブランチを切った commit(最新の task_branch_created)から取る(ADR 0479 決定3)。
   // recorded_tip は記録の tip —— タスクブランチを持つ work の完了だけが持ち、門のある完了の解放はこれを運ぶ(ADR 0478 決定5・6)
@@ -956,18 +960,13 @@ export type WorkerStreamExitFields = Required<Pick<
 export const INTERVIEW_VERDICTS = ["accepted", "rejected"] as const;
 export type InterviewVerdict = (typeof INTERVIEW_VERDICTS)[number];
 
-/** 完了の verb が運ぶ判断の型つきの欄(ADR 0278 決定4)。統合レビューの対象は成果物(被レビュー task の id)、値は nothing_to_repair か、
- *  最後の修理子から導いた repaired / repair_not_completed(ADR 0278 Status 追記)。memory meta-review の対象はエントリ(id)か枝((path, scope)、ADR 0282 決定2)、値は left_as_is で、reason は任意。routing meta-review の
+/** レビューの受理の値(ADR 0551 決定6): 直すものが無い・直した・修理が完了しなかった。盤面が答えと修理子から導く。 */
+export type ReviewOutcome = "nothing_to_repair" | "repaired" | "repair_not_completed";
+
+/** 完了の verb が運ぶ判断の型つきの欄(ADR 0278 決定4)。memory meta-review の対象はエントリ(id)か枝((path, scope)、ADR 0282 決定2)、値は left_as_is で、reason は任意。routing meta-review の
  *  対象は行((provider, model, effort))・agent(名前)・段(id)・学習器で、値は no_change、reason は任意(ADR 0278 追記5)。RCA の対象は
  *  所見(material)で、行為(書いた記憶・子)を列挙し、行為が無いときだけ値 no_act を持つ(ADR 0280 決定3)。 */
 export type Judgment =
-  | {
-      kind: "integration_review";
-      deliverable: string;
-      value: "nothing_to_repair" | "repaired" | "repair_not_completed";
-      findings: string;
-      repairs: Array<{ id: string; status: TaskStatus }>;
-    }
   | ({ kind: "memory"; value: "left_as_is"; reason?: string } & MemoryJudgmentItem)
   | ({ kind: "routing"; value: "no_change"; reason?: string } & RoutingObject)
   | {

@@ -13,7 +13,7 @@ import { cancelTaskDirectly, completeTask, escalateTask, getTask, listBoard, owe
 import { markTeardown, runTeardown, type TeardownDeps, teardownStep } from "../src/teardown.js";
 import { acceptWorkerTip, commitRoomCopy, dropWorkspaceState, releaseWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeHead, unusedLanding } from "./fakes.js";
-import { commitOnRefByHand, commitWork, completeAtGate, completeThroughGate, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedTaskBranch, sessionId, WORKER_SPAWNED } from "./harness.js";
+import { commitOnRefByHand, commitWork, completeAtGate, completeThroughGate, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, REVIEW_COMPLETION, readOnlyResidues, seedTaskBranch, sessionId, WORKER_SPAWNED } from "./harness.js";
 import { worktreeSetAsides } from "./kept-work-fixture.js";
 
 // ADR 0369 決定1〜3・6: 名前の場所の事情で済まなかった解放は、その workspace の Quarantine の受理の検査がやり直す。
@@ -343,7 +343,7 @@ it("drift で済まなかった完了済み review の解放は、回答のや�
   const s = await sessionWithWork("owed-review", { type: "review" });
   const tip = git(s.ws.path, "rev-parse", s.branch);
   const workerTip = git(s.checkout, "rev-parse", "HEAD");
-  completeTask(s.db, s.task, REPORT_ONLY_COMPLETION, "deckhand", s.clock.now(), "worker");
+  completeTask(s.db, s.task, REVIEW_COMPLETION, "deckhand", s.clock.now(), "worker");
   const repair = breakNamedPlace(s, "drift");
   await tearDown(s);
   expect(released(s.db, s.task.id)).toEqual([]);

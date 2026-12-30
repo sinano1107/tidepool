@@ -30,7 +30,7 @@ import {
   prepareAtPickup,
   quarantineQuestion,
   questions,
-  REPORT_ONLY_COMPLETION,
+  REVIEW_COMPLETION,
   registerWork,
   servedQuarantineQuestion,
   sessionId,
@@ -313,7 +313,7 @@ it.each([
 ] as const)("完了済み %s の解放で %s の FIFO があれば上限を待たずに観測を残し、quarantine も question も無い(ADR 0359 決定3・5 / ADR 0364 決定1 / ADR 0463 決定2)", async (type, stage) => {
   const { db, named, task, place } = await pickedUp(`worker-tree-completed-${type}-${stage}`, type);
   if (type === "work") completeAtGate(db, task, acceptWorkerTip(db, place, task.id, NOW, "completion_gate").tip, NOW);
-  else completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
+  else completeTask(db, task, REVIEW_COMPLETION, "worker", NOW, "worker");
   stall[stage](place.path);
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW, type === "work", undefined, undefined, true);

@@ -1522,7 +1522,7 @@ it("規則の節は、作業記録を書く読み手にだけ、2回の呼び出
     expect(prose).toContain("The first call you make to any verb that ends the session, `complete_task` or another, does not end it. It returns your notes in time order and the items to answer.");
     expect(prose).toContain("Why you did something belongs in the task log, not in a commit message; if the repository itself asks for reasons in its commits, write them there as well.");
   }
-  expect(told).toEqual(["work", "conflict resolver", "examinee"]);
+  expect(told).toEqual(["work", "conflict resolver", "integration review", "examinee", "review child", "independent audit"]);
 });
 
 /** 宛先を持つ profile と持たない profile(rosterOf の読み手の profile)。 */

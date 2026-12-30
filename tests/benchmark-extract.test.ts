@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { currentRoot, type Exercise, extract, firstMetaReview, loadExercise, loadSequence, type RunConfig, sequencePosition } from "../docs/experiments/benchmark/extract.js";
+import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { type BoardCallUse, recordBoardCall } from "../src/board-call-usage.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
@@ -18,10 +19,12 @@ import {
   answerQuestionViaWebui,
   auditorRcaOn,
   completedWork,
+  completeOnTaskBranch,
   decomposeTaskViaWorker,
   examineeRootId,
   failureQuestion,
   HUMAN_WEBUI,
+  humanDecomposeTaskViaWebui,
   interviewExaminee,
   judgedMemoryReview,
   judgedRoutingReview,
@@ -476,13 +479,16 @@ const note = (db: Db, title: string) =>
 
 it("harness の helper で組んだ盤面(task・判断ログ・meta-review の完了・shadow 行・Interview)から、課題の列と走行の節が出る", () => {
   const db = openDb(":memory:");
-  // work の課題: 判断ログを書いて完了し、統合レビューが指摘なしで閉じ、ローカルに着地した。question が1つ立った
+  // work の課題: 判断ログを書いて完了し、統合レビュー2つのうち後に立った方が直すもの無しで閉じ、先の方が修理を経て後から閉じ、ローカルに着地した。
+  // question が1つ立った。木を辿る順では先に閉じた方が最後に来るので、最後の値は event id で決まる
   const work = completedWork(db, AT, "deckhand");
   logDecision(db, work, "kept the parser pure", "deckhand", AT, "worker");
+  const review = listChildren(db, work.id).find(({ type }) => type === "review")!;
+  const second = registerTask(db, { type: "review", integration_review: true, title: "second", purpose: "p", completion_criteria: "c", parent_id: work.id }, AT, BOARD_ACTOR_ID, "board");
+  settleReview(db, second, "shako", AT);
+  const [repair] = humanDecomposeTaskViaWebui(db, review, { reason: "r", children: [{ title: "fix", purpose: "p", completion_criteria: "c" }] }, AT);
+  completeOnTaskBranch(db, repair!, "deckhand", AT);
   settleReviews(db, AT);
-  // 子の review の nothing_to_repair より後の判断を root の側に置く —— 木を辿る順(root が先)では古い方が最後に来るので、最後は event id で決まる
-  const repaired = { kind: "integration_review" as const, deliverable: work.id, value: "repaired" as const, findings: "f", repairs: [] };
-  appendEvent(db, { taskId: work.id, actorId: "fugu", origin: "worker", at: AT, payload: { kind: "decision_logged", line: "repaired", judgment: repaired } });
   appendEvent(db, { taskId: work.id, actorId: "human", origin: "webui", at: AT, payload: { kind: "local_merge_executed", sha: "c0ffee" } });
   failureQuestion(db, work.id, AT);
   // memory meta-review: 店の1件を引退させ、1件の候補を提案し、残りを据え置く

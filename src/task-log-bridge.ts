@@ -34,11 +34,17 @@ function completionHolding(events: readonly EventRow[], id: number): EventRow | 
   return next?.payload.kind === "completion_reported" && next.payload.completion ? next : undefined;
 }
 
-/** 完了せずに終わった session の判明と指摘。完了が持つものは `bridgedCompletion` が木の文脈に描く。 */
-export function recordsOutsideCompletions(events: readonly EventRow[]): Array<{ id: number } & ({ fact: string } | { finding: string })> {
-  return events.flatMap(({ id, payload }) => {
+type RecordOutsideCompletions = { id: number } & ({ fact: string } | { finding: string; repair_instruction?: string });
+
+/** 完了せずに終わった session の判明と指摘。完了が持つものは `bridgedCompletion` が木の文脈に描く。修理への指示は、修理に渡さずに終わった(質問など)
+ *  指摘だけが持つ —— 渡したものは修理の task の本文にある。 */
+export function recordsOutsideCompletions(events: readonly EventRow[]): RecordOutsideCompletions[] {
+  const filed = new Set(events.flatMap(({ payload }) => (payload.kind === "repair_filed" ? payload.findings : [])));
+  return events.flatMap(({ id, payload }): RecordOutsideCompletions[] => {
     if ((payload.kind !== "fact_recorded" && payload.kind !== "finding_recorded") || completionHolding(events, id)) return [];
-    return [payload.kind === "fact_recorded" ? { id, fact: payload.fact } : { id, finding: findingLine(payload) }];
+    if (payload.kind === "fact_recorded") return [{ id, fact: payload.fact }];
+    const { repair_instruction } = payload;
+    return [{ id, finding: findingLine(payload), ...(repair_instruction !== undefined && !filed.has(id) && { repair_instruction }) }];
   });
 }
 

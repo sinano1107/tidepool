@@ -32,7 +32,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { FakeClock, FakeWorkerArea, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { abandonRepair, checkoutTaskBranch, commitWork, completeAtGate, completeThroughGate, completionTreePaths, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveOldRepo, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, placeUngatedTip, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, treeBytes, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
+import { abandonRepair, checkoutTaskBranch, commitWork, completeAtGate, completeThroughGate, completionTreePaths, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveOldRepo, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, placeUngatedTip, prepareAtPickup, quarantineQuestion, REVIEW_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, treeBytes, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
 import { failureQuestionOf, heldEvents, keptQuestions, leaveUntreeablePath, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -575,7 +575,7 @@ it("他の task のブランチの commit を持つ tip の cancelled の解放�
 it("他の task のブランチの commit を持つ tip の完了した review の解放は、その tip を受けずに read-only の残り物の committed として記録し、checkout を消す(ADR 0463 決定1・2)", async () => {
   const { named, task, place, branch, fork } = await mergedOtherTask("task-checkout-other-task-review", "review");
   const merged = git(place.path, "rev-parse", "HEAD");
-  completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
+  completeTask(db, task, REVIEW_COMPLETION, "worker", NOW, "worker");
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, true);
 
@@ -1459,7 +1459,7 @@ it.each([
   const place = await prepareAtPickup(db, named, review);
   const tip = git(named.path, "rev-parse", `task/${review.id}`);
   writeFileSync(join(place.path, "leftover.txt"), "left by a review command\n");
-  if (completed) completeTask(db, review, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
+  if (completed) completeTask(db, review, REVIEW_COMPLETION, "worker", NOW, "worker");
 
   releaseWorkspace(db, place, getTask(db, review.id)!, NOW, false, undefined, undefined, completed);
 

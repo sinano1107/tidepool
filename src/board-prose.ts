@@ -167,7 +167,7 @@ const NOTES_RULE =
   "write what is open and what would answer it. When it is answered, write a note with the answer and what gave it. When you go on without an answer, " +
   "write what you went on with. Write each at that moment, not afterwards. When a subagent's result matters here, write that note yourself.";
 
-/** ADR 0551 決定1〜3・8: 作業記録を書く worker(`writesTaskLog`)に、2回の呼び出しと、作業記録に何を書くか。 */
+/** ADR 0551 決定1〜3・8: 作業記録を書く worker(`writesTaskLog` —— work とレビュー)に、2回の呼び出しと、作業記録に何を書くか。 */
 const TASK_LOG_RULE = `When you end this session you leave a task log: the facts, decisions and findings of this session, one thing per record. The first call you make to any verb that ends the session, \`complete_task\` or another, does not end it. It returns your notes in time order and the items to answer. Write the task log then, and call the verb again.
 
 The task log is for the person who gave you this task and for later tasks, who may read nothing else. It has to hold two things:
@@ -241,6 +241,7 @@ function mcpServersLine(proxied: readonly ProxiedGrant[], holdsEscalate: boolean
 }
 
 function workerProtocol(
+  db: Db,
   task: Task,
   allowedDomains: string[] | undefined,
   reviewAllowedCommands: readonly string[] | undefined,
@@ -259,7 +260,7 @@ function workerProtocol(
     !verbs.withheld.includes("complete_task") && completionTreeGateApplies(task),
     !verbs.withheld.includes("decompose"),
     !verbs.withheld.includes("note"),
-    !verbs.withheld.includes("complete_task") && writesTaskLog(task),
+    !verbs.withheld.includes("complete_task") && writesTaskLog(db, task),
     `${exit}\n${authorityDefinition(verbs)}.`,
     findingsHandling,
     earlierSession,
@@ -608,7 +609,7 @@ export function boardProse(input: {
     ["roster", rosterSection(roster)],
     ["doctrine", `\n\n${input.doctrine}${stage ? `\n\n${stageInstruction(stage, input.verbs)}` : ""}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
-    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.reviewAllowedCommands, input.verbs, input.githubVerbs, input.proxied, findingsHandlingLine(db, task, source), earlierSessionSentence(task, instructed, pastEvents, turnsBySpawn))}`],
+    ["protocol", `\n\n${workerProtocol(db, task, input.allowedDomains, input.reviewAllowedCommands, input.verbs, input.githubVerbs, input.proxied, findingsHandlingLine(db, task, source), earlierSessionSentence(task, instructed, pastEvents, turnsBySpawn))}`],
     ["task_diff", opened?.task_diff ? `\n\n${taskDiffSentence(opened.task_diff, task.id)}` : ""],
     ["kept_work", keptWorkSection(task.id, opened?.board_refs ?? [], pastEvents)],
     ["instruction_rework", instructionReworkSection(undelivered, input.verbs.added.includes("hand_conflict_to_human"))],

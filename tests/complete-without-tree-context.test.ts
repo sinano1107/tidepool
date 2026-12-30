@@ -3,24 +3,17 @@ import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
 import { completeTask, getTask, registerTask } from "../src/tasks.js";
-import { api, bootTidepool, HOUR, HUMAN_WEBUI, markPickedUp, mcpClient, type Tidepool } from "./harness.js";
+import { api, bootTidepool, HUMAN_WEBUI, judgmentRepairTask, markPickedUp, mcpClient, runNow, type Tidepool } from "./harness.js";
 
 const NOW = new Date("2026-10-19T00:00:00.000Z");
 
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-it("complete_task can finish a worker review with its completion report alone", async () => {
+it("complete_task can finish a task that writes no task log with its completion report alone", async () => {
   t = await bootTidepool();
-  const task = (
-    await api(t.baseUrl, "POST", "/api/tasks", {
-      type: "review",
-      title: "review the sensor choice",
-      purpose: "unblock the hardware order",
-      completion_criteria: "the choice is confirmed",
-    })
-  ).json;
-  await t.clock.advance(HOUR);
+  const task = judgmentRepairTask(t.db, t.clock.now());
+  await runNow(t, task.id);
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   try {
@@ -44,8 +37,8 @@ it("complete_task can finish a worker review with its completion report alone", 
   }
 });
 
-// ADR 0453 決定2: work 以外でも complete_task は完了報告を要求する。
-for (const type of ["review", "memory_repair", "routing_repair"] as const) {
+// ADR 0453 決定2: 作業記録を書かない task でも complete_task は完了報告を要求する。
+for (const type of ["memory_repair", "routing_repair"] as const) {
   it(`an agent ${type} task cannot complete without a completion report`, () => {
     const db = openDb(":memory:");
     const parent = registerTask(db, { type: "work", title: "parent", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);

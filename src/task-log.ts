@@ -1,11 +1,17 @@
 import { z } from "zod";
 import { requiredTextSchema } from "./required-text-schema.js";
+import type { ReviewStage } from "./tasks.js";
 
-/** 答える項目の宣言1つ(ADR 0551 決定4)。`item` は記録が答える名前、`question` は worker が読む問い。 */
+/** 答える項目の宣言1つ(ADR 0551 決定4)。`item` は記録が答える名前、`question` は worker が読む問い。`values` を持つ項目には、記録でなく、項目と同じ名前の
+ *  欄にその値の1つで答える。 */
 export interface ItemToAnswer {
   item: string;
   question: string;
+  values?: readonly string[];
 }
+
+/** レビューの初回の、ただ1つの答える項目(spec #5662「答える項目」)。 */
+export const NEEDS_REPAIR_ITEM = { item: "needs_repair", question: "Is there anything within this review's scope to repair?", values: ["yes", "no"] } as const satisfies ItemToAnswer;
 
 /** 記憶の書き込みが答えるのはこの問い —— 宣言で差し替えた問いに記憶が答えたかは、盤面には分からない。 */
 export const CONSTRAINTS_ITEM: ItemToAnswer = { item: "constraints", question: "Did you find a constraint that later work here has to respect?" };
@@ -33,8 +39,15 @@ const links = {
   notes: z.array(z.int()).optional().describe("The event ids of the notes this record comes from, as note returned them."),
 };
 
+/** 指摘の、扱いによらない欄。 */
+const findingFields = {
+  finding: text.describe("The problem, and where it is."),
+  where: text.optional().describe("The place that keeps it: a file in the repository, an issue number, a URL. Required for tracked."),
+  ...links,
+};
+
 /** 作業記録の入力(ADR 0551 決定1)。`completion` は必須だが、引数の無い1回目を schema が拒んで見えないように省けると言い、欠けは検査が名指す。 */
-export const taskLogShape = {
+const workLogShape = {
   facts: z
     .array(z.strictObject({
       name: z.string().optional().describe("A short name you choose, such as f1, so that a decision can point at this fact."),
@@ -57,14 +70,12 @@ export const taskLogShape = {
     .describe("What you decided, one decision per record."),
   findings: z
     .array(z.strictObject({
-      finding: text.describe("The problem, and where it is."),
+      ...findingFields,
       handling: z.enum(["fixed", "tracked", "left", "not_a_problem"]).describe(
         "What you did with it. fixed: you fixed it in this session. tracked: you left it, and wrote it down in a place where it will be found again. " +
           "left: it is real and you left it as it is. not_a_problem: you looked into it and it is not a problem.",
       ),
       reason: text.optional().describe("Why it is handled that way. Required unless it is tracked."),
-      where: text.optional().describe("The place that keeps it: a file in the repository, an issue number, a URL. Required for tracked."),
-      ...links,
     }))
     .optional()
     .describe("Problems you found, one problem per record."),
@@ -81,28 +92,84 @@ export const taskLogShape = {
     .describe("The result of the task. Required to complete."),
   nothing_to_report: z.array(z.string()).optional().describe("Items you have nothing to report for, by name."),
 };
-const taskLogSchema = z.strictObject(taskLogShape);
 
-const { completion: _, ...withoutCompletion } = taskLogShape;
+/** レビューの作業記録に、段階と呼んだ verb が許すもの(spec #5662「答える項目」「分解と修理」)。 */
+export interface ReviewLogRules {
+  /** 修理子が未決着の review は session を持たないので、その段階は来ない。 */
+  stage: ReviewStage | "repair_unsettled";
+  /** 扱い「直す」: `filed` はこの呼び出しが修理を立てる、`recorded` は記録だけ残せる、`refused` は選べない理由。 */
+  repair: "filed" | "recorded" | { refused: string };
+  /** 直すものがあるとき、完了でなく呼ぶ分解の verb。分解の verb を持たない review(ADR 0301)には無く、直すものがあっても完了できる。 */
+  repairVerb?: "decompose" | "redecompose";
+}
+
+/** レビューの指摘の扱いの、worker が読む意味(ADR 0551 決定6)。 */
+const REVIEW_HANDLINGS = {
+  repair: "repair: it goes to the repair task.",
+  fixed: "fixed: the repair fixed it.",
+  tracked: "tracked: it is written down in a place where it will be found again.",
+  left: "left: it is real and stays as it is.",
+  not_a_problem: "not_a_problem: you looked into it and it is not a problem.",
+};
+export type Handling = keyof typeof REVIEW_HANDLINGS;
+
+function reviewFindings({ stage, repair }: ReviewLogRules) {
+  const refused = typeof repair === "object" ? repair.refused : undefined;
+  const repairSettled = stage === "inspection" || stage === "settled_without_completing";
+  const handlings = (Object.keys(REVIEW_HANDLINGS) as Handling[]).filter((handling) => (handling === "repair" ? refused === undefined : handling !== "fixed" || repairSettled));
+  return z
+    .array(z.strictObject({
+      ...findingFields,
+      handling: z
+        .enum(handlings, { error: ({ input }) => (input === "repair" ? refused : undefined) })
+        .describe(`What happens to it. ${handlings.map((handling) => REVIEW_HANDLINGS[handling]).join(" ")}`),
+      reason: text.optional().describe(`Why it is handled that way. Required unless it is ${refused === undefined ? "repair or " : ""}tracked.`),
+      ...(refused === undefined && {
+        repair_instruction: requiredTextSchema.optional().describe(
+          "Only for repair, and required there: the place to fix, named so that it can be opened and found, and what must be true for it to count as fixed. " +
+            "The worker who repairs it reads this. No length limit.",
+        ),
+      }),
+    }))
+    .optional()
+    .describe("Problems you found, one problem per record.");
+}
+
+/** 作業記録の入力の欄。`review` はレビューの task のときだけ。 */
+export const taskLogShape = (review?: ReviewLogRules): z.ZodRawShape =>
+  review === undefined ? workLogShape : {
+    ...workLogShape,
+    findings: reviewFindings(review),
+    ...(review.stage === "first" && { [NEEDS_REPAIR_ITEM.item]: z.enum(NEEDS_REPAIR_ITEM.values).optional().describe(`${NEEDS_REPAIR_ITEM.question} Required to complete.`) }),
+  };
+
 /** 完了のほかの verb で session を終えるときの作業記録の入力(ADR 0551 決定3): 完了の記録だけを持たない。 */
-export const endingLogShape = withoutCompletion;
+export function endingLogShape(review?: ReviewLogRules): z.ZodRawShape {
+  const { completion: _, ...shape } = taskLogShape(review);
+  return shape;
+}
 
 /** 作業記録を書いて session を終える verb(spec #5662「session を終える verb」)。 */
 export const TASK_LOG_VERBS = ["complete_task", "decompose", "redecompose", "escalate", "declare_premise_breach", "continue_decomposition", "hand_conflict_to_human"] as const;
 export type TaskLogVerb = (typeof TASK_LOG_VERBS)[number];
 
-export type TaskLogInput = z.input<typeof taskLogSchema>;
-type Parsed = z.output<typeof taskLogSchema>;
-type RecordOf<K extends "facts" | "decisions" | "findings"> = NonNullable<Parsed[K]>[number];
+type WorkLog = z.output<z.ZodObject<typeof workLogShape>>;
+/** 作業記録の入力。work とレビューのどちらの分も受ける型で、どれを受けるかは検査が task ごとに決める。 */
+export interface TaskLogInput extends Omit<WorkLog, "findings"> {
+  findings?: FindingRecord[];
+  needs_repair?: (typeof NEEDS_REPAIR_ITEM.values)[number];
+}
+type RecordOf<K extends "facts" | "decisions" | "findings"> = NonNullable<WorkLog[K]>[number];
 
 /** event が持つ記録(spec #5662「記録」)。決定の `based_on` は、worker が付けた名前を盤面が判明の event の id に置き換えたもの。 */
 export type FactRecord = RecordOf<"facts">;
 export type DecisionRecord = Omit<RecordOf<"decisions">, "based_on"> & { based_on?: number[] };
-export type FindingRecord = RecordOf<"findings">;
-export type CompletionRecord = NonNullable<Parsed["completion"]>;
+/** `repair` と `repair_instruction` はレビューの指摘だけが持つ。 */
+export type FindingRecord = Omit<RecordOf<"findings">, "handling"> & { handling: Handling; repair_instruction?: string };
+export type CompletionRecord = NonNullable<WorkLog["completion"]>;
 
 /** 検査を通った、完了のほかの verb で終わる session の作業記録。 */
-export type EndingLog = Omit<Parsed, "completion">;
+export type EndingLog = Omit<TaskLogInput, "completion">;
 /** 検査を通った、完了の作業記録。 */
 export type TaskLog = EndingLog & { completion: CompletionRecord };
 
@@ -113,19 +180,36 @@ export interface TaskLogContext {
   answeredByActs: ReadonlySet<string>;
   isOwnNote: (eventId: number) => boolean;
   isAmendableDecision: (eventId: number) => boolean;
+  /** レビューの task のときだけ。 */
+  review?: ReviewLogRules;
 }
 
 type Checked<T> = { log: T; violations: [] } | { log?: undefined; violations: [string, ...string[]] };
 
 /** 完了の作業記録の検査。 */
-export const checkTaskLog = (input: unknown, context: TaskLogContext): Checked<TaskLog> => check(taskLogSchema, input, context, true);
+export const checkTaskLog = (input: unknown, context: TaskLogContext): Checked<TaskLog> => check(z.strictObject(taskLogShape(context.review)), input, context, true);
 
 /** 完了のほかの verb の、自身の欄 `shape` と作業記録の検査。答える項目の漏れは違反にしない(ADR 0551 決定3)。 */
 export const checkEndingLog = <Shape extends z.ZodRawShape>(shape: Shape, input: unknown, context: TaskLogContext): Checked<z.output<z.ZodObject<Shape>> & EndingLog> =>
-  check(z.strictObject({ ...shape, ...endingLogShape }), input, context, false);
+  check(z.strictObject({ ...shape, ...endingLogShape(context.review) }), input, context, false);
+
+/** レビューの指摘と「直すものがあるか」の答えの食い違い(spec #5662「答える項目」「分解と修理」)。 */
+function reviewViolations({ repair, repairVerb }: ReviewLogRules, needsRepair: unknown, findings: ReadonlyArray<Record<string, unknown>>, completes: boolean): string[] {
+  const out: string[] = [];
+  const toRepair = findings.flatMap(({ handling }, i) => (handling === "repair" ? [i] : []));
+  if (typeof repair === "string") {
+    for (const i of toRepair) if (findings[i]!.repair_instruction === undefined) out.push(`findings[${i}].repair_instruction: required when handling is repair`);
+  }
+  if (repair === "filed" && toRepair.length === 0) out.push("findings: at least one finding with handling repair is required, because the board writes the repair task from those findings");
+  if (needsRepair === "no" && toRepair.length > 0) out.push(`needs_repair: "no" contradicts ${toRepair.map((i) => `findings[${i}]`).join(", ")}, whose handling is repair`);
+  if (completes && needsRepair === "yes" && repairVerb !== undefined) {
+    out.push(`needs_repair: "yes" does not complete the review; call ${repairVerb} instead, with handling repair on each finding to repair, and the board files one repair task from them`);
+  }
+  return out;
+}
 
 /** 違反は欄の名前つきで全部返す(ADR 0551 決定3)—— 形の違反があっても、名指しと項目の漏れは読める分だけ見る。 */
-function check<T>(schema: z.ZodType, input: unknown, { items, answeredByActs, isOwnNote, isAmendableDecision }: TaskLogContext, completes: boolean): Checked<T> {
+function check<T>(schema: z.ZodType, input: unknown, { items, answeredByActs, isOwnNote, isAmendableDecision, review }: TaskLogContext, completes: boolean): Checked<T> {
   const parsed = schema.safeParse(input);
   const out = parsed.error?.issues.map(({ path, message }) => (path.length === 0 ? message : `${fieldName(path)}: ${message}`)) ?? [];
 
@@ -145,9 +229,10 @@ function check<T>(schema: z.ZodType, input: unknown, { items, answeredByActs, is
     if (handling === "tracked" && where === undefined) out.push(`findings[${i}].where: required when handling is tracked`);
     if ((handling === "fixed" || handling === "left" || handling === "not_a_problem") && reason === undefined) out.push(`findings[${i}].reason: required when handling is ${handling}`);
   });
+  if (review) out.push(...reviewViolations(review, raw.needs_repair, findings, completes));
 
   const known = new Set(items.map(({ item }) => item));
-  const unknownItem = (name: string) => `${JSON.stringify(name)} is not an item of this task; the items are ${[...known].join(", ")}`;
+  const unknownItem = (name: string) => `${JSON.stringify(name)} is not an item of this task; ${known.size === 0 ? "it has none to answer now" : `the items are ${[...known].join(", ")}`}`;
   const answered = new Set<string>();
   const records: Array<[string, Record<string, unknown>]> = [
     ...facts.map((record, i): [string, typeof record] => [`facts[${i}]`, record]),
@@ -168,7 +253,10 @@ function check<T>(schema: z.ZodType, input: unknown, { items, answeredByActs, is
     else if (answered.has(name)) out.push(`nothing_to_report: ${name} is also answered by a record; keep one`);
   }
   if (completes && raw.completion === undefined) out.push("completion: required to complete the task");
-  const open = items.filter(({ item }) => !answered.has(item) && !nothing.includes(item) && !answeredByActs.has(item));
+  for (const { item, question, values } of items) {
+    if (completes && values && raw[item] === undefined) out.push(`${item}: required to complete; pass ${values.map((value) => JSON.stringify(value)).join(" or ")}. ${question}`);
+  }
+  const open = items.filter(({ item, values }) => !values && !answered.has(item) && !nothing.includes(item) && !answeredByActs.has(item));
   if (completes && open.length > 0) {
     out.push(`these items have no answer; name each in the answers of a record or in nothing_to_report:${open.map(({ item, question }) => `\n  - ${item}: ${question}`).join("")}`);
   }

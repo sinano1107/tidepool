@@ -76,6 +76,13 @@ export const integrationReview: Arrange = async (t) => {
   return { id: review.id };
 };
 
+/** 終える verb の1回目を済ませた統合レビュー。 */
+export const readyReview: Arrange = async (t) => {
+  const review = await integrationReview(t);
+  await callAsTask(t, review.id, "complete_task", {});
+  return review;
+};
+
 /** 材料を置いて主題の初回の meta-review を起こし、拾われたもの。 */
 export const metaReview =
   (subject: "memory" | "routing"): Arrange =>

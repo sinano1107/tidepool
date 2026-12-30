@@ -64,7 +64,7 @@ function buildPrompt(input: AllocationReviewInput): string {
   const verdictDefinitions = input.verdict === null ? "" :
     "nothing_to_repair means the review found nothing within its scope that needed repair.\n" +
     "repaired means the last repair task completed.\n" +
-    "repair_not_completed means the last repair task was cancelled.\n";
+    "repair_not_completed means the last repair task was cancelled, or the review found something to repair but no repair could be filed because the result had nowhere to go.\n";
   const notes = [
     claude &&
       "output_observations holds what the board counted from the worker's own output: model substitutions by the CLI (model_swaps) " +

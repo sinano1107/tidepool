@@ -22,6 +22,7 @@ import {
   mcpClient,
   queueWork,
   registerWork,
+  repairFiling,
   servedQuarantineQuestion,
   squashTaskIntoOrigin,
   type Tidepool,
@@ -56,6 +57,13 @@ async function decompose(taskId: string, title: string): Promise<void> {
       children: [{ title, purpose: `purpose of ${title}`, completion_criteria: `${title} is done` }],
     },
   });
+  await client.close();
+}
+
+/** レビューが修理子を1つ立てる。 */
+async function fileRepair(reviewId: string, title: string): Promise<void> {
+  const client = await mcpClient(t.mcpBaseUrl, reviewId);
+  await client.callTool({ name: "decompose", arguments: repairFiling({ title }) });
   await client.close();
 }
 
@@ -198,7 +206,7 @@ it("review の修理は元 PR が未 merge なら被レビュー work へ戻り�
     (task: any) => task.type === "review" && task.parent_id === reviewed.id,
   );
   await t.clock.advance(HOUR);
-  await decompose(review.id, "repair the reviewed work");
+  await fileRepair(review.id, "repair the reviewed work");
   const repair = (await api(t.baseUrl, "GET", "/api/tasks")).json.find(
     (task: any) => task.parent_id === review.id,
   );
@@ -244,7 +252,7 @@ it("review の修理は元 PR が merge 済みなら保護ブランチから切�
     (task: any) => task.type === "review" && task.parent_id === reviewed.id,
   );
   await api(t.baseUrl, "POST", "/api/pause", { paused: false });
-  await decompose(review.id, "repair merged work");
+  await fileRepair(review.id, "repair merged work");
   const repair = (await api(t.baseUrl, "GET", "/api/tasks")).json.find(
     (task: any) => task.parent_id === review.id,
   );
@@ -278,7 +286,7 @@ it.each(["squash", "rebase"] as const)(
       (task: any) => task.type === "review" && task.parent_id === reviewed.id,
     );
     await t.clock.advance(HOUR);
-    await decompose(review.id, `repair ${method}-merged work`);
+    await fileRepair(review.id, `repair ${method}-merged work`);
     const repair = (await api(t.baseUrl, "GET", "/api/tasks")).json.find(
       (task: any) => task.parent_id === review.id,
     );
@@ -322,7 +330,7 @@ it.each([
 
   const review = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.type === "review" && task.parent_id === reviewed.id);
   await t.clock.advance(HOUR);
-  await decompose(review.id, "repair");
+  await fileRepair(review.id, "repair");
   const repair = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.parent_id === review.id);
   await t.clock.advance(HOUR);
   const cut = git(workspace.path, "rev-parse", `task/${repair.id}`);
@@ -357,7 +365,7 @@ it("ルート review の修理子は work の祖先がないため保護ブラ�
     })
   ).json;
   await t.clock.advance(HOUR);
-  await decompose(review.id, "repair the audit finding");
+  await fileRepair(review.id, "repair the audit finding");
   const repair = (await api(t.baseUrl, "GET", "/api/tasks")).json.find(
     (task: any) => task.parent_id === review.id,
   );
@@ -470,7 +478,7 @@ it("decompose 子の review 修理は、着地済みの子ブランチを飛ば�
   await decompose(parent.id, "second integration child");
   await t.clock.advance(HOUR);
   await api(t.baseUrl, "POST", "/api/pause", { paused: true });
-  await decompose(review.id, "repair the reviewed child");
+  await fileRepair(review.id, "repair the reviewed child");
 
   const repair = (await api(t.baseUrl, "GET", "/api/tasks")).json.find(
     (task: any) => task.parent_id === review.id && task.type === "work",
@@ -501,7 +509,7 @@ it("付帯子の実行中に祖先が着地したら、完了時の再解決で�
     (task: any) => task.parent_id === reviewed.id && task.type === "review",
   );
   await t.clock.advance(HOUR);
-  await decompose(review.id, "repair after moving base");
+  await fileRepair(review.id, "repair after moving base");
   const repair = (await api(t.baseUrl, "GET", "/api/tasks")).json.find(
     (task: any) => task.parent_id === review.id && task.type === "work",
   );

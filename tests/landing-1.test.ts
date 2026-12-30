@@ -1472,7 +1472,7 @@ it("収束は open PR を持つ根を更新し、ローカル着地の question 
     ...HUMAN_WEBUI,
   );
 
-  completeOnTaskBranch(db, settled, "worker", clock.now(), { completion_report: "no findings" });
+  completeOnTaskBranch(db, settled, "worker", clock.now());
 
   await expect(landing.converge()).resolves.toEqual([
     {

@@ -90,8 +90,8 @@ import {
   assertTargetsRunnable,
   assigneeNeedsApproval,
   auditedPosedEventId,
+  breachedRepairFindings,
   completeAudit,
-  completeIntegrationReview,
   completeInterview,
   completeTask,
   continueDecomposition,
@@ -120,9 +120,11 @@ import {
   poseProbe,
   REPAIR_NOTICES,
   recordTaskLog,
+  repairDecomposition,
   reportBrokenProbe,
   resolverMarkOf,
   resolveTaskAgent,
+  reviewLogRules,
   sessionNotes,
   sessionReadCheckoutOf,
   sessionRealEnvironmentCheckout,
@@ -833,19 +835,35 @@ function itemsToAnswerReply(deps: McpDeps, task: Task, verb: TaskLogVerb, input:
   if (!continues && firstCallMade(deps.db, task.id)) return undefined;
   const read = readPosition(verb, continues ? { ...input, next: String(input.next) } : {});
   if (!continues) appendEvent(deps.db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "items_to_answer_returned", verb }, at: deps.clock.now() });
+  const answerable = itemsToAnswerOf(deps.db, task, items);
+  const given = breachedRepairFindings(deps.db, task);
   return packItems(read, "notes", sessionNotes(deps.db, task.id), {
     session_ended: false,
-    items_to_answer: itemsToAnswerOf(deps.db, task, items),
+    items_to_answer: answerable,
+    ...(given && { findings_given_to_the_repair: given }),
     next_step:
       "This was the first call: nothing is recorded, any arguments you passed were not used, and the session goes on. Read your notes back and look for mistakes and gaps. " +
       `Then call ${verb} again, or another verb that ends the session, with the task log. ` +
-      `${verb === "complete_task" ? "Answer every item." : "Answer the items you can; only complete_task refuses a log that leaves one without an answer."} A record answers an item by naming it in its answers field; put the names of items you have nothing to report for in nothing_to_report. ` +
+      (answerable.length === 0 ? "" : `${verb === "complete_task" ? "Answer every item." : "Answer the items you can; only complete_task refuses a log that leaves one without an answer."} ${howToAnswer(deps, task, verb)} `) +
       "Do not write the same thing in two records of this log; what is only in the result or in a commit message still has to be written here.",
   });
 }
 
+/** 項目への答え方。レビューの項目は値で答え、「はい」の行き先は分解の verb を持つかで変わる(spec #5662「答える項目」)。 */
+function howToAnswer(deps: McpDeps, task: Task, verb: TaskLogVerb): string {
+  const review = reviewLogRules(deps.db, task, verb);
+  if (!review) return "A record answers an item by naming it in its answers field; put the names of items you have nothing to report for in nothing_to_report.";
+  const yes = review.repairVerb
+    ? `If the answer is yes, end the session with ${review.repairVerb}, not complete_task: it files the findings to repair as one repair task.`
+    : "This review can file no repair, so it completes with yes too, and each finding is tracked or left.";
+  return `Pass needs_repair as yes or no. ${yes}`;
+}
+
+/** 分解の子のうち、登録の前の検査が読む欄 —— レビューの修理(`repairInputSchema`)も同じ検査を通る。 */
+type ChildToCheck = Pick<z.infer<ReturnType<typeof decomposeChildSchema>>, "assignee" | "review_by" | "place_in_workspace">;
+
 /** decompose と redecompose が共有する。 */
-function assertChildrenKnown(deps: McpDeps, children: z.infer<ReturnType<typeof decomposeChildrenSchema>>): void {
+function assertChildrenKnown(deps: McpDeps, children: readonly ChildToCheck[]): void {
   // an explicitly named placement workspace must exist in the registry
   // (issue #26) — this is the registering agent's own mistake, not an
   // authority question, so it's rejected outright before anything
@@ -879,7 +897,7 @@ function assertChildrenKnown(deps: McpDeps, children: z.infer<ReturnType<typeof 
 
 /** ADR 0448 決定4 ④: 子が受け継ぐ系譜の信頼できない指示の file。decompose と redecompose が共有し、記録の transaction の前に呼ぶ(完了の門と同じ
  *  理由、ADR 0424 決定2)。registry から消えた workspace は後始末が観測する(ADR 0363 決定2)。 */
-function untrustedLineageOf(deps: McpDeps, task: Task, children: z.infer<ReturnType<typeof decomposeChildrenSchema>>): UntrustedLineage | undefined {
+function untrustedLineageOf(deps: McpDeps, task: Task, children: readonly ChildToCheck[]): UntrustedLineage | undefined {
   if (inInterviewRoomTree(deps.db, task)) return undefined;
   if (!children.some((child) => child.place_in_workspace === undefined && child.assignee !== HUMAN_ACTOR_ID)) return undefined;
   const read = tryRead("workspaceDeclaration", () => taskRunPlaceForBoard(deps.db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)));
@@ -918,44 +936,57 @@ export const JUDGED_AFTER_THE_EDIT =
   "effect (dropping a child's flags, or assigning human) is refused.";
 
 /** decompose と redecompose が共有する子の入力。段の説明は盤面の一覧から組む(ADR 0200 決定3)。Roster の節は持つ読み手にだけ指す(ADR 0438 決定1)。 */
-function decomposeChildrenSchema(db: Db, hasRoster = false) {
+function decomposeChildSchema(db: Db, hasRoster = false) {
   const tierDescriptions = tierFieldDescriptions(db);
-  return z.array(
-    z.strictObject({
-      title: requiredTextSchema,
-      purpose: requiredTextSchema,
-      completion_criteria: requiredTextSchema,
-      risk_flag: z.boolean().optional(),
-      assignee: z
-        .string()
-        .optional()
-        .describe(
-          `Who to delegate to. ${hasRoster ? "Your own system prompt's Roster section lists who you can assign directly; call" : "Call"} list_agents for the full board.`,
-        ),
-      place_in_workspace: requiredTextSchema.optional().describe(
-        "Place this work as a separate root in the named workspace. A human must approve it before the root is registered. " +
-          "A review other than an RCA cannot place roots: a repair in another workspace is filed by a human.",
+return z.strictObject({
+    title: requiredTextSchema,
+    purpose: requiredTextSchema,
+    completion_criteria: requiredTextSchema,
+    risk_flag: z.boolean().optional(),
+    assignee: z
+      .string()
+      .optional()
+      .describe(
+        `Who to delegate to. ${hasRoster ? "Your own system prompt's Roster section lists who you can assign directly; call" : "Call"} list_agents for the full board.`,
       ),
-      review_flag: z
-        .boolean()
-        .optional()
-        .describe(
-          "Opt a child into an independent review of its deliverable on completion. " +
-            "Use for a child assigned to an agent. A piece with place_in_workspace already has its own completion review.",
-        ),
-      tier: z.string().optional().describe(tierDescriptions.tier),
-      review_by: z.array(requiredTextSchema).optional()
-        .describe(`${REVIEWER_NAMES} Omit to have the board's default reviewer agent review it. ${ONLY_WHERE_COMPLETION_REVIEW_FIRES}`),
-      review_tier: z.string().optional().describe(`${tierDescriptions.review_tier}\n${ONLY_WHERE_COMPLETION_REVIEW_FIRES}`),
-      priority: z.string().optional().describe(PRIORITY_FIELD_DESCRIPTION),
-    }, {
-      error: (issue) => {
-        if (issue.code === "unrecognized_keys" && issue.keys.includes("workspace")) {
-          return `Unrecognized keys: ${issue.keys.join(", ")} — use place_in_workspace to propose a root in another workspace (a review other than an RCA cannot place roots).`;
-        }
-      },
+    place_in_workspace: requiredTextSchema.optional().describe(
+      "Place this work as a separate root in the named workspace. A human must approve it before the root is registered. " +
+        "A review other than an RCA cannot place roots: a repair in another workspace is filed by a human.",
+    ),
+    review_flag: z
+      .boolean()
+      .optional()
+      .describe(
+        "Opt a child into an independent review of its deliverable on completion. " +
+          "Use for a child assigned to an agent. A piece with place_in_workspace already has its own completion review.",
+      ),
+    tier: z.string().optional().describe(tierDescriptions.tier),
+    review_by: z.array(requiredTextSchema).optional()
+      .describe(`${REVIEWER_NAMES} Omit to have the board's default reviewer agent review it. ${ONLY_WHERE_COMPLETION_REVIEW_FIRES}`),
+    review_tier: z.string().optional().describe(`${tierDescriptions.review_tier}\n${ONLY_WHERE_COMPLETION_REVIEW_FIRES}`),
+    priority: z.string().optional().describe(PRIORITY_FIELD_DESCRIPTION),
+  }, {
+    error: (issue) => {
+      if (issue.code === "unrecognized_keys" && issue.keys.includes("workspace")) {
+        return `Unrecognized keys: ${issue.keys.join(", ")} — use place_in_workspace to propose a root in another workspace (a review other than an RCA cannot place roots).`;
+      }
+    },
+  });
+}
+
+/** レビューの分解の入力(ADR 0551 決定11): 修理の task 1つの題と走らせ方だけ。理由・本文・完了基準は盤面が直す指摘から組み、別の workspace には置けない
+ *  (ADR 0468 決定3)。 */
+function repairInputSchema(db: Db, hasRoster: boolean) {
+  const { purpose: _, completion_criteria: _criteria, place_in_workspace: _place, ...repair } = decomposeChildSchema(db, hasRoster).shape;
+  return z.strictObject({
+    repair: z.strictObject({
+      ...repair,
+      review_flag: repair.review_flag.describe("Opt the repair task into an independent review of its deliverable on completion. Use when it is assigned to an agent."),
     }),
-  );
+    shared_premise: requiredTextSchema.optional().describe(
+      "What is true for all the findings to repair, such as the commit the places in them refer to. Leave it out if there is nothing. No length limit.",
+    ),
+  });
 }
 
 /** Domain verbs only, no generic CRUD (ADR 0002). Attribution comes from the
@@ -973,9 +1004,9 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   // 登録せず、root には complete_task の代わりに出題前は出題の、出題済みは採点完了の verb を登録する(同じ task ごとの差し替え)。
   // 成果が捨てられた task にも分解の verb を登録しない(ADR 0271 決定2)。memory_repair は分解の verb と新規の記憶の書き込みの verb を
   // 登録せず(ADR 0272 決定3)、routing_repair は基本の面(get_current_task / log_decision / escalate / complete_task)の外の worker の
-  // verb を登録しない(ADR 0279 決定4 —— routing の判断の行を運べば routing の読み口と提案 verb は下で足す)。統合レビューは
-  // complete_task の代わりに complete_integration_review を、memory meta-review は
-  // complete_memory_review を、routing meta-review は complete_routing_review を、RCA は complete_rca を登録する(ADR 0278 決定1)
+  // verb を登録しない(ADR 0279 決定4 —— routing の判断の行を運べば routing の読み口と提案 verb は下で足す)。complete_task の
+  // 代わりに、memory meta-review は complete_memory_review を、routing meta-review は complete_routing_review を、RCA は complete_rca を
+  // 登録する(ADR 0278 決定1)
   const { withheld, added } = attributedTaskId === null ? { withheld: [], added: [] } : taskVerbSwap(deps.db, attributedTaskId);
   // ADR 0310 決定4: 材料が停止の RCA の verb の文は材料の停止を指す
   const stopRca = attributedTaskId !== null && materialStop(deps.db, attributedTaskId) !== undefined;
@@ -1108,11 +1139,15 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   );
 
   const attributed = attributedTaskId === null ? undefined : getTask(deps.db, attributedTaskId);
-  const writesLog = attributed !== undefined && writesTaskLog(attributed);
-  // ADR 0453 決定4: 答える項目と PR 本文の形は spawn で記録した registry の commit の宣言。git を読むので、面を読む要求と作業記録を書く verb の要求でだけ引く
+  const writesLog = attributed !== undefined && writesTaskLog(deps.db, attributed);
+  // ADR 0551 決定6・11: レビューの分解は、理由・本文・完了基準を持たず、直す指摘から盤面が修理の task を組む
+  const reviewLog = writesLog && attributed.type === "review" ? attributed : undefined;
+  const logRules = (verb: TaskLogVerb) => reviewLog && reviewLogRules(deps.db, reviewLog, verb);
+  // ADR 0453 決定4: 答える項目と PR 本文の形は spawn で記録した registry の commit の宣言。git を読むので、面を読む要求と作業記録を書く verb の要求でだけ
+  // 引く。レビューの項目は宣言によらないので引かない(`itemsToAnswerOf`)
   const requested = [body].flat().map((message) => (message ?? {}) as { method?: unknown; params?: { name?: unknown } });
   const called = requested.some(({ method, params }) => method === "tools/call" && TASK_LOG_VERBS.some((verb) => verb === params?.name));
-  const readsDeclaration = writesLog && (called || requested.some(({ method }) => method === "tools/list"));
+  const readsDeclaration = writesLog && !reviewLog && (called || requested.some(({ method }) => method === "tools/list"));
   const read = tryRead("completionDeclaration", (): CompletionDeclaration => (readsDeclaration ? completionDeclarationOf(deps, attributed) : { items: ITEMS_TO_ANSWER }));
   // ADR 0442 決定3: 読めなかった失敗は runner の中で投げ、session を回収させる
   const declaration = () => {
@@ -1130,13 +1165,14 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       registerFinalVerb(name, { description: `${description}${BOARD_WRITE_LANGUAGE_RULE}`, inputSchema: inputSchema as z.ZodObject, terms }, (input) => prepareRelease(input as z.output<z.ZodObject<Shape>>));
       return;
     }
+    const required = Object.entries(inputSchema.shape).flatMap(([field, schema]) => (z.safeParse(schema, undefined).success ? [] : [field]));
     registerFinalVerb(
       name,
       {
-        description: `${description}${FIRST_CALL_SENTENCES}Answer the items you can; an item without an answer does not stop this call. The second call requires ${Object.keys(inputSchema.shape).join(" and ")}. ${TEXT_LIMIT_SENTENCE}${limits}${BOARD_WRITE_LANGUAGE_RULE}`,
+        description: `${description}${FIRST_CALL_SENTENCES}Answer the items you can; an item without an answer does not stop this call. The second call requires ${required.join(" and ")}. ${TEXT_LIMIT_SENTENCE}${limits}${BOARD_WRITE_LANGUAGE_RULE}`,
         // ADR 0551 決定3: 形の違反も検査(`assertEndingLog`)が記録の違反と一緒に返すので、呼び出しの schema は何でも受ける。1回目は引数が無いので、
-        // `tools/list` の schema は verb の欄(どれも必須)を省けると言い、2回目に要ることは説明が言う
-        inputSchema: called ? z.looseObject({}) : (z.strictObject({ ...inputSchema.partial().shape,...endingLogShape, next: next.describe(NOTES_NEXT_DESCRIPTION) }) as z.ZodObject),
+        // `tools/list` の schema は verb の必須の欄も省けると言い、2回目に要ることは説明が言う
+        inputSchema: called ? z.looseObject({}) : (z.strictObject({ ...inputSchema.partial().shape, ...endingLogShape(logRules(name)), next: next.describe(NOTES_NEXT_DESCRIPTION) }) as z.ZodObject),
         terms,
         firstCall: (task, input) => itemsToAnswerReply(deps, task, name, input, declaration().items),
       },
@@ -1166,14 +1202,17 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       : called
         ? z.looseObject({})
         : z.object({
-            ...taskLogShape,
+            ...taskLogShape(logRules("complete_task")),
             ...((!read.ok || read.value.prBody) && { pr_body: prBodyInputSchema }),
             next: next.describe(NOTES_NEXT_DESCRIPTION),
           });
     registerFinalVerb(
       "complete_task",
       {
-        description: writesLog
+        description: reviewLog
+          ? `Complete the current task with its task log. ${FIRST_CALL_SENTENCES}Every item needs an answer: pass the value you choose in the field with the item's name. ${TEXT_LIMIT_SENTENCE}` +
+            `${logRules("complete_task")?.repairVerb ? "A finding to repair goes through decompose, not here. " : ""}${landing}${BOARD_WRITE_LANGUAGE_RULE}`
+          : writesLog
           ? `Complete the current task with its task log. ${FIRST_CALL_SENTENCES}Every item needs an answer: a record that names the item in answers, or the ` +
             `item's name in nothing_to_report; an item with answered_by_memory_writes is already answered by the memory writes it lists. ${TEXT_LIMIT_SENTENCE}` +
             `The second call also requires a committed work tree. ${landing}${BOARD_WRITE_LANGUAGE_RULE}`
@@ -1247,36 +1286,51 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   );
 
   // 作業記録を書く task の分解の理由は「決定」1件の「なぜ」になり(ADR 0551 決定11)、記録の1欄の上限が掛かる(spec #5662「記録」)
-  const decompositionInput = z.strictObject({ reason: writesLog ? logTextSchema : requiredTextSchema, children: decomposeChildrenSchema(deps.db, hasRoster) });
+  const decompositionInput = z.strictObject({ reason: writesLog ? logTextSchema : requiredTextSchema, children: z.array(decomposeChildSchema(deps.db, hasRoster)) });
   const decompositionLimits =
     "reason takes at most 200 characters too: the board records the split as one decision of the task log, with the children's titles as what you decided and reason as why, " +
     "so do not write it again in decisions. The other fields have no limit. ";
+  const repairFromFindings =
+    "The board writes the repair task's purpose and completion criteria from each finding whose handling is repair and its repair_instruction, in the order you pass them, " +
+    "so do not write the findings a second time; shared_premise holds only what is true for all of them. At least one such finding is required. ";
+  /** 分解と分解し直しの本体。`compose` は、作業記録を書いた後に同じ transaction の中で走る —— レビューの修理は、書いたばかりの指摘から組む。 */
+  const splitting = (name: "decompose" | "redecompose", children: readonly ChildToCheck[], compose: (task: Task) => Parameters<typeof decomposeTask>[2]): ReleasingVerbCall => [
+    false,
+    (task) => {
+      assertChildrenKnown(deps, children);
+      const authority = attributedAuthorityOrQuarantine(deps, task);
+      const untrusted_lineage = untrustedLineageOf(deps, task, children);
+      return (actorId, now) => {
+        const input = { ...compose(task), untrusted_lineage };
+        const registered = name === "decompose"
+          ? decomposeTask(deps.db, task, input, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps)
+          : redecomposeStoppingResolver(deps.db, deps.stopSession, task, input, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
+        return { child_ids: registered.map((c) => c.id), parent_status: "blocked" };
+      };
+    },
+  ];
+  /** `split` は work と RCA の、`repair` は作業記録を書くレビューの説明。 */
+  const registerSplitVerb = (name: "decompose" | "redecompose", { split, repair, terms }: { split: string; repair: string; terms: BoardTerm[] }) => {
+    if (reviewLog) {
+      const limits = "repair_instruction, shared_premise and the fields of repair have no limit. ";
+      registerEndingVerb(name, { description: `${repair}${repairFromFindings}`, limits, terms, inputSchema: repairInputSchema(deps.db, hasRoster) }, (input) =>
+        splitting(name, [input.repair], (task) => repairDecomposition(deps.db, task, input)));
+      return;
+    }
+    registerEndingVerb(name, { description: split, limits: decompositionLimits, terms, inputSchema: decompositionInput }, (input) => splitting(name, input.children, () => input));
+  };
 
   if (!withheld.includes("decompose")) {
-    registerEndingVerb(
-      "decompose",
-      {
-        description: "Split the remaining work into child tasks in one decision: records " +
-          `${writesLog ? "it" : "the reason"} in the decision log, queues the children in order behind the current task and ahead of the next unrelated one, blocks the ` +
-          "current task until they all finish. Set place_in_workspace on a piece " +
-          "that should run as a separate root in another workspace after human approval; a review other than an RCA cannot place roots. Once every child " +
-          "settles, the task becomes pickable again in normal queue order to " +
-          "integrate and complete for real. ",
-        limits: decompositionLimits,
-        terms: ["tier", "settled", ...rosterTerm, "reviewFlag", "riskFlag"],
-        inputSchema: decompositionInput,
-      },
-      (input) =>
-        [false, (task) => {
-          assertChildrenKnown(deps, input.children);
-          const authority = attributedAuthorityOrQuarantine(deps, task);
-          const untrusted_lineage = untrustedLineageOf(deps, task, input.children);
-          return (actorId, now) => {
-            const children = decomposeTask(deps.db, task, { ...input, untrusted_lineage }, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
-            return { child_ids: children.map((c) => c.id), parent_status: "blocked" };
-          };
-        }],
-    );
+    registerSplitVerb("decompose", {
+      split: "Split the remaining work into child tasks in one decision: records " +
+        `${writesLog ? "it" : "the reason"} in the decision log, queues the children in order behind the current task and ahead of the next unrelated one, blocks the ` +
+        "current task until they all finish. Set place_in_workspace on a piece " +
+        "that should run as a separate root in another workspace after human approval; a review other than an RCA cannot place roots. Once every child " +
+        "settles, the task becomes pickable again in normal queue order to " +
+        "integrate and complete for real. ",
+      repair: "File the findings to repair as one repair task and block this review until it settles; the review then becomes pickable again. ",
+      terms: ["tier", "settled", ...rosterTerm, "reviewFlag", "riskFlag"],
+    });
   }
 
   if (added.includes("pose_probe")) {
@@ -1387,24 +1441,6 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         inputSchema: { verdict: z.enum(INTERVIEW_VERDICTS), findings: requiredTextSchema },
       },
       completing(completeAudit),
-    );
-  }
-
-  if (added.includes("complete_integration_review")) {
-    registerFinalVerb(
-      "complete_integration_review",
-      {
-        description: "Complete this integration review of the parent task's deliverable, in one call. findings is your assessment and " +
-          "is always required. If you filed findings within the review's scope as one repair task with decompose, call this once " +
-          "it has settled. The board records repaired if your last repair task completed and repair_not_completed if it settled without completing. " +
-          "The judgment lists every repair task and its status. If you filed no repair task, pass " +
-          "nothing_to_repair: true to say nothing within the review's scope needs repair; a review whose findings all fall outside " +
-          "that scope writes them in findings and passes it too. Without it the call is refused and nothing is recorded. " +
-          BOARD_WRITE_LANGUAGE_RULE,
-        terms: ["settled"],
-        inputSchema: { findings: requiredTextSchema, nothing_to_repair: z.literal(true).optional() },
-      },
-      completing(completeIntegrationReview),
     );
   }
 
@@ -1808,28 +1844,15 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   }
 
   if (!withheld.includes("redecompose")) {
-    registerEndingVerb(
-      "redecompose",
-      {
-        description: "Answer a child's premise breach by replacing your decomposition decision in one step: " +
-          "cancels every unsettled child of the breached decision (done children stay), then " +
-          "decomposes the remaining work exactly as decompose does. Only " +
-          "while a child of this task has an open premise breach. ",
-        limits: decompositionLimits,
-        terms: ["tier", "settled", "premiseBreach", ...rosterTerm, "reviewFlag", "riskFlag"],
-        inputSchema: decompositionInput,
-      },
-      (input) =>
-        [false, (task) => {
-          assertChildrenKnown(deps, input.children);
-          const authority = attributedAuthorityOrQuarantine(deps, task);
-          const untrusted_lineage = untrustedLineageOf(deps, task, input.children);
-          return (actorId, now) => {
-            const children = redecomposeStoppingResolver(deps.db, deps.stopSession, task, { ...input, untrusted_lineage }, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
-            return { child_ids: children.map((c) => c.id), parent_status: "blocked" };
-          };
-        }],
-    );
+    registerSplitVerb("redecompose", {
+      split: "Answer a child's premise breach by replacing your decomposition decision in one step: " +
+        "cancels every unsettled child of the breached decision (done children stay), then " +
+        "decomposes the remaining work exactly as decompose does. Only " +
+        "while a child of this task has an open premise breach. ",
+      repair: "Answer your repair task's premise breach by replacing the repair task in one step: cancels it, then files the findings to repair as one new repair task. " +
+        "Pass every finding that still needs repair, including those the cancelled task held. Only while the repair task has an open premise breach. ",
+      terms: ["tier", "settled", "premiseBreach", ...rosterTerm, "reviewFlag", "riskFlag"],
+    });
   }
 
   // ADR 0449 決定3: worker の書き込み(record_knowledge / define_memory_branch)が承認前に届く範囲を、木の語を使わずに書き手ごとに言う ——

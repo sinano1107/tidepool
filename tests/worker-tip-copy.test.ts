@@ -29,7 +29,7 @@ import {
   poseAccepted,
   prepareAtPickup,
   quarantineQuestion,
-  REPORT_ONLY_COMPLETION,
+  REVIEW_COMPLETION,
   readOnlyResidues,
   registerWork,
   servedQuarantineQuestion,
@@ -154,7 +154,7 @@ it.each(Object.keys(pointers) as (keyof typeof pointers)[])("%s の checkout の
 
 it.each(Object.keys(pointers) as (keyof typeof pointers)[])("%s の checkout の完了済み review の解放は read-only の残り物を観測し、外部の object は名前の場所に入らない(ADR 0364 決定2 / ADR 0463 決定2)", async (form) => {
   const { db, named, task, place } = await pickedUp("review");
-  completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
+  completeTask(db, task, REVIEW_COMPLETION, "worker", NOW, "worker");
   const blob = await pointers[form](place.path, `task/${task.id}`);
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, true);

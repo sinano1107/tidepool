@@ -19,8 +19,8 @@ import {
   HOUR,
   makeLandingWorkspace,
   mcpClient,
-  NOTHING_TO_REPAIR,
   questions,
+  REVIEW_COMPLETION,
   registerWork,
   type Tidepool,
   WORK_COMPLETION,
@@ -858,7 +858,7 @@ it("a risky decomposed child merges back, then its root integration PR asks for 
     await api(t.baseUrl, "POST", `/api/tasks/${review.id}/move`, { after: null });
     await t.clock.advance(HOUR); // the review is picked up
     const reviewClient = await mcpClient(t.mcpBaseUrl, review.id);
-    await reviewClient.callTool({ name: "complete_integration_review", arguments: NOTHING_TO_REPAIR });
+    await reviewClient.callTool({ name: "complete_task", arguments: REVIEW_COMPLETION });
     await reviewClient.close();
   }
 

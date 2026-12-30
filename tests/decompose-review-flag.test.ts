@@ -10,15 +10,16 @@ import {
   api,
   bootTidepool,
   claudeWorkerOnBoard,
+  completeIntegrationReviewViaMcp,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
   makeWorkspace,
   managementMcpClient,
   mcpClient,
-  NOTHING_TO_REPAIR,
   QUIET_EXIT,
   registerWork,
+  repairFiling,
   type Tidepool,
   WORK_COMPLETION,
   WORKER_SPAWNED,
@@ -140,10 +141,7 @@ it("受理は統合点レビューがすべて完了するまで偽で、最後�
       const client = await mcpClient(t.mcpBaseUrl, review.id);
       await client.callTool({
         name: "decompose",
-        arguments: {
-          reason: "repair the finding",
-          children: [{ title: "repair", purpose: "p", completion_criteria: "c" }],
-        },
+        arguments: repairFiling({ title: "repair" }),
       });
       await client.close();
       const repair = (await api(t.baseUrl, "GET", "/api/tasks")).json.find(
@@ -154,13 +152,8 @@ it("受理は統合点レビューがすべて完了するまで偽で、最後�
       expect(await accepted()).toBe(false);
       await t.clock.advance(HOUR);
     }
-    const completionClient = await mcpClient(t.mcpBaseUrl, review.id);
-    const result: any = await completionClient.callTool({
-      name: "complete_integration_review",
-      arguments: NOTHING_TO_REPAIR,
-    });
+    const result = await completeIntegrationReviewViaMcp(t, review.id);
     expect(result.isError ?? false).toBe(false);
-    await completionClient.close();
     expect(await accepted()).toBe(review.id === reviews.at(-1).id);
   }
 });
