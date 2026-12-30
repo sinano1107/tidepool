@@ -11,7 +11,7 @@ import type { Clock } from "./clock.js";
 import { type CompletionDeclaration, type CompletionDeclarationDeps, completionDeclarationOf } from "./completion-declaration.js";
 import { gateWorkerCompletion, type RecordCompletion } from "./completion-gate.js";
 import { prBodyInputSchema } from "./completion-input-schema.js";
-import { type CompletionInput, passedCompletionView } from "./completion-records.js";
+import type { CompletionInput } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
@@ -96,6 +96,7 @@ import {
   completeAudit,
   completeInterview,
   completeTask,
+  completionOutsideHistory,
   continueDecomposition,
   declarePremiseBreach,
   decomposeTask,
@@ -148,6 +149,7 @@ import { WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
 import {
   buildWorkspaceResolver,
   commitRoomCopy,
+  commitSubjects,
   completionTreeGateApplies,
   lineageTipForChildren,
   prepareConflictHandoff,
@@ -1059,7 +1061,13 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "failure question the board raised when a session failed. " +
         "An interrupted_by_limit is an earlier session of the task whose history lists it, cut off by a limit before it finished: limit is usage for a model usage limit, " +
         "and otherwise names a resource: the session reached the limit the board sets on it for one session, and amount_at_that_time is that limit as it was then, which may have changed since; session_records is the records the board keeps of a session, such as its transcript. " +
-        (withheld.includes("note") ? "" : "A note is an open point this task wrote down with the note verb, or how one was answered. ") +
+        (withheld.includes("note") ? "" : "A note is an open point this task wrote down with the note verb, or how one was answered; notes on another row are the ids of the notes it comes from. ") +
+        "Each fact, each decision with its why, each finding with its handling, and each completion with what was checked and what is not_done is a record " +
+        "a session wrote when it ended, whether it completed the task or not. repair_instruction is how to fix a finding to repair, on one that no repair task was given. based_on and amends are the ids of the rows a decision rests on or changes. " +
+        "commits is the titles of the commits one write to the task's branch put there, one per line, oldest first; one session can leave several such rows; null means the board could not read them. " +
+        "A row with child_id belongs to that child, which is done or cancelled; every other row belongs to the task whose history it is in. " +
+        "not_accepted marks a completion the board did not let through, and instruction_files_reverted_by_board names the files the board put back after that completion. " +
+        "These rows hold only what somebody wrote down: something they do not mention may still have happened, and a problem they do not mention may still be there. " +
         (readsMaterial
           ? "material_sessions holds the record of each session your material comes from: material is the ids of that material, task_log the log the session " +
             `wrote, notes the open points the worker wrote down while it worked and how they were answered, and commits the subjects of its commits (${COMMITS_NULL}). ` +
@@ -1082,17 +1090,18 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     async (input) =>
       runVerb(deps, attributedTaskId, "get_current_task", async (task) => {
         const read = readPosition("get_current_task", input);
-        // ADR 0384 決定4・5: 分解元つきの根は分解元の木の文脈と history を親の欄で受ける
+        // ADR 0384 決定4・5: 分解元つきの根は分解元の文面と history を親の欄で受ける
         const parentId = parentOrOrigin(task).taskId;
         const parent = parentId ? (getTask(deps.db, parentId) ?? null) : null;
+        const subjects = commitSubjects(deps.db, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
         // 親の history の後に task の history を、decision の子ごとの行で1列に詰める(ADR 0195)。境目の鍵は行の event id。verb で書いたものの一覧
         // (ADR 0450 決定7)は session の間に増えないので、末尾に伸びる task の history の前に置く —— 鍵は event id と衝突しない文字列
         const rows: Array<{ id: number | string; entry: object; decision?: number; list: "parent.history" | "material_sessions" | "github_writes" | "history" }> = [
-          ...(parent ? taskHistoryRows(deps.db, parent.id, task.id).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "parent.history" as const })) : []),
+          ...(parent ? taskHistoryRows(deps.db, parent.id, task.id, subjects).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "parent.history" as const })) : []),
           // ADR 0551 決定5: RCA には、材料の session の作業記録・メモ・commit の題
           ...(readsMaterial ? rcaMaterialRows(deps.db, deps, task.id).map((row) => ({ ...row, list: "material_sessions" as const })) : []),
           ...githubWritesShownTo(deps.db, task, deps.slot.currentSessionId!).map(({ id, ...entry }) => ({ id: `github_write:${id}`, entry, list: "github_writes" as const })),
-          ...taskHistoryRows(deps.db, task.id).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "history" as const })),
+          ...taskHistoryRows(deps.db, task.id, undefined, subjects).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "history" as const })),
         ];
         const rowOf = new Map(rows.map((row) => [row.entry, row]));
         // 対象の一覧は出題の前に読むためのもの。受験者が居れば採点の読み手から伏せる(伏せた完了報告と木の文脈、ADR 0111 決定6)
@@ -1113,8 +1122,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             // ADR 0272 決定3 / ADR 0279 決定4: 修理子の射程(spawn の文面と同じ1行)。帰り先の無い task には何も足さない(ADR 0301 決定5)
             ...(isRepairType(task.type) && { [task.type]: REPAIR_NOTICES[task.type] }),
             // ADR 0321: 親の文面も pickup で凍結される。verb は issue も行の文面も読み直さない。
-            // ADR 0466 決定9: 親の行の成果(通した完了報告・木の文脈・報告の後に盤面が戻した指示の file)は1つの描画で
-            parent: parent && { id: parent.id, ...deps.slot.parentBriefing, ...passedCompletionView(parent) },
+            // ADR 0551 決定5: 作業記録で完了した親の成果は history の行が運ぶ
+            parent: parent && { id: parent.id, ...deps.slot.parentBriefing, ...completionOutsideHistory(deps.db, parent) },
           };
         const packed = packItems(read, [...(parent ? ["parent.history"] : []), ...(readsMaterial ? ["material_sessions"] : []), "github_writes", "history"], rows.map((row) => row.entry), envelope || {}, {
           keyOf: (_, i) => rows[i]!.id,
