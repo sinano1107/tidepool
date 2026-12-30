@@ -1,5 +1,7 @@
 # 完了は worker 自身のコミットを門で要求する — 盤面は本文を起草しない
 
+**Status 追記: 決定1 の拒否文が求める「何を・なぜ変えたかが git 履歴だけで読める本文」は「何が変わったか」だけになる —— 「なぜ」は作業記録に書く。worker 自身に commit させることと決定4 は変わらない([ADR 0551](0551-a-worker-notes-open-points-while-working-and-ends-with-a-typed-task-log-and-the-why-is-written-there-alone.md) 決定2、2026-12-30、issue #5247)。**
+
 **Status 追記: 決定1 の「門が worker MCP の verb 側に立つ」は置き換わる —— tip を判じる順は `task/<id>` に書く口が、完了だけに要る判定と記録の順は完了の門の module が持つ。verb に残るのは、走る場所を導くことと、拒否か回収かの分岐である。人間の経路と共有する `completeTask` に門を置かないこと(退けた形 (c))は変わらない([ADR 0539](0539-the-mouth-that-writes-a-workers-tip-owns-what-is-judged-and-in-what-order-and-the-completion-gate-module-returns-only-how-to-record-the-completion.md) 決定1・2、2026-12-28、issue #5043)。**
 
 **Status 追記: 決定4 の、WIP コミットの subject に添える task title は、GitHub の参照を包んで添える(ADR 0462 決定1 の包み)。題は外さない([ADR 0471](0471-agent-text-the-board-embeds-in-a-commit-is-wrapped-and-the-merge-check-counts-the-boards-own-commits.md) 決定1、2026-12-08、issue #4379)。**
