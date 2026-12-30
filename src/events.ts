@@ -336,7 +336,7 @@ export type EventPayload =
   // the durable link the merge dial (escalate / auto_if_ci_green; `external`
   // leaves the PR to GitHub's own surface — ADR 0079) reads back. sha は PR の作成前に盤面が push した
   // タスクブランチの commit(ADR 0231 決定4)。pr_body_fallback は、PR 本文の形を渡された根が書かずに完了し、その後に入った中身が着地したので、
-  // 本文を完了報告と木の文脈の描画に落としたこと(GLOSSARY.md「PR body」、issue #4144)
+  // 本文を盤面が作業記録から組んだ文に落としたこと(GLOSSARY.md「PR body」、issue #4144)
   | { kind: "pr_opened"; pr_number: number; sha: string; pr_body_fallback?: true }
   // ADR 0516 決定2: 盤面が最後に push した head の、run が全部終わった後のコードの失敗を読み、追うと決めた —— 根に head ごとに1回刻む。待つ tick は刻まない
   | { kind: "ci_red_read"; pr_number: number; head: string; failed_checks: string[] }

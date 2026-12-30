@@ -1,7 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { renderTreeContext } from "../src/completion-records.js";
 import { completeTask, getTask, issueRepoOf, registerTask } from "../src/tasks.js";
-import { api, bootTidepool, callAsTask, checkoutOf, commitWork, completeIntegrationReviews, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, HUMAN_WEBUI, makeLandingWorkspace, mcpClient, questions, registerWork, rewriteTreeContext, STORED_TREE_CONTEXT, type Tidepool, workCompletion } from "./harness.js";
+import { api, bootTidepool, callAsTask, checkoutOf, commitWork, completeIntegrationReviews, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, HUMAN_WEBUI, makeLandingWorkspace, mcpClient, questions, registerWork, type Tidepool, workCompletion } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -16,9 +15,8 @@ const NOTICE =
   "This PR was opened by the tidepool board after the task completed. The description above was written before PR promotion, " +
   "so it does not reflect landing state (push / PR / merge).";
 
-/** 子を1つ先に完了させた根を着地させ、根の保存した木の文脈を STORED_TREE_CONTEXT に差し替えてから PR を開かせる。返すのは根と PR 本文。
- *  `report` は根が `complete_task` に渡す完了報告(木の文脈は差し替わるので、agent の書いた文を PR 本文へ運べるのはこれ)。 */
-async function landRootAfterChild(issueNumber?: number, report = "done as specified", issueTitle = "ログイン画面のバグ") {
+/** 子を1つ先に完了させた根を着地させ、PR を開かせる。返すのは根と PR の題と本文。`conclusion` は根の完了の結論。 */
+async function landRootAfterChild(issueNumber?: number, conclusion = "done as specified", issueTitle = "ログイン画面のバグ") {
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({ workspace: ws, registryCandidates: { assignees: ["fake-worker"], builtIns: [], workspaces: [ws.name], icons: { "fake-worker": "🦀" } } });
   const content = issueNumber === undefined
@@ -32,22 +30,21 @@ async function landRootAfterChild(issueNumber?: number, report = "done as specif
   commitWork(checkoutOf(t.db, root.id), "issue-fix.txt", "finished\n");
 
   const client = await mcpClient(t.mcpBaseUrl, root.id);
-  const result = await client.callTool({ name: "complete_task", arguments: completion(report) });
+  const result = await client.callTool({ name: "complete_task", arguments: completion(conclusion) });
   expect(result.isError ?? false, JSON.stringify(result.content)).toBe(false);
   await client.close();
-  rewriteTreeContext(t.db, root.id);
   await completeIntegrationReviews(t, root.id);
 
   expect(t.github.requests).toHaveLength(1);
   return { root, title: t.github.requests[0]?.title, body: t.github.requests[0]?.body ?? "" };
 }
 
-// ADR 0453 決定6・7: 根自身の保存した記録 → 定型フッタ → `Closes #N` → 帰属の段落(ADR 0396 決定5 の印が最後)。根より先に完了した子の完了報告は載らない
-it("着地で開く PR の本文は、根自身の完了報告と保存した欄名の木の文脈、作業記録の決定、定型フッタ、Closes、帰属の段落の順に並ぶ", async () => {
+// ADR 0453 決定6・7: 根自身の作業記録 → 定型フッタ → `Closes #N` → 帰属の段落(ADR 0396 決定5 の印が最後)。根より先に完了した子の作業記録は載らない
+it("着地で開く PR の本文は、根自身の作業記録から組んだ文、定型フッタ、Closes、帰属の段落の順に並ぶ", async () => {
   const { root, body } = await landRootAfterChild(49);
 
   expect(body).toBe(
-    `## Completion report\n\ndone as specified\n\n${renderTreeContext(STORED_TREE_CONTEXT)}\n\n## Decisions\n\n- kept the old form. Why: its readers know it.\n\n${NOTICE}\n\nCloses #49\n\n🦀 fake-worker · task ${root.id} · tidepool\n\nOpened by the tidepool board.`,
+    `## Conclusion\n\ndone as specified\n\n## Checked\n\n- checked the report contents (confidence: high)\n\n## Decisions\n\n- kept the old form\n  - Why: its readers know it\n\n${NOTICE}\n\nCloses #49\n\n🦀 fake-worker · task ${root.id} · tidepool\n\nOpened by the tidepool board.`,
   );
   expect(body).not.toContain("child report marker");
 });
@@ -59,7 +56,7 @@ it("issue の無い根の PR 本文は Closes の行を持たない", async () =
 });
 
 // #4149 / spec #4144: agent の書いた参照と @ は <code> に包まれて GitHub に届き、盤面の Closes は素のまま
-it("根の完了報告の参照・他 repo の参照・@ は <code> に包まれて PR 本文に届き、盤面の Closes #49 は素で残る", async () => {
+it("根の結論の参照・他 repo の参照・@ は <code> に包まれて PR 本文に届き、盤面の Closes #49 は素で残る", async () => {
   const { title, body } = await landRootAfterChild(49, "Closes #12, fixes owner/repo#3, thanks @someone", "Closes #12; thanks @someone");
 
   expect(title).toBe("Closes `#12`; thanks `@someone`");
@@ -91,7 +88,7 @@ it("revert and continue で通った根の PR 本文は、完了報告の後に�
   expect((await api(t.baseUrl, "POST", `/api/tasks/${stop.id}/answer`, { answers: ["revert and continue"] })).status).toBe(200);
   await completeIntegrationReviews(t, root.id);
 
-  // 節の形は tests/completion-records.test.ts が持つ —— ここは PR 本文に届くことだけ
+  // 節の形は tests/pr-text.test.ts が持つ —— ここは PR 本文に届くことだけ
   const body = t.github.requests[0]?.body;
   expect(body).toContain("## Instruction files reverted by the board");
   expect(body).toContain(`Commit ${git(ws.path, "rev-parse", `task/${root.id}`)}`);

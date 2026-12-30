@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { appendEvent } from "../src/events.js";
 import type { WorkspaceEntry } from "../src/registry.js";
 import { FakeDraftClient } from "./fakes.js";
-import { api, bootTidepool, bridgedTreeContextRendered, callAsTask, checkoutOf, commitWork, completeIntegrationReviews, GIT_FIXTURE_TEST_TIMEOUT, git, makeLandingWorkspace, mcpClient, registerWork, type Tidepool, WORKER_SPAWNED, workCompletion } from "./harness.js";
+import { api, bootTidepool, callAsTask, checkoutOf, commitWork, completeIntegrationReviews, GIT_FIXTURE_TEST_TIMEOUT, git, makeLandingWorkspace, mcpClient, registerWork, type Tidepool, WORKER_SPAWNED, workCompletion } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0453 決定4〜7 at the server boundary: a landing root of a workspace that declares `pr_body` writes the description of its own PR.
@@ -91,7 +91,7 @@ it("a landing root with content is refused without pr_body, and the PR it opens 
   const { body } = t.github.requests[0]!;
   expect(body).toContain("## Summary\n\nCharts the reef. Closes <code>#12</code>\n\n## Evidence\n\nRead it back.\n\nThis PR was opened by the tidepool board");
   expect(body.startsWith("## Summary")).toBe(true);
-  expect(body).not.toContain("## Completion report");
+  expect(body).not.toContain("## Conclusion");
   expect(await openedPayload(root.id)).not.toHaveProperty("pr_body_fallback");
 });
 
@@ -114,7 +114,7 @@ it("a root whose content is already on the protected branch completes without pr
   await completeIntegrationReviews(t, root.id);
 
   expect(await openedPayload(root.id)).toMatchObject({ pr_body_fallback: true });
-  expect(t.github.requests[0]?.body).toContain(`## Completion report\n\ncharted\n\n${bridgedTreeContextRendered("read it back")}`);
+  expect(t.github.requests[0]?.body).toContain(`## Conclusion\n\ncharted\n\n## Checked\n\n- read it back (confidence: high)`);
 });
 
 it("a root with no content completes without pr_body", async () => {
