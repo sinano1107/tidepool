@@ -1791,7 +1791,8 @@ function humanWorkGate(db: Db, taskId: string, verb: keyof typeof HUMAN_WORK_GAT
 const BLOCKING_ROOT_REFUSAL: Record<BlockingRoot["kind"], (root: BlockingRoot) => string> = {
   pr_closed: ({ task_id, pr_number }) =>
     `cannot start work: this task's work returns to the branch of task ${task_id}, whose PR #${pr_number} was closed outside the board, so it would not land. ` +
-    "To go on, reopen the PR on GitHub and merge it, then start work again. To stop, cancel this task.",
+    "To go on, reopen the PR on GitHub and merge it. The board checks the PR about every ten minutes, so this task can stay blocked for that long after the merge; " +
+    "start work again once the board has seen the merge. To stop, cancel this task.",
   landing_ended: (root) =>
     `cannot start work: this task's work returns to the branch of task ${root.task_id}, whose landing was ended with ${leftOnGitHub(root)} left as it was, so it would not land. ` +
     "Cancel this task; register the work again if it is still wanted.",

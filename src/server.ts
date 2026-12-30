@@ -870,8 +870,10 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   // freshness a human's pending judgement needs is human-scale, and folding
   // this into the 60s poll above would widen that poll's firing condition
   // from "the auto-merge queue is non-empty" to "a merge question is open".
-  // For settling, the scan buys comfort only (correctness is the answer-time
-  // backstop's job). It is also the only reader that finds a conflict with the
+  // For settling a PR with an open merge question, the scan buys comfort only
+  // (correctness is the answer-time backstop's job). A PR recorded as closed has
+  // no open question, so the scan is the only reader of its merge after a reopen
+  // (ADR 0265 決定6 の Status 追記). It is also the only reader that finds a conflict with the
   // protected branch on an escalate or external PR (ADR 0482 決定9); 10 minutes
   // suits that too, since that PR waits on a human answer or on GitHub's own
   // merge either way. And it is the only thing that returns a PR whose question

@@ -1186,6 +1186,11 @@ export class FakeGitHubClient implements GitHubClient {
     this.scripted(number, repo).closed = true;
   }
 
+  /** Scripts a human reopening a PR that `scriptClosedOutside` closed. */
+  scriptReopened(number: number): void {
+    delete this.scripted(number).closed;
+  }
+
   async getIssue(ref: IssueRef): Promise<Issue> {
     const { state, ...issue } = await this.getIssueWithState(ref);
     if (state === "closed") throw new IssueGoneError(ref, "closed");

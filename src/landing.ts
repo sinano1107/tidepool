@@ -892,12 +892,20 @@ export const leftOnGitHub = ({ task_id, pr_number }: BlockingRoot) => (pr_number
 const BLOCKING_ROOT_NOTICE: Record<BlockingRoot["kind"], (root: BlockingRoot) => string> = {
   pr_closed: ({ pr_number }) =>
     `PR #${pr_number} was closed outside the board. Tasks under it that return to its branch will not run until its content reaches the protected branch ` +
-    "— the queue marks them skipped. To go on, reopen the PR on GitHub and merge it. To stop, cancel them.",
+    "— the queue marks them skipped. To go on, reopen the PR on GitHub and merge it; the board checks the PR about every ten minutes, " +
+    "so they can stay blocked for that long after the merge. To stop, cancel them.",
   // ADR 0413 決定2: 内容に依らず塞ぐ場合があり merge が宣言の保護ブランチに届くとも限らないので、出口は cancel だけ
   landing_ended: (root) =>
     `Landing of this task was ended with ${leftOnGitHub(root)} left as it was. Tasks under it that return to its branch will not run ` +
     "— the queue marks them skipped. Cancel them; register the work again if it is still wanted.",
 };
+
+/** 根の下に未決着の task(question を除く)が残っているか。 */
+function hasUnsettledTaskUnder(db: Db, rootId: string): boolean {
+  return db
+    .prepare(`${subtreeSql("?")} SELECT 1 FROM tasks WHERE id IN (SELECT id FROM subtree) AND type <> 'question' AND ${unsettledSql("status")} LIMIT 1`)
+    .get(rootId) !== undefined;
+}
 
 /** 塞ぐ根の告知(ADR 0265 決定6 / ADR 0413 決定1・2): 根の下に未決着の子(question を除く、走っているものを含む)があれば、
  *  盤面名義の判断行を根に1行。子を数えず git を読まない —— どの子がなぜ走らないかはキューの行と子の詳細が毎回導く。
@@ -905,10 +913,7 @@ const BLOCKING_ROOT_NOTICE: Record<BlockingRoot["kind"], (root: BlockingRoot) =>
 export function announceBlockingRoot(db: Db, rootId: string, now: Date): void {
   const root = getTask(db, rootId)!;
   const blocking = rootBlocking(db, root);
-  const unsettled = db
-    .prepare(`${subtreeSql("?")} SELECT 1 FROM tasks WHERE id IN (SELECT id FROM subtree) AND type <> 'question' AND ${unsettledSql("status")} LIMIT 1`)
-    .get(rootId);
-  if (blocking && unsettled) logDecision(db, root, BLOCKING_ROOT_NOTICE[blocking.kind]({ task_id: rootId, ...blocking }), BOARD_ACTOR_ID, now, "board");
+  if (blocking && hasUnsettledTaskUnder(db, rootId)) logDecision(db, root, BLOCKING_ROOT_NOTICE[blocking.kind]({ task_id: rootId, ...blocking }), BOARD_ACTOR_ID, now, "board");
 }
 
 /** 根に塞がれた子(ADR 0265 決定6)の唯一の述語: lineage の帰り先を辿ると盤面の外で閉じた PR の根(人間が着地を終えた根も、ADR 0399 決定6)のブランチに行き着き、
@@ -1590,6 +1595,11 @@ function openPrRootsOffTheBoardSurfaces(db: Db): Array<{ id: string; pr_number: 
 /** PR を記録して着地の終わっていない根、登録順。 */
 const unendedPrRoots = (db: Db) =>
   db.prepare(`SELECT t.id, t.pr_number FROM tasks t WHERE t.pr_number IS NOT NULL AND ${landingUnendedSql("t")} ORDER BY t.rowid`).all() as Array<{ id: string; pr_number: number }>;
+
+/** ADR 0265 決定6 の Status 追記: 閉じたと記録した PR のうち、reopen して merge されたかを走査が読むもの —— 着地が終わっておらず、根の下に
+ *  未決着の task が残る間だけ。 */
+const closedPrRootsToRead = (db: Db) =>
+  unendedPrRoots(db).filter(({ id }) => rootPrOutcome(db, id)?.state === "CLOSED" && hasUnsettledTaskUnder(db, id));
 
 /** ADR 0535 決定4: 開いている PR の、盤面が最後に push した head が、赤でない(cancel か未報告の)保護ブランチの commit `base` を待っているもの、登録順。
  *  `since` は今の理由の待ちの記録の時刻。待ちの記録は PR の決着や hold では消えないので、記録の決着と hold も読む —— GitHub での決着は呼び手が読む。 */
@@ -2909,6 +2919,7 @@ export function createLanding(deps: LandingDeps): Landing {
       if (answers.some(holds)) watched.set(id, { prNumber: pr_number });
       else if (unread) watched.set(id, { prNumber: pr_number, undecided: { cause: unread.reason } });
     }
+    for (const { id, pr_number } of closedPrRootsToRead(deps.db)) watched.set(id, { prNumber: pr_number });
     for (const { root, pr_number } of listOpenMergeQuestions(deps.db)) watched.set(root, { prNumber: pr_number });
     for (const { task_id, pr_number } of listPendingAutoMerges(deps.db)) watched.set(task_id, { prNumber: pr_number });
     return watched;
@@ -3965,6 +3976,22 @@ export function createLanding(deps: LandingDeps): Landing {
           })();
           return true;
         };
+        // ADR 0265 決定6 の Status 追記: reopen して merge された PR の merge だけを刻む。下の2つの走査がこの回に閉じたと刻む PR を読み直さないよう、先に読む
+        for (const { id, pr_number } of closedPrRootsToRead(deps.db)) {
+          try {
+            const resolved = resolveOrQuarantine(deps.db, resolve, getTask(deps.db, id)!.workspace, deps.clock.now());
+            if (!resolved) {
+              pass.stopped.add(id);
+              continue;
+            }
+            const read = await scanPr(pass, id, pr_number)(readPrState(github, enterRoot(resolved, id), pr_number));
+            if (read?.state === "MERGED" && !landingEnded(deps.db, id) && rootPrOutcome(deps.db, id)?.state === "CLOSED") {
+              recordPrOutcome(id, prOutcome(read, pr_number), deps.clock.now());
+            }
+          } catch (error) {
+            settleFailure("outsideScan", error, outsideScan(pass, id, pr_number, `merge scan of closed PR #${pr_number} (task ${id}) failed`));
+          }
+        }
         for (const question of listOpenMergeQuestions(deps.db)) {
           const { id, pr_number, workspace: taskWorkspace } = question;
           try {

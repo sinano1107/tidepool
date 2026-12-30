@@ -1979,10 +1979,15 @@ it("走査が PR を読む間に人間が hold と答えれば、PR はキュー
   expect(settledByObservation(c.db, getTask(c.db, c.question)!)).toBeNull();
 });
 
-// ADR 0502 決定2・3: 遅い走査は決着を根へ刻み、次に走査を作り直してもその PR を読み直さない
-it.each(["MERGED", "CLOSED"] as const)("遅い走査が %s と読んだ external の PR は、着地を作り直した後も読み直さない", async (state) => {
-  const c = await prOnMovedProtected(`external-settled-not-reread-${state}`, "external");
-  const child = state === "CLOSED" ? attachUnsettledChild(c.db, c.clock, c.work.id) : undefined;
+// ADR 0502 決定2・3: 遅い走査は決着を根へ刻み、次に走査を作り直しても刻み直さない。閉じた PR は、根の下に未決着の子が残る間だけ
+// 次の回から読む(ADR 0265 決定6 の Status 追記)
+it.each([
+  ["MERGED", "未決着の子があっても読み直さない", true, 1],
+  ["CLOSED", "未決着の子が無ければ読み直さない", false, 1],
+  ["CLOSED", "未決着の子があれば次の回から読み直すが、merge のほかは何も刻まない", true, 3],
+] as const)("遅い走査が %s と読んだ external の PR は、着地を作り直した後も、%s", async (state, _, withChild, reads) => {
+  const c = await prOnMovedProtected(`external-settled-${state}-${withChild}`, "external");
+  const child = withChild ? attachUnsettledChild(c.db, c.clock, c.work.id) : undefined;
   if (state === "MERGED") c.github.scriptMergedOutside(1);
   else c.github.scriptClosedOutside(1);
 
@@ -1991,7 +1996,7 @@ it.each(["MERGED", "CLOSED"] as const)("遅い走査が %s と読んだ external
   const restarted = createLanding({ defaultAgentName: "tako", db: c.db, clock: c.clock, workspace: c.workspace, github: c.github, resolveAuthority: () => profile("external") });
   await restarted.tick("outside_merge");
 
-  expect(c.github.stateChecks.map(({ number }) => number)).toEqual([1]);
+  expect(c.github.stateChecks).toHaveLength(reads);
   expect(rootPrOutcome(c.db, c.work.id)).toMatchObject({ state, observed: true, prNumber: 1 });
   const kind = state === "MERGED" ? "pr_merge_observed" : "pr_close_observed";
   expect(listEvents(c.db, c.work.id).filter((event) => OUTCOMES.includes(event.kind))).toMatchObject([
@@ -1999,7 +2004,7 @@ it.each(["MERGED", "CLOSED"] as const)("遅い走査が %s と読んだ external
   ]);
   expect(c.github.merged).toEqual([]);
   expect(mergeQuestions(c.db)).toEqual([]);
-  if (child) {
+  if (state === "CLOSED" && child) {
     const blockingRoot = blockingRootOf(c.db, () => c.workspace);
     expect(blockingRoot(child)).toEqual({ task_id: c.work.id, pr_number: 1, kind: "pr_closed" });
     expect(nextSlotTask(c.db, undefined, undefined, undefined, undefined, undefined, blockingRoot)).toBeUndefined();

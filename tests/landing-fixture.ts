@@ -718,6 +718,15 @@ export async function resolvedPr(name: string) {
   return pr;
 }
 
+/** 盤面の外で閉じたと記録した PR #1 の根。下に未決着の修理 `child` が残る。 */
+export async function closedPr(name: string) {
+  const pr = await askedPr(name);
+  const child = attachUnsettledChild(pr.db, pr.clock, pr.work.id);
+  pr.github.scriptClosedOutside(1);
+  await pr.landing.tick("outside_merge");
+  return { ...pr, child };
+}
+
 export const MINUTE = 60_000;
 
 /** 失敗が10分続いた2回の tick。 */

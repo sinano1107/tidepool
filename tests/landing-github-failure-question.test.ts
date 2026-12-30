@@ -9,8 +9,8 @@ import { cancelTaskDirectly, clearPendingAutoMerge, issueRepoOf, listBoard } fro
 import { DeclaredRepoMismatchError, UnknownWorkspaceError, WorkspaceRepoMismatchError } from "../src/workspace.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, settleReviews, whenPrepared } from "./harness.js";
 import {
-  answerHoldOnPr, answerPromotion, askedPr, attachUnsettledChild, boardEvents, completeThroughTaskCheckout, externalPr, failForTenMinutes, landingWork, MINUTE, mergeQuestions, profile,
-  promotionFailures, queuedPr, resolvedPr,
+  answerHoldOnPr, answerPromotion, askedPr, attachUnsettledChild, boardEvents, closedPr, completeThroughTaskCheckout, externalPr, failForTenMinutes, landingWork, MINUTE, mergeQuestions,
+  profile, promotionFailures, queuedPr, resolvedPr,
 } from "./landing-fixture.js";
 
 // ADR 0549 決定3・4・6: 盤面が GitHub の側の失敗で PR を10分処理できなければ、宣言の repo ごとに確認 question が1枚立ち、読めれば盤面が閉じる。
@@ -52,7 +52,7 @@ it("PR を読めない失敗は、10分に届くまで question を立てず、�
 });
 
 /** 同じ repo の、キューで待つもう1つの根。 */
-async function alongside(pr: Queued) {
+async function alongside(pr: Pick<Queued, "db" | "clock" | "workspace" | "landing">) {
   const root = await completeThroughTaskCheckout(pr.db, pr.clock, pr.workspace, landingWork(pr.db, pr.clock), "two.txt", "ready\n");
   settleReviews(pr.db, pr.clock.now());
   await pr.landing.converge();
@@ -419,7 +419,7 @@ it("回答の検査はその repo の PR だけを読み、読めた PR の計�
 });
 
 const DRIFT = new UnknownWorkspaceError("reef");
-const surfaces = [["merge question の開いている", askedPr], ["`external` の", externalPr], ["解き手が外の変化を待つ", resolvedPr]] as const;
+const surfaces = [["merge question の開いている", askedPr], ["`external` の", externalPr], ["解き手が外の変化を待つ", resolvedPr], ["閉じたと記録した", closedPr]] as const;
 
 /** `pr` の盤面を組み直す。`registry.failure` を置くと、workspace も dial も引けない。 */
 function boardWithRegistry(pr: Pick<Queued, "db" | "clock" | "workspace" | "github">, merge: "auto_if_ci_green" | "external" | "escalate") {
@@ -437,8 +437,38 @@ function boardWithRegistry(pr: Pick<Queued, "db" | "clock" | "workspace" | "gith
   });
   return { registry, landing };
 }
-const DIAL = { askedPr: "escalate", externalPr: "external", resolvedPr: "auto_if_ci_green" } as const;
+const DIAL = { askedPr: "escalate", externalPr: "external", resolvedPr: "auto_if_ci_green", closedPr: "escalate" } as const;
 const dialOf = (scene: (typeof surfaces)[number][1]) => DIAL[scene.name as keyof typeof DIAL];
+
+// 回の頭の走査(`observeOutsideChanges`)が解決できた後で解決できなくなる窓 —— 閉じた PR の走査が別の根の PR を読む間
+it("閉じた PR の根の読み取りの失敗の間に、閉じた PR の走査だけが workspace を解決できない回を挟めば、計測は戻る", async () => {
+  const pr = await closedPr("github-failure-closed-reset");
+  const second = await alongside(pr);
+  attachUnsettledChild(pr.db, pr.clock, second.id);
+  pr.github.scriptClosedOutside(2);
+  const { registry, landing } = boardWithRegistry(pr, "escalate");
+  await landing.tick("outside_merge");
+  pr.github.scriptStateReadFailure(2, down());
+  await landing.tick("outside_merge");
+  await pr.clock.advance(5 * MINUTE);
+  const read = pr.github.getPullRequestState.bind(pr.github);
+  vi.spyOn(pr.github, "getPullRequestState").mockImplementationOnce((ref) => {
+    registry.workspace = DRIFT;
+    return read(ref);
+  });
+  await landing.tick("outside_merge");
+  registry.workspace = undefined;
+
+  await pr.clock.advance(MINUTE);
+  await landing.tick("outside_merge");
+  await pr.clock.advance(9 * MINUTE);
+  await landing.tick("outside_merge");
+  expect(asked(pr)).toEqual([]);
+
+  await pr.clock.advance(MINUTE);
+  await landing.tick("outside_merge");
+  expect(asked(pr)).toHaveLength(1);
+});
 
 // 「読まれるか分からない」は「もう読まれない」ではない
 it.each(surfaces.flatMap(([name, scene]) => ([
