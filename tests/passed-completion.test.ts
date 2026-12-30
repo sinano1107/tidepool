@@ -120,7 +120,7 @@ it("完了の門が止めた session の完了の行への異議は、meta-revie
   const { precedents } = listPrecedents(db, reader, {}, AT);
 
   expect(precedents).toEqual([
-    expect.objectContaining({ decision_event_id: reported, agent: "tako", completed: { completion_report: FIRST.completion_report, tree_context_present: true } }),
+    expect.objectContaining({ decision_event_id: reported, agent: "tako", task_log: [{ id: reported, line: `completion report: ${FIRST.completion_report}` }] }),
   ]);
   expect(JSON.stringify(precedents)).not.toContain("instruction_files_reverted_by_board");
 });

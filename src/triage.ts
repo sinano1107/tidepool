@@ -16,17 +16,19 @@ import {
   getEvent,
   HUMAN_FACING_KINDS,
   isDecisionLogEntry,
+  isObjectableEntry,
   isWorkerEvent,
   listEventsOfKinds,
+  type ObjectableEntry,
   parseEventRow,
   SESSION_WINDOW_KINDS,
   SKIM_TASK_SQL,
   sessionSpawnOf,
-  taskDecisionLog,
 } from "./events.js";
 import type { MetaReviewSubject } from "./meta-review.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import type { GatedJudgment, InitialJudgment } from "./retrospective.js";
+import { logRow, rowText, taskLogRows } from "./task-log-rows.js";
 import {
   type BoardTask,
   derivedWorkspaceSql,
@@ -156,31 +158,17 @@ export function raiseObjection(
   });
 }
 
-/** 判断の行 —— 記憶の書き込みでも meta-review の型つきの判断でもない行。異議は work の修理子に束ねる(ADR 0272 決定1・2 / ADR 0279 決定3・4)。 */
-function isDecisionRow({ payload }: DecisionLogEntry): boolean {
+/** 判断の行(作業記録の指摘を含む)—— 記憶の書き込みでも meta-review の型つきの判断でもない行。異議は work の修理子に束ねる(ADR 0272 決定1・2 / ADR 0279 決定3・4)。 */
+function isDecisionRow({ payload }: ObjectableEntry): boolean {
   return payload.kind !== "memory_written" && !(payload.kind === "decision_logged" && (payload.judgment?.kind === "memory" || payload.judgment?.kind === "routing"));
 }
 
 /** One objected log entry with every direction comment raised against it this
  *  session (objection event order) and the ids of those objection events. */
 interface ObjectionPair {
-  entry: DecisionLogEntry;
+  entry: ObjectableEntry;
   comments: string[];
   objection_event_ids: number[];
-}
-
-/** A log entry as the human read it, named by its event id. */
-export interface LogRow {
-  id: number;
-  line: string;
-}
-
-/** The one copy of a log entry for its readers (ADR 0322 追記): a decision's line, or the completion report. The judges
- *  and the drafter carry the row as is; the repair / RCA purposes, precedents, memory cases and the halted refire rows
- *  take its `line` and pair it with the id under their own wire keys (`decision_event_id`, `entry.text`). */
-export function logRow(entry: DecisionLogEntry): LogRow {
-  const line = entry.payload.kind === "completion_reported" ? `completion report: ${entry.payload.completion_report ?? "(no outcome recorded)"}` : entry.payload.line;
-  return { id: entry.id, line };
 }
 
 /** One objection (`objection_raised`) against a log entry — a steering comment. */
@@ -251,8 +239,8 @@ function renderObjectionPairs(
         const judgment = judgments?.get(pair.entry.id);
         const judged =
           judgment && judgment.cause !== "uncertain" ? `\nboard judged: ${judgment.cause} — ${judgment.evidence}` : "";
-        const row = logRow(pair.entry);
-        const quoted = entryIds ? `entry ${row.id}: ${row.line}` : row.line;
+        const text = rowText(logRow(pair.entry));
+        const quoted = (entryIds ? `entry ${pair.entry.id}: ${text}` : text).replaceAll("\n", "\n> ");
         return `> ${quoted}\n${pair.comments.map((comment) => `- ${comment}`).join("\n")}${judged}`;
       })
       .join("\n\n") +
@@ -281,7 +269,7 @@ export function listObjectedEntries(db: Db, sessionId: number): ObjectionPair[] 
 
 export function recordInitialAttributionFailure(
   db: Db,
-  entry: DecisionLogEntry,
+  entry: ObjectableEntry,
   source: { objection_event_ids: number[] },
   reason: string,
   now: Date,
@@ -415,7 +403,7 @@ function bundleObjections(
       acceptedJudgments.set(pair.entry.id, judged);
       if (RCA_CAUSES.includes(judged.cause)) rcaPairs.push(pair);
       // 判定の後に log が伸びていなければ、この event の id で切っても判定が読んだ範囲と同じ —— 欄を持たない(#1572)
-      const grown = decision_log_through !== undefined && taskDecisionLog(db, taskId).at(-1)!.id !== decision_log_through;
+      const grown = decision_log_through !== undefined && taskLogRows(db, taskId).at(-1)!.id !== decision_log_through;
       appendEvent(db, {
         taskId,
         actorId: BOARD_ACTOR_ID,
@@ -590,10 +578,10 @@ export function consumePendingDump(db: Db, id: number): void {
   db.prepare("DELETE FROM pending_dumps WHERE id = ?").run(id);
 }
 
-/** An event id that must point at a decision-log entry (a human-facing kind). */
-export function requireLogEntry(db: Db, entryId: number): DecisionLogEntry {
+/** An event id that must point at an entry a human can object to: a decision-log entry (a human-facing kind) or a finding of a task log. */
+export function requireLogEntry(db: Db, entryId: number): ObjectableEntry {
   const entry = getEvent(db, entryId);
-  if (!isDecisionLogEntry(entry)) throw new TriageError(`event ${entryId} is not a decision-log entry`);
+  if (!isObjectableEntry(entry)) throw new TriageError(`event ${entryId} is not a decision-log entry`);
   return entry;
 }
 

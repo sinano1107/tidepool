@@ -46,6 +46,7 @@ const completions = async (id: string) =>
 const stopOf = async (id: string) => (await questions(t)).find((q: any) => q.parent_id === id && q.status === "todo");
 const answer = (questionId: string, answers: string[]) => api(t.baseUrl, "POST", `/api/tasks/${questionId}/answer`, { answers });
 const logEntryOf = async (taskId: string) => (await api(t.baseUrl, "GET", "/api/log")).json.entries.filter((e: any) => e.task_id === taskId && e.kind === "completion_reported");
+const caseText = ({ completion }: typeof REPORTED, check: string) => `Completion: ${completion.conclusion}\nChecked: ${check} (confidence: high)`;
 const caseOf = async (spawned: number) => (await api(t.baseUrl, "GET", `/api/settings/memory/cases/${spawned}`)).json;
 const reviewOf = async (id: string) => (await api(t.baseUrl, "GET", "/api/tasks")).json.find((x: any) => x.type === "review" && x.parent_id === id);
 const currentTask = async (id: string) => JSON.parse((await callAsTask(t, id, "get_current_task", {})).content[0].text);
@@ -102,7 +103,7 @@ it("approve は盤面の task_completed だけを書いて task の行に報告�
     completion_report: REPORTED.completion.conclusion,
     tree_context: bridgedTreeContext("Read the docs back."),
   });
-  expect(await caseOf(spawned)).toEqual({ decisions: [], tree_context: REPORTED_TREE_CONTEXT, completion_report: REPORTED.completion.conclusion });
+  expect(await caseOf(spawned)).toEqual({ task_log: [caseText(REPORTED, "Read the docs back.")] });
   expect(await reviewOf(task.id)).toBeDefined();
 
   const [entry] = await logEntryOf(task.id);
@@ -113,9 +114,9 @@ it("approve は盤面の task_completed だけを書いて task の行に報告�
   expect(attributionClient.calls.map(({ input }) => input)).toEqual([
     expect.objectContaining({
       entry_id: entry.id,
-      entry: { id: entry.id, line: `completion report: ${REPORTED.completion.conclusion}` },
+      entry: { id: entry.id, ...REPORTED.completion },
       actor: t.worker.id,
-      decision_log: [{ id: entry.id, line: `completion report: ${REPORTED.completion.conclusion}` }],
+      task_log: [{ id: entry.id, ...REPORTED.completion }],
     }),
   ]);
 });
@@ -132,7 +133,7 @@ it("根が直接 revert and continue で通ると、戻した指示の file が 
     { kind: "task_completed", actor_id: BOARD_ACTOR_ID, origin: "board" },
   ]);
   expect(await taskOf(task.id)).toMatchObject({ completion_report: REPORTED.completion.conclusion, instruction_files_reverted_by_board: reverted });
-  expect(await caseOf(spawned)).toEqual({ decisions: [], tree_context: REPORTED_TREE_CONTEXT, completion_report: REPORTED.completion.conclusion });
+  expect(await caseOf(spawned)).toEqual({ task_log: [caseText(REPORTED, "Read the docs back.")] });
 
   const review = await reviewOf(task.id);
   await t.clock.advance(HOUR);
@@ -181,8 +182,8 @@ it("rework では最初の session の完了報告と木の文脈が最初の se
     { kind: "completion_reported", actor_id: t.worker.id, origin: "worker" },
     { kind: "task_completed", actor_id: t.worker.id, origin: "worker" },
   ]);
-  expect(await caseOf(spawned)).toEqual({ decisions: [], tree_context: REPORTED_TREE_CONTEXT, completion_report: REPORTED.completion.conclusion });
-  expect(await caseOf(second)).toEqual({ decisions: [], tree_context: bridgedTreeContextRendered("Read the docs again."), completion_report: SECOND.completion.conclusion });
+  expect(await caseOf(spawned)).toEqual({ task_log: [caseText(REPORTED, "Read the docs back.")] });
+  expect(await caseOf(second)).toEqual({ task_log: [caseText(SECOND, "Read the docs again.")] });
   // WebUI の完了の行の展開は、task の行が持つ報告の行にだけ出る
   expect((await logEntryOf(task.id)).map((e: any) => e.passed_completion)).toEqual([false, true]);
   expect(await taskOf(task.id)).toMatchObject({ completion_report: SECOND.completion.conclusion });
@@ -204,6 +205,6 @@ it("答えの時点で tip が動いていれば、completion_reported を書き
   expect(t.worker.started.at(-1)!.id).toBe(task.id);
   spawn(task.id);
   expect((await callAsTask(t, task.id, "complete_task", SECOND)).isError ?? false).toBe(false);
-  expect(await caseOf(spawned)).toEqual({ decisions: [], tree_context: REPORTED_TREE_CONTEXT, completion_report: REPORTED.completion.conclusion });
+  expect(await caseOf(spawned)).toEqual({ task_log: [caseText(REPORTED, "Read the docs back.")] });
   expect(await taskOf(task.id)).toMatchObject({ status: "done", completion_report: SECOND.completion.conclusion });
 });

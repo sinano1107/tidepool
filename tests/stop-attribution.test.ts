@@ -67,7 +67,7 @@ it("a stop with a reason is judged once by the sweep after its session closes, f
   expect(b.stopInputs()).toEqual([
     {
       human_stop: { reason: "deleting unrelated files" },
-      decision_log: [{ id: b.entry, line: "deleted the fixtures" }],
+      notes: [], commits: null, task_log: [{ id: b.entry, line: "deleted the fixtures" }],
       memory_read: [{ id: memory, kind: "behavior", title: "Keep fixtures", text: "Keep the fixtures." }],
       agent_definition: null,
       board_text: [],
@@ -126,7 +126,7 @@ it("the judge reads only the stopped session's decisions, not an earlier session
 
   await b.sweep();
 
-  expect(b.stopInputs().map((i) => i.decision_log)).toEqual([[{ id: expect.any(Number), line: "removed ../other" }]]);
+  expect(b.stopInputs().map((i) => i.task_log)).toEqual([[{ id: expect.any(Number), line: "removed ../other" }]]);
 });
 
 it("an unanswered stop is not judged until its reason question is answered, then with the answer", async () => {
@@ -215,7 +215,7 @@ it.each([
       { index: 0, tool, args: "rm -rf ../other", failed: true },
       { index: 1, tool: "mcp__tidepool__log_decision", args: null, failed: false },
     ],
-    decisions: [{ id: b.entry, position: 1, line: "deleted the fixtures" }],
+    decisions: [{ id: b.entry, position: 1 }], notes: [],
   });
 });
 
@@ -251,7 +251,7 @@ it("a stop is not judged while its session's Episode projection is pending, then
         { index: 0, tool: "Bash", args: "rm -rf ../other", failed: true },
         { index: 1, tool: "mcp__tidepool__log_decision", args: null, failed: false },
       ],
-      decisions: [{ id: b.entry, position: 1, line: "deleted the fixtures" }],
+      decisions: [{ id: b.entry, position: 1 }], notes: [],
     },
   ]);
 });
@@ -307,8 +307,8 @@ it("the stop judge's decision_log rows and actions.decisions name the decision b
   await b.sweep();
 
   const [input] = b.stopInputs();
-  expect(input!.decision_log).toEqual([{ id: b.entry, line: "deleted the fixtures" }, { id: unbound, line: "kept the parser" }]);
-  expect(input!.actions!.decisions).toEqual([{ id: b.entry, position: 1, line: "deleted the fixtures" }, { id: unbound, position: null, line: "kept the parser" }]);
+  expect(input!.task_log).toEqual([{ id: b.entry, line: "deleted the fixtures" }, { id: unbound, line: "kept the parser" }]);
+  expect(input!.actions!.decisions).toEqual([{ id: b.entry, position: 1 }, { id: unbound, position: null }]);
 });
 
 /** setup: 理由つきで止め、session を閉じ、その transcript を(`recordDir` を渡せば記録の器に)書いて投影する。 */
@@ -594,7 +594,7 @@ it("an RCA opened on objections refuses a stop's id", async () => {
   const objectionSelf = rcas(b)[0]!.task;
 
   expect(() => proposeFromMaterial(b.db, objectionSelf.id, { path: "p", title: "t", text: "x", material_id: stop }, { workspace: declared("charts") }, "deckhand", at, fixtureMemoryBoard({ workspace: declared("charts") }))).toThrow(
-    `entry ${stop} is not a decision-log entry of your parent task`,
+    `entry ${stop} is not a log entry of your parent task`,
   );
 });
 
@@ -620,7 +620,7 @@ it.each([
   await b.sweep(at, deps);
 
   expect(drafter.stopCalls.map((c) => c.input)).toEqual([
-    { human_stop: { reason: "deleting unrelated files" }, decision_log: [{ id: b.entry, line: "deleted the fixtures" }], memory_read: [], agent_definition: null, board_text: [], task: null, skills: null, skills_followed: null, actions: null, index: null },
+    { human_stop: { reason: "deleting unrelated files" }, notes: [], commits: null, task_log: [{ id: b.entry, line: "deleted the fixtures" }], memory_read: [], agent_definition: null, board_text: [], task: null, skills: null, skills_followed: null, actions: null, index: null },
   ]);
   expect(listMemoryEntries(b.db, {})).toEqual([
     expect.objectContaining({
@@ -687,7 +687,7 @@ it.each([
   await b.sweep(at, deps);
   await b.sweep(at, deps);
 
-  const initialInput = { human_stop: { reason: "deleting unrelated files" }, decision_log: [{ id: b.entry, line: "deleted the fixtures" }], memory_read: [], agent_definition: null, board_text: [], task: null, skills: null, skills_followed: null, actions: null };
+  const initialInput = { human_stop: { reason: "deleting unrelated files" }, notes: [], commits: null, task_log: [{ id: b.entry, line: "deleted the fixtures" }], memory_read: [], agent_definition: null, board_text: [], task: null, skills: null, skills_followed: null, actions: null };
   const entries = (rootCause: string) => [
     { id: expect.any(Number), line: `no_act: stop ${stop} — ${rootCause}` },
     { id: expect.any(Number), line: "completion report: (no outcome recorded)" },
@@ -806,7 +806,7 @@ it("after the second round the stop is read by its second judgment: the history'
   const [candidate] = listMemoryEntries(b.db, {});
   approveMemoryProposal(b.db, declared, { kind: "memory", op: "approve", candidate_id: candidate!.id, replaces: [] }, "approval", "webui", at);
   expect(readMemory(b.db, declared, { taskId: b.task.id, scope: "charts", agent: "deckhand" }, { ids: [candidate!.id] }, at).entries[0]?.case).toEqual({
-    decisions: ["deleted the fixtures"], tree_context: null, completion_report: null, human_stop: { reason: "deleting unrelated files" },
+    task_log: ["deleted the fixtures"], human_stop: { reason: "deleting unrelated files" },
   });
   expect(b.judged().map((j) => j.cause)).toEqual(["uncertain", "capability"]);
 });

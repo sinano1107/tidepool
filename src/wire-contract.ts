@@ -797,7 +797,7 @@ export interface WireContract {
       source: { kind: "commit"; ref: string; declared_repo?: string | null; declared_commit?: string | null } | { kind: "event" | "decision"; ref: number };
       /** Exemplar のみ(src/memory.ts の ExemplarAnnotation)。 */
       annotations?: Array<{
-        anchor: "whole" | { field: "decision" | "steering" | "tree_context" | "completion_report"; quote: string };
+        anchor: "whole" | { field: "decision" | "steering" | "task_log"; quote: string };
         polarity: "imitate" | "avoid";
         text: string;
         original?: { text: string; language: string };
@@ -830,10 +830,9 @@ export interface WireContract {
   "GET /api/settings/response-floors": {
     floors: Array<{ surface: "management" | "worker"; verb: string; count: number; last_at: string; max_bytes: number; last_task_id: string | null }>;
   };
-  /** 事例の case 描画(src/memory.ts の MemoryCase、ADR 0153 決定3): decision entry なら本文と steering、session なら decision 列。 */
+  /** 事例の case 描画(src/memory.ts の MemoryCase、ADR 0153 決定3): log の行なら本文と steering と session の記録、session なら記録だけ。 */
   "GET /api/settings/memory/cases/:event_id":
-    | { decision: string; steering: string[]; tree_context: string | null; completion_report: string | null }
-    | { decisions: string[]; tree_context: string | null; completion_report: string | null };
+    { task_log: string[] } & ({ decision: string; steering: string[] } | { decision?: undefined });
   "POST /api/settings/display-language": { language: string };
   "GET /api/settings/github": { loggedIn: boolean };
   /** 翻訳の呼び出し1回 = 1行(src/board-call-usage.ts の listTranslationUsage、ADR 0296 決定5 / ADR 0299 決定2)。created_at の古い順、同時刻は記録順。 */

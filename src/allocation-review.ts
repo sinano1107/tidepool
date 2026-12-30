@@ -1,11 +1,9 @@
 import type { BoardCallAnswer, BoardCallSetting } from "./board-call-usage.js";
 import type { Cause } from "./cause.js";
-import { renderPassedCompletionDoc } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { type EventPayload, getEvent, latestEventOfTask, listEvents } from "./events.js";
 import { episodeMarkerKinds, type MarkerKind } from "./precedent.js";
-import { withBridgedDecisions } from "./task-log-bridge.js";
-import { getTask } from "./tasks.js";
+import { type LogRow, taskLogRows, withoutNotes } from "./task-log-rows.js";
 import { type Tier, tierNameOf } from "./tier.js";
 
 /** 「この結果に対する実行設定は適切だったか」の4値(GLOSSARY.md「配分評価」)。
@@ -28,7 +26,7 @@ type Exited = Extract<EventPayload, { kind: "worker_exited" }>;
  *  Codex の session は `output_observations` と `actions` の欄を持たない —— 構造的に観測できない欄は外し、null は観測できたが観測しなかったときに限る(ADR 0432 決定4)。 */
 export interface AllocationReviewInput {
   verdict: string | null;
-  findings: string | null;
+  review_log: LogRow[];
   setting: Pick<
     Extract<EventPayload, { kind: "worker_spawned" }>,
     "provider" | "model" | "effort" | "source"
@@ -49,12 +47,12 @@ export interface AllocationClient {
   ): Promise<BoardCallAnswer<AllocationJudgment>>;
 }
 
-/** 入力の組み立て(ドメイン層の純関数、spec #541)。verdict は統合レビューの受理の値、findings はその作業記録(ADR 0551 決定6)、実行設定と出所は
+/** 入力の組み立て(ドメイン層の純関数、spec #541)。verdict は統合レビューの受理の値、review_log はその作業記録(ADR 0551 決定6)、実行設定と出所は
  *  被レビュー task の対象 `worker_spawned`、走った段はその `tier_id` の名前、usage はその session の `worker_exited`、
  *  行動列は Precedent のマーカー(compaction / commit)の計数。 */
 export function buildAllocationReviewInput(data: {
   verdict: string | null;
-  findings: string | null;
+  review_log: LogRow[];
   tier: Tier;
   spawned: Extract<EventPayload, { kind: "worker_spawned" }>;
   exited: Exited | undefined;
@@ -64,7 +62,7 @@ export function buildAllocationReviewInput(data: {
   const count = (kind: MarkerKind) => markers!.filter((m) => m === kind).length;
   const common = {
     verdict: data.verdict,
-    findings: data.findings,
+    review_log: data.review_log,
     setting: {
       provider: data.spawned.provider,
       model: data.spawned.model,
@@ -113,7 +111,7 @@ export function allocationTargets(db: Db): AllocationTarget[] {
   ).filter((r): r is AllocationTarget => r.spawned_event_id !== null);
 }
 
-/** 対象1件の入力: verdict は review の完了を出した記録の受理の値、findings は review の作業記録、実行設定は固定した session の
+/** 対象1件の入力: verdict は review の完了を出した記録の受理の値、review_log は review の作業記録(修理を立てた初回の指摘も含む、メモは指さない)、実行設定は固定した session の
  *  spawn、走った段はその id の名前(消した段も含む)、usage はその session の `worker_exited`、行動列はその session の Precedent のマーカー。 */
 export function allocationInput(db: Db, target: AllocationTarget): AllocationReviewInput {
   const spawned = getEvent(db, target.spawned_event_id)!.payload as Extract<EventPayload, { kind: "worker_spawned" }>;
@@ -125,8 +123,7 @@ export function allocationInput(db: Db, target: AllocationTarget): AllocationRev
     );
   return buildAllocationReviewInput({
     verdict: latestEventOfTask(db, target.review_task_id, "completion_reported")?.payload.review_outcome ?? null,
-    // BRIDGE(#5682): 修理を立てた初回の指摘も含めて、review の作業記録の全部
-    findings: renderPassedCompletionDoc(withBridgedDecisions(db, getTask(db, target.review_task_id)!), { report: "include" }),
+    review_log: withoutNotes(taskLogRows(db, target.review_task_id)),
     tier: tierNameOf(db, spawned.tier_id),
     spawned,
     exited,

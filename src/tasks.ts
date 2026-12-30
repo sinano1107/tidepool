@@ -13,7 +13,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
-import { type AuditVerdict, appendEvent, type CiPursuitStop, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, type EventRow, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type PickupProviderUsage, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, type ReviewOutcome, sessionRan, sessionTurnObservationsBySpawn, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
+import { type AuditVerdict, appendEvent, type CiPursuitStop, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, type EventRow, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type PickupProviderUsage, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, type ReviewOutcome, sessionRan, sessionTurnObservationsBySpawn, stopJudgments, type TaskScopedPayload, taskDecisionLog, taskLogEntries } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
 import { fenced } from "./fence.js";
 import { shortRef } from "./git.js";
@@ -32,6 +32,7 @@ import { normalizeText, whyBlank } from "./required-text.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
 import { CONSTRAINTS_ITEM, checkEndingLog, checkTaskLog, type DecisionRecord, displayOrder, type EndingLog, ITEMS_TO_ANSWER, type ItemToAnswer, NEEDS_REPAIR_ITEM, type ReviewLogRules, type TaskLog, type TaskLogContext, type TaskLogInput, type TaskLogVerb, unknownItem } from "./task-log.js";
 import { bridgedCompletion, bridgedHumanCompletion, decisionLine, recordsOutsideCompletions, withBridgedDecisions } from "./task-log-bridge.js";
+import { type LogRow, logRow, withoutNotes } from "./task-log-rows.js";
 import { isSettled, type TaskStatus, unsettledSql } from "./task-status.js";
 import { assertKnownTier, liveTierId, PRIORITIES, type Priority, proposalTierNames, type Tier, type TierId, tierNames } from "./tier.js";
 import {
@@ -6816,6 +6817,8 @@ type HistoryChildContext = TaskContent &
     premise_breach?: string;
     /** 決着した監査だけ(ADR 0273 決定3)。 */
     audit?: AuditVerdict;
+    /** 完了した受験者だけ: その作業記録。 */
+    task_log?: LogRow[];
   };
 
 /** 決着した監査 review の受理 / 却下と findings。他の task は何も足さない。 */
@@ -6903,7 +6906,22 @@ export function joinHistory(rows: readonly Omit<HistoryRow, "id">[]): TaskHistor
   return out;
 }
 
-/** 根拠の task の history(ADR 0273 決定9): その task 自身の判断ログの行(完了は描いた木の文脈つき)・配分評価の行を event の順に。子や
+/** task の作業記録の全部を event の順に。採点役と根拠の読み手の分なので、メモは指さない(ADR 0551 決定5)。通らなかった完了(指示の承認が rework と
+ *  答えた、など)には印を付ける。 */
+function acceptedLog(db: Db, task: Task): Map<number, LogRow> {
+  const passed = passedCompletionId(db, task);
+  return new Map(
+    withoutNotes(taskLogEntries(listEvents(db, task.id)).map(logRow)).map((row) => [row.id, "conclusion" in row && row.id !== passed ? { ...row, not_accepted: true } : row]),
+  );
+}
+
+/** 採点される答案(ADR 0253 決定4): 完了した受験者の作業記録と、完了の後に盤面が戻した指示の file(ADR 0466 決定9)。 */
+function scoredLog(db: Db, examinee: Task): Pick<HistoryChildContext, "task_log" | "instruction_files_reverted_by_board"> {
+  const reverted = examinee.instruction_files_reverted_by_board;
+  return examinee.status === "done" ? { task_log: [...acceptedLog(db, examinee).values()], ...(reverted && { instruction_files_reverted_by_board: reverted }) } : {};
+}
+
+/** 根拠の task の history(ADR 0273 決定9): その task 自身の判断ログの行と作業記録(1行の完了は描いた木の文脈つき)・配分評価の行を event の順に。子や
  *  受験者の行は載せない。Interview の根拠でない task は拒む。 */
 export function evidenceHistoryRows(db: Db, rootId: string, taskId: string) {
   const evidence = interviewFields(db, rootId)?.evidence_task_ids ?? [];
@@ -6913,8 +6931,12 @@ export function evidenceHistoryRows(db: Db, rootId: string, taskId: string) {
   const task = getTask(db, taskId)!;
   const passed = passedCompletionId(db, task);
   const { completion_report: _, ...view } = passedCompletionView(task);
+  const { tree_context: __, ...reverted } = view;
+  const log = acceptedLog(db, task);
   return listEvents(db, taskId).flatMap((event): Array<{ id: number; entry: object }> => {
     const { id, payload } = event;
+    const record = log.get(id);
+    if (record && !("line" in record)) return [{ id, entry: id === passed ? { ...record, ...reverted } : record }];
     if (isDecisionLogEntry(event)) {
       const entry = logHistoryEntry(event);
       return [{ id, entry: id === passed ? { ...entry, ...view } : entry }];
@@ -7001,7 +7023,7 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string)
       id: child.id,
       ...(child.premise_breach_decision !== null && { premise_breach: premiseBreachReason(db, child.id) }),
       // BRIDGE(#5682): 子の決定の行はこの読み手に届かないので、木の文脈に添える
-      ...(child.status === "done" && child.type === "work" ? passedCompletionView(withBridgedDecisions(db, child)) : {}),
+      ...(child.interview_target_id !== null ? scoredLog(db, child) : child.status === "done" && child.type === "work" ? passedCompletionView(withBridgedDecisions(db, child)) : {}),
       // 監査の受理 / 却下と findings(ADR 0273 決定3): 却下された root はこれを読んで出題し直す
       ...auditVerdict(db, child.id),
       ...(child.status === "done" && child.type === "question"

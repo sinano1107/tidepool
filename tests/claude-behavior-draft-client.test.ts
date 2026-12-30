@@ -9,7 +9,7 @@ const input: BehaviorDraftInput = {
   entry: { id: 7, line: "named the flag --dry" },
   actor: "deckhand",
   steering: ["always spell it --dry-run"],
-  decision_log: [{ id: 7, line: "named the flag --dry" }],
+  notes: [], commits: null, task_log: [{ id: 7, line: "named the flag --dry" }],
   memory_read: [],
   agent_definition: null,
   board_text: [],
@@ -19,7 +19,7 @@ const input: BehaviorDraftInput = {
   index: "- cli/ — how command-line flags are named",
 };
 
-const stopInput: StopBehaviorDraftInput = { human_stop: { reason: "r" }, decision_log: [], memory_read: [], agent_definition: null, board_text: [], task: null, skills: null, skills_followed: null, actions: null, index: null };
+const stopInput: StopBehaviorDraftInput = { human_stop: { reason: "r" }, notes: [], commits: null, task_log: [], memory_read: [], agent_definition: null, board_text: [], task: null, skills: null, skills_followed: null, actions: null, index: null };
 
 /** 省略可能な欄まで値を持つ入力 —— 入力の型の欄ごとの record の文がすべて出る(ADR 0432 決定4)。 */
 const rcaFindings: NonNullable<BehaviorDraftInput["rca_findings"]> = [
@@ -137,14 +137,14 @@ it("停止からの起草の prompt は理由を人間の証言として描き�
   });
   const stop: StopBehaviorDraftInput = {
     human_stop: { reason: "deleting files outside the workspace" },
-    decision_log: [{ id: 7, line: "chose plan B" }],
+    notes: [], commits: null, task_log: [{ id: 7, line: "chose plan B" }],
     memory_read: [],
     agent_definition: null,
     board_text: [],
     task: null,
     skills: null,
     skills_followed: null,
-    actions: { calls: [{ index: 0, tool: "Bash", args: "rm -rf ../other", failed: false }], decisions: [{ id: 7, position: 1, line: "chose plan B" }] },
+    actions: { calls: [{ index: 0, tool: "Bash", args: "rm -rf ../other", failed: false }], decisions: [{ id: 7, position: 1 }], notes: [] },
     rca_findings: [{ review: "auditor", task_id: "r", entries: [{ id: 10, line: "stop 9 → no guard on rm" }] }],
     index: "- workspace/ — where agents may write",
   };
@@ -181,7 +181,7 @@ it("停止と異議の起草の prompt は task を spawn で渡した文面と�
   expect(prompts[1]).toContain('"task": null');
 });
 
-it("停止と異議の起草の prompt は { id, line } の行の id と rca_findings の review / actor を説明し、異議だけが裁く行の actor を説明する(ADR 0322 決定5 / 追記、#2675)", async () => {
+it("停止と異議の起草の prompt は 行の id と rca_findings の review / actor を説明し、異議だけが裁く行の actor を説明する(ADR 0322 決定5 / 追記、#2675)", async () => {
   const prompts: string[] = [];
   const client = new ClaudeBehaviorDraftClient({
     exec: async (_command, _args, _env, input) => {
@@ -195,13 +195,13 @@ it("停止と異議の起草の prompt は { id, line } の行の id と rca_fin
   await client.draftFromStop(fullStopInput, setting);
 
   for (const prompt of prompts) {
-    expect(prompt).toContain("Decision-log lines come as { id, line } rows whose id is the board's entry id: a line naming entry 3 means the row whose id is 3, while memory entry 3 names a memory entry, not a row.");
+    expect(prompt).toContain("Each row's id is the board's entry id: text naming entry 3 means the row whose id is 3, while memory entry 3 names a memory entry, not a row. A row's line is one entry of the decision log as its author or the board wrote it.");
     expect(prompt).toContain("review is self when the review was assigned to the worker who made the decisions under review — its own account of why it decided, and actor names that worker");
     expect(prompt).toContain("or auditor when it was assigned not to that worker but to the board's reviewer role — an outside account; entries are");
   }
   expect(prompts[0]).toContain("The top-level actor is who wrote the objected entry");
   expect(prompts[1]).not.toContain("The top-level actor is who wrote the objected entry");
-  expect(prompts[1]).toContain("actions.decisions places each decision-log line (by its id) at its position");
+  expect(prompts[1]).toContain("actions.decisions places the decisions and findings of task_log in that sequence");
 });
 
 it.each([

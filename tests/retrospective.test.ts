@@ -49,6 +49,8 @@ const RCA_OUTCOME = `completion report: ${WORK_COMPLETION.completion.conclusion}
 const noAct = (entry: number, rootCause = RCA_ROOT_CAUSE) => `no_act: entries ${entry} — ${rootCause}`;
 /** 判事の入力の行(ADR 0322 決定5): 文を釘付けし、id は行の形だけを見る。 */
 const rows = (...lines: string[]) => lines.map((line) => ({ id: expect.any(Number), line }));
+/** 完了の記録の行 —— 欄の中身は tests/task-log-rows.test.ts。 */
+const completed = (conclusion: string) => expect.objectContaining({ id: expect.any(Number), conclusion, not_done: [] });
 /** 第2回の rca_findings の RCA 子1つ(self だけが assignee の actor を持つ)。 */
 const finding = (review: "self" | "auditor", ...lines: string[]) => ({ review, task_id: expect.any(String), ...(review === "self" && { actor: expect.any(String) }), entries: rows(...lines) });
 
@@ -346,7 +348,7 @@ it("Board call は異議されたエントリ本文・steering 列・当時の d
         entry: { id: first.id, line: "chose plan B" },
         actor: t.worker.id,
         steering: ["plan A was the agreed plan", "and plan B breaks the fixtures"],
-        decision_log: rows("chose plan B", "dropped the cache layer", "completion report: shipped plan B"),
+        notes: [], commits: null, task_log: [...rows("chose plan B", "dropped the cache layer"), completed("shipped plan B")],
         memory_read: [],
         agent_definition: null,
         board_text: [],
@@ -504,7 +506,7 @@ it("uncertain の entry は RCA 子がすべて決着した後に1度だけ第2�
     entry: { id: s.entry.id, line: "skipped the fixtures" },
     actor: t.worker.id,
     steering: ["bring the fixtures back"],
-    decision_log: rows("skipped the fixtures", "completion report: done as specified"),
+    notes: [], commits: null, task_log: [...rows("skipped the fixtures"), completed("done as specified")],
     memory_read: [],
     agent_definition: null,
     board_text: [],
@@ -603,7 +605,7 @@ it.each([
           entry: { id: s.entry.id, line: "skipped the fixtures" },
           actor: t.worker.id,
           steering: ["always keep the fixtures"],
-          decision_log: rows("skipped the fixtures", "completion report: done as specified"),
+          notes: [], commits: null, task_log: [...rows("skipped the fixtures"), completed("done as specified")],
           memory_read: [],
           agent_definition: null,
           board_text: [],
@@ -1374,7 +1376,7 @@ it("初回の帰責が失敗した未帰責の entry は、RCA 子がすべて�
     entry: { id: s.entry, line: "skipped the fixtures" },
     actor: DRAFT_WORKER,
     steering: ["always keep the fixtures"],
-    decision_log: rows("skipped the fixtures", "completion report: done as specified"),
+    notes: [], commits: null, task_log: [...rows("skipped the fixtures"), completed("done as specified")],
     memory_read: [],
     agent_definition: null,
     board_text: [],
@@ -2204,7 +2206,7 @@ it("2人の actor の行が同じ session で異議されると、第2回の rca
         ],
       ],
     ]);
-    expect(client.calls[0]!.input.rca_findings![0]!.entries.map((e) => e.line)).toEqual([noAct(deckhands, "finding from deckhand"), RCA_OUTCOME]);
+    expect(client.calls[0]!.input.rca_findings![0]!.entries).toEqual(rows(noAct(deckhands, "finding from deckhand"), RCA_OUTCOME));
     // toEqual は undefined の欄を無視するので、欄そのものが無いことを別に言う
     expect(client.calls[0]!.input.rca_findings![1]).not.toHaveProperty("actor");
   } finally {
@@ -2243,7 +2245,7 @@ it.each([
     await new Promise((resolve) => setImmediate(resolve));
 
     const material = {
-      decision_log: rows("skipped the fixtures"),
+      notes: [], commits: null, task_log: rows("skipped the fixtures"),
       steering: ["keep the fixtures"],
       rca_findings: [finding("self", noAct(entry, "finding from rca (self): t"), RCA_OUTCOME), finding("auditor", noAct(entry, "finding from rca (auditor): t"), RCA_OUTCOME)],
     };
@@ -2306,8 +2308,8 @@ it.each([
     }
 
     const judged = cause === "uncertain" ? 2 : 1;
-    expect(client.calls.map((c) => c.input.decision_log)).toEqual(Array(judged).fill(rows("skipped the fixtures")));
-    expect(drafter.calls.map((c) => c.input.decision_log)).toEqual(Array(retry ? 2 : 1).fill(rows("skipped the fixtures")));
+    expect(client.calls.map((c) => c.input.task_log)).toEqual(Array(judged).fill(rows("skipped the fixtures")));
+    expect(drafter.calls.map((c) => c.input.task_log)).toEqual(Array(retry ? 2 : 1).fill(rows("skipped the fixtures")));
     expect(listMemoryEntries(db, {}).map((m) => m.title)).toEqual(["Keep fixtures"]);
   } finally {
     db.close();
@@ -2332,7 +2334,7 @@ it("修理子の無い未帰責の異議群(cancelled の task への異議)も�
     refireRetrospectiveCalls(db, { ...noRetrospectiveCalls, attributionClient: client }, () => at);
     await new Promise((resolve) => setImmediate(resolve));
 
-    expect(client.calls.map((c) => c.input.decision_log)).toEqual([rows("skipped the fixtures")]);
+    expect(client.calls.map((c) => c.input.task_log)).toEqual([rows("skipped the fixtures")]);
   } finally {
     db.close();
   }
@@ -2366,7 +2368,7 @@ it("判断の行と記憶の行が混在した task の未帰責の異議群は�
     await new Promise((resolve) => setImmediate(resolve));
 
     const atCommit = [{ id: decision, line: "skipped the fixtures" }, { id: wrote, line: expect.stringContaining('"Skip fixtures"') }];
-    expect(client.calls.map((c) => c.input.decision_log)).toEqual([atCommit, atCommit]);
+    expect(client.calls.map((c) => c.input.task_log)).toEqual([atCommit, atCommit]);
   } finally {
     db.close();
   }

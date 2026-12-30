@@ -39,11 +39,11 @@ const observations = {
   refusals: ["cyber", null],
 };
 
-it("配分評価の入力は verdict・findings・実行設定と出所・走った段・usage・行動列マーカーの計数から組まれる", () => {
+it("配分評価の入力は verdict・review の作業記録・実行設定と出所・走った段・usage・行動列マーカーの計数から組まれる", () => {
   expect(
     buildAllocationReviewInput({
       verdict: "accepted with one nit",
-      findings: "## Outcome\n\nfine",
+      review_log: [{ id: 3, line: "fine" }],
       tier: "standard",
       spawned,
       exited: {
@@ -55,7 +55,7 @@ it("配分評価の入力は verdict・findings・実行設定と出所・走っ
     }),
   ).toEqual({
     verdict: "accepted with one nit",
-    findings: "## Outcome\n\nfine",
+    review_log: [{ id: 3, line: "fine" }],
     setting: {
       provider: "anthropic",
       model: "opus",
@@ -73,20 +73,20 @@ it("usage と Precedent の episode が無い(投影前の)session は null で�
   expect(
     buildAllocationReviewInput({
       verdict: null,
-      findings: null,
+      review_log: [],
       tier: "economy",
       spawned,
       exited: undefined,
       markers: null,
     }),
-  ).toMatchObject({ verdict: null, findings: null, tier: "economy", usage: null, actions: null, output_observations: null });
+  ).toMatchObject({ verdict: null, review_log: [], tier: "economy", usage: null, actions: null, output_observations: null });
 });
 
 it("復旧が transcript を読めなかった Claude の session は、exit に値があっても出力の観測をまとめて null にする(ADR 0432 決定2)", () => {
   expect(
     buildAllocationReviewInput({
       verdict: null,
-      findings: null,
+      review_log: [],
       tier: "economy",
       spawned,
       exited: { ...recordedExit, usage: null, ...observations, exit_observed: false, stream_read: false },
@@ -99,7 +99,7 @@ it("Claude の session は exit に差し替えと拒否が無ければ空の観
   expect(
     buildAllocationReviewInput({
       verdict: null,
-      findings: null,
+      review_log: [],
       tier: "economy",
       spawned,
       exited: {
@@ -116,7 +116,7 @@ it("Claude の session は exit に差し替えと拒否が無ければ空の観
 it("Codex の session は Episode や exit に値があっても、出力の観測と行動列の欄を入力に持たない(ADR 0432 決定2・4)", () => {
   const input = buildAllocationReviewInput({
     verdict: null,
-    findings: null,
+    review_log: [],
     tier: "economy",
     spawned: { ...spawned, harness: "codex", provider: "openai", model: "gpt-6.2-sol" },
     exited: { ...recordedExit, usage, ...observations },
@@ -175,9 +175,9 @@ function pendingAllocationReview() {
   return { db, at, work, review };
 }
 
-it("verdict は統合レビューの受理の値、findings は修理を立てた初回の指摘も含む作業記録の全部を読む(ADR 0551 決定6)", () => {
+it("verdict は統合レビューの受理の値、review_log は修理を立てた初回の指摘も含む作業記録の全部で、メモを指さない(ADR 0551 決定6)", () => {
   const { db, at, review } = pendingAllocationReview();
-  recordTaskLog(db, review, { findings: [{ finding: "the last line is lost", handling: "repair", repair_instruction: "read it" }] }, "fugu", at, "worker");
+  recordTaskLog(db, review, { findings: [{ finding: "the last line is lost", handling: "repair", repair_instruction: "read it", notes: [1] }] }, "fugu", at, "worker");
   const [repair] = humanDecomposeTaskViaWebui(db, review, { reason: "file the finding", children: [{ title: "fix it", purpose: "p", completion_criteria: "c" }] }, at);
   cancelTaskDirectly(db, repair!, null, at, {}, "webui");
   markPickedUp(db, review.id, at, "fugu");
@@ -187,7 +187,14 @@ it("verdict は統合レビューの受理の値、findings は修理を立て�
   const input = allocationInput(db, allocationTargets(db)[0]!);
 
   expect(input.verdict).toBe("repair_not_completed");
-  for (const said of [REVIEW_COMPLETION.completion.conclusion, "the docs lag (left: minor)", "the last line is lost (repair)"]) expect(input.findings).toContain(said);
+  const id = expect.any(Number);
+  expect(input.review_log).toEqual([
+    { id, finding: "the last line is lost", handling: "repair", repair_instruction: "read it" },
+    // 修理の子を立てた分解の行
+    { id, line: expect.any(String) },
+    expect.objectContaining({ id, finding: "the docs lag", handling: "left", reason: "minor" }),
+    expect.objectContaining({ id, conclusion: REVIEW_COMPLETION.completion.conclusion }),
+  ]);
 });
 
 /** 統合点レビューが完了した work task を1つ持つ盤面で、配分評価の Board call を sweep から撃つ。 */

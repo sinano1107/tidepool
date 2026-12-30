@@ -1224,6 +1224,32 @@ export type DecisionLogEntry = Omit<EventRow, "payload" | "task_id"> & {
 export const isDecisionLogEntry = (e: EventRow | undefined): e is DecisionLogEntry =>
   HUMAN_FACING_KINDS.some((k) => k === e?.kind);
 
+/** 異議を打てる行(ADR 0551 決定1): 判断ログの行と、作業記録の指摘1件。流し読みの一覧はまだ指摘を出さない(#5676)ので、判断ログの行とは別に置く。 */
+export type ObjectableEntry = Omit<DecisionLogEntry, "payload"> & {
+  payload: DecisionLogEntry["payload"] | Extract<EventRow["payload"], { kind: "finding_recorded" }>;
+};
+
+export const isObjectableEntry = (e: EventRow | undefined): e is ObjectableEntry => isDecisionLogEntry(e) || e?.kind === "finding_recorded";
+
+/** 作業記録の読み手に届く1件: 異議を打てる行と判明。 */
+export type TaskLogEntry = Omit<DecisionLogEntry, "payload"> & {
+  payload: ObjectableEntry["payload"] | Extract<EventRow["payload"], { kind: "fact_recorded" }>;
+};
+
+export const taskLogEntries = (events: readonly EventRow[]): TaskLogEntry[] =>
+  events.filter((e): e is TaskLogEntry => isObjectableEntry(e) || e.kind === "fact_recorded");
+
+/** `anchor` を決めた時点 —— session が読んだ記憶と skill は、これより前のものを数える(ADR 0551 帰結)。作業記録は session の終わりにまとめて
+ *  書かれるので、決定と指摘は、指すメモのうち一番遅いもので決まり、無ければ session 全体。ほかの行と停止はその event 自身。`inSession` の外の
+ *  (前の session の)メモは、この session の中の時点を言わないので数えない。 */
+export function decidedAt(anchor: Pick<EventRow, "id" | "payload">, events: readonly EventRow[], inSession: (e: EventRow) => boolean): number {
+  const { payload } = anchor;
+  const record = payload.kind === "finding_recorded" ? payload : payload.kind === "decision_logged" ? payload.decision : undefined;
+  if (!record) return anchor.id;
+  const notes = events.filter((e) => e.kind === "note_written" && record.notes?.includes(e.id) && inSession(e)).map((e) => e.id);
+  return notes.length > 0 ? Math.max(...notes) : Number.POSITIVE_INFINITY;
+}
+
 /** 帰責の回(異議群の帰責・停止の帰責に共通): 初回か、RCA の決着後の第2回か。 */
 export type AttributionRound = "initial" | "after_rca";
 

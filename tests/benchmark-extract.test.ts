@@ -7,12 +7,13 @@ import { currentRoot, type Exercise, extract, firstMetaReview, loadExercise, loa
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { type BoardCallUse, recordBoardCall } from "../src/board-call-usage.js";
 import { type Db, openDb } from "../src/db.js";
-import { appendEvent } from "../src/events.js";
+import { NO_DECLARATIONS } from "../src/declarations.js";
+import { appendEvent, type TaskScopedPayload } from "../src/events.js";
 import { registerLocalMergeQuestion } from "../src/landing.js";
 import { createBehaviorCandidate, defineMemoryByMetaReview, invalidateMemoryByMetaReview, proposeMemoryChange, readMemory, recordKnowledge, recordMemoryInjection, searchMemory } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
 import { questionKindOf } from "../src/question-kind.js";
-import { completeInterview, completeTask, getTask, listBoard, listChildren, logDecision, registerTask, retryInterviewRoot, settleQuestionAsObserved, type Task } from "../src/tasks.js";
+import { completeInterview, completeTask, getTask, listBoard, listChildren, logDecision, recordTaskLog, registerTask, retryInterviewRoot, settleQuestionAsObserved, type Task } from "../src/tasks.js";
 import { commitTriage, raiseObjection } from "../src/triage.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
@@ -272,6 +273,8 @@ it("fixture の stream.jsonl(Claude と Codex)から agent ごとの盤面の ve
       cost_usd: 0.7102510000000001,
       verbs: ["get_current_task", "log_decision", "log_decision", "log_decision", "complete_task"],
       memory: { injected: null, read: [] },
+      task_log: expect.any(Array),
+      notes: [],
       record: `sessions/${claudeTask}.${claudeSpawned}.md`,
     },
   ]);
@@ -285,6 +288,8 @@ it("fixture の stream.jsonl(Claude と Codex)から agent ごとの盤面の ve
       cost_usd: null,
       verbs: ["get_current_task", "read_memory", "log_decision", "read_memory", "search_memory", "complete_task"],
       memory: { injected: null, read: [] },
+      task_log: expect.any(Array),
+      notes: [],
       record: `sessions/${codexTask}.${codexSpawned}.md`,
     },
   ]);
@@ -958,7 +963,7 @@ it("どの課題の木にもどの節にも入らない worker session は未分
   const { record, sessionFiles } = extract(db, declared, scratch(), [{ exercise: exercise("work"), task_id: work, test_exit: 0 }], CONFIG, []);
 
   const path = `sessions/${stray}.${straySpawned}.md`;
-  expect(record.spend.unclassified).toEqual([{ task_id: stray, agent: "deckhand", harness: "codex", cost_usd: null, verbs: null, memory: { injected: null, read: [] }, record: path }]);
+  expect(record.spend.unclassified).toEqual([{ task_id: stray, agent: "deckhand", harness: "codex", cost_usd: null, verbs: null, memory: { injected: null, read: [] }, task_log: [], notes: [], record: path }]);
   // 未分類の session もファイルを持つ
   expect(sessionFiles.get(path)).toContain(stray);
 });
@@ -1064,4 +1069,20 @@ it("記録は含まないものの一文を持ち、Markdown の要約は課題�
   expect(markdown).toContain("- observation: moonshot 0.13\n");
   expect(markdown).toContain("- unclassified sessions: 1, codex 1 unpriced\n");
   expect(markdown).toContain("Calls without usage and the usage TUI's startup quota check are not included.");
+});
+
+it("session ごとに、書いた作業記録とメモが記録に出て、session のファイルでは文で読める", () => {
+  const db = openDb(":memory:");
+  const task = registerTask(db, { type: "work", title: "parser", purpose: "p", completion_criteria: "c" }, AT, "human", "webui");
+  const append = (payload: TaskScopedPayload) => appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "worker", payload, at: AT });
+  append(WORKER_SPAWNED);
+  const note = append({ kind: "note_written", body: "Which tokenizer?" });
+  recordTaskLog(db, task, { findings: [{ finding: "The CLI drops a line.", handling: "left", reason: "Out of scope.", notes: [note] }] }, "deckhand", AT, "worker");
+
+  const { record, sessionFiles } = extract(db, NO_DECLARATIONS, scratch(), [], CONFIG, []);
+
+  const [session] = record.spend.unclassified;
+  expect(session).toMatchObject({ task_log: [{ id: expect.any(Number), finding: "The CLI drops a line.", handling: "left", reason: "Out of scope.", notes: [note] }], notes: [{ id: note, note: "Which tokenizer?" }] });
+  const file = sessionFiles.get(session!.record)!;
+  for (const text of ["Which tokenizer?", "Finding (left): The CLI drops a line.\nReason: Out of scope."]) expect(file).toContain(text);
 });

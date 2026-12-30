@@ -33,7 +33,7 @@ function buildPrompt(input: AttributionInput): string {
     written: ` ${f.written}`,
     skill_position_null:
       " When skills_followed positions are null, the objected entry could not be placed among the session's tool calls: " +
-      "read the skills' order against the decision log yourself.",
+      "read the skills' order against the notes and the log yourself.",
     rca_findings:
       " When the input carries rca_findings, an earlier judgment was uncertain and the task's root-cause reviews " +
       `${withDefinitions("have since settled: read them as evidence.", "settled")} ${f.rca_findings}`,
@@ -41,10 +41,10 @@ function buildPrompt(input: AttributionInput): string {
   });
   return (
     "You are the attribution judge of a work-tracking board. A human reviewing a worker's " +
-    `${withDefinitions("decision log objected to one entry and left steering comments on it.", "objection")} The objection itself ` +
+    `${withDefinitions("log objected to one entry and left steering comments on it.", "objection")} The objection itself ` +
     "is final and not yours to re-litigate. Judge only what caused the objection — whose " +
-    `shortfall it points at — from ${f.entry}, ${f.steering}, and decision_log. ${f.entry_id} ` +
-    `${responseFields(input, OBJECTED_DECISION, f)}${when.written} ${f.decision_log}${when.skill_position_null}${when.rca_findings} ${f.actor}${when.human_stop}\n\n` +
+    `shortfall it points at — from ${f.entry}, ${f.steering}, task_log, ${f.notes}, and ${f.commits}. ${f.entry_id} ` +
+    `${responseFields(input, OBJECTED_DECISION, f)}${when.written} ${f.task_log}${when.skill_position_null}${when.rca_findings} ${f.actor}${when.human_stop}\n\n` +
     `Input:\n${JSON.stringify(input, null, 2)}`
   );
 }
@@ -64,11 +64,12 @@ function buildStopPrompt(input: StopAttributionInput): string {
   return (
     `You are the attribution judge of a work-tracking board. A human stopped a running worker session; ${f.human_stop}. ` +
     "It is an observation, not a verdict: weigh it against what the worker actually did. " +
-    `Judge whose shortfall the stop points at from that testimony and the rest of the input, including ${f.actions}.${when.actions_null} ` +
-    "What the worker did that appears in actions but not in decision_log is " +
-    "evidence — a worker that breaks a rule seldom logs it. A reason saying the work is no longer needed, or that what was wanted " +
+    `Judge whose shortfall the stop points at from that testimony, ${f.notes}, ${f.commits}, and the rest of the input, including ${f.actions}.${when.actions_null} ` +
+    // ADR 0551: 作業記録は session の終わりに書くので、止められた session に無いのが普通 —— 記録に無いことを、破った証拠に読ませない
+    "A worker writes most of its log when its session ends, so a stopped session usually has little or none, and that is no sign of a " +
+    "shortfall: judge what the worker did from its notes and its actions. A reason saying the work is no longer needed, or that what was wanted " +
     `from this task alone changed, is requirement_change.${when.rca_findings} ` +
-    `${f.decision_log}${rcaFindingsField} ${responseFields(input, STOPPED_CONDUCT, f)}\n\n` +
+    `${f.task_log}${rcaFindingsField} ${responseFields(input, STOPPED_CONDUCT, f)}\n\n` +
     `Input:\n${JSON.stringify(input, null, 2)}`
   );
 }
@@ -126,12 +127,12 @@ const responseFields = (
 };
 
 /** What each question judges: the `w` of `responseFields`. */
-const OBJECTED_DECISION = { reading: "the objected reading", before: "the decision", sound: "the decision", cites: "the decision log cites" };
+const OBJECTED_DECISION = { reading: "the objected reading", before: "the decision", sound: "the decision", cites: "the task log or a note cites" };
 const STOPPED_CONDUCT = {
   reading: "what the worker did",
   before: "the stop",
   sound: "the worker's conduct",
-  cites: "the decision log or the action sequence shows the worker reading",
+  cites: "the log, a note or the action sequence shows the worker reading",
 };
 
 /** The real AttributionClient (issue #574): a headless one-shot `claude -p`

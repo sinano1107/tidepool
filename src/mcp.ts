@@ -76,7 +76,7 @@ import {
 } from "./registry.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { nextDescription, packItems, readPosition } from "./response-budget.js";
-import { completeRca, materialStop, proposeFromMaterial, rcaMaterial, stopMaterialActions } from "./retrospective.js";
+import { completeRca, materialStop, proposeFromMaterial, rcaMaterial, rcaMaterialSessions, stopMaterialActions } from "./retrospective.js";
 import { type EffectiveAuthority, effectiveAuthority, roleOfTask } from "./role.js";
 import { completeRoutingReview, listAllocations, listRoutingCells, listRoutingShadow, proposeRoutingChange, readRoutingSettings, routingRepairVerbs } from "./routing-review.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
@@ -84,6 +84,7 @@ import type { Slot } from "./slot.js";
 import { createStatelessMcpRouter, wrapEveryVerb } from "./stateless-mcp.js";
 import type { SubagentCount } from "./subagent-ledger.js";
 import { type EndingLog, endingLogShape, ITEMS_TO_ANSWER, type ItemToAnswer, logTextSchema, TASK_LOG_VERBS, type TaskLogVerb, taskLogShape } from "./task-log.js";
+import { describeRows } from "./task-log-rows.js";
 import {
   assertEndingLog,
   assertPosable,
@@ -1057,6 +1058,11 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "An interrupted_by_limit is an earlier session of the task whose history lists it, cut off by a limit before it finished: limit is usage for a model usage limit, " +
         "and otherwise names a resource: the session reached the limit the board sets on it for one session, and amount_at_that_time is that limit as it was then, which may have changed since; session_records is the records the board keeps of a session, such as its transcript. " +
         (withheld.includes("note") ? "" : "A note is an open point this task wrote down with the note verb, or how one was answered. ") +
+        (attributedTaskId !== null && isRca(deps.db, attributedTaskId)
+          ? "material_sessions holds the record of each session your material comes from: material is the ids of that material, task_log the log the session " +
+            `wrote, notes the open points the worker wrote down while it worked and how they were answered, and commits the subjects of its commits (null when the board could not read them). ${describeRows("any")} `
+          : "") +
+        (attributedTaskId !== null && listExaminees(deps.db, attributedTaskId).length > 0 ? `An answer's task_log is the log its worker wrote. ${describeRows("without_notes")} ` : "") +
         "The histories and github_writes are read in rows: each child of a decision is one row (a decision without children is one row), and every other entry is " +
         "one row; the parent's rows come first, then github_writes, then this task's history. " +
         "github_writes lists the gh_issue_create, gh_issue_comment and gh_issue_edit calls that wrote to an issue or tried a dependency edge: those of this task's earlier sessions; " +
@@ -1097,7 +1103,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             // ADR 0310 決定4: 材料が停止の RCA には止められた session の行動列(無条件に読むので注入、ADR 0180)
             ...stopMaterialActions(deps.db, task.id),
             // ADR 0322 決定4: purpose の散文が名指す材料の id を、complete_rca の引数と同じ名前で
-            ...(isRca(deps.db, task.id) && { material: rcaMaterial(deps.db, task.id) }),
+            // ADR 0551 決定5: 材料の session の作業記録・メモ・commit の題
+            ...(isRca(deps.db, task.id) && { material: rcaMaterial(deps.db, task.id), material_sessions: rcaMaterialSessions(deps.db, deps, task.id) }),
             // ADR 0272 決定3 / ADR 0279 決定4: 修理子の射程(spawn の文面と同じ1行)。帰り先の無い task には何も足さない(ADR 0301 決定5)
             ...(isRepairType(task.type) && { [task.type]: REPAIR_NOTICES[task.type] }),
             // ADR 0321: 親の文面も pickup で凍結される。verb は issue も行の文面も読み直さない。
@@ -1570,7 +1577,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       {
         description: "Complete this Interview once every child has settled, in one call: score each done child against the rubric you " +
           "posed with its probe, as written — not against the best answer you saw, and not against each other — from its " +
-          "completion_report and tree_context alone. The board withholds which agent and model ran it; do not guess one. Write your findings in " +
+          "task_log alone, the log its worker wrote. How much a log holds is not a measure of the answer. The board withholds which agent and model ran it; do not guess one. Write your findings in " +
           "completion_report, naming for each answer what decided its score: the deliverable and its evidence, not the " +
           "confidence of the prose. scores lists every done child exactly once: child_id is the id the child carries in " +
           "get_current_task's history, and verdict is accepted when the deliverable meets the rubric, rejected when it does " +
@@ -1948,9 +1955,10 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     server.registerTool(
       "read_evidence_history",
       {
-        description: withDefinitions("Read the history of one of this Interview's evidence tasks (get_current_task's interview.evidence_task_ids): its own decisions, " +
-          "memory writes and premise breaches, its completion report with its tree_context and any instruction files the board reverted after that report, " +
+        description: withDefinitions("Read the history of one of this Interview's evidence tasks (get_current_task's interview.evidence_task_ids): the log it wrote, its " +
+          "memory writes and premise breaches, any instruction files the board reverted after its completion, " +
           "and the allocation reviews of its sessions, in the order they happened. " +
+          `The rows of its log are the records themselves. ${describeRows("without_notes")} ` +
           "A task that is not an evidence task of this Interview is refused. " +
           nextDescription("read_evidence_history", "history rows"), "premiseBreach", "interview"),
         inputSchema: { task_id: requiredTextSchema.optional(), next },
@@ -2053,8 +2061,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     {
       description: withDefinitions(`Read memory entries by id: text, path, and source. source_kind says who vouches for it: ${SOURCE_KIND_MEANINGS} — weigh it. ` +
         "A behavior's case is the example it was drafted from: the decision, the steering objections " +
-        "raised against it, and that session's tree_context and completion_report — or, for a whole session, its decisions " +
-        "in order with the tree_context and completion_report; case is null when there is none. " +
+        "raised against it, and task_log, the records that session wrote, one text each — or, for a whole session, its task_log " +
+        "alone; case is null when there is none. " +
         "An id whose entry was moved or restored returns the entry it now lives as, with requested_id " +
         "set to the id you asked for. Any other invalidated id returns no entry but a dropped item with " +
         "the reason — superseded, capability (it was wrong), environment / requirement_change (it went " +
@@ -2185,8 +2193,8 @@ function registerMemoryEntriesRead(server: McpServer, deps: McpDeps, run: MetaRe
     "read_memory_entries",
     {
       description: withDefinitions("Read memory entries by id, across every scope, addressee and state: each entry's row (the one a memory meta-review's list_memory_entries returns), plus case for a Behavior " +
-        "or Exemplar — the example it was drafted from (the decision, the steering objections raised against it, and that session's tree_context " +
-        "and completion_report, or a whole session's decisions in order with the tree_context and completion_report); null when there is none. An id whose entry was " +
+        "or Exemplar — the example it was drafted from (the decision, the steering objections raised against it, and task_log, the records that session wrote, " +
+        "one text each, or a whole session's task_log alone); null when there is none. An id whose entry was " +
         "moved or restored returns the entry it now lives as, with requested_id set to the id you asked for. Any other invalidated entry comes " +
         "back as it is, text included, with its invalidation_reason and successor_id. Ids that do not exist are listed in missing. " +
         "Entries come in id order. " +
@@ -2202,9 +2210,10 @@ function registerPrecedentRead(server: McpServer, deps: McpDeps, run: MetaReview
   server.registerTool(
     "list_precedents",
     {
-      description: withDefinitions("List the objected log rows from past worker sessions — decisions, completion reports, premise breaches and memory writes — whose objections were attributed: " +
-        "the line, objections and their attributed cause, the session outcome, and the memory entry ids read (memory_entries_read) and seen (memory_entries_seen) " +
-        "before the row (null when the session has no projected transcript). " +
+      description: withDefinitions("List the objected log entries from past worker sessions — decisions, findings, completions, premise breaches and memory writes — whose objections were attributed: " +
+        "the entry, objections and their attributed cause, the log of its session (task_log), whether its pull request was merged, and the memory entry ids read (memory_entries_read) and seen (memory_entries_seen) " +
+        "before the entry was decided (null when the session has no projected transcript). " +
+        `${describeRows("without_notes")} ` +
         "When the cause is memory, wrong_memory_entries names the ids of the entries the worker read and followed that were wrong; otherwise it is null. " +
         "Rows are limited to your subject: a routing meta-review or routing repair sees the rows of routing meta-reviews and their children, a memory meta-review " +
         "or memory repair every other row, and an Interview all of them. " +

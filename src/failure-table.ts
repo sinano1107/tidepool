@@ -1561,6 +1561,17 @@ const SESSION_RECORD_READS = {
   closedStderrTail: untypedOnly({ kind: "copied", issue: 5078 }),
   /** The directories a session may have left. Unreadable leaves them where they are. */
   sessionDirNames: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** The subjects of the commits a session made, for the judge of an objection and an RCA. Unreadable is an answer of its own (null), so that a
+   *  registry that cannot be read or a repo that is gone does not stop the judgment. */
+  sessionCommits: {
+    // `stopRaised`: a registry that cannot be read
+    ...counted({ kind: "copied", issue: 5672 }, "gitTool", "host", "stopRaised", "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
 } satisfies Record<string, ReadDeclaration>;
 
 /** The reads of a workbench, and the one before a fetch by sha. Human doors share all but `containmentWorkbench`. */

@@ -25,7 +25,7 @@ import {
 } from "../src/memory.js";
 import { completeTask, getTask, listChildren, logDecision, type MemoryProposal, pickupTask, registerTask } from "../src/tasks.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
-import { bundledObjection, HUMAN_WEBUI, rewriteTreeContext, STORED_TREE_CONTEXT_RENDERED, WORK_COMPLETION, WORKER_SPAWNED, writerTask } from "./harness.js";
+import { bundledObjection, HUMAN_WEBUI, WORK_COMPLETION, WORKER_SPAWNED, writerTask } from "./harness.js";
 
 
 /** meta-review の直接適用(issue #619 / ADR 0122 決定1)のドメイン層。verb への写像はサーバ境界
@@ -776,7 +776,7 @@ it("Behavior の提案の detail は、出所の event から描いた case を 
 
   const behavior = detail(drafted("Split migrations again", { event_id: objected }));
   expect(behavior).toContain(`Source: event ${objected} (`);
-  expect(behavior).toMatch(/\nNew text:\nSplit migrations again\.\nCase:\nDecision: split the migration into two commits\nSteering: .+\nTree context: \(none\)\nCompletion report: \(none\)\n/);
+  expect(behavior).toMatch(/\nNew text:\nSplit migrations again\.\nCase:\nDecision: split the migration into two commits\nSteering: .+\nTask log: \(none\)\n/);
 
   const text = { scope: null, path: "habits", title: "Split it", addressee: null, kind: "exemplar", annotations } as never;
   const exemplar = propose({ text, replaces: [drafted("Two commits", { event_id: objected })], based_on_decision: decision }).question_items![0]!.detail;
@@ -786,21 +786,20 @@ it("Behavior の提案の detail は、出所の event から描いた case を 
   expect(detail(drafted("Pin npm", { commit: "0a46a46" }))).not.toContain("Case:");
 });
 
-it("Exemplar の提案の detail の case は、出所の session の完了の木の文脈を保存した欄名で描いたものと完了報告を載せる(ADR 0453 決定4)", () => {
+it("Exemplar の提案の detail の case は、出所の session の作業記録を1件ずつ載せる(ADR 0551)", () => {
   const { db, task, decision, drafted } = drafts();
   const worked = pickupTask(db, registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "deckhand", at)!;
   // setup のみ: worker session の開始 event と、その session の完了
   const spawned = appendEvent(db, { taskId: worked.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
   logDecision(db, worked, "split the migration into two commits", "deckhand", at, "worker");
   completeTask(db, getTask(db, worked.id)!, WORK_COMPLETION, "deckhand", at, "worker");
-  rewriteTreeContext(db, worked.id);
 
-  const text = { scope: null, path: "habits", title: "Split the migration", addressee: null, kind: "exemplar", annotations } as never;
+  const text = { scope: null, path: "habits", title: "Split the migration", addressee: null, kind: "exemplar", annotations: [{ anchor: { field: "task_log", quote: "two commits" }, polarity: "imitate", text: "Split it." }] } as never;
   const replaces = [drafted("Split migrations", { event_id: spawned })];
   const proposed = proposeMemoryChange(db, declared, task.id, { op: "consolidate", text, replaces, based_on_decision: decision, rationale: "r" }, "auditor", at);
   const { detail } = getTask(db, proposed.question_id)!.question_items![0]!;
 
-  expect(detail).toContain(`Tree context: ${STORED_TREE_CONTEXT_RENDERED}\nCompletion report: ${WORK_COMPLETION.completion.conclusion}`);
+  expect(detail).toContain(`Task log:\n- split the migration into two commits\n- Completion: ${WORK_COMPLETION.completion.conclusion}\nChecked: `);
 });
 
 it.each([

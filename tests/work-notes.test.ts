@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
-import { evidenceHistoryRows, logDecision, taskVerbSwap, writeNote } from "../src/tasks.js";
+import { evidenceHistoryRows, isRca, logDecision, taskVerbSwap, writeNote } from "../src/tasks.js";
 import { boardReaders } from "./board-term-check.js";
 import { api, bootTidepool, callAsTask, GIT_FIXTURE_TEST_TIMEOUT, HOUR, mcpClient, memoryEntries, RESPONSE_BUDGET_BYTES, readFollowingNext, registerWork, runNow, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
@@ -89,9 +89,11 @@ it("tools/list は taskVerbSwap が伏せない読み手にだけ note を出し
     const client = await mcpClient(t.mcpBaseUrl, task.id);
     const { tools } = await client.listTools();
     await client.close();
+    // RCA は書かないが、材料の session のメモを読む(ADR 0551 決定5)
+    const readsNotes = isRca(t.db, task.id);
     const holds = !taskVerbSwap(t.db, task.id).withheld.includes("note");
     expect([reader, tools.some(({ name }) => name === "note")]).toEqual([reader, holds]);
-    if (!holds) expect([reader, tools.filter(({ description }) => /\bnotes?\b/.test(description ?? "")).map(({ name }) => name)]).toEqual([reader, []]);
+    if (!holds) expect([reader, tools.filter(({ description }) => /\bnotes?\b/.test(description ?? "")).map(({ name }) => name)]).toEqual([reader, readsNotes ? ["get_current_task"] : []]);
   }
 });
 

@@ -17,7 +17,7 @@ const input: AttributionInput = {
   entry: { id: 7, line: "chose plan B" },
   actor: "deckhand",
   steering: ["plan A was the agreed plan"],
-  decision_log: [{ id: 7, line: "chose plan B" }, { id: 8, line: "completion report: shipped plan B" }],
+  notes: [], commits: null, task_log: [{ id: 7, line: "chose plan B" }, { id: 8, line: "completion report: shipped plan B" }],
   memory_read: [],
   agent_definition: null,
   board_text: [],
@@ -30,7 +30,7 @@ const judgment = { cause: "requirement_change", evidence: "plan A was agreed aft
 
 const stopInput: StopAttributionInput = {
   human_stop: { reason: "plan A was agreed after the fact" },
-  decision_log: input.decision_log,
+  notes: [], commits: null, task_log: input.task_log,
   memory_read: [],
   agent_definition: null,
   board_text: [],
@@ -186,7 +186,7 @@ it.each(["agent_definition", "workspace_document"])("cause %s の判定は語彙
   await expect(client.judge(input, { provider: "anthropic", model: "fable", effort: "high" })).resolves.toHaveProperty("output", { cause, evidence: "e" });
 });
 
-it("prompt は agent_definition と workspace_document を説明し、盤面の文に従った結果は environment、文書は decision log が引いたときだけと言う(ADR 0291 決定1〜4 / ADR 0314 決定4・5)", async () => {
+it("prompt は agent_definition と workspace_document を説明し、盤面の文に従った結果は environment、文書は記録かメモが引いたときだけと言う(ADR 0291 決定1〜4 / ADR 0314 決定4・5)", async () => {
   const prompts: string[] = [];
   const client = new ClaudeAttributionClient({
     exec: async (_command, _args, _env, input) => {
@@ -213,7 +213,7 @@ it("prompt は agent_definition と workspace_document を説明し、盤面の�
     "authority.source (where that text came from: profile when it is a registry authority profile, reviewer when it is the board's own fixed reviewer Authority, repair when it is the board's own notice for a memory or routing repair task)",
   );
   expect(prompt).toContain("workspace_document is when a document placed in the task's workspace (AGENTS.md, a README) was itself wrong");
-  expect(prompt).toContain("only when the decision log cites that document");
+  expect(prompt).toContain("only when the task log or a note cites that document");
   expect(prompt).toContain(
     "following the board's own text the worker was given (board_text: the board's doctrine, protocol and any further section it was given, as given at its spawn) as written is environment, while misreading that text is capability",
   );
@@ -247,21 +247,23 @@ it("停止の帰責の prompt は理由を人間の証言と名乗らせ、要�
   });
   const stop: StopAttributionInput = {
     human_stop: { reason: "deleting files outside the workspace" },
-    decision_log: [{ id: 7, line: "chose plan B" }],
+    notes: [], commits: null, task_log: [{ id: 7, line: "chose plan B" }],
     memory_read: [],
     agent_definition: null,
     board_text: [],
     task: null,
     skills: null,
     skills_followed: null,
-    actions: { calls: [{ index: 0, tool: "Bash", args: "rm -rf ../other", failed: false }], decisions: [{ id: 7, position: 1, line: "chose plan B" }] },
+    actions: { calls: [{ index: 0, tool: "Bash", args: "rm -rf ../other", failed: false }], decisions: [{ id: 7, position: 1 }], notes: [] },
   };
 
   await expect(client.judgeStop(stop, { provider: "anthropic", model: "fable", effort: "high" })).resolves.toHaveProperty("output", judgment);
 
   expect(prompts[0]).toContain("human_stop.reason is the human's testimony");
   expect(prompts[0]).toContain("A reason saying the work is no longer needed, or that what was wanted from this task alone changed, is requirement_change");
-  expect(prompts[0]).toContain("What the worker did that appears in actions but not in decision_log is evidence");
+  // ADR 0551: 記録に無いことを、規則を破った証拠に読ませない
+  expect(prompts[0]).toContain("a stopped session usually has little or none, and that is no sign of a shortfall: judge what the worker did from its notes and its actions.");
+  expect(prompts[0]).not.toContain("seldom logs");
   expect(prompts[0]).toContain("memory is when a memory entry the worker read before the stop, and followed, was itself wrong");
   expect(prompts[0]).not.toContain("objected");
   expect(prompts[0]).toContain('"evidence" (string — the concrete observations your judgment rests on, in English)');
@@ -373,7 +375,7 @@ it("skill の欄の文は盤面の語(harness・transcript)を定義なしに使
   }
 });
 
-it("停止と異議の帰責の prompt は { id, line } の行の id と rca_findings の review / actor を説明し、異議だけが裁く行の actor を説明する(ADR 0322 決定5 / 追記、#2675)", async () => {
+it("停止と異議の帰責の prompt は 行の id と rca_findings の review / actor を説明し、異議だけが裁く行の actor を説明する(ADR 0322 決定5 / 追記、#2675)", async () => {
   const prompts: string[] = [];
   const client = new ClaudeAttributionClient({
     exec: async (_command, _args, _env, input) => {
@@ -387,7 +389,7 @@ it("停止と異議の帰責の prompt は { id, line } の行の id と rca_fin
   await client.judgeStop(fullStopInput, setting);
 
   for (const prompt of prompts) {
-    expect(prompt).toContain("Decision-log lines come as { id, line } rows whose id is the board's entry id: a line naming entry 3 means the row whose id is 3, while memory entry 3 names a memory entry, not a row.");
+    expect(prompt).toContain("Each row's id is the board's entry id: text naming entry 3 means the row whose id is 3, while memory entry 3 names a memory entry, not a row. A row's line is one entry of the decision log as its author or the board wrote it.");
     expect(prompt).toContain("review is self when the review was assigned to the worker who made the decisions under review — its own account of why it decided, and actor names that worker");
     expect(prompt).toContain("or auditor when it was assigned not to that worker but to the board's reviewer role — an outside account; entries are");
     // ADR 0432 決定4: auditor の所見は actor を持たないので、その null を説明する文も無い
@@ -395,7 +397,7 @@ it("停止と異議の帰責の prompt は { id, line } の行の id と rca_fin
   }
   expect(prompts[0]).toContain("The top-level actor is who wrote the objected entry");
   expect(prompts[1]).not.toContain("The top-level actor is who wrote the objected entry");
-  expect(prompts[1]).toContain("actions.decisions places each decision-log line (by its id) at its position");
+  expect(prompts[1]).toContain("actions.decisions places the decisions and findings of task_log in that sequence");
 });
 
 it.each([
@@ -452,7 +454,7 @@ const followed = (...rows: Array<Partial<NonNullable<AttributionInput["skills_fo
 });
 const skillRow = { tool: "Skill", args: "a" };
 const commandRow = { tool: "command_execution", args: "cat .agents/skills/a/SKILL.md" };
-const actions = (position: number | null): Variant => ({ actions: { calls: [], decisions: [{ id: 7, position, line: "chose plan B" }] } });
+const actions = (position: number | null): Variant => ({ actions: { calls: [], decisions: [{ id: 7, position }], notes: [] } });
 
 // ADR 0432 決定4: 一部の入力にしか要らない説明は、入力がその値を持つときだけ出る —— 値を持つ入力と持たない入力の対で言う
 it.each<[string, string, Variant, Variant, PromptName[]]>([
@@ -504,7 +506,7 @@ it.each<[string, string, Variant, Variant, PromptName[]]>([
   // 位置不明の読み方は異議の判事の prompt が持つ(ADR 0324 決定2)
   [
     "skills_followed の position の null",
-    "When skills_followed positions are null, the objected entry could not be placed among the session's tool calls: read the skills' order against the decision log yourself.",
+    "When skills_followed positions are null, the objected entry could not be placed among the session's tool calls: read the skills' order against the notes and the log yourself.",
     followed({ position: null }),
     followed({}),
     ["judge"],
