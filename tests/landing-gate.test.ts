@@ -15,6 +15,7 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
+  logLine,
   makeLandingWorkspace,
   makeWorkspace,
   mcpClient,
@@ -398,17 +399,8 @@ async function completeObjectedExternalWorkAndExpectNoPr(): Promise<any> {
   });
   const task = await registerWork(t, "ship the objected feature");
   await t.clock.advance(HOUR);
-  const worker = await mcpClient(t.mcpBaseUrl, task.id);
-  await worker.callTool({
-    name: "log_decision",
-    arguments: { line: "ship the implementation as written" },
-  });
-  await worker.close();
-  const entry = (await api(t.baseUrl, "GET", "/api/log")).json.entries.find(
-    (candidate: any) => candidate.task_id === task.id && candidate.kind === "decision_logged",
-  );
   await api(t.baseUrl, "POST", "/api/triage/objection", {
-    entry_id: entry.id,
+    entry_id: logLine(t, task.id, "ship the implementation as written"),
     comment: "the implementation still needs the agreed repair",
   });
   commitWork(checkoutOf(t.db, task.id), "feature.txt", "finished\n");

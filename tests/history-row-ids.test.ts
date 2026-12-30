@@ -24,11 +24,11 @@ it("2つの子を持つ判断の行は畳んでも decision_logged の id を名
 
   const rows = taskHistoryRows(db, parent.id);
   expect(rows.map((row) => row.entry)).toEqual([
-    expect.objectContaining({ id: decision!.id, decision: "split T" }),
-    expect.objectContaining({ id: decision!.id, decision: "split T" }),
+    expect.objectContaining({ id: decision!.id, decision: expect.stringContaining("split T") }),
+    expect.objectContaining({ id: decision!.id, decision: expect.stringContaining("split T") }),
   ]);
   expect(joinHistory(rows)).toEqual([
-    { id: decision!.id, decision: "split T", children: [expect.objectContaining({ id: a!.id, title: "A" }), expect.objectContaining({ id: b!.id, title: "B" })] },
+    { id: decision!.id, decision: expect.stringContaining("split T"), children: [expect.objectContaining({ id: a!.id, title: "A" }), expect.objectContaining({ id: b!.id, title: "B" })] },
   ]);
 });
 

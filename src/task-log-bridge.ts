@@ -27,14 +27,15 @@ export function bridgedCompletion({ facts = [], findings = [], completion }: Tas
 
 /** 通した完了に、その task の作業記録の決定を木の文脈の欄として足す —— 判断ログの行を並べて読まない読み手(兄弟の子・受験者を採点する root・PR)の分。
  *  通らなかった完了(指示の承認が rework と答えた、など)の決定も残す —— まだ効いていても、後の session が繰り返すとは限らない。どの完了のものかは、
- *  決定の後の最初の完了を出した記録で見る(同じ transaction で最後に書く)。通したのは最新のもの(`passedCompletionId`)。 */
+ *  決定の後の最初の完了を出した記録で見る(同じ transaction で最後に書く)。通したのは最新のもの(`passedCompletionId`)。
+ *  先に次の pickup があれば、質問や分解で終わった session の決定で、どの完了のものでもない。 */
 export function withBridgedDecisions<T extends PassedCompletion & { id: string }>(db: Db, task: T): T {
   const events = listEvents(db, task.id);
   const passed = latestEventOfTask(db, task.id, "completion_reported")?.id;
   const lines = events.flatMap(({ id, payload }) => {
     if (payload.kind !== "decision_logged" || !payload.decision) return [];
-    const reported = events.find((event) => event.id > id && event.kind === "completion_reported")?.id;
-    return [reported === passed ? payload.line : `${payload.line} (From a completion that was not accepted.)`];
+    const next = events.find((event) => event.id > id && (event.kind === "completion_reported" || event.kind === "task_picked_up"));
+    return [next?.kind !== "completion_reported" || next.id === passed ? payload.line : `${payload.line} (From a completion that was not accepted.)`];
   });
   return lines.length === 0 ? task : { ...task, tree_context: [...(task.tree_context ?? []), { name: "decisions", title: "Decisions", text: bullets(lines) }] };
 }

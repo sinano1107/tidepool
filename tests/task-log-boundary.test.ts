@@ -1,6 +1,8 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { TASK_LOG_VERBS } from "../src/task-log.js";
+import { boardReaders } from "./board-term-check.js";
 import {
   api,
   bootTidepool,
@@ -19,7 +21,7 @@ import {
   WORK_COMPLETION,
 } from "./harness.js";
 
-// work の完了の2回の呼び出し(ADR 0551 決定3): 1回目が返すもの、2回目が拒むときと終わらせるとき。検査の1つ1つは tests/task-log.test.ts。
+// work の session を終える verb の2回の呼び出し(ADR 0551 決定3): 1回目が返すもの、2回目が拒むときと終わらせるとき。検査の1つ1つは tests/task-log.test.ts。
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -31,10 +33,10 @@ const taskOf = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${
 const eventsOf = async (id: string): Promise<Array<{ kind: string }>> => (await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json;
 const note = async (taskId: string, body: string): Promise<number> => payload(await callAsTask(t, taskId, "note", { body })).event_id;
 /** 2回目を演じない client で1回だけ呼ぶ。 */
-async function callOnce(taskId: string, args: Record<string, unknown> = {}): Promise<any> {
+async function callOnce(taskId: string, args: Record<string, unknown> = {}, name = "complete_task"): Promise<any> {
   const client = await rawMcpClient(t.mcpBaseUrl, taskId);
   try {
-    return await client.callTool({ name: "complete_task", arguments: args });
+    return await client.callTool({ name, arguments: args });
   } finally {
     await client.close();
   }
@@ -135,4 +137,59 @@ it("1回目の後に盤面が終われば、失敗の質問がそのことを言
   await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["retry"] });
   await runNow(t, task.id);
   expect(payload(await callOnce(task.id, WORK_COMPLETION))).toMatchObject({ session_ended: false, notes: [] });
+});
+
+const QUESTION = { context: "c", questions: [{ title: "which datum?", options: ["low", "mean"], recommendation: "low" }] };
+
+it("どの verb から始めても1回目は session に1回だけで、2回目は違う verb でも、答えの無い項目があっても、記録を残して終わる", async () => {
+  t = await bootTidepool();
+  const task = await registerWork(t, "survey the harbor");
+  await t.clock.advance(HOUR);
+  const open = await note(task.id, "One basin or two?");
+
+  const first = payload(await callOnce(task.id, QUESTION, "escalate"));
+  expect(first).toMatchObject({ session_ended: false, notes: [{ id: open, note: "One basin or two?" }] });
+  expect(first.next_step).toContain("Then call escalate again, or another verb that ends the session, with the task log.");
+  expect(await questions(t)).toEqual([]);
+
+  const log = { facts: [{ fact: "a bar splits the harbor", notes: [open] }], findings: [{ finding: "the pier leaks", handling: "tracked", where: "docs/pier.md" }] };
+  const children = [{ title: "north basin", purpose: "p", completion_criteria: "c" }];
+  const split = payload(await callOnce(task.id, { reason: "the basins share nothing", children, ...log }, "decompose"));
+  expect(split).toMatchObject({ child_ids: [expect.any(String)], parent_status: "blocked", session_over: expect.any(String) });
+  const records = ["fact_recorded", "finding_recorded", "decision_logged"];
+  expect((await eventsOf(task.id)).map(({ kind }) => kind).filter((kind) => records.includes(kind))).toEqual(records);
+});
+
+it("完了のほかの verb の2回目も、verb の欄と記録の違反を一度に返し、verb 自身の拒否でも記録を残さず、session は続く", async () => {
+  t = await bootTidepool();
+  const task = await registerWork(t, "survey the harbor");
+  await t.clock.advance(HOUR);
+  await callOnce(task.id, {}, "decompose");
+  const before = (await eventsOf(task.id)).length;
+
+  const invalid = { reason: "x".repeat(201), children: [{ title: "north" }], facts: [{ fact: "f", answers: ["tides"] }], completion: WORK_COMPLETION.completion };
+  const refused = await callOnce(task.id, invalid, "decompose");
+  expect(refused.isError).toBe(true);
+  for (const line of ["reason: 201 characters", "children[0].purpose: ", 'facts[0].answers: "tides"', 'Unrecognized key: "completion"']) expect(refused.content[0].text).toContain(`\n- ${line}`);
+  const facts = [{ fact: "the chart names no datum" }];
+  expect((await callOnce(task.id, { context: "c", questions: [], facts }, "escalate")).isError).toBe(true);
+  expect(await eventsOf(task.id)).toHaveLength(before);
+  expect((await taskOf(task.id)).status).toBe("in_progress");
+  expect(payload(await callOnce(task.id, { ...QUESTION, facts }, "escalate"))).toMatchObject({ parent_status: "blocked" });
+});
+
+it("tools/list は work の読み手にだけ、終える verb に作業記録の欄を出して log_decision を出さず、説明でも触れない(ADR 0438 決定1)", async () => {
+  t = await bootTidepool();
+  for (const [reader, task] of boardReaders(t.db, t.clock.now())) {
+    const client = await rawMcpClient(t.mcpBaseUrl, task.id);
+    const { tools } = await client.listTools();
+    await client.close();
+    const work = task.type === "work";
+    expect([reader, tools.some(({ name }) => name === "log_decision")]).toEqual([reader, !work]);
+    if (work) expect([reader, tools.filter((tool) => JSON.stringify(tool).includes("log_decision")).map(({ name }) => name)]).toEqual([reader, []]);
+    const verbs: readonly string[] = TASK_LOG_VERBS;
+    for (const { name, inputSchema } of tools.filter(({ name }) => verbs.includes(name))) {
+      expect([reader, name, "facts" in (inputSchema.properties ?? {})]).toEqual([reader, name, work]);
+    }
+  }
 });

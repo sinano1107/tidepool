@@ -104,7 +104,7 @@ it("get_current_task の history に、完了済み work 子タスクの完了�
     expect(payload.history).toEqual([
       {
         id: expect.any(Number),
-        decision: "split into one child",
+        decision: expect.stringContaining("split into one child"),
         children: [
           {
             id: child.id,

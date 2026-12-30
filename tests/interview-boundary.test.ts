@@ -16,7 +16,7 @@ import { UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js
 import type { WorkspaceDeletionReferences } from "../src/workspace-create.js";
 import { leaks } from "./board-term-check.js";
 import { FakeContainerRuntime, noSkillPings, recordingSpawn, withHealthyUsage } from "./fakes.js";
-import { addSubmodule, api, type BootOptions, bootTidepool, breakCheckoutStaging, callAsTask, checkoutOf, children, claudeWorkerOnBoard, commit, commitWork, completeMetaReviews, driftable, expectPoseReclaimed, failGitCommits, GIT_FIXTURE_TEST_TIMEOUT, git, gitObjectFileCount, HOUR, leaveBaseline, makeRemoteBackedWorkspace, makeWorkspace, managementMcpClient, mcpClient, object, poseThroughAudit, QUIET_EXIT, questions, readFollowingNext, registerQuestion, rewriteTreeContext, routingMaterialViaWebui, runNow, STAGING_FAILURES, STORED_TREE_CONTEXT_RENDERED, servedQuarantineQuestion, sessionId, shimGit, startFirstMetaReviewViaWebui, submoduleSource, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
+import { addSubmodule, api, type BootOptions, bootTidepool, breakCheckoutStaging, callAsTask, checkoutOf, children, claudeWorkerOnBoard, commit, commitWork, completeMetaReviews, driftable, expectPoseReclaimed, failGitCommits, GIT_FIXTURE_TEST_TIMEOUT, git, gitObjectFileCount, HOUR, leaveBaseline, logLine, makeRemoteBackedWorkspace, makeWorkspace, managementMcpClient, mcpClient, object, poseThroughAudit, QUIET_EXIT, questions, readFollowingNext, registerQuestion, rewriteTreeContext, routingMaterialViaWebui, runNow, STAGING_FAILURES, STORED_TREE_CONTEXT_RENDERED, servedQuarantineQuestion, sessionId, shimGit, startFirstMetaReviewViaWebui, submoduleSource, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -276,7 +276,7 @@ it("根拠の history の読み口は根拠の task の判断・記憶の書き�
   const evidence = (await api(t.baseUrl, "POST", "/api/tasks", { type: "work", ...CHILD })).json;
   const other = (await api(t.baseUrl, "POST", "/api/tasks", { type: "work", ...CHILD })).json;
   await runNow(t, evidence.id);
-  await callAsTask(t, evidence.id, "log_decision", { line: "chose a hand-written lexer" });
+  logLine(t, evidence.id, "chose a hand-written lexer");
   // setup のみ: 記憶の書き込みの行(書く経路は tests/memory-write-record.test.ts)
   appendEvent(t.db, { taskId: evidence.id, actorId: "tako", origin: "worker", at: t.clock.now(), payload: { kind: "memory_written", line: "wrote knowledge #1 \"lexer\" at build (whole board)", created: [1], invalidated: [] } });
   commitWork(checkoutOf(t.db, evidence.id), "lexer.txt", "lexer\n");
@@ -1738,7 +1738,7 @@ async function lastExaminee() {
   });
   const client = await mcpClient(t.mcpBaseUrl, reader);
   try {
-    for (let i = 0; i < 15; i++) await client.callTool({ name: "log_decision", arguments: { line: `${i} ${"x".repeat(3_000)}` } });
+    for (let i = 0; i < 15; i++) logLine(t, reader, `${i} ${"x".repeat(3_000)}`);
     const pages = (await readFollowingNext(client, "get_current_task")).map((response) => response.payload);
     const pulls = [
       { name: "browse_memory", arguments: { prefix: "parser" } },

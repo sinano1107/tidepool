@@ -1,4 +1,4 @@
-import { api, HOUR, loggedEntry, mcpClient, memoryAttributedObjection, object, registerQuestion, registerWork } from "../tests/harness.js";
+import { api, HOUR, loggedEntry, logLine, memoryAttributedObjection, object, registerQuestion, registerWork } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
 // issue #230: エージェント著述の複数行散文が white-space の指定漏れで1行に
@@ -52,9 +52,7 @@ test("decision log のエントリが空行とインデントを含む複数行�
   const t = await boot();
   const work = await registerWork(t, "pre-wrap の適用範囲を決める");
   await t.clock.advance(HOUR);
-  const client = await mcpClient(t.mcpBaseUrl, work.id);
-  await client.callTool({ name: "log_decision", arguments: { line: MULTILINE_DECISION } });
-  await client.close();
+  logLine(t, work.id, MULTILINE_DECISION);
 
   await page.goto(t.baseUrl);
   const entry = page.getByText("全面 pre-wrap を採用し、markdown は描かない。");

@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { api, bootTidepool, HOUR, mcpClient, registerWork, type Tidepool, workCompletion } from "./harness.js";
+import { api, bootTidepool, HOUR, logLine, mcpClient, registerWork, type Tidepool, workCompletion } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -63,7 +63,7 @@ it("decompose stamps each child with the registering worker and the decision it 
   const decisions = log.entries.filter((e: any) => e.kind === "decision_logged");
   expect(decisions).toHaveLength(1);
   expect(decisions[0].task_id).toBe(parent.id);
-  expect(decisions[0].payload.line).toBe(decomposition.reason);
+  expect(decisions[0].payload.line).toContain(decomposition.reason);
 
   // every child records who registered it and which decision it rests on
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
@@ -166,12 +166,7 @@ it("a completion flows through the log as its own kind, carrying the one-line ou
   t = await bootTidepool();
   const task = await registerWork(t, "build the parser");
   await t.clock.advance(HOUR);
-  const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({
-    name: "log_decision",
-    arguments: { line: "kept the grammar LL(1)" },
-  });
-  await client.close();
+  logLine(t, task.id, "kept the grammar LL(1)");
   await completeVia(t, task.id);
 
   const log = (await api(t.baseUrl, "GET", "/api/log")).json;
@@ -188,10 +183,8 @@ it("the log keeps a read cursor that only ever advances", async () => {
   t = await bootTidepool();
   const task = await registerWork(t, "build the parser");
   await t.clock.advance(HOUR);
-  const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "log_decision", arguments: { line: "first decision" } });
-  await client.callTool({ name: "log_decision", arguments: { line: "second decision" } });
-  await client.close();
+  logLine(t, task.id, "first decision");
+  logLine(t, task.id, "second decision");
 
   // everything starts unread
   const before = (await api(t.baseUrl, "GET", "/api/log")).json;
@@ -211,9 +204,7 @@ it("the log is a filtered view of the event stream, not a copy in its own table"
   t = await bootTidepool();
   const task = await registerWork(t, "build the parser");
   await t.clock.advance(HOUR);
-  const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "log_decision", arguments: { line: "kept the grammar LL(1)" } });
-  await client.close();
+  logLine(t, task.id, "kept the grammar LL(1)");
   await completeVia(t, task.id);
 
   // the same records, byte for byte — same ids, same payloads, same
@@ -251,10 +242,16 @@ it("decompose refuses an empty child list and leaves the parent in the slot", as
   expect(board[0].status).toBe("in_progress");
 });
 
-it("log_decision records a one-line decision that appears in the log view", async () => {
-  t = await bootTidepool();
-  const task = await registerWork(t, "build the parser");
+/** log_decision を持つ task(ADR 0551 決定9: work は決定を作業記録に書く): slot に載った独立監査。 */
+async function runningAudit() {
+  const task = (await api(t.baseUrl, "POST", "/api/tasks", { type: "review", title: "audit the parser", purpose: "p", completion_criteria: "c" })).json;
   await t.clock.advance(HOUR); // picked up into the slot
+  return task;
+}
+
+it("log_decision records a one-line decision that appears in the log view", async () => {
+  t = await bootTidepool({ auditorName: "keeper" });
+  const task = await runningAudit();
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const res: any = await client.callTool({
     name: "log_decision",
@@ -267,7 +264,7 @@ it("log_decision records a one-line decision that appears in the log view", asyn
   const decisions = log.entries.filter((e: any) => e.kind === "decision_logged");
   expect(decisions).toHaveLength(1);
   expect(decisions[0].task_id).toBe(task.id);
-  expect(decisions[0].actor_id).toBe("fake-worker");
+  expect(decisions[0].actor_id).toBe("keeper");
   expect(decisions[0].payload.line).toBe(
     "chose recursive descent over a parser generator: no new build dep",
   );
@@ -275,8 +272,7 @@ it("log_decision records a one-line decision that appears in the log view", asyn
 
 it("log_decision returns the id of the event it appended, distinct per call", async () => {
   t = await bootTidepool();
-  const task = await registerWork(t, "build the parser");
-  await t.clock.advance(HOUR); // picked up into the slot
+  const task = await runningAudit();
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   // the same line twice: the id is what tells the two apart, not the text
   const first: any = await client.callTool({

@@ -3,9 +3,9 @@ import { passedCompletionView } from "../src/completion-records.js";
 import { openDb } from "../src/db.js";
 import { ITEMS_TO_ANSWER } from "../src/task-log.js";
 import { bridgedCompletion, decisionLine, withBridgedDecisions } from "../src/task-log-bridge.js";
-import { assertCompletable, completeTask, finishTask, getTask, reportCompletion, taskHistoryRows } from "../src/tasks.js";
+import { assertCompletable, completeTask, finishTask, getTask, recordTaskLog, reportCompletion, taskHistoryRows } from "../src/tasks.js";
 import { boardReaders } from "./board-term-check.js";
-import { decomposeTaskViaWorker, WORK_COMPLETION } from "./harness.js";
+import { decomposeTaskViaWorker, markPickedUp, WORK_COMPLETION } from "./harness.js";
 
 // BRIDGE(#5682): まだ移っていない読み手へ、作業記録から描く文。#5682 が file ごと消す。
 
@@ -61,4 +61,18 @@ it("通らなかった完了の決定は残し、通らなかったと付ける"
   const { tree_context } = passedCompletionView(withBridgedDecisions(db, getTask(db, child!.id)!));
   expect(tree_context).toContain("## Decisions\n\n- Stopped. Why: w. (From a completion that was not accepted.)\n- Passed. Why: w.");
   expect(tree_context!.match(/not accepted/g)).toHaveLength(1);
+});
+
+it("質問や分解で終わった session の決定は、後の session の完了が通らなくても、通らなかった完了のものとは言わない", () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-30T00:00:00.000Z");
+  const task = new Map(boardReaders(db, at)).get("work")!;
+  const completion = () => assertCompletable(db, getTask(db, task.id)!, WORK_COMPLETION, ITEMS_TO_ANSWER);
+  recordTaskLog(db, task, { decisions: [{ decision: "Asked first", why: "w" }] }, "deckhand", at, "worker");
+  markPickedUp(db, task.id, at);
+  reportCompletion(db, task, completion(), "deckhand", at, "worker");
+  markPickedUp(db, task.id, at);
+  reportCompletion(db, task, completion(), "deckhand", at, "worker");
+
+  expect(passedCompletionView(withBridgedDecisions(db, getTask(db, task.id)!)).tree_context).toBe("## Decisions\n\n- Asked first. Why: w.");
 });

@@ -4,7 +4,7 @@ import { type IssueListItem, PullRequestSearchError } from "../src/github.js";
 import type { AuthorityProfile } from "../src/registry.js";
 import { listChildren, registerTask, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
-import { api, bootTidepool, completeViaMcp, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, mcpClient, questions, queueWork, RESPONSE_BUDGET_BYTES, readFollowingNext, type Tidepool } from "./harness.js";
+import { api, bootTidepool, completeViaMcp, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, logLine, makeWorkspace, mcpClient, questions, queueWork, RESPONSE_BUDGET_BYTES, readFollowingNext, type Tidepool } from "./harness.js";
 
 // 盤面の GitHub の verb(ADR 0450 決定1・2・3)の盤面境界。どの操作が開くかの交わりは role.test.ts の表、伏せた事実の spawn の
 // 記録は worker-session.test.ts、開いた操作を運ぶ verb の面・伏せる理由の分類・1呼び出し1行の記録
@@ -443,7 +443,7 @@ it("書いたものの一覧が予算を超えると next で続き、親の his
   const task = queueWork(t, "file many findings");
   const worker = await pickUp(declare, task);
   const lines = (who: string) => Array.from({ length: 5 }, (_, i) => `${who} ${i} ${"x".repeat(3_000)}`);
-  for (const line of lines("work")) await worker.callTool({ name: "log_decision", arguments: { line } });
+  for (const line of lines("work")) logLine(t, task.id, line);
   const titles = Array.from({ length: 120 }, (_, i) => `finding ${i} ${"潮".repeat(200)}`);
   for (const title of titles) await worker.callTool({ name: "gh_issue_create", arguments: { title, body: "steps" } });
   await worker.close();

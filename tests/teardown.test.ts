@@ -173,7 +173,7 @@ it("最終 verb の着地後、同じ session の呼び出しは読取も含め�
 
   for (const call of [
     { name: "get_current_task", arguments: {} },
-    { name: "log_decision", arguments: { line: "one more thought" } },
+    { name: "note", arguments: { body: "one more thought" } },
     { name: "complete_task", arguments: WORK_COMPLETION },
   ]) {
     const refused: any = await client.callTool(call);

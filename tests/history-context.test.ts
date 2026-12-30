@@ -7,6 +7,7 @@ import {
   bootTidepool,
   completeIntegrationReviews,
   HOUR,
+  logLine,
   mcpClient,
   registerWork,
   rewriteTreeContext,
@@ -24,13 +25,9 @@ it("get_current_task exposes the current task's decisions as a chronological his
   const task = await registerWork(t, "chart the shoals");
   await t.clock.advance(HOUR);
 
+  logLine(t, task.id, "sound the western channel before plotting the route");
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   try {
-    await client.callTool({
-      name: "log_decision",
-      arguments: { line: "sound the western channel before plotting the route" },
-    });
-
     const result: any = await client.callTool({ name: "get_current_task", arguments: {} });
     const payload = JSON.parse(result.content[0].text);
     expect(payload.history).toEqual([
@@ -142,7 +139,7 @@ it("a child sees every sibling in registration-event order under its decision, i
     expect(payload.parent.history).toEqual([
       {
         id: expect.any(Number),
-        decision: "depth and current can be measured independently",
+        decision: expect.stringContaining("depth and current can be measured independently"),
         children: [
           {
             id: expect.any(String),
@@ -172,11 +169,8 @@ it("history orders decisions, completion, and children outside decomposition by 
   const parent = await registerWork(t, "publish the harbor chart");
   await t.clock.advance(HOUR);
 
+  logLine(t, parent.id, "publish soundings in fathoms");
   const parentClient = await mcpClient(t.mcpBaseUrl, parent.id);
-  await parentClient.callTool({
-    name: "log_decision",
-    arguments: { line: "publish soundings in fathoms" },
-  });
   await parentClient.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await parentClient.close();
 

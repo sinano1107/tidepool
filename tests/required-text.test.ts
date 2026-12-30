@@ -61,7 +61,7 @@ it("decomposition rejects blank reasons and stores trimmed decisions", () => {
     const input = { reason: " \t\n", children: [{ title: "child", purpose: "purpose", completion_criteria: "criteria" }] };
     expect(() => decomposeTask(db, parent, input, "worker", new Date(0), undefined, undefined, "worker", {})).toThrow();
     decomposeTask(db, parent, { ...input, reason: " split the work\n" }, "worker", new Date(0), undefined, undefined, "worker", {});
-    expect(listEvents(db, parent.id).find((event) => event.kind === "decision_logged")?.payload).toMatchObject({ line: "split the work" });
+    expect(listEvents(db, parent.id).find((event) => event.kind === "decision_logged")?.payload).toMatchObject({ decision: { why: "split the work" } });
   } finally { db.close(); }
 });
 

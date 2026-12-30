@@ -119,7 +119,7 @@ it("record_knowledge はメモの id を出所に取り、自身の task のメ�
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const { tools } = await client.listTools();
   await client.close();
-  expect(tools.find(({ name }) => name === "record_knowledge")!.description).toContain("such as one log_decision or note returned");
+  expect(tools.find(({ name }) => name === "record_knowledge")!.description).toContain("such as one note returned");
 });
 
 it("根拠の task の history を読む Interview の root には、その task のメモが届かない", () => {
