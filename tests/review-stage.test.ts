@@ -8,6 +8,7 @@ import {
   continueDecomposition,
   declarePremiseBreach,
   decomposeTask,
+  escalateTask,
   getTask,
   listChildren,
   logDecision,
@@ -18,7 +19,7 @@ import {
 } from "../src/tasks.js";
 import { abandonRepair, answerQuestionViaWebui, decomposeTaskViaWorker, endLandingByWorkspaceDeletion, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, WORK_COMPLETION } from "./harness.js";
 
-/** 修理子を立てうる review の段階(GLOSSARY.md「レビューの段階」、ADR 0468)—— 修理子1つの床と見届けの床・面。 */
+/** 修理子を立てうる review の段階(GLOSSARY.md「レビューの段階」、ADR 0468)—— 修理子1つの床と、完了した修理の回数の床・面。 */
 
 const NOW = new Date("2026-12-07T00:00:00.000Z");
 const FIX = { title: "fix", purpose: "p", completion_criteria: "c" };
@@ -63,18 +64,18 @@ it.each(REVIEWS)("%s の2回目の分解は、修理子が未決着なら拒ま�
   const review = make(db);
   const [repair] = decompose(db, review, [FIX]);
 
-  expect(() => decompose(db, review, [FIX])).toThrow(`this review already has repair task ${repair!.id} (todo): wait for it to settle`);
+  expect(() => decompose(db, review, [FIX])).toThrow(`a review files one repair task at a time, and this review already has repair task ${repair!.id} (todo): wait for it to settle`);
   expect(listChildren(db, review.id)).toHaveLength(1);
 });
 
-it("人間が立てた修理子が完了し最後の修理子が cancelled なら、agent の分解は完了した修理子を名指して review を完了せよと拒まれる(ADR 0468 決定3)", () => {
+it("人間が立てた修理子が完了し最後の修理子が cancelled でも、完了した修理が1回なら agent はもう1度修理を立てられる(ADR 0551 決定6)", () => {
   const db = openDb(":memory:");
   const review = integrationReview(db);
   const [fixed, dropped] = humanDecomposeTaskViaWebui(db, review, { reason: "file the findings", children: [FIX, { ...FIX, title: "fix 2" }] }, NOW);
   completeTask(db, fixed!, WORK_COMPLETION, "reef-crab", NOW, "worker");
   cancelTaskDirectly(db, dropped!, null, NOW, {}, "webui");
 
-  expect(() => decompose(db, review, [FIX])).toThrow(`this review already has repair task ${fixed!.id} (done): complete the review`);
+  expect(decompose(db, review, [FIX])).toHaveLength(1);
 });
 
 it.each(REVIEWS)("%s の分解は、修理子を承認待ちの question があるあいだ拒まれ、却下された後は初回として通る(ADR 0468 決定3)", (_, make) => {
@@ -160,30 +161,53 @@ it.each([
 
 const SPLIT_VERBS = ["decompose", "redecompose", "continue_decomposition"] as const;
 
-/** 修理子が完了し、review が見届けにいる。 */
-function inspecting(db: Db, review: Task): Task {
-  const [repair] = decompose(db, review, [FIX]);
-  completeTask(db, repair!, WORK_COMPLETION, "reef-crab", NOW, "worker");
-  return getTask(db, review.id)!;
+/** review が修理を1つ立て、それが完了する。 */
+function repairOnce(db: Db, review: Task): void {
+  completeTask(db, decompose(db, review, [FIX])[0]!, WORK_COMPLETION, "reef-crab", NOW, "worker");
 }
+const withheldSplitVerbs = (db: Db, review: Task) => SPLIT_VERBS.filter((verb) => taskVerbSwap(db, review.id).withheld.includes(verb));
 
-it.each(REVIEWS)("%s の見届けでは分解の verb 3つが taskVerbSwap で伏せられる(ADR 0468 決定4)", (_, make) => {
+it.each(REVIEWS)("%s の見届けは、完了した修理が2回に達するまで修理を立てられ、達したら分解の verb 3つが伏せられて、呼び出しは回数を言う文で拒まれる(ADR 0551 決定6 / ADR 0468 決定4)", (_, make) => {
   const db = openDb(":memory:");
-  const review = inspecting(db, make(db));
+  const review = make(db);
+  repairOnce(db, review);
+  expect(withheldSplitVerbs(db, review)).toEqual([]);
 
-  expect(taskVerbSwap(db, review.id).withheld).toEqual(expect.arrayContaining([...SPLIT_VERBS]));
+  repairOnce(db, review);
+  expect(withheldSplitVerbs(db, review)).toEqual(SPLIT_VERBS);
+  const refusal = "this review can file no more repair now: 2 of its repair tasks have completed";
+  const current = getTask(db, review.id)!;
+  // 開いた破綻が無いので、redecompose と continue_decomposition は回数の床が無くても拒まれる —— 文で回数の床を確かめる
+  expect(() => decompose(db, review, [FIX])).toThrow(refusal);
+  expect(() => redecomposeViaWorker(db, review, [FIX])).toThrow(refusal);
+  expect(() => continueDecomposition(db, current, "keep it", "fugu", NOW, "worker")).toThrow(refusal);
+  expect(listChildren(db, review.id).filter(({ type }) => type === "work")).toHaveLength(2);
 });
 
-it.each(REVIEWS)("%s の見届けでは分解の verb 3つの呼び出しが、段階を名指す文で拒まれる(ADR 0468 決定4)", (_, make) => {
+it("人間が取りやめた修理は回数に数えない(ADR 0551 決定6)", () => {
   const db = openDb(":memory:");
-  const review = inspecting(db, make(db));
-  const before = listChildren(db, review.id).length;
+  const review = integrationReview(db);
+  repairOnce(db, review);
+  abandonRepair(db, decompose(db, review, [FIX])[0]!, NOW);
+  expect(withheldSplitVerbs(db, review)).toEqual([]);
 
-  // 見届けには開いた破綻が無いので、redecompose と continue_decomposition は段階の床が無くても拒まれる —— 文で段階の床を確かめる
-  expect(() => decompose(db, review, [FIX])).toThrow("this review is in inspection");
-  expect(() => redecomposeViaWorker(db, review, [FIX])).toThrow("this review is in inspection");
-  expect(() => continueDecomposition(db, review, "keep it", "fugu", NOW, "worker")).toThrow("this review is in inspection");
-  expect(listChildren(db, review.id)).toHaveLength(before);
+  repairOnce(db, review);
+  expect(withheldSplitVerbs(db, review)).toEqual(SPLIT_VERBS);
+});
+
+it("2回に達した review の質問に人間が答えると、そこからまた2回まで修理を立てられる(ADR 0551 決定6)", () => {
+  const db = openDb(":memory:");
+  const review = integrationReview(db);
+  repairOnce(db, review);
+  repairOnce(db, review);
+  const question = escalateTask(db, getTask(db, review.id)!, { context: "c", questions: [{ title: "repair again?", options: ["yes", "no"], recommendation: "yes" }] }, "fugu", NOW, "worker");
+  expect(withheldSplitVerbs(db, review)).toEqual(SPLIT_VERBS);
+
+  answerQuestionViaWebui(db, question, ["yes"], NOW);
+  repairOnce(db, review);
+  expect(withheldSplitVerbs(db, review)).toEqual([]);
+  repairOnce(db, review);
+  expect(withheldSplitVerbs(db, review)).toEqual(SPLIT_VERBS);
 });
 
 it("破綻の判断待ちでは redecompose と continue_decomposition が開いたまま(ADR 0468 決定4)", () => {

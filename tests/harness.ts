@@ -70,7 +70,7 @@ import { type BoardCallers, type ServerOptions, startServer, type WorkerFactory 
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import type { Slot } from "../src/slot.js";
 import { claudeSubagents, codexSubagents } from "../src/subagent-ledger.js";
-import { ITEMS_TO_ANSWER } from "../src/task-log.js";
+import { ITEMS_TO_ANSWER, type ItemToAnswer } from "../src/task-log.js";
 import {
   answerQuestion,
   assertCompletable,
@@ -81,6 +81,7 @@ import {
   fillEmptyWorkspace,
   finishTask,
   getTask,
+  givenFindingItems,
   humanDecomposeTask,
   interviewRoomPath,
   interviewRootIdOf,
@@ -2290,9 +2291,15 @@ export const writeObservations = (db: Db, taskId: string) =>
 export const readOnlyResidues = (db: Db, taskId: string) =>
   listEvents(db, taskId).map(({ payload }) => payload).filter(({ kind }) => kind === "task_checkout_read_only_residue");
 
-/** work は木の文脈も書く(ADR 0453 決定2)。 */
+/** 渡された指摘の項目(ADR 0551 決定4)の全部に、1つの指摘の記録で答える。項目が無ければ空。 */
+const answeringFindings = (items: readonly ItemToAnswer[]) => {
+  const answers = items.flatMap(({ item, finding }) => (finding === undefined ? [] : [item]));
+  return answers.length > 0 ? { findings: [{ finding: "the given findings", handling: "fixed" as const, reason: "they are repaired", answers }] } : {};
+};
+
+/** work は木の文脈も書く(ADR 0453 決定2)。レビューの修理は、渡された指摘にも答える。 */
 export async function completeViaMcp(t: Tidepool, taskId: string, work = true): Promise<any> {
-  return callAsTask(t, taskId, "complete_task", work ? WORK_COMPLETION : REPORT_ONLY_COMPLETION);
+  return callAsTask(t, taskId, "complete_task", work ? { ...WORK_COMPLETION, ...answeringFindings(givenFindingItems(t.db, getTask(t.db, taskId)!)) } : REPORT_ONLY_COMPLETION);
 }
 
 /** 直すものが無いレビューの初回の完了(ADR 0551 決定6)。 */
@@ -2301,8 +2308,11 @@ export const REVIEW_COMPLETION = {
   needs_repair: "no" as const,
 };
 
-/** 言うことの無いレビューの完了 —— 「直すものがあるか」は、今の段階が問うときだけ答える。 */
-export const reviewCompletion = (db: Db, review: Task) => (itemsToAnswerOf(db, review, []).length > 0 ? REVIEW_COMPLETION : { completion: REVIEW_COMPLETION.completion });
+/** 言うことの無いレビューの完了 —— 今の段階が問う項目に答える: 初回は「直すものがあるか」、見届けは渡した指摘の1件ずつ。 */
+export const reviewCompletion = (db: Db, review: Task) => {
+  const items = itemsToAnswerOf(db, review, []);
+  return items.some(({ values }) => values) ? REVIEW_COMPLETION : { completion: REVIEW_COMPLETION.completion, ...answeringFindings(items) };
+};
 
 /** レビューが、直す指摘1つから修理の task を立てる decompose の引数(ADR 0551 決定11)。 */
 export const repairFiling = (repair: { title: string; assignee?: string }) => ({

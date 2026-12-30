@@ -11,6 +11,7 @@ import {
   bootTidepool,
   claudeWorkerOnBoard,
   completeIntegrationReviewViaMcp,
+  completeViaMcp,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
@@ -21,7 +22,6 @@ import {
   registerWork,
   repairFiling,
   type Tidepool,
-  WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
@@ -34,21 +34,11 @@ afterEach(async () => {
   await t?.stop();
 });
 
-/** Complete the slot task via MCP with a completion report and a tree context. */
-async function completeVia(t: Tidepool, taskId: string) {
-  const client = await mcpClient(t.mcpBaseUrl, taskId);
-  await client.callTool({
-    name: "complete_task",
-    arguments: WORK_COMPLETION,
-  });
-  await client.close();
-}
-
 it("flag の無いルート work の完了でも Auditor 宛ての統合点レビューが生成される", async () => {
   t = await bootTidepool();
   const task = await registerWork(t, "integration", "greenhouse");
   await t.clock.advance(HOUR);
-  await completeVia(t, task.id);
+  await completeViaMcp(t, task.id);
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   expect(board.filter((x: any) => x.type === "review" && x.parent_id === task.id)).toMatchObject([
     { assignee: "fugu", raw_assignee: null, workspace: "greenhouse" },
@@ -78,7 +68,7 @@ it.each([false, true])(
       })
     ).json;
     await t.clock.advance(HOUR);
-    await completeVia(t, child.id);
+    await completeViaMcp(t, child.id);
     expect(
       (await api(t.baseUrl, "GET", "/api/tasks")).json.filter(
         (x: any) => x.type === "review" && x.parent_id === child.id,
@@ -107,7 +97,7 @@ it("review_by は flag から独立し、指定した reviewer ごとに1本生�
   ).json;
   expect(task.review_by).toEqual(["security", "standards"]);
   await t.clock.advance(HOUR);
-  await completeVia(t, task.id);
+  await completeViaMcp(t, task.id);
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   expect(
     board
@@ -130,7 +120,7 @@ it("受理は統合点レビューがすべて完了するまで偽で、最後�
   const accepted = async () => (await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.accepted;
   expect(await accepted()).toBe(false);
   await t.clock.advance(HOUR);
-  await completeVia(t, task.id);
+  await completeViaMcp(t, task.id);
   expect(await accepted()).toBe(false);
   const reviews = (await api(t.baseUrl, "GET", "/api/tasks")).json.filter(
     (x: any) => x.type === "review" && x.parent_id === task.id,
@@ -148,7 +138,7 @@ it("受理は統合点レビューがすべて完了するまで偽で、最後�
         (x: any) => x.title === "repair",
       );
       await t.clock.advance(HOUR);
-      await completeVia(t, repair.id);
+      await completeViaMcp(t, repair.id);
       expect(await accepted()).toBe(false);
       await t.clock.advance(HOUR);
     }
@@ -177,7 +167,7 @@ it("review の公開注入 context は対象 worker のモデル・価格・実�
     at: t.clock.now(),
     payload: { ...WORKER_SPAWNED, model: "subject-model-secret" },
   });
-  await completeVia(t, task.id);
+  await completeViaMcp(t, task.id);
   appendEvent(t.db, {
     taskId: task.id,
     actorId: "reef-crab",
@@ -496,7 +486,7 @@ it("decompose で review_flag: true 登録された子の完了時に、既存�
     (x: any) => x.title === "wire the moisture sensor",
   );
   await t.clock.advance(HOUR); // child picked up into the slot
-  await completeVia(t, child.id);
+  await completeViaMcp(t, child.id);
 
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   const review = board.find((x: any) => x.type === "review" && x.parent_id === child.id);

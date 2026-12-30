@@ -3,11 +3,12 @@ import { requiredTextSchema } from "./required-text-schema.js";
 import type { ReviewStage } from "./tasks.js";
 
 /** 答える項目の宣言1つ(ADR 0551 決定4)。`item` は記録が答える名前、`question` は worker が読む問い。`values` を持つ項目には、記録でなく、項目と同じ名前の
- *  欄にその値の1つで答える。 */
+ *  欄にその値の1つで答える。`finding` を持つ項目は、修理に渡した指摘1件(その event の id)で、「該当なし」とは答えられない。 */
 export interface ItemToAnswer {
   item: string;
   question: string;
   values?: readonly string[];
+  finding?: number;
 }
 
 /** レビューの初回の、ただ1つの答える項目(spec #5662「答える項目」)。 */
@@ -99,7 +100,7 @@ export interface ReviewLogRules {
   stage: ReviewStage | "repair_unsettled";
   /** 扱い「直す」: `filed` はこの呼び出しが修理を立てる、`recorded` は記録だけ残せる、`refused` は選べない理由。 */
   repair: "filed" | "recorded" | { refused: string };
-  /** 直すものがあるとき、完了でなく呼ぶ分解の verb。分解の verb を持たない review(ADR 0301)には無く、直すものがあっても完了できる。 */
+  /** 直すものがあるとき、完了でなく呼ぶ分解の verb。分解の verb を持たない review(ADR 0301 と、修理が2回に達した review)には無い。 */
   repairVerb?: "decompose" | "redecompose";
 }
 
@@ -241,6 +242,9 @@ function check<T>(schema: z.ZodType, input: unknown, { items, answeredByActs, is
   if (review) out.push(...reviewViolations(review, raw.needs_repair, findings, completes));
 
   const known = new Set(items.map(({ item }) => item));
+  const givenFindings = new Set(items.flatMap(({ item, finding }) => (finding === undefined ? [] : [item])));
+  // spec #5662「答える項目」: レビューは扱いを持つ記録で答える。修理はどの種類の記録で答えてもよい
+  const findingAnswer = review ? "a record in findings, which gives its handling" : "a record";
   const answered = new Set<string>();
   const records: Array<[string, Record<string, unknown>]> = [
     ...facts.map((record, i): [string, typeof record] => [`facts[${i}]`, record]),
@@ -250,7 +254,8 @@ function check<T>(schema: z.ZodType, input: unknown, { items, answeredByActs, is
   ];
   for (const [at, { answers, notes }] of records) {
     for (const name of strings(list(answers))) {
-      if (known.has(name)) answered.add(name);
+      if (review && givenFindings.has(name) && !at.startsWith("findings[")) out.push(`${at}.answers: ${name} is a finding; answer it with ${findingAnswer}`);
+      else if (known.has(name)) answered.add(name);
       else out.push(`${at}.answers: ${unknownItem(name, items)}`);
     }
     for (const id of list(notes)) if (Number.isInteger(id) && !isOwnNote(id as number)) out.push(`${at}.notes: ${id} is not the event id of a note of this task`);
@@ -258,6 +263,7 @@ function check<T>(schema: z.ZodType, input: unknown, { items, answeredByActs, is
   const nothing = strings(list(raw.nothing_to_report));
   for (const name of nothing) {
     if (!known.has(name)) out.push(`nothing_to_report: ${unknownItem(name, items)}`);
+    else if (givenFindings.has(name)) out.push(`nothing_to_report: ${name} is a finding; answer it with ${findingAnswer}`);
     else if (answered.has(name)) out.push(`nothing_to_report: ${name} is also answered by a record; keep one`);
   }
   if (completes && raw.completion === undefined) out.push("completion: required to complete the task");
@@ -265,9 +271,11 @@ function check<T>(schema: z.ZodType, input: unknown, { items, answeredByActs, is
     if (completes && values && raw[item] === undefined) out.push(`${item}: required to complete; pass ${values.map((value) => JSON.stringify(value)).join(" or ")}. ${question}`);
   }
   const open = items.filter(({ item, values }) => !values && !answered.has(item) && !nothing.includes(item) && !answeredByActs.has(item));
-  if (completes && open.length > 0) {
-    out.push(`these items have no answer; name each in the answers of a record or in nothing_to_report:${open.map(({ item, question }) => `\n  - ${item}: ${question}`).join("")}`);
-  }
+  const unanswered = (what: string, group: readonly ItemToAnswer[]) => {
+    if (completes && group.length > 0) out.push(`${what}:${group.map(({ item, question }) => `\n  - ${item}: ${question}`).join("")}`);
+  };
+  unanswered("these items have no answer; name each in the answers of a record or in nothing_to_report", open.filter(({ item }) => !givenFindings.has(item)));
+  unanswered(`these findings have no answer; name each in the answers of ${findingAnswer}`, open.filter(({ item }) => givenFindings.has(item)));
 
   const [first, ...rest] = out;
   if (first !== undefined) return { violations: [first, ...rest] };

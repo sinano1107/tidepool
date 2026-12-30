@@ -844,15 +844,24 @@ function itemsToAnswerReply(deps: McpDeps, task: Task, verb: TaskLogVerb, input:
     next_step:
       "This was the first call: nothing is recorded, any arguments you passed were not used, and the session goes on. Read your notes back and look for mistakes and gaps. " +
       `Then call ${verb} again, or another verb that ends the session, with the task log. ` +
-      (answerable.length === 0 ? "" : `${verb === "complete_task" ? "Answer every item." : "Answer the items you can; only complete_task refuses a log that leaves one without an answer."} ${howToAnswer(deps, task, verb)} `) +
+      (answerable.length === 0 ? "" : `${verb === "complete_task" ? "Answer every item." : "Answer the items you can; only complete_task refuses a log that leaves one without an answer."} ${howToAnswer(deps, task, verb, answerable)} `) +
       "Do not write the same thing in two records of this log; what is only in the result or in a commit message still has to be written here.",
   });
 }
 
-/** 項目への答え方。レビューの項目は値で答え、「はい」の行き先は分解の verb を持つかで変わる(spec #5662「答える項目」)。 */
-function howToAnswer(deps: McpDeps, task: Task, verb: TaskLogVerb): string {
+/** 項目への答え方。レビューの初回の項目は値で、渡した指摘は扱いを持つ記録で答え、直すものの行き先は分解の verb を持つかで変わる(spec #5662「答える項目」)。 */
+function howToAnswer(deps: McpDeps, task: Task, verb: TaskLogVerb, items: readonly ItemToAnswer[]): string {
   const review = reviewLogRules(deps.db, task, verb);
-  if (!review) return "A record answers an item by naming it in its answers field; put the names of items you have nothing to report for in nothing_to_report.";
+  const givenFindings = items.some(({ finding }) => finding !== undefined);
+  if (!review) {
+    return "A record answers an item by naming it in its answers field; put the names of items you have nothing to report for in nothing_to_report." +
+      (givenFindings ? " An item about a finding you were given takes a record, not nothing_to_report." : "");
+  }
+  if (givenFindings) {
+    const repair = review.repairVerb ? `If any of them is to repair, end the session with ${review.repairVerb}, not complete_task: it files the findings to repair as one repair task.`
+      : typeof review.repair === "object" ? `None of them can be handled as repair: ${review.repair.refused}` : "";
+    return `Answer each finding with a record in findings that names the item in answers and gives its handling, and record a defect the repair brought in as a finding of its own. ${repair}`;
+  }
   const yes = review.repairVerb
     ? `If the answer is yes, end the session with ${review.repairVerb}, not complete_task: it files the findings to repair as one repair task.`
     : "This review can file no repair, so it completes with yes too, and each finding is tracked or left.";
@@ -1205,12 +1214,16 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             ...((!read.ok || read.value.prBody) && { pr_body: prBodyInputSchema }),
             next: next.describe(NOTES_NEXT_DESCRIPTION),
           });
-    const repairVerb = logRules("complete_task")?.repairVerb;
+    const reviewRules = logRules("complete_task");
+    const repairVerb = reviewRules?.repairVerb;
+    const reviewAnswer = reviewRules?.stage === "inspection" || reviewRules?.stage === "settled_without_completing"
+      ? "a record in findings that names the item in answers and gives its handling"
+      : "pass the value you choose in the field with the item's name";
     registerFinalVerb(
       "complete_task",
       {
         description: reviewLog
-          ? `Complete the current task with its task log. ${FIRST_CALL_SENTENCES}Every item needs an answer: pass the value you choose in the field with the item's name. ${TEXT_LIMIT_SENTENCE}` +
+          ? `Complete the current task with its task log. ${FIRST_CALL_SENTENCES}Every item needs an answer: ${reviewAnswer}. ${TEXT_LIMIT_SENTENCE}` +
             `${repairVerb ? `A finding to repair goes through ${repairVerb}, not here. ` : ""}${landing}${BOARD_WRITE_LANGUAGE_RULE}`
           : writesLog
           ? `Complete the current task with its task log. ${FIRST_CALL_SENTENCES}Every item needs an answer: a record that names the item in answers, or the ` +
