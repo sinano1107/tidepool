@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
 import { forkPrCredentialRefusal, GhCliClient, GhProcessError, IssueGoneError, IssueRepoMismatchError, PullRequestSearchError, RunRerunRefusedError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
-import { GitHubAuth, headRepoRecordRef } from "../src/github-auth.js";
+import { GitHubAuth, headRepoRecordRef, RemoteSideError } from "../src/github-auth.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { registerTask, taskIssueRef } from "../src/tasks.js";
@@ -387,7 +387,7 @@ it("readPullRequest の CI は token を取れなければ(仲介に届かない
     workspace: workspaceAt(repoPath),
     number: 1,
   });
-  expect(pr).toEqual({ ci: "pending", state: "unreadable" });
+  expect(pr).toEqual({ ci: "pending", state: "unreadable", reason: expect.any(RemoteSideError) });
 });
 
 it("readPullRequest の CI は失敗したチェックがあれば failure を返す", async () => {
@@ -408,7 +408,7 @@ it("readPullRequest は gh が非ゼロ終了したら(到達不能)CI を pendi
   process.env.PATH = `${dir}:${originalPath}`;
 
   const pr = await ghClient(await makeAuth()).readPullRequest({ workspace: await githubCheckout(), number: 1 });
-  expect(pr).toEqual({ ci: "pending", state: "unreadable" });
+  expect(pr).toEqual({ ci: "pending", state: "unreadable", reason: expect.any(RemoteSideError) });
 });
 
 // ADR 0229 決定2 / ADR 0231 決定1 / ADR 0265 決定5: 状態と head と merge した名義は CI と同じ1回の読み取りに載せる —— tick の網の呼び出しを増やさない
@@ -1552,7 +1552,7 @@ const DECLARATION_FAILURES = {
 it.each(Object.entries(DECLARATION_FAILURES))("readPullRequest は宣言の確かめが落ちても(%s)CI を pending、状態を unreadable と読む", async (_, failure) => {
   const workspace = { ...workspaceAt("/widget"), checkRememberedRepo: () => { throw failure; } };
 
-  expect(await ghClient(await makeAuth()).readPullRequest({ workspace, number: 1 })).toEqual({ ci: "pending", state: "unreadable" });
+  expect(await ghClient(await makeAuth()).readPullRequest({ workspace, number: 1 })).toEqual({ ci: "pending", state: "unreadable", reason: failure });
 });
 
 // ADR 0395 決定6. GitHub's own refusal is in landing-head-repo.test.ts.
@@ -1585,7 +1585,47 @@ it("readPullRequest は gh が返らなくても上限で CI を pending、状�
   const pr = await client.readPullRequest({ workspace, number: 1 });
 
   expect(Date.now() - started).toBeLessThan(2_000);
-  expect(pr).toEqual({ ci: "pending", state: "unreadable" });
+  expect(pr).toEqual({ ci: "pending", state: "unreadable", reason: expect.any(RemoteSideError) });
+});
+
+/** The calls the landing's ticks make, besides the merge. */
+const TICK_CALLS: Array<[string, (client: GhCliClient, workspace: WorkspaceConfig) => Promise<unknown>]> = [
+  ["readPullRequest", async (c, workspace) => {
+    const pr = await c.readPullRequest({ workspace, number: 7 });
+    if (pr.state === "unreadable") throw pr.reason;
+  }],
+  ["getPullRequestState", (c, workspace) => c.getPullRequestState({ workspace, number: 7 })],
+  ["readCommitChecks", (c, workspace) => c.readCommitChecks({ workspace }, ["refs/heads/main"])],
+  ["readRunAttempt", (c, workspace) => c.readRunAttempt({ workspace }, "5")],
+  ["readJobLog", (c, workspace) => c.readJobLog({ workspace }, "9")],
+  ["rerunFailedJobs", (c, workspace) => c.rerunFailedJobs({ workspace }, "5")],
+];
+
+/** Runs a call against a `gh` whose body is `script`, and answers what it threw. */
+async function thrownWith(script: string, call: (client: GhCliClient, workspace: WorkspaceConfig) => Promise<unknown>): Promise<unknown> {
+  const dir = await tempDir("tidepool-fakebin-");
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  vi.stubEnv("PATH", `${dir}:${process.env.PATH}`);
+  return call(ghClient(await makeAuth()), await githubCheckout()).then(() => undefined, (error: unknown) => error);
+}
+
+// ADR 0549 決定3: 盤面のバグ(型の無い失敗)と見分ける
+it.each(TICK_CALLS)("%s は gh の失敗を、文を変えずに remote の側の失敗で投げる", async (_, call) => {
+  const failure = await thrownWith('echo "HTTP 502: Bad Gateway" >&2; exit 1', call);
+
+  expect(failure).toBeInstanceOf(RemoteSideError);
+  expect((failure as Error).message).toContain("HTTP 502: Bad Gateway");
+});
+
+it.each(TICK_CALLS.slice(0, 4))("%s は解けない応答を remote の側の失敗で投げる", async (_, call) => {
+  for (const answer of ["<html>", "null"]) expect(await thrownWith(`printf '${answer}'`, call)).toBeInstanceOf(RemoteSideError);
+});
+
+it("GitHub が再実行を断ったことは、remote の側の失敗に数えない", async () => {
+  const failure = await thrownWith('echo "run 5 cannot be rerun; This workflow run cannot be retried" >&2; exit 1', (c, workspace) => c.rerunFailedJobs({ workspace }, "5"));
+
+  expect(failure).toBeInstanceOf(RunRerunRefusedError);
+  expect(failure).not.toBeInstanceOf(RemoteSideError);
 });
 
 /** `--version` には `version` の本文で答え、それ以外の呼び出しは log に1行残す gh —— 版の門の後ろで本体が撃たれたかを測る。 */

@@ -54,6 +54,7 @@ const SAMPLE: Record<QuarantineKind, readonly [string, string?] | readonly [null
   workerAllotment: ['{"unit":"board_call","resource":"memory","amount":536870912}'],
   pollFailure: [null],
   issueExpansion: [null],
+  prReadFailure: ["acme/sandbox", "acme/other"],
   ghVersion: [null],
   protectedBranchCi: [
     '{"workspace":"sandbox","repo":"acme/sandbox","branch":"main","commit":"c1","reason":"failure"}',

@@ -6,6 +6,8 @@ export default [
   { fn: "tryCheckMergeReferences", sites: ["catch folds"], kind: "readAfterWrite", reason: "the same transaction inspects the commits' references for the question; `FAILED_READS.questionReferences` says what it counts" },
   { fn: "checkMergeReferenceApproval", sites: ["catch folds"], kind: "humanDoor", reason: "the answer to a merge question" },
   { fn: "createLanding>converge", sites: [".catch folds"], kind: "conformsOutOfSight", reason: "the callers of this run get its rejection as it was thrown; the queue only waits for the run to end" },
+  { fn: "createLanding>tick>processQueued", sites: ["catch folds"], kind: "conformsOutOfSight", reason: "`failedOn`, which the reads that answer with a failure share, hands it to the `autoMergeTick` stage" },
+  { fn: "createLanding>recheckPrReads", sites: ["catch reads DeclaredRepoMismatchError, WorkspaceRepoMismatchError; rewraps"], kind: "humanDoor", reason: "the answer to the question about failing PR reads (ADR 0549 決定3)" },
   { fn: "createLanding>observePullRequestOutcome", sites: ["catch reads DeclaredRepoMismatchError, WorkspaceRepoMismatchError; rewraps; rethrows"], kind: "humanDoor", reason: "the answer to a merge question reads the PR again (ADR 0265 決定4)" },
   { fn: "createLanding>observeAutoMergeOutcomes", sites: ["catch reads DeclaredRepoMismatchError; folds"], kind: "humanDoor", reason: "the answer to an agent's Quarantine (ADR 0217 決定5)" },
 ] satisfies Exception[];

@@ -594,12 +594,13 @@ const WRITE_TARGET_PASS = {
   },
 } satisfies Record<string, Column>;
 
-/** The landing's ticks. A failure that is logged is met again by the next tick. */
+/** The landing's ticks. Whatever failed is met again by the next tick. */
 const LANDING_TICKS = {
   /** The auto-merge tick, over one queued PR, which stays queued. `nextTick` says nothing: what stopped the PR has its own question. So does
-   *  `loggedStop`, which still logs it. */
+   *  `loggedStop`, which still logs it. `gitHubFailure` is logged and counted, and asks on the declared repo once it lasts (`pr-read-failures.ts`). A
+   *  failure of the read of the PR's state, and one that its own step has logged, comes here too, and the hand does not log it. */
   autoMergeTick: {
-    remoteSide: decided("logged", "0229 決定3"),
+    remoteSide: decided("gitHubFailure", "0549 決定3"),
     declaredRepo: decided("stopRoot", "0399 決定5"),
     // The check that throws it stopped the workspace
     rememberedRepo: decided("nextTick", "0378 決定8"),
@@ -614,22 +615,21 @@ const LANDING_TICKS = {
     ...cells(decided("logged", "0229 決定1"), "namedPlaceSide", "gitTool", "host"),
   },
   /** The outside-merge tick's scans, each over one PR: the changes a resolver or a workbench waits on, the open merge questions, the `external` PRs.
-   *  `nextTick` as in `autoMergeTick`. */
+   *  The destinations are as in `autoMergeTick`. */
   outsideScan: {
-    remoteSide: decided("logged", "0229 決定3"),
+    remoteSide: decided("gitHubFailure", "0549 決定6"),
     declaredRepo: decided("stopRoot", "0399 決定5"),
     // The check that throws it stopped the workspace
     rememberedRepo: decided("nextTick", "0378 決定8"),
-    ghVersion: decided("logged", "0402 決定3"),
-    stopRaised: copied("logged", 3840),
+    ...cells(lagging("loggedStop", "0549 決定3", 5641), "ghVersion", "stopRaised"),
     ...cells(copied("logged", 5112), "drift", "remoteMismatch"),
     unclassified: decided("logged", "0229 決定1"),
     ...cells(unreached("logged"), ...notMetByGitHubCalls),
   },
-  /** The merge itself: gh's token and version, and the last synchronous section. `mergeFailed` becomes the `merge_failed` question, as gh's own
-   *  failure to merge does, which the catch tells by its type (`GhProcessError`) before it asks here. */
+  /** The merge itself: gh's token and version, and the last synchronous section. `passOn` goes to `autoMergeTick`. gh's own failure to merge becomes
+   *  the `merge_failed` question: the catch tells it by its type (`GhProcessError`) before it asks here. */
   autoMergeFire: {
-    remoteSide: decided("mergeFailed", "0545 決定4"),
+    remoteSide: decided("passOn", "0549 決定4"),
     stopRaised: decided("passOn", "0444 決定4"),
     declaredRepo: decided("passOn", "0399 決定5"),
     rememberedRepo: decided("passOn", "0378 決定8"),
@@ -649,9 +649,10 @@ const LANDING_TICKS = {
       "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark",
     ),
   },
-  /** Asking GitHub to rerun one run's failed jobs. The runs it accepted are recorded before a failure is looked at. */
+  /** Asking GitHub to rerun one run's failed jobs. The runs it accepted are recorded before a failure is looked at. The tick that pursues the PR's CI
+   *  then sends the cause on through its own stage, `autoMergeTick` or `outsideScan`. */
   ciRerun: {
-    remoteSide: copied("logged", 5112),
+    remoteSide: decided("logged", "0549 決定3"),
     declaredRepo: decided("passOn", "0399 決定5"),
     ghVersion: decided("passOn", "0402 決定3"),
     rememberedRepo: decided("logged", "0378 決定8"),
@@ -1010,24 +1011,20 @@ const LANDING_READS = {
 /** The reads of the landing's ticks, and the GitHub client's own, which the convergence and the human doors share. In each that calls GitHub
  *  (all but `installationToken`, which asks only the broker), `unclassified` also holds what GitHub does on a bad day, which has no type. */
 const GITHUB_READS = {
-  /** An open PR's state, for the outside-merge tick's scans. The next tick reads it again; ADR 0229 決定3 decides that for GitHub's own failures.
-   *  `declaredRepo` passes: it stops the root (ADR 0399 決定5). */
+  /** An open PR's state, for the outside-merge tick's scans. The scan sends the cause to `outsideScan` without logging it, and the next tick reads the PR
+   *  again. `declaredRepo` passes: it stops the root (ADR 0399 決定5). */
   openPrState: {
-    remoteSide: { kind: "decided", adr: "0229 決定3" },
+    remoteSide: { kind: "decided", adr: "0549 決定6" },
     ...counted({ kind: "decided", adr: "0378 決定8" }, "rememberedRepo"),
     ...counted({ kind: "decided", adr: "0402 決定3" }, "ghVersion"),
-    ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
-    ...counted({ kind: "copied", issue: 5112 }, "drift", "remoteMismatch"),
-    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted({ kind: "decided", adr: "0549 決定3" }, "stopRaised", "drift", "remoteMismatch", "unclassified"),
     ...counted({ kind: "unreached" }, ...notMetByGitHubCalls),
   },
-  /** A PR's state and CI in one read, for the auto-merge tick and the answer to a merge question. `ghVersion` passes (ADR 0402 決定3). Both callers
-   *  check the declaration again right after it, so what is folded of a mismatch is thrown there. */
+  /** A PR's state and CI in one read, for the auto-merge tick and the answer to a merge question. `ghVersion` passes (ADR 0402 決定3). The tick sends the
+   *  cause, which the answer carries, to `autoMergeTick`; the human's answer is refused whatever it is. Both callers check the declaration again right after
+   *  it, so what is folded of a mismatch is thrown there. */
   prStatus: {
-    remoteSide: { kind: "decided", adr: "0229 決定3" },
-    ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
-    ...counted({ kind: "copied", issue: 5112 }, "drift", "declaredRepo", "rememberedRepo", "remoteMismatch"),
-    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted({ kind: "decided", adr: "0549 決定3" }, "remoteSide", "stopRaised", "drift", "declaredRepo", "rememberedRepo", "remoteMismatch", "unclassified"),
     ...counted({ kind: "unreached" }, ...notMetByGitHubCalls),
   },
   /** A green run's job log, for the protected branch commit it tested. Unread, the pair counts as stale and the PR is caught up (ADR 0529 決定1). The six
