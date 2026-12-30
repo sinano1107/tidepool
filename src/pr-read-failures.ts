@@ -11,16 +11,17 @@ type FailedCall = { at: Date; message: string };
 export interface PrReadFailures {
   /** 根 `root` の PR への GitHub の呼び出しが、GitHub の側で落ちた。最初の失敗から10分以上なら、宣言の repo の question を立てる。 */
   failed(root: string, prNumber: number, repo: string, cause: unknown): void;
-  /** 根の PR を、GitHub の側の失敗なしに読めた。同じ repo に失敗中の PR が残っていなければ、question を観測で閉じる。 */
-  read(root: string, repo: string): void;
-  /** 根の処理を試さなかった(着地の門か、自分の question を持つ停止)か、回答が読み直した: 計測だけを戻す。 */
+  /** 根の PR を、GitHub の側の失敗なしに読めた。同じ repo に失敗中の PR が残っていなければ、question を観測で閉じる。`repo` は、分かるなら宣言の repo。 */
+  read(root: string, repo: string | undefined): void;
+  /** 根の処理を試さなかった(着地の門か、自分の question を持つ停止): 時間と回数だけを戻す。読めるまで、失敗中の PR には数えたまま。 */
   reset(root: string): void;
   /** 失敗中の PR のうち `watched` に無いものは、もう読まれない。repo の最後の1つが外れたら、question を観測で閉じる。 */
   dropUnwatched(watched: () => ReadonlySet<string>): void;
 }
 
 export function createPrReadFailures(db: Db, clock: Clock): PrReadFailures {
-  const failing = new Map<string, { repo: string; first: FailedCall; count: number }>();
+  /** 失敗中の PR。`streak` は続いている失敗で、処理を試さずに待った後は無い。 */
+  const failing = new Map<string, { repo: string; streak?: { first: FailedCall; count: number } }>();
   const quietly = (write: () => void) => {
     try {
       write();
@@ -29,7 +30,7 @@ export function createPrReadFailures(db: Db, clock: Clock): PrReadFailures {
     }
   };
   const closeIfNoneFails = (repo: string) => {
-    if ([...failing.values()].some((streak) => streak.repo === repo)) return;
+    if ([...failing.values()].some((pr) => pr.repo === repo)) return;
     quietly(() => {
       const open = openQuarantineQuestion(db, "prReadFailure", repo);
       if (open) settleQuestionAsObserved(db, open.id, { kind: "quarantine_released", quarantine: "prReadFailure", value: repo }, clock.now());
@@ -46,8 +47,8 @@ export function createPrReadFailures(db: Db, clock: Clock): PrReadFailures {
       const latest = { at: clock.now(), message: cause instanceof Error ? cause.message : String(cause) };
       // 宣言の repo が変われば、前の repo の question の失敗ではなくなる
       if (failing.has(root) && failing.get(root)!.repo !== repo) forget(root);
-      const { first, count } = failing.get(root) ?? { first: latest, count: 0 };
-      failing.set(root, { repo, first, count: count + 1 });
+      const { first, count } = failing.get(root)?.streak ?? { first: latest, count: 0 };
+      failing.set(root, { repo, streak: { first, count: count + 1 } });
       if (latest.at.getTime() - first.at.getTime() < FAILURE_QUESTION_AFTER) return;
       quietly(() =>
         registerQuarantine(
@@ -62,15 +63,17 @@ export function createPrReadFailures(db: Db, clock: Clock): PrReadFailures {
     read(root, repo) {
       forget(root);
       // 起動し直した盤面には、計測が無くても question がある
-      closeIfNoneFails(repo);
+      if (repo !== undefined) closeIfNoneFails(repo);
     },
     reset(root) {
-      failing.delete(root);
+      delete failing.get(root)?.streak;
     },
     dropUnwatched(watched) {
       if (failing.size === 0) return;
-      const roots = watched();
-      for (const root of [...failing.keys()]) if (!roots.has(root)) forget(root);
+      quietly(() => {
+        const roots = watched();
+        for (const root of [...failing.keys()]) if (!roots.has(root)) forget(root);
+      });
     },
   };
 }

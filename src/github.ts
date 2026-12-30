@@ -302,8 +302,8 @@ function prCheck({ name, context, conclusion, state, detailsUrl }: RollupEntry):
 }
 
 /** A `gh` child that failed: it exited non-zero, could not be started, or ran out of time. The landing alone tells it from what failed before the
- *  start (ADR 0545 決定4), and it has no family on purpose (ADR 0522 決定8): the reads that count failures of no family count it. The calls the landing's
- *  ticks make throw `GitHubCallError` instead, except the merge itself. */
+ *  start (ADR 0545 決定4), and it has no family on purpose (ADR 0522 決定8): the reads that count failures of no family count it. The calls whose
+ *  failure the landing's ticks count as GitHub's side (ADR 0549 決定3) throw `GitHubCallError` instead. */
 export class GhProcessError extends Error {
   stderr?: Buffer | string;
   stdout?: Buffer | string;
