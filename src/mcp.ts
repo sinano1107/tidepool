@@ -2247,7 +2247,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
     {
       description:
         withDefinitions("List memory candidates with their cause, author, and source. include_invalidated adds invalidated " +
-        "candidates with their invalidation reason, successor, and invalidated_by: question_id when a human answered a proposal " +
+        "candidates with their invalidation reason (capability: it was wrong; environment / requirement_change: it went stale), successor, and invalidated_by: question_id when a human answered a proposal " +
         "(read its comment in list_memory_proposals), activity when a meta-review retired or replaced it, worker otherwise. A candidate superseded " +
           "by a successor a human wrote was approved with the human's amendment, or replaced by a consolidation the human amended; successor " +
           "shows the wording they approved instead. Candidates come in id order. " +

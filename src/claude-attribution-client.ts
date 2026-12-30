@@ -25,8 +25,8 @@ const judgmentSchema = z.object({
 
 /** The question the board asks when an objection is bundled (ADR 0115 決定2):
  *  the human has already objected and the objection stands; this call says
- *  whose shortfall the objection points at — so a matter of taste or a
- *  requirement that changed afterwards is never read as a worker failure. */
+ *  whose shortfall the objection points at — so a way of working the
+ *  human wants from now on, or a requirement that changed afterwards, is never read as a worker failure. */
 function buildPrompt(input: AttributionInput): string {
   const f = attributionInputFields(input);
   const when = explain(input, {
