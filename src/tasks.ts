@@ -4308,7 +4308,7 @@ type LandingSurface<Reason> =
   | { surface: "merge_question"; reason: Reason }
   | { surface: "auto_merge_queue" }
   | { surface: "outside_board" };
-type MergeQuestionReason = "protected" | "human_root" | "dial" | "abandoned" | "risk" | "human_merge_paths";
+export type MergeQuestionReason = "protected" | "human_root" | "dial" | "abandoned" | "risk" | "human_merge_paths";
 export function landingSurface(isProtected: boolean | undefined, humanRoot: false, merge: MergeDial | undefined, riskFlag: number, humanMergeRequired: boolean, abandoned: boolean): LandingSurface<Exclude<MergeQuestionReason, "human_root">>;
 export function landingSurface(isProtected: boolean | undefined, humanRoot: boolean, merge: MergeDial | undefined, riskFlag: number, humanMergeRequired?: boolean): LandingSurface<Exclude<MergeQuestionReason, "abandoned">>;
 export function landingSurface(

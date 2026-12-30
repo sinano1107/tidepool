@@ -1,21 +1,26 @@
 import { expect, it, vi } from "vitest";
 import { listEvents } from "../src/events.js";
+import { RemoteSideError } from "../src/github-auth.js";
 import { createLanding, landingState, lastPushedHead, prRootIdsWithUnpushedContentInWorkspace, registerPrPromotionFailureQuestion, settledByObservation, yetToLand } from "../src/landing.js";
 import type { MergeDial } from "../src/registry.js";
-import { getTask, listBoard, listChildren } from "../src/tasks.js";
-import { UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
+import { getTask, listChildren } from "../src/tasks.js";
+import { quarantineWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import { awaitWindow, type FakeGitHubClient, heldInPrepareMerge, holdAfterMerge } from "./fakes.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, git, makeWorkspace } from "./harness.js";
 import {
+  answerAcrossScan,
   answerHoldOnPr,
   answerLocalMerge,
   answerMergeQuestion,
   answerPromotion,
+  askedMergeQuestions,
   boardEvents,
   commitThroughTaskCheckout,
   convergeOn,
+  droppedRepair,
   finish,
   landingWork,
+  landLocally,
   mergeOutside,
   mergeQuestions,
   openBoard,
@@ -26,15 +31,19 @@ import {
   profile,
   pushedRoot,
   pushOutsideBoard,
+  settleRepairNotMergedBack,
+  tearDownRepair,
   unresolvable,
 } from "./landing-fixture.js";
 
 // ADR 0225 の Status 追記(#5635): PR のある根の昇格の断念は、盤面が自分からは push も merge もしないことである。
-// 以下がこの読みを述べる唯一の場所(ADR 0107)。
+// 断念した根の PR の行き先と、断念の始まりと終わりはここで述べる(ADR 0107)。PR を持たない根の断念と、内容の変化で問い直すことは landing-4.test.ts、
+// 走らせ直しの順番や conflict の解き手との重なりは landing-conflicting-pr.test.ts が持つ。
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 type Scene = Awaited<ReturnType<typeof queuedPr>>;
+type Answering = Pick<Scene, "db" | "clock" | "landing" | "work"> & { workspace: WorkspaceConfig };
 
 /** PR #1 を開いた完了した根 —— 既定の dial なら無人 merge のキューで待つ。CI は緑。 */
 async function queuedPr(name: string, merge: MergeDial = "auto_if_ci_green") {
@@ -53,20 +62,18 @@ async function failToPush({ db, clock, workspace, github, landing, work }: Scene
 }
 
 /** 今の tip を問う昇格失敗の question を手で立てる。 */
-const askPromotion = ({ db, clock, workspace, work }: Scene) =>
+const askPromotion = ({ db, clock, workspace, work }: Omit<Answering, "landing">) =>
   registerPrPromotionFailureQuestion(db, work, "push failed", clock.now(), undefined, git(workspace.path, "rev-parse", `task/${work.id}`));
 
-const answerOpen = ({ db, clock, landing, workspace, work }: Pick<Scene, "db" | "clock" | "landing" | "work"> & { workspace: WorkspaceConfig }, answer: "retry" | "abandon promotion") =>
+const answerOpen = ({ db, clock, landing, workspace, work }: Answering, answer: "retry" | "abandon promotion") =>
   answerPromotion(db, clock, landing, workspace, openPromotionQuestions(db, work.id)[0]!, answer);
 
 const LEFT_AS_IT_IS = "the board neither pushes to the PR nor merges it on its own. If the PR lacks any of the task's finished work, " +
   "the board refuses `merge` too, and the PR can be merged only on GitHub.";
 
 /** 開いている merge question の理由と推奨。 */
-const asked = ({ db }: Scene) =>
-  listBoard(db)
-    .filter((q) => q.question_pending_merge_pr === 1 && q.status === "todo")
-    .map(({ id, question_items }) => [getTask(db, id)!.question_pr_merge_reason, question_items?.[0]?.recommendation]);
+const asked = ({ db }: Pick<Scene, "db">) =>
+  askedMergeQuestions(db).map((q) => [q.question_pr_merge_reason, q.question_items?.[0]?.recommendation]);
 
 it.each<[string, (pr: Scene) => Promise<unknown>]>([
   ["収束の失敗で立ち、内容が PR に載っている question", (pr) => failToPush(pr, { arrives: true })],
@@ -152,7 +159,7 @@ it("断念した根の PR は、待っていた保護ブランチの CI が赤�
 });
 
 /** GitHub の最初の `method` の読みの前で止まる。 */
-function heldIn(github: FakeGitHubClient, method: "readFailedJobLogs" | "readCommitChecks") {
+function heldIn(github: FakeGitHubClient, method: "readFailedJobLogs" | "readCommitChecks" | "getPullRequestState" | "findPullRequestByHead") {
   const window = awaitWindow();
   const read = github[method].bind(github) as (...args: unknown[]) => Promise<never>;
   vi.spyOn(github, method).mockImplementation(async (...args: unknown[]) => {
@@ -183,12 +190,15 @@ it("盤面が merge の token を待つ間に断念と答えれば、受けら�
   expect(asked(pr)).toEqual([["promotion_abandoned", "hold"]]);
 });
 
-it("merge の token を待つ間に断念と答え、その token が取れなくても、昇格失敗の question は立ち直らず、次の tick で merge question に倒れる", async () => {
+it.each([
+  ["盤面の側の失敗で", new UnknownWorkspaceError("reef")],
+  ["GitHub の側の失敗で", new RemoteSideError("the GitHub token broker could not be reached")],
+])("merge の token を待つ間に断念と答え、その token が%s取れなくても、昇格失敗や merge の失敗の question は立たず、断念の merge question に倒れる", async (_, failure) => {
   const pr = await queuedWithOpenFailure("abandoned-token-fails");
   const window = awaitWindow();
   vi.spyOn(pr.github, "prepareMerge").mockImplementation(async () => {
     await window.hold();
-    throw new UnknownWorkspaceError("reef");
+    throw failure;
   });
   const merging = pr.landing.tick("auto_merge");
   await window.entered;
@@ -347,20 +357,8 @@ it.each<[string, (pr: Scene) => unknown, string]>([
 it("人間が hold と答えている途中の merge question は、断念が終わっていても走査が閉じず、hold が記録されて PR はキューに戻らない", async () => {
   const pr = await reasked("abandoned-answering", { onPr: true });
   await answerOpen(pr, "retry");
-  const window = awaitWindow();
-  const read = pr.github.getPullRequestState.bind(pr.github);
-  vi.spyOn(pr.github, "getPullRequestState").mockImplementationOnce(async (ref) => {
-    const state = await read(ref);
-    await window.hold();
-    return state;
-  });
-  const answering = answerHoldOnPr(pr);
-  await window.entered;
 
-  await pr.landing.tick("outside_merge");
-  expect(asked(pr)).toEqual([["promotion_abandoned", "hold"]]);
-  window.open();
-  await answering;
+  await answerAcrossScan({ ...pr, question: openPrMergeQuestion(pr.db)!.id }, () => answerHoldOnPr(pr));
   await pr.landing.tick("outside_merge");
 
   expect(landed(pr)).toBeNull();
@@ -385,6 +383,25 @@ it.each(["auto_if_ci_green", "escalate"] as const)("断念した内容が PR に
       "To merge the PR as it is, merge it on GitHub",
   );
   expect(pr.github.merged).toEqual([]);
+});
+
+it("断念した内容が PR に載っていない根への merge の拒否は、workspace の Quarantine が開いていても断念を言う —— Quarantine に答えても盤面は運ばない", async () => {
+  const pr = await lackingContent("abandoned-merge-quarantined", "escalate");
+  quarantineWorkspace(pr.db, pr.workspace.name, new Error("repair the checkout"), pr.clock.now());
+
+  await expect(answerMergeQuestion(pr)).rejects.toThrow("the board does not carry the rest because promotion of this task was abandoned");
+});
+
+// 書く先の pass は断念に依らず運ぶ(ADR 0492 決定4)ので、PR の無い根では待てば通る
+it("昇格を断念したローカル着地の根への merge の拒否は、まだ運んでいると言い、届いた後の merge は通る", async () => {
+  const c = await landLocally("abandoned-local-merge");
+  askPromotion(c);
+  await answerOpen(c, "abandon promotion");
+  const repair = await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.work.id);
+  await expect(answerLocalMerge(c)).rejects.toThrow("the board is still carrying it; answer again later");
+
+  tearDownRepair(c.db, c.clock, c.workspace, repair);
+  await expect(answerLocalMerge(c)).resolves.toMatchObject({ status: "done" });
 });
 
 it("断念した根が問い直されていれば、merge の回答の拒否は、内容を運ぶその question を名指す", async () => {
@@ -488,4 +505,59 @@ it("ローカル着地の根でも retry は断念を終わらせ、その後の
 
   expect(openPromotionQuestions(db, work.id)).toEqual([]);
   expect(openLocalMergeQuestions(db, work.id)).toHaveLength(1);
+});
+
+// 収束の回が PR を読み始めてから push の印を取るまで、断念は受けられる
+it.each(["getPullRequestState", "findPullRequestByHead"] as const)("収束が push の前に GitHub を読む間(%s)に断念と答えれば、その回は push せず、断念は効いたまま次の tick で merge question に倒れる", async (read) => {
+  const pr = await queuedPr("abandoned-mid-pass");
+  await commitThroughTaskCheckout(pr.db, pr.clock, pr.workspace, pr.work, "repair.txt", "fixed\n");
+  const window = heldIn(pr.github, read);
+  const converging = pr.landing.converge();
+  await window.entered;
+
+  askPromotion(pr);
+  await answerOpen(pr, "abandon promotion");
+  window.open();
+  await converging;
+  await pr.landing.tick("auto_merge");
+
+  expect(pr.github.pushes).toEqual([]);
+  expect(pr.github.merged).toEqual([]);
+  expect(asked(pr)).toEqual([["promotion_abandoned", "hold"]]);
+});
+
+it.each(["列で待つ", "GitHub を読む"])("retry の収束が%s間に、別の昇格失敗の question に断念と答えれば、retry は拒まれて push せず、断念が効いたまま残る", async (wait) => {
+  const c = await pushedRoot("abandoned-mid-retry", { pr: "recorded", merge: "auto_if_ci_green", openFailure: true });
+  askPromotion(c);
+  const [retried, abandoned] = openPromotionQuestions(c.db, c.work.id);
+  const queue = awaitWindow();
+  const window = wait === "列で待つ" ? queue : heldIn(c.github, "getPullRequestState");
+  const landing = c.landingWith(wait === "列で待つ" ? { pickupIdle: queue.hold } : {});
+  const retrying = answerPromotion(c.db, c.clock, landing, c.workspace, retried!, "retry").catch((error: Error) => error.message);
+  await window.entered;
+
+  await answerPromotion(c.db, c.clock, landing, c.workspace, abandoned!, "abandon promotion");
+  window.open();
+
+  expect(await retrying).toContain("promotion of this task was abandoned");
+  expect(c.github.pushes).toEqual([]);
+  await landing.tick("auto_merge");
+  expect(asked(c)).toEqual([["promotion_abandoned", "hold"]]);
+});
+
+it("書き換えられた head の question への merge が内容を運ぶ間に断念と答えれば、merge は拒まれて何も push しない", async () => {
+  const { c } = await droppedRepair("abandoned-mid-merge");
+  await c.landing.tick("auto_merge");
+  expect(await c.answerMerge()).toContain("opened the workbench");
+  const pushes = c.github.pushes.length;
+  const window = heldIn(c.github, "findPullRequestByHead");
+  const merging = c.answerMerge();
+  await window.entered;
+
+  askPromotion(c);
+  await answerOpen(c, "abandon promotion");
+  window.open();
+
+  expect(await merging).toContain("promotion of this task was abandoned");
+  expect(c.github.pushes).toHaveLength(pushes);
 });

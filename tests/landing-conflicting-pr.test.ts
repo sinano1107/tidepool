@@ -22,10 +22,12 @@ import { DeclaredRepoMismatchError, quarantineWorkspace, refreshProtectedBranch,
 import { awaitWindow, FakeGitHubClient, heldInPrepareMerge } from "./fakes.js";
 import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, headRepoRecord, makeLandingWorkspace, rememberFixtureHeadRepos, settleReviews, shimGit, WORK_COMPLETION } from "./harness.js";
 import {
+  answerAcrossScan,
   answerHoldOnPr,
   answerMergeQuestion,
   answerPromotion,
   answerWorkspaceQuarantine,
+  askedMergeQuestions,
   attachUnsettledChild,
   boardEvents,
   CONFLICT,
@@ -1696,8 +1698,7 @@ async function queuedOnLaggingBase(name: string, { ci, mergeable }: Unattended, 
   return c;
 }
 /** 開いている merge question の理由。 */
-const askedReasons = ({ db }: Conflicting) =>
-  listBoard(db).filter((q) => q.question_pending_merge_pr === 1 && q.status === "todo").map(({ id }) => getTask(db, id)!.question_pr_merge_reason);
+const askedReasons = ({ db }: Conflicting) => askedMergeQuestions(db).map((q) => q.question_pr_merge_reason);
 
 it.each<Unattended>([
   { ci: "unreported", mergeable: "CONFLICTING" },
@@ -1823,19 +1824,15 @@ it("merge に失敗した後に保護ブランチの先端が読めなければ�
 });
 
 // ADR 0225 の Status 追記: 断念した根の PR は、盤面が merge を試みないので merge の失敗にも着かない
-it("昇格を断念した根の PR は、merge が失敗する状態でも盤面が merge を試みず、保護ブランチと conflict していても追いつきへ渡さずに断念の question に倒れる", async () => {
+it("昇格を断念した根の PR の merge を、CI が緑で組が新しくても、盤面は試みない", async () => {
   const c = await prOnMovedProtected("merge-fails-abandoned", "auto_if_ci_green");
   await testedOnTip(c);
   await abandonPromotion(c, c.work);
-  const converged = c.converged();
   const prepareMerge = vi.spyOn(c.github, "prepareMerge");
-  c.github.scriptMergeFailure(1, new GhProcessError(CONFLICT));
 
   await c.landing.tick("auto_merge");
 
   expect(prepareMerge).not.toHaveBeenCalled();
-  expect(askedReasons(c)).toEqual(["promotion_abandoned"]);
-  expect(c.converged()).toBe(converged);
 });
 
 // ADR 0227 / ADR 0217 の Status 追記(#5523): 立った未報告の question は、盤面が最後に push した head に check が報告されれば、盤面が閉じて無人 merge のキューに戻す
@@ -1942,24 +1939,6 @@ it.each<[string, (c: Conflicting) => unknown]>([
   expect(openPrMergeQuestion(c.db)?.id).toBe(c.question);
   expect(landingOf(c)).toBe("merge_question");
 });
-
-/** 人間の回答が PR の状態の読みで止まっている間に、遅い走査を1回終える。回答の結果を返す。 */
-async function answerAcrossScan(c: Awaited<ReturnType<typeof askedUnreported>>, answer: () => Promise<unknown>) {
-  const window = awaitWindow();
-  const read = c.github.getPullRequestState.bind(c.github);
-  vi.spyOn(c.github, "getPullRequestState").mockImplementationOnce(async (ref) => {
-    const state = await read(ref);
-    await window.hold();
-    return state;
-  });
-  const answered = answer();
-  answered.catch(() => {});
-  await window.entered;
-  await c.landing.tick("outside_merge");
-  expect(openPrMergeQuestion(c.db)?.id).toBe(c.question);
-  window.open();
-  return answered;
-}
 
 it("hold の回答が PR を読む間に走査が check の報告を読んでも、question を閉じずに hold が記録され、PR はキューに戻らず merge されない", async () => {
   const c = await askedUnreported("requeue-hold-in-progress");
