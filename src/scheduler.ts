@@ -13,7 +13,7 @@ import type { Db } from "./db.js";
 import { releaseMayCarry } from "./declarations.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { getDisplayLanguage } from "./display-language.js";
-import { appendEvent, type EventPayload, latestEventOfTask, type ResourceStop, rcaMaterialAnchors } from "./events.js";
+import { appendEvent, type EventPayload, latestEventOfTask, type PickupProviderUsage, type ResourceStop, rcaMaterialAnchors } from "./events.js";
 import {
   type EntryExclusion,
   type ExecutionSetting,
@@ -107,6 +107,7 @@ import {
   blockedProviderUsageResources,
   evaluateProviderWindows,
   type ProviderUsageObservation,
+  type ProviderUsageWindowState,
   reportProviderUsage,
   usageExclusions,
 } from "./throttle.js";
@@ -275,6 +276,23 @@ export function executionWaits(
  *  `usage` は保存された記録から今導いた除外。scheduler は同じ poll の
  *  中で観測し直すので渡さずに始め、観測のたびにこの集合を育てる。 */
 export const pickupExclusions = (db: Db, usage: readonly EntryExclusion[] = []): EntryExclusion[] => [...quarantineExcludedProviders(db), ...usage];
+
+/** 使用量の読みと、評価器がそれから導いた窓の判定を、pickup の event の形に写す(ADR 0550 決定3)。 */
+const pickupProviderUsage = ({ provider, status, observedAt, reason }: ProviderUsageObservation, windows: ProviderUsageWindowState[]): PickupProviderUsage => ({
+  provider,
+  status,
+  observed_at: observedAt.toISOString(),
+  ...(reason !== undefined && { reason }),
+  windows: windows.map(({ window, model, usedPercent, resetsAt, limit, spendDown, throttled }) => ({
+    window,
+    model,
+    used_percent: usedPercent,
+    resets_at: resetsAt.toISOString(),
+    limit,
+    spend_down: spendDown,
+    closed: throttled,
+  })),
+});
 
 /** ADR 0008: usage only matters at the moment of a pickup decision — a fresh
  *  read every time there is a candidate, never a background poll. The one other
@@ -727,6 +745,7 @@ export function startScheduler(deps: {
     content: Partial<TaskContent>,
     parentBriefing: ParentBriefing | undefined,
     entered: EnteredPlace | undefined,
+    providerUsage: PickupProviderUsage[],
     onPicked: (pickupEventId: number) => void,
   ): Promise<(() => void) | void> {
     // resolveTaskAgent is the three-value read GLOSSARY.md's Assignee
@@ -741,7 +760,7 @@ export function startScheduler(deps: {
     const picked = pickupTask(db, task, agent, clock.now(), {
       assignee: task.type !== "review" && task.type !== "interview" ? agent : undefined,
       workspace: workspace?.name,
-    });
+    }, providerUsage);
     // await の窓で人間の扉が head を書き換えた(issue #972): slot は空けたまま、次の poll が選び直す
     if (!picked) return;
     // ここから `worker.start` までの await の間に session が終わったら(人間の停止)、継続は何も書かずに終わる ——
@@ -1327,7 +1346,7 @@ export function startScheduler(deps: {
       try {
         const observation = await observeProviderUsage(provider);
         // Spend-down (ADR 0260) は Provider ごとの観測で、結んだ窓と別の窓の対象を失効させ、未確定の対象を結ぶ
-        expireSpendDown(db, observation);
+        expireSpendDown(db, observation, clock.now());
         return observation;
       } finally {
         readings.delete(provider);
@@ -1399,6 +1418,8 @@ export function startScheduler(deps: {
       const nextHead = () => headUnder(stopped) ?? (registryAvailability && !registryChecked ? headUnder(quarantineStops(db)) : undefined);
       let head = nextHead();
       const observedProviders = new Map<Provider, ProviderUsageObservation>();
+      // Provider ごとの、この poll の最後の判定(ADR 0550 決定3)。選んだ Provider の最後の判定は、通した判定になる
+      const judgedUsage = new Map<Provider, PickupProviderUsage>();
       let gated: TaskGated | undefined;
       let chosen: ExecutionSetting | undefined;
       let candidates: ExecutionSetting[] = [];
@@ -1475,9 +1496,11 @@ export function startScheduler(deps: {
             setting = pick(head);
             continue;
           }
-          let observation = observedProviders.get(setting.provider);
-          if (!observation) {
-            observation = await readUsage(setting.provider);
+          const read = observedProviders.get(setting.provider);
+          const observation = read ?? (await readUsage(setting.provider));
+          const windows = evaluateProviderWindows(db, observation, clock.now());
+          judgedUsage.set(setting.provider, pickupProviderUsage(observation, windows));
+          if (!read) {
             observedProviders.set(setting.provider, observation);
             if (setting.provider === "openai" && observation.status === "observed") {
               // 候補はこの観測の前に引いたもの —— 照合で外れた行(ADR 0184 決定3)を落として選び直す
@@ -1492,7 +1515,7 @@ export function startScheduler(deps: {
           }
           // 下の callback に non-null の型で渡すための束縛(`setting` は loop の末尾で選び直す)
           const current = setting;
-          const relevant = evaluateProviderWindows(db, observation, clock.now()).filter(
+          const relevant = windows.filter(
             // provider 全体の窓(model === null)は常に関係する。model 固有の窓の
             // 照合は除外を当てる側と同じ1つの式を通す(`windowMatchesModel`、main の model だけ —— ADR 0489 決定1)——
             // ここに別の式を書くと、保存された観測を読む skipped 表示と同じ poll
@@ -1569,7 +1592,7 @@ export function startScheduler(deps: {
           settleFailure("shadowRow", err, { logged: loggedAs(`learner shadow row failed for ${head.id}`) });
         }
       };
-      afterPoll = await pickup(head, chosen, content, parentBriefing, entered, recordShadowRow);
+      afterPoll = await pickup(head, chosen, content, parentBriefing, entered, [...judgedUsage.values()], recordShadowRow);
     } catch (err) {
       succeeded = false;
       settleFailure("poll", err, pollHands);

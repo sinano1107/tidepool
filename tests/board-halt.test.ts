@@ -19,7 +19,7 @@ describe("boardHalts は盤面全体の停止を1つの順序つき列挙で答�
   it("同時に立っていれば落ちた後始末は containment の直後・レジストリ可用性の前に、記録の器は末尾に並び、取り分の停止はその後ろ(ADR 0477 決定6)", () => {
     const db = openDb(":memory:");
     startTriage(db, NOW);
-    setPaused(db, true);
+    setPaused(db, true, "webui", new Date(0));
     quarantineContainment(db, "no sandbox", NOW);
     // ADR 0112 決定1: 両方立ったときに先に直すべきはホスト全体の側である
     quarantineFailedTeardown(db, "task-1", new Error("resolve exploded"), NOW);

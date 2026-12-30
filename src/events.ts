@@ -7,16 +7,20 @@ import type { Db } from "./db.js";
 import type { ExecutionSetting, ExecutionSettingRow, ExecutionSettingsChange, routingPinChanges } from "./execution-setting.js";
 import type { ProtectedBranchWaitReason } from "./github.js";
 import type { GitHubOperationsHidden } from "./github-verbs.js";
+import type { HumanShare } from "./human-share.js";
 import type { PassedApproval, ReviewInstructionPlan } from "./instruction-files.js";
 import type { InvalidationReason, MemoryDropReason, MemoryEntryFields, MemoryJudgmentItem } from "./memory.js";
+import type { ProviderPaceOffset } from "./pace-offsets.js";
 import type { Provider } from "./provider.js";
 import type { UpstreamToolList } from "./proxied-mcp.js";
 import type { PrMergeQuestionContent } from "./question-kind.js";
+import type { QuietHoursConfig } from "./quiet-hours.js";
 import type { RefusedWork } from "./refused-entries.js";
 import type { RoutingJudgmentItem, RoutingObject } from "./routing-review.js";
 import type { WithheldSkill } from "./skill-frontmatter.js";
 import type { TaskStatus } from "./task-status.js";
 import type { MemoryProposal, ProposalAmendment, TaskType } from "./tasks.js";
+import type { ProviderUsageObservation } from "./throttle.js";
 import type { TierId } from "./tier.js";
 import type { AllowlistRefusalSummary } from "./wire-contract.js";
 
@@ -133,6 +137,18 @@ export interface LineageCopy {
  *  job log naming the base. */
 export type UncheckedProtectedBranch = "no_ci" | "no_base";
 
+/** pickup の poll が使用量を読んだ Provider 1つの記録(ADR 0550 決定3)。値は判定に使ったものの写しで、今の答えではない —— 走った Provider は
+ *  通した判定、ほかはその poll の最後の判定。`windows` は観測した窓だけで、開いていない窓(Idle)は観測に現れず、使用量の窓を持たない
+ *  Provider(moonshot)は空になる。`model` のある窓は、その model の行だけを止める。 */
+export interface PickupProviderUsage {
+  provider: Provider;
+  status: ProviderUsageObservation["status"];
+  observed_at: string;
+  /** 観測できなかった理由。 */
+  reason?: string;
+  windows: { window: string; model: string | null; used_percent: number; resets_at: string; limit: number; spend_down: boolean; closed: boolean }[];
+}
+
 /** Payloads are typed per-kind; adding a kind forces the writer through this
  *  union, which is what kills the "wrote to log but forgot stats" bug class. */
 export type EventPayload =
@@ -156,7 +172,14 @@ export type EventPayload =
   // ADR 0233: the columns pickup filled from a default, and with what — a set column is absent.
   // workspace_from_ancestor: an empty workspace filled from the nearest fixed ancestor instead (ADR 0290 決定4 / ADR 0372 決定1)
   // column_filled_from: the source of a workspace fill, `default` or the nearest filled ancestor's id (ADR 0290 決定4 / ADR 0372 決定1)
-  | { kind: "task_picked_up"; resolved_from_default?: ResolvedFromDefault; workspace_from_ancestor?: string; column_filled_from?: string }
+  // provider_usage: ADR 0550 決定3 —— absent on records written before it. A Provider a Quarantine or a containment check left out unread is not in it
+  | {
+      kind: "task_picked_up";
+      resolved_from_default?: ResolvedFromDefault;
+      workspace_from_ancestor?: string;
+      column_filled_from?: string;
+      provider_usage?: PickupProviderUsage[];
+    }
   // ADR 0528 決定3: the commit the branch must contain and the fork source that carries it.
   | { kind: "dependency_required"; sha: string; source: string; workspace: string; closed_at?: string }
   // ADR 0372 決定2 / ADR 0375 決定2: 盤面が task/<id> を作った(ref を書いた後に残す)。sha は作成時の値、workspace は列の名前(面接室でなく実環境)。
@@ -821,6 +844,21 @@ export type EventPayload =
   | { kind: "memory_settings_changed"; injection_token_cap: number }
   // issue #924: 人間が settings タブ / 管理MCP から周期 meta-review の設定を変えた。
   | { kind: "meta_review_settings_changed"; period_days: number }
+  // ADR 0550 決定1: 人間面の API から変わった盤面の設定の、変更後の値。実効値が変わらなければ書かない。盤面の token で叩いた AI も人間名義になる。
+  // quiet_hours_changed は、Quiet hours とタイムゾーン(ブラウザが自動で報告する、ADR 0022)のどちらが変わっても3つとも運ぶ。
+  | { kind: "pause_changed"; paused: boolean }
+  | ({ kind: "pace_offset_changed" } & ProviderPaceOffset)
+  | ({ kind: "human_share_changed" } & HumanShare)
+  | ({ kind: "quiet_hours_changed" } & QuietHoursConfig)
+  | { kind: "display_language_changed"; language: string }
+  // ADR 0550 決定2: Spend-down の行を書き換えた4つの出来事 —— 有効化(押し直しも)・窓への結び付け・解除・失効。resets_at は結んだ窓の reset で、
+  // 未確定なら null。observed_resets_at は、結んだ窓と違うと分かった窓の reset。bound と expired の event の時刻は、盤面が観測で気づいた時刻である ——
+  // 線が戻った時刻ではない(それは expired の resets_at)。使用量は候補があるときしか読まないので、何時間もずれうる
+  | ({ kind: "spend_down_changed"; provider: Provider; window: string } & (
+      | { change: "armed" | "cleared"; resets_at: string | null }
+      | { change: "bound"; resets_at: string }
+      | { change: "expired"; resets_at: string; observed_resets_at: string }
+    ))
   // spec #586 C: spawn 時の注入(task 帰属、worker_spawned の直後)。注入した entry(定義を含む)の
   // id と版、組んだ時点の watermark、計数したトークン数と計数器、出した INDEX の深さ・木の全深さ・
   // 落とした関連 leaf の件数(#600 D。再生できない event なので消費者の着地を待たずに持つ)。
@@ -1085,6 +1123,12 @@ const BOARD_SCOPED_KINDS = [
   "memory_index_rebuilt",
   "memory_settings_changed",
   "meta_review_settings_changed",
+  "pause_changed",
+  "pace_offset_changed",
+  "human_share_changed",
+  "quiet_hours_changed",
+  "display_language_changed",
+  "spend_down_changed",
   "response_truncated",
   "baseline_restored",
   "lost_refs_accepted",
@@ -1093,6 +1137,7 @@ const BOARD_SCOPED_KINDS = [
   "board_started",
 ] as const satisfies readonly EventKind[];
 type BoardScopedKind = (typeof BOARD_SCOPED_KINDS)[number];
+export type BoardScopedPayload = Extract<EventPayload, { kind: BoardScopedKind }>;
 /** task に帰属させて書く payload(`BOARD_SCOPED_KINDS` 以外)。 */
 export type TaskScopedPayload = Exclude<EventPayload, { kind: BoardScopedKind }>;
 export type EventOrigin = "webui" | "mcp" | "worker" | "board";
@@ -1121,7 +1166,7 @@ export const isWorkerEvent = <T extends Pick<EventRow, "origin">>(event: T): eve
 export function appendEvent(
   db: Db,
   event: { actorId: string; origin: EventOrigin; at: Date } & (
-    | { taskId: null; payload: Extract<EventPayload, { kind: BoardScopedKind }> }
+    | { taskId: null; payload: BoardScopedPayload }
     | { taskId: string; payload: TaskScopedPayload }
   ),
 ): number {

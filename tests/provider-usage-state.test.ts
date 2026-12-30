@@ -58,7 +58,7 @@ it("Provider/window の観測値・offset・freshness・CLI version を pause �
     provider: "openai",
     window: "primary",
     offset: 25,
-  });
+  }, "webui", new Date(0));
   const expected = [
     {
       provider: "openai",
@@ -237,7 +237,7 @@ it("空の盤面の pace offset 一覧は既知の5つの組を provider, window
 
 it("ある組を保存すると一覧ではその組だけが保存値になり、他の組は既定値のまま", () => {
   const db = openDb(":memory:");
-  setProviderPaceOffset(db, { provider: "openai", window: "secondary", offset: 42 });
+  setProviderPaceOffset(db, { provider: "openai", window: "secondary", offset: 42 }, "webui", new Date(0));
   expect(listProviderPaceOffsets(db)).toEqual(
     KNOWN_PAIR_DEFAULTS.map((p) => (p.window === "secondary" ? { ...p, offset: 42 } : p)),
   );
@@ -259,7 +259,7 @@ const H = 60 * 60 * 1000;
  *  どちらも使用率 50% でペース線を超える観測。 */
 function evaluateOpenAi(db: Db, secondaryPercent = 50) {
   for (const window of ["primary", "secondary"]) {
-    setProviderPaceOffset(db, { provider: "openai", window, offset: 10 });
+    setProviderPaceOffset(db, { provider: "openai", window, offset: 10 }, "webui", new Date(0));
   }
   return observeAndEvaluate(
     db,
@@ -285,8 +285,8 @@ function evaluateOpenAi(db: Db, secondaryPercent = 50) {
 
 it("anthropic の Spend-down は openai の窓のペース線を外さない — オフセット込みの線が生きる", () => {
   const db = openDb(":memory:");
-  setSpendDown(db, "anthropic", "session", SPEND_NOW);
-  setSpendDown(db, "anthropic", "week", SPEND_NOW);
+  setSpendDown(db, "anthropic", "session", "webui", SPEND_NOW);
+  setSpendDown(db, "anthropic", "week", "webui", SPEND_NOW);
 
   const observed = evaluateOpenAi(db);
 
@@ -298,7 +298,7 @@ it("anthropic の Spend-down は openai の窓のペース線を外さない —
 
 it("openai の primary の Spend-down は primary の線だけを外し、secondary の線は生きる", () => {
   const db = openDb(":memory:");
-  setSpendDown(db, "openai", "primary", SPEND_NOW);
+  setSpendDown(db, "openai", "primary", "webui", SPEND_NOW);
 
   const observed = evaluateOpenAi(db);
 
@@ -309,7 +309,7 @@ it("openai の primary の Spend-down は primary の線だけを外し、second
 
 it("openai の secondary の Spend-down は 100% cap だけを残し(再開はリセット時刻)、primary の線は生きる", () => {
   const db = openDb(":memory:");
-  setSpendDown(db, "openai", "secondary", SPEND_NOW);
+  setSpendDown(db, "openai", "secondary", "webui", SPEND_NOW);
 
   const observed = evaluateOpenAi(db, 100);
 
