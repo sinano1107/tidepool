@@ -1519,7 +1519,7 @@ it("PR 昇格の abandon promotion は question を立てた後に task ブラ�
 
   expect(moved).not.toBe(asked);
   expect(boardEvents(db, work.id, "landing_declined")).toEqual([
-    { actor_id: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "landing_declined", question_id: failure!.id, tip: asked, outside: null, missing_branches: null } },
+    { actor_id: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "landing_declined", question_id: failure!.id, tip: asked, outside: null, missing_branches: null, closed_question_ids: [] } },
   ]);
   expect(quarantineQuestion(db, "workspace", workspace.name)).toBeUndefined();
 });
@@ -1651,8 +1651,8 @@ it("立て直した question にもう一度 abandon と答えるとその quest
 
   await answerPromotion(db, clock, landing, workspace, reasked!, "abandon promotion");
   expect(boardEvents(db, work.id, "landing_declined").map(({ payload }) => payload)).toEqual([
-    { kind: "landing_declined", question_id: expect.any(String), tip: expect.any(String), outside: null, missing_branches: null },
-    { kind: "landing_declined", question_id: reasked!.id, tip: git(workspace.path, "rev-parse", `task/${work.id}`), outside: null, missing_branches: null },
+    { kind: "landing_declined", question_id: expect.any(String), tip: expect.any(String), outside: null, missing_branches: null, closed_question_ids: [] },
+    { kind: "landing_declined", question_id: reasked!.id, tip: git(workspace.path, "rev-parse", `task/${work.id}`), outside: null, missing_branches: null, closed_question_ids: [] },
   ]);
 
   await settleAttachedChild(db, clock, workspace, work.id);

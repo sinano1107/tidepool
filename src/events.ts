@@ -430,6 +430,8 @@ export type EventPayload =
       tip: string | null;
       outside: PrMergeQuestionContent["outside"];
       missing_branches: string[] | null;
+      /** ADR 0225 の Status 追記: 断念が回答なしで閉じた、同じ根の他の昇格失敗の question。hold は何も閉じず、欄も無い —— この欄より前の断念の行にも無い。 */
+      closed_question_ids?: string[];
     }
   // ADR 0289 決定1: ローカル着地の merge 回答が保護ブランチに置いた commit(盤面名義の、第1親が旧値の merge commit か、
   // 取り込みの包む commit —— ADR 0418 決定1)。回答と同じ transaction で根に刻み、収束はこれで根を終わらせる。`pr_merged` のローカルの対

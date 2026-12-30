@@ -4173,7 +4173,8 @@ export function mergeQuestionWasReplaced(db: Db, question: Pick<Task, "id" | "qu
  *  既に閉じた question を二度目の観測が再スタンプしないのも同じ1本で守る。観測 event は
  *  既定で question に、PR の決着なら `recordOn`(PR を開いた根)に刻み(ADR 0265 決定1)、根が既に
  *  決着を持っていれば null で刻まない —— question だけを閉じる。`payload` が null でも question だけを閉じる(「end landing」の回答が閉じる
- *  根の着地の question —— 理由は根の `landing_ended_pr_left` が持つ、ADR 0399 決定6。失われた ref の give-up と削除の扉は理由を question に刻む、
+ *  根の着地の question —— 理由は根の `landing_ended_pr_left` が持つ、ADR 0399 決定6 —— と、昇格の断念が閉じる同じ根の他の昇格失敗の question ——
+ *  理由は根の `landing_declined` が持つ、ADR 0225 の Status 追記。失われた ref の give-up と削除の扉は理由を question に刻む、
  *  ADR 0407 決定2 / ADR 0421 決定1)。
  *  観測 event を刻んだら true。 */
 export function settleQuestionAsObserved(
