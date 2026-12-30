@@ -1665,7 +1665,7 @@ async function answerThroughConvergence(db: Db, landing: Landing, question: stri
   return root;
 }
 
-/** 収束が回答を拒んだ文。`notice` は、別の理由に言い換える拒否(断念が閉じた question)にも添えられるように別にも持つ。 */
+/** 収束が回答を拒んだ文。ADR 0225 の Status 追記: 断念が閉じた question への retry は断念を理由に言い換えて拒むので、その拒否にも添えられるように `notice` を別にも持つ。 */
 class ConvergenceRefusal extends DomainError {
   constructor(message: string, readonly notice: string | undefined) {
     super(withNotice(message, notice));
@@ -2112,10 +2112,10 @@ async function answerHeldCheckout(deps: SubmitAnswerDeps, question: Task, answer
   return presentAnswered(deps, getTask(deps.db, question.id)!);
 }
 
-/** ADR 0394 決定2: 立て直しで閉じた question には答えられない。 */
 /** ADR 0394 決定3: 回答自身が question を立て直して返す拒否 —— 下の catch が立て直しで閉じた question への「question closed」に読み替えない。 */
 class ReraisedRefusal extends DomainError {}
 
+/** ADR 0394 決定2: 立て直しで閉じた question には答えられない。 */
 function assertMergeQuestionNotReplaced(db: Db, question: Task): void {
   if (mergeQuestionWasReplaced(db, question)) throw new DomainError("question closed — read the replacement merge question before answering");
 }

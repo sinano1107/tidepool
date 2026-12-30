@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { BOARD_ACTOR_ID } from "../src/actor-id.js";
-import { listEvents } from "../src/events.js";
+import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import { appendEvent, listEvents } from "../src/events.js";
 import { RemoteSideError } from "../src/github-auth.js";
 import { createLanding, landingState, lastPushedHead, prRootIdsWithUnpushedContentInWorkspace, registerPrPromotionFailureQuestion, settledByObservation, yetToLand } from "../src/landing.js";
 import type { MergeDial } from "../src/registry.js";
@@ -41,7 +41,8 @@ import {
 import { tookIn } from "./workbench-fixture.js";
 
 // ADR 0225 の Status 追記(#5635): PR のある根の昇格の断念は、盤面が自分からは push も merge もしないことである。
-// 断念した根の PR の行き先と、断念の始まりと終わりはここで述べる(ADR 0107)。PR を持たない根の断念と、内容の変化で問い直すことは landing-4.test.ts、
+// 断念した根の PR の行き先と、断念の始まりと終わりと、断念が同じ根の他の昇格失敗の question を閉じること(#5659 —— PR の無い根と、閉じた後の問い直しも)は
+// ここで述べる(ADR 0107)。PR を持たない根の断念そのものと、内容の変化で問い直すことそのものは landing-4.test.ts、
 // 走らせ直しの順番や conflict の解き手との重なりは landing-conflicting-pr.test.ts が持つ。
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -713,4 +714,25 @@ it("古い tip の question に断念と答えれば、今の tip を問う ques
   expect(openPromotionQuestions(pr.db, pr.work.id).map((q) => q.title)).toEqual(["PR promotion re-asked: ship"]);
   expect(pr.github.pushes).toEqual([]);
   expect(pr.github.merged).toEqual([]);
+});
+
+it("閉じた question の欄を持たない古い断念の記録がある根で、断念でない理由で question が閉じた retry は、断念を名指さない今どおりの文で拒まれる", async () => {
+  const c = await pushedRoot("abandoned-old-row", { pr: "recorded", openFailure: true });
+  const { db, clock, work } = c;
+  const [declined] = openPromotionQuestions(db, work.id);
+  settleQuestionAsObserved(db, declined!.id, null, clock.now());
+  appendEvent(db, {
+    taskId: work.id, actorId: HUMAN_ACTOR_ID, origin: "webui", at: clock.now(),
+    payload: { kind: "landing_declined", question_id: declined!.id, tip: null, outside: null, missing_branches: null },
+  });
+  askPromotion(c);
+  const [retried] = openPromotionQuestions(db, work.id);
+  const window = heldIn(c.github, "getPullRequestState");
+  const retrying = c.retry(retried!);
+  await window.entered;
+
+  settleQuestionAsObserved(db, retried!.id, null, clock.now());
+  window.open();
+
+  expect(await retrying).toBe("this question was settled while the answer was being checked — read it again");
 });
