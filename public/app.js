@@ -4643,7 +4643,7 @@ const waitedRootText = (waited) => {
 const waitedRootDetail = (waited, root) => {
   switch (waited.reason) {
     case "pr_closed":
-      return /* @__PURE__ */ React.createElement(React.Fragment, null, "Will not run: PR #", waited.pr_number, " of ", root, " was closed outside the board. Reopen the PR on GitHub and merge it \u2014 once its content reaches the protected branch, this task runs and lands as a root of its own. Or cancel this task.");
+      return /* @__PURE__ */ React.createElement(React.Fragment, null, "Will not run: PR #", waited.pr_number, " of ", root, " was closed outside the board. Reopen the PR on GitHub and merge it \u2014 once the board sees the merge, this task runs and lands as a root of its own. The board checks the PR about every ten minutes, so this task can stay blocked for that long after the merge. Or cancel this task.");
     case "landing_ended":
       return /* @__PURE__ */ React.createElement(React.Fragment, null, "Will not run: landing of ", root, " was ended with ", waited.pr_number === null ? "the branch it pushed" : `PR #${waited.pr_number}`, " left as it was. Cancel this task; register the work again if it is still wanted.");
     case "overlap_landing":

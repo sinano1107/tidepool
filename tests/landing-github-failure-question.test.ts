@@ -9,8 +9,8 @@ import { cancelTaskDirectly, clearPendingAutoMerge, issueRepoOf, listBoard } fro
 import { DeclaredRepoMismatchError, UnknownWorkspaceError, WorkspaceRepoMismatchError } from "../src/workspace.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, settleReviews, whenPrepared } from "./harness.js";
 import {
-  answerHoldOnPr, answerPromotion, askedPr, attachUnsettledChild, boardEvents, completeThroughTaskCheckout, externalPr, failForTenMinutes, landingWork, MINUTE, mergeQuestions, profile,
-  promotionFailures, queuedPr, resolvedPr,
+  answerHoldOnPr, answerPromotion, askedPr, attachUnsettledChild, boardEvents, closedPr, completeThroughTaskCheckout, externalPr, failForTenMinutes, landingWork, MINUTE, mergeQuestions,
+  profile, promotionFailures, queuedPr, resolvedPr,
 } from "./landing-fixture.js";
 
 // ADR 0549 決定3・4・6: 盤面が GitHub の側の失敗で PR を10分処理できなければ、宣言の repo ごとに確認 question が1枚立ち、読めれば盤面が閉じる。
@@ -419,7 +419,7 @@ it("回答の検査はその repo の PR だけを読み、読めた PR の計�
 });
 
 const DRIFT = new UnknownWorkspaceError("reef");
-const surfaces = [["merge question の開いている", askedPr], ["`external` の", externalPr], ["解き手が外の変化を待つ", resolvedPr]] as const;
+const surfaces = [["merge question の開いている", askedPr], ["`external` の", externalPr], ["解き手が外の変化を待つ", resolvedPr], ["閉じたと記録した", closedPr]] as const;
 
 /** `pr` の盤面を組み直す。`registry.failure` を置くと、workspace も dial も引けない。 */
 function boardWithRegistry(pr: Pick<Queued, "db" | "clock" | "workspace" | "github">, merge: "auto_if_ci_green" | "external" | "escalate") {
@@ -437,7 +437,7 @@ function boardWithRegistry(pr: Pick<Queued, "db" | "clock" | "workspace" | "gith
   });
   return { registry, landing };
 }
-const DIAL = { askedPr: "escalate", externalPr: "external", resolvedPr: "auto_if_ci_green" } as const;
+const DIAL = { askedPr: "escalate", externalPr: "external", resolvedPr: "auto_if_ci_green", closedPr: "escalate" } as const;
 const dialOf = (scene: (typeof surfaces)[number][1]) => DIAL[scene.name as keyof typeof DIAL];
 
 // 「読まれるか分からない」は「もう読まれない」ではない

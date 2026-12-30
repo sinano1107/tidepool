@@ -59,7 +59,8 @@ const endedRefusal = (root: Task) =>
   "Cancel this task; register the work again if it is still wanted.";
 const closedRefusal = (root: Task) =>
   `cannot start work: this task's work returns to the branch of task ${root.id}, whose PR #1 was closed outside the board, so it would not land. ` +
-  "To go on, reopen the PR on GitHub and merge it, then start work again. To stop, cancel this task.";
+  "To go on, reopen the PR on GitHub and merge it. The board checks the PR about every ten minutes, so this task can stay blocked for that long after the merge; " +
+  "start work again once the board has seen the merge. To stop, cancel this task.";
 
 it("人間が着地を終えた根の下の人間担当の work の start_work は、根と PR と cancel の出口を言って拒まれ、何も書かない", async () => {
   const c = await reefWithHumanDoors();
@@ -77,6 +78,19 @@ it("盤面の外で PR が閉じられた根の下の人間担当の work の st
   const before = c.state(h);
 
   c.expectRefusedUntouched(h, await c.start(h), closedRefusal(c.root), before);
+});
+
+it("閉じた PR が開き直されて merge され、走査がその merge を観測すれば、根の下の人間担当の work の start_work は通る", async () => {
+  const c = await reefWithHumanDoors();
+  const h = c.humanChild();
+  await c.closeOutside();
+  await mergeOnGitHub(c.workspace, c.root.id);
+  c.github.scriptMergedOutside(1);
+  expect(await c.start(h)).toMatchObject({ ok: false, failure: { error: closedRefusal(c.root) } });
+
+  await c.landing.tick("outside_merge");
+
+  expect(await c.start(h)).toMatchObject({ ok: true });
 });
 
 it.each([

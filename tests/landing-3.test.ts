@@ -288,7 +288,8 @@ it("収束が PR の状態を読んでいる間に遅い走査が閉じた観測
 // 閉じた PR と出口2つを言う。子を数えず git を読まない —— どの子がなぜ走らないかはキューの行と子の詳細が言う
 const CLOSED_NOTICE =
   "PR #1 was closed outside the board. Tasks under it that return to its branch will not run until its content reaches the protected branch " +
-  "— the queue marks them skipped. To go on, reopen the PR on GitHub and merge it. To stop, cancel them.";
+  "— the queue marks them skipped. To go on, reopen the PR on GitHub and merge it; the board checks the PR about every ten minutes, " +
+  "so they can stay blocked for that long after the merge. To stop, cancel them.";
 const closedNotice = [{ actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "decision_logged", line: CLOSED_NOTICE } }];
 
 it("遅い走査が外で閉じたと観測した根の下に未決着の子があれば、盤面名義の判断行が1行だけ流れ、PR と出口2つを言い、子の id を言わない", async () => {
