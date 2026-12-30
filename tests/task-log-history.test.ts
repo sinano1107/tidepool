@@ -4,13 +4,13 @@ import { type Db, openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
 import { type EndingLog, ITEMS_TO_ANSWER } from "../src/task-log.js";
 import { assertCompletable, cancelTaskDirectly, completeTask, finishTask, getTask, logDecision, recordTaskLog, registerTask, reportCompletion, type Task, taskHistoryRows, writeNote } from "../src/tasks.js";
-import { decomposeTaskViaWorker, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, WORK_COMPLETION } from "./harness.js";
+import { completionRow, decomposeTaskViaWorker, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, WORK_COMPLETION } from "./harness.js";
 
 // ADR 0551 決定5: history が運ぶ作業記録。応答への載り方は tests/history-context.test.ts、commit の題の読みは tests/commit-subjects.test.ts。
 
 const at = new Date("2026-12-31T00:00:00.000Z");
 const id = expect.any(Number);
-const COMPLETED = { id, completion: WORK_COMPLETION.completion.conclusion, checked: WORK_COMPLETION.completion.checked, not_done: [], answers: ["verification"] };
+const COMPLETED = { id, ...completionRow(WORK_COMPLETION) };
 
 const register = (db: Db, title = "chart the harbor") => registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
 const split = (db: Db, parent: Task, ...titles: string[]) =>

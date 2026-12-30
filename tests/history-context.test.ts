@@ -253,7 +253,7 @@ it("get_current_task describes how to read history in English: its entries (a no
         "A note is an open point this task wrote down with the note verb, or how one was answered; notes on another row are the ids of the notes it comes from. " +
         "Each fact, each decision with its why, each finding with its handling, and each completion with what was checked and what is not_done is a record " +
         "a session wrote when it ended, whether it completed the task or not. based_on and amends are the ids of the rows a decision rests on or changes. " +
-        "commits is the titles of the commits one session put on its task's branch, one per line, oldest first; null means the board could not read them. " +
+        "commits is the titles of the commits one write to the task's branch put there, one per line, oldest first; one session can leave several such rows; null means the board could not read them. " +
         "A row with child_id belongs to that child, which is done or cancelled; every other row belongs to the task whose history it is in. " +
         "not_accepted marks a completion the board did not let through, and instruction_files_reverted_by_board names the files the board put back after that completion. " +
         "These rows hold only what somebody wrote down: something they do not mention may still have happened, and a problem they do not mention may still be there. " +

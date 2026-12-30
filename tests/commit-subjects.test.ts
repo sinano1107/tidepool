@@ -4,7 +4,7 @@ import type { RefWriteReason } from "../src/events.js";
 import { commitSubjects, UnknownWorkspaceError } from "../src/workspace.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, makeWorkspace } from "./harness.js";
 
-// ADR 0551 決定5・10: 盤面の書き込み1つが task/<id> に運んだ commit の題。どの書き込みを読むかは tests/task-log-history.test.ts。
+// spec #5662「後の worker と判事」・ADR 0551 決定10: 盤面の書き込み1つが task/<id> に運んだ commit の題。どの書き込みを読むかは tests/task-log-history.test.ts。
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 

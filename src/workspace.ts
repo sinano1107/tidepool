@@ -5984,7 +5984,7 @@ export function resolveUnlessDrifted(
   }
 }
 
-/** 盤面の書き込み1つが `task/<id>` に運んだ commit の題を、1行に1つ、古い順に読む手(ADR 0551 決定5)。first-parent だけをたどり、取り込んだ `main` の
+/** 盤面の書き込み1つが `task/<id>` に運んだ commit の題を、1行に1つ、古い順に読む手(spec #5662「後の worker と判事」)。first-parent だけをたどり、取り込んだ `main` の
  *  commit を数えない(決定10)。人間の作業台の取り込みは盤面の包む commit なので、第2親の人間の tip から読む(ADR 0371 決定4)。読めなければ null。
  *  shortcut: 書き込み1つに git を1度起こす —— 書き込みの多い木で読みが遅くなれば、まとめて読む。 */
 export function commitSubjects(db: Db, resolve: WorkspaceResolver | undefined): CommitSubjects {

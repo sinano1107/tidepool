@@ -6822,7 +6822,7 @@ function limitReached(payload: QueueReturnPayload): LimitReached | null {
   }
 }
 
-/** history が運ぶ作業記録の1件(ADR 0551 決定5)か、1つの session がタスクブランチに残した commit の題(1行に1つ、古い順。読めなければ null)。
+/** history が運ぶ作業記録の1件(ADR 0551 決定5)か、タスクブランチへの書き込み1つが運んだ commit の題(1行に1つ、古い順。読めなければ null)。1つの session が複数の行を残し得る。
  *  1件が1行なので、記録の多い task も `next` で続きを読める(ADR 0195)。`child_id` は、親の history に並ぶ決着した子の分。 */
 type TaskLogEntry = { id: number; child_id?: string } & (
   | Omit<FactRecord, "name">
@@ -6837,7 +6837,8 @@ export type CommitSubjects = (write: Extract<EventPayload, { kind: "ref_written"
 /** task 自身の仕事を `task/<id>` に運ぶ書き込みの理由(ADR 0551 決定10)—— 祖先や子の内容を運ぶ merge は入れない。 */
 const OWN_WORK_WRITES: readonly RefWriteReason[] = ["completion_gate", "conflict_handoff", "release", "take_in"];
 
-/** 完了 `completed` の後に盤面が戻した指示の file(ADR 0466 決定9)—— 次の pickup か次の完了より後のものは、この完了の後と数えない。 */
+/** 完了 `completed` の後に盤面が戻した指示の file(ADR 0466 決定9)—— 次の pickup か次の完了より後のものは、この完了の後と数えない。worker が読む history では、
+ *  通らなかった完了の行にも付ける(ADR 0466 Status 追記 / ADR 0551 決定5)。 */
 function revertedAfter(events: readonly EventRow[], completed: EventRow): InstructionFilesReverted | undefined {
   const later = events.filter(({ id }) => id > completed.id);
   const end = later.findIndex(({ kind }) => kind === "task_picked_up" || kind === "completion_reported");
@@ -6950,7 +6951,7 @@ export function evidenceHistoryRows(db: Db, rootId: string, taskId: string) {
   });
 }
 
-/** 1つの task の worker が読む history(event の順)を、decision の子ごとに分けた行の列(ADR 0195: 兄弟の木の文脈の群が応答予算を超えても続きで読めるように)。
+/** 1つの task の worker が読む history(event の順)を、decision の子ごとに分けた行の列(ADR 0195: 兄弟の作業記録の群が応答予算を超えても続きで読めるように)。
  *  子を持つ decision は子1件ごとに `{ decision, children: [子] }` の行になり、`id` はその子の登録 event。子の無い decision・完了・
  *  作業記録の判明と指摘・commit の題(`commitSubjects` を渡した読みだけ)・決着した子の作業記録と commit の題(`child_id` つき)・
  *  分解外の子・人間の停止・上限による中断・メモ(`readingChildId` の無い読みだけ)・retry が登録した Interview の root の `retry_of`(ADR 0248 決定3)は1行で、`id` はそれぞれの event。`readingChildId` は親の
