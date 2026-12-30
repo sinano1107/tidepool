@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent } from "../src/events.js";
+import { boardVerbsOf } from "../src/task-verbs.js";
 import {
   cancelTaskDirectly,
   completeTask,
@@ -15,8 +16,8 @@ import {
   redecompose,
   registerTask,
   type Task,
-  taskVerbSwap,
 } from "../src/tasks.js";
+import { baseVerbs } from "./base-verbs.js";
 import { abandonRepair, answerQuestionViaWebui, decomposeTaskViaWorker, endLandingByWorkspaceDeletion, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, WORK_COMPLETION } from "./harness.js";
 
 /** 修理子を立てうる review の段階(GLOSSARY.md「レビューの段階」、ADR 0468)—— 修理子1つの床と、完了した修理の回数の床・面。 */
@@ -165,7 +166,7 @@ const SPLIT_VERBS = ["decompose", "redecompose", "continue_decomposition"] as co
 function repairOnce(db: Db, review: Task): void {
   completeTask(db, decompose(db, review, [FIX])[0]!, WORK_COMPLETION, "reef-crab", NOW, "worker");
 }
-const withheldSplitVerbs = (db: Db, review: Task) => SPLIT_VERBS.filter((verb) => taskVerbSwap(db, review.id).withheld.includes(verb));
+const withheldSplitVerbs = (db: Db, review: Task) => SPLIT_VERBS.filter((verb) => !boardVerbsOf(db, review.id).has(verb));
 
 it.each(REVIEWS)("%s の見届けは、完了した修理が2回に達するまで修理を立てられ、達したら分解の verb 3つが伏せられて、呼び出しは回数を言う文で拒まれる(ADR 0551 決定6 / ADR 0468 決定4)", (_, make) => {
   const db = openDb(":memory:");
@@ -218,20 +219,19 @@ it("破綻の判断待ちでは redecompose と continue_decomposition が開い
   const review = integrationReview(db);
   breached(db, review);
 
-  expect(taskVerbSwap(db, review.id).withheld).not.toContain("redecompose");
-  expect(taskVerbSwap(db, review.id).withheld).not.toContain("continue_decomposition");
+  expect(withheldSplitVerbs(db, review)).toEqual([]);
 });
 
 it("修理子が完了せずに決着した review は、帰り先があれば分解の verb を伏せず、帰り先が無ければ今どおり decompose と redecompose を伏せる(ADR 0468 決定5)", () => {
   const db = openDb(":memory:");
   const review = integrationReview(db);
   abandonRepair(db, decompose(db, review, [FIX])[0]!, NOW);
-  expect(taskVerbSwap(db, review.id).withheld).toEqual(["propose_from_material", "log_decision"]);
+  expect(boardVerbsOf(db, review.id)).toEqual(baseVerbs(["propose_from_material", "log_decision"]));
 
   // 削除の扉が、到達の記録の無い被レビュー task の着地を終えた —— 帰り先の無い系譜(ADR 0421 決定3)
   endLandingByWorkspaceDeletion(db, review.parent_id!, "reef", NOW);
 
-  expect(taskVerbSwap(db, review.id).withheld).toEqual(["decompose", "redecompose", "propose_from_material", "log_decision"]);
+  expect(boardVerbsOf(db, review.id)).toEqual(baseVerbs(["decompose", "redecompose", "propose_from_material", "log_decision"]));
 });
 
 it("人間の扉の分解は、完了した修理の回数の床を通らない —— 人間が立てた修理子が2つ完了した後も、人間はもう一度分解できる(ADR 0468 決定6)", () => {

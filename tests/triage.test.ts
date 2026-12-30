@@ -13,7 +13,8 @@ import { registerMetaReview } from "../src/meta-review.js";
 import { questionKindOf } from "../src/question-kind.js";
 import { loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
 import { attributeObjections, completeRca, type InitialJudgment } from "../src/retrospective.js";
-import { answerQuestion, cancelTaskDirectly, completeTask, finishTask, getTask, humanDecomposeTask, listBoard, listChildren, logDecision, nextSlotTask, openPrPromotionQuestionIds, optionDescriptions, pickupTask, questionBlocking, registerTask, type Task, taskVerbSwap } from "../src/tasks.js";
+import { boardVerbsOf } from "../src/task-verbs.js";
+import { answerQuestion, cancelTaskDirectly, completeTask, finishTask, getTask, humanDecomposeTask, listBoard, listChildren, logDecision, nextSlotTask, openPrPromotionQuestionIds, optionDescriptions, pickupTask, questionBlocking, registerTask, type Task } from "../src/tasks.js";
 import { activeTriageSession, addScratchpadLine, closeStaleTriage, closeTriageSessionOnly, commitTriage, entryObjections, listLog, listScratchpad, objectionsById, raiseObjection, recordDisplayedEntries, stageFrontInsert, startTriage, TRIAGE_TIMEOUT, TriageError } from "../src/triage.js";
 import { resolveTaskBranchLineage } from "../src/workspace.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
@@ -1038,7 +1039,7 @@ it.each(["default agent", "assigned agent", "human", "settled"] as const)("ç•°è­
     profile: REVIEWER_AUTHORITY_PROFILE,
     doctrine: "",
     allowedDomains: undefined,
-    verbs: taskVerbSwap(db, picked.id),
+    verbs: boardVerbsOf(db, picked.id),
     githubVerbs: [],
     proxied: [],
     memory: { section: null },

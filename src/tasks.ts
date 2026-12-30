@@ -840,125 +840,7 @@ export function readableInterviewRooms(db: Db, rootId: string): { name: string; 
 }
 
 /** meta-review の主題ごとの完了の verb(ADR 0278 決定1)。META_REVIEW_SUBJECTS は tasks.ts を import するのでここに置く。 */
-const META_REVIEW_COMPLETION = { memory: "complete_memory_review", routing: "complete_routing_review" } as const;
-
-export interface TaskVerbSwap {
-  withheld: readonly (
-    | "decompose"
-    | "redecompose"
-    | "escalate"
-    | "complete_task"
-    | "record_knowledge"
-    | "define_memory_branch"
-    | "list_agents"
-    | "declare_premise_breach"
-    | "continue_decomposition"
-    | "propose_from_material"
-    | "note"
-    | "log_decision"
-    | "browse_memory"
-    | "search_memory"
-    | "read_memory"
-    | "read_task_log"
-  )[];
-  added: readonly (
-    | "complete_audit"
-    | "complete_memory_review"
-    | "complete_routing_review"
-    | "complete_rca"
-    | "pose_probe"
-    | "complete_interview"
-    | "report_broken_probe"
-    | "hand_conflict_to_human"
-    | "list_routing_shadow"
-    | "list_allocations"
-    | "list_precedents"
-    | "read_evidence_history"
-  )[];
-  /** interview の root の出題が監査に受理され受験者が立ったか —— doctrine だけが読む(受理後の root は1 session で完了せよと言う、ADR 0247 決定3)。 */
-  probeAccepted?: boolean;
-}
-
-/** worker の記憶の pull verb(meta-review.ts の WORKER_MEMORY_VERBS の読み側。あちら → こちらの依存なので綴りで持つ)。 */
-const WORKER_PULL_VERBS = ["browse_memory", "search_memory", "read_memory"] as const;
-
-/** task ごとの verb の差し替え(ADR 0122 決定2): 登録しない verb と足す verb。worker MCP の登録・Codex の宣言・doctrine が同じここを引く。
- *  受験者は分解の verb と記憶を書く verb を伏せる(ADR 0245 決定1 / ADR 0268 決定2)。interview の root の一覧は type で決まり(ADR 0273
- *  決定2・9): 出題・採点完了・破綻の報告・escalate・log_decision・記憶の verb・routing の読み口と、根拠があれば根拠の history の読み口。
- *  出題の前後の拒否は domain が持つ(ADR 0253 決定4・5 / ADR 0251 決定1・2)。
- *  帰り先の無い task(RCA・meta-review など。修理子の type は下の自分の差し替えが先に当たる)は分解の verb を伏せる —— 登録の床が拒む分解を見せない(ADR 0271 決定2 / ADR 0301 決定3)。
- *  memory_repair は分解の verb と新規の記憶の書き込みを伏せ(ADR 0272 決定3)、行の主題を持てば worker の pull verb も伏せる(ADR 0283 決定3)
- *  —— 祖先の cancel の下でも同じなので先に見る。
- *  routing_repair は基本の面(get_current_task / log_decision / escalate / complete_task)の外の worker の verb を伏せる(ADR 0279 決定4 ——
- *  routing の判断の行を運ぶ修理子の読み口と提案 verb は routingRepairVerbs が足す)。
- *  meta-review は complete_task を伏せ、主題ごとの complete_memory_review / complete_routing_review を足す(ADR 0278 決定1)。RCA も同じ形で
- *  complete_rca を足す —— どれも帰り先の無い系譜で走りうるので、分解の verb の伏せと重ねる。
- *  行の主題を持つ RCA は worker の pull verb と新規の記憶の書き込みも伏せる(ADR 0283 追記1 —— 指針の節の id 読みは isSubjectReaderRca で別に登録する)。
- *  commit から作業記録を引く verb(ADR 0551 決定10)は、受験者・interview の root・出題の監査で伏せる —— 実際の workspace の記録が読めると、測定が
- *  見破られ、対象ごとに条件がずれる(ADR 0263)。routing_repair でも、基本の面の外なので伏せる(ADR 0279 決定4)。
- *  メモの verb は実装とレビューの外(RCA・meta-review・出題の監査・修理子の type・interview の root)で伏せ、log_decision は決定を
- *  作業記録に書く task で伏せる(ADR 0551 決定9)。 */
-export function taskVerbSwap(db: Db, taskId: string): TaskVerbSwap {
-  const { withheld, ...swap } = verbSwapOf(db, taskId);
-  const rca = isRca(db, taskId);
-  const task = getTask(db, taskId);
-  return {
-    ...swap,
-    // ADR 0438 決定1: 起草 verb は RCA にだけ見せる —— 床(retrospective.ts の proposeFromMaterial)と同じ isRca を読む(#2201)
-    withheld: [...withheld, ...(rca ? [] : (["propose_from_material"] as const)), task && writesTaskLog(db, task) ? "log_decision" : "note"],
-  };
-}
-
-function verbSwapOf(db: Db, taskId: string): TaskVerbSwap {
-  const task = getTask(db, taskId);
-  // ADR 0482 決定11: a resolver completes the merge or hands it off for human judgment.
-  if (resolverMarkOf(db, taskId)) {
-    return { withheld: ["escalate", "declare_premise_breach", "decompose", "redecompose", "continue_decomposition"], added: ["hand_conflict_to_human"] };
-  }
-  if (task?.type === "memory_repair") {
-    // 行の主題を持つ修理子は親の主題の読み手で、worker の pull verb も持たない(ADR 0283 決定3)
-    const pulls = lineageSubjectOf(db, taskId) === null ? [] : WORKER_PULL_VERBS;
-    return { withheld: ["decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", ...pulls], added: [] };
-  }
-  if (task?.type === "routing_repair") return { withheld: ["list_agents", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", ...WORKER_PULL_VERBS, "read_task_log"], added: [] };
-  if (task?.interview_target_id != null) return { withheld: ["decompose", "redecompose", "record_knowledge", "define_memory_branch", "read_task_log"], added: [] };
-  // Interview の監査(ADR 0273 決定3・4): review の読み系と、受理 / 却下の専用の完了 verb
-  if (task && auditedPosedEventId(db, task.id) !== undefined) {
-    return {
-      withheld: ["complete_task", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "list_agents", "read_task_log"],
-      added: ["complete_audit"],
-    };
-  }
-  if (task?.type === "interview") {
-    return {
-      withheld: ["decompose", "redecompose", "complete_task", "list_agents", "declare_premise_breach", "continue_decomposition", "read_task_log"],
-      added: [
-        "pose_probe",
-        "complete_interview",
-        "report_broken_probe",
-        "list_routing_shadow",
-        "list_allocations",
-        "list_precedents",
-        ...(interviewFields(db, taskId)?.evidence_task_ids?.length ? (["read_evidence_history"] as const) : []),
-      ],
-      probeAccepted: probeAccepted(db, taskId),
-    };
-  }
-  // 帰り先の無い task(その task を親として問う)は分解の verb を伏せる —— 床が拒む分解を見せない(ADR 0301 決定3)。
-  // ADR 0551 決定6: 修理が2回に達した review は continue_decomposition も伏せる(段階を持つ review は帰り先を持つので、上の伏せとは重ならない)
-  const splitVerbs =
-    task && holdsReviewStage(db, task) && repairsLeft(db, task.id) === 0 ? (["decompose", "redecompose", "continue_decomposition"] as const)
-    : whyNoReturnDestination(db, taskId) === undefined ? []
-    : (["decompose", "redecompose"] as const);
-  if (isRca(db, taskId)) {
-    // 行の主題を持つ RCA は親の主題の読み手で、worker の pull verb と新規の記憶の書き込みを持たない(ADR 0283 追記1)
-    const reader = lineageSubjectOf(db, taskId) === null ? [] : (["record_knowledge", "define_memory_branch", ...WORKER_PULL_VERBS] as const);
-    return { withheld: [...splitVerbs, "complete_task", ...reader], added: ["complete_rca"] };
-  }
-  // 自身の列: 問いは「この task は meta-review か」で、行の主題ではない(ADR 0283 決定1)
-  if (task?.meta_review_subject) return { withheld: [...splitVerbs, "complete_task"], added: [META_REVIEW_COMPLETION[task.meta_review_subject]] };
-  return { withheld: splitVerbs, added: [] };
-}
+export const META_REVIEW_COMPLETION = { memory: "complete_memory_review", routing: "complete_routing_review" } as const;
 
 /** Interview の root の対象の一覧。対象を持たない task は null。 */
 export function interviewTargets(db: Db, taskId: string): InterviewTarget[] | null {
@@ -3950,7 +3832,7 @@ export function reviewRepairHistory(db: Db, reviewId: string) {
 
 /** 段階を持つ review か(ADR 0468 決定1): 完了時レビュー・人間が親を名指した review 子・独立監査で、帰り先のある系譜のもの。RCA・出題の監査・
  *  帰り先の無い系譜(meta-review を含む)は持たない。 */
-function holdsReviewStage(db: Db, task: Task): boolean {
+export function holdsReviewStage(db: Db, task: Task): boolean {
   return reviewOtherThanRcaOrProbeAudit(db, task) && whyNoReturnDestination(db, task.id) === undefined;
 }
 
@@ -3961,7 +3843,7 @@ export const REPAIR_LIMIT_REACHED =
 export const ASK_AT_REPAIR_LIMIT = "If a defect that should stop the landing remains, ask a human with escalate; after the answer, this review can file repairs again.";
 
 /** 上限までに、あと何回修理が完了してよいか。数えるのは、review の question に人間が最後に答えた後に完了した修理子 —— 取りやめた修理子は完了しない。 */
-function repairsLeft(db: Db, reviewId: string): number {
+export function repairsLeft(db: Db, reviewId: string): number {
   const eventId = (taskId: string, kind: EventKind) => latestEventOfTask(db, taskId, kind)?.id ?? 0;
   const answered = Math.max(0, ...listChildren(db, reviewId).map(({ id }) => eventId(id, "question_answered")));
   return Math.max(0, REPAIRS_BEFORE_ANSWER - repairChildren(db, reviewId).filter(({ id }) => eventId(id, "task_completed") > answered).length);
@@ -3990,7 +3872,7 @@ export function instructedReviewStage(db: Db, task: Task): { stage: ReviewStage;
   return { stage, since, ...(returns && { repairsLeft: repairsLeft(db, task.id) }) };
 }
 
-/** ADR 0551 決定6: 完了した修理が2回に達した review は分解の verb を持たない —— agent の3つの verb の床(面は verbSwapOf)。開いた破綻の検査より先に読む
+/** ADR 0551 決定6: 完了した修理が2回に達した review は分解の verb を持たない —— agent の3つの verb の床(面は boardVerbsOf)。開いた破綻の検査より先に読む
  *  —— 上限に破綻は無く、後に置けば redecompose と continue_decomposition は回数を言わない文で拒まれる。 */
 function assertRepairsLeft(db: Db, parent: Task, verb: string): void {
   if (holdsReviewStage(db, parent) && repairsLeft(db, parent.id) === 0) {
@@ -4209,7 +4091,7 @@ export function completeAudit(
 }
 
 /** 出題が監査に受理され、受験者が1人でも立ったか(ADR 0273 決定3)。採点と破綻の報告はこの後だけ、出題し直しはこの前だけ。 */
-function probeAccepted(db: Db, rootId: string): boolean {
+export function probeAccepted(db: Db, rootId: string): boolean {
   return listExaminees(db, rootId).length > 0;
 }
 
@@ -5967,12 +5849,7 @@ export function isRca(db: Db, taskId: string): boolean {
   return db.prepare(`SELECT ${rcaSql("t")} FROM tasks t WHERE t.id = ?`).pluck().get(taskId) === 1;
 }
 
-/** 行の主題を持つ RCA か(ADR 0283 追記1): 親の主題の読み手で、指針の節の id 読み(read_memory_entries)を持つ —— worker MCP の登録と Codex の宣言が読む。 */
-export function isSubjectReaderRca(db: Db, taskId: string): boolean {
-  return isRca(db, taskId) && lineageSubjectOf(db, taskId) !== null;
-}
-
-/** この task が meta-review ならその主題、そうでなければ null(専用 verb の登録と門が読む、ADR 0122 決定2)。自身の列だけを読む ——
+/** この task が meta-review ならその主題、そうでなければ null(専用 verb の門が読む、ADR 0122 決定2)。自身の列だけを読む ——
  *  「この行はどの主題に載るか / この task は誰の読み手か」は lineageSubjectOf(ADR 0283 決定1)。 */
 export function metaReviewSubjectOf(db: Db, taskId: string): Task["meta_review_subject"] {
   return (db.prepare("SELECT meta_review_subject FROM tasks WHERE id = ?").pluck().get(taskId) as Task["meta_review_subject"] | undefined) ?? null;
@@ -6097,7 +5974,7 @@ function branchDependentReview(db: Db, task: Task): task is Task & { parent_id: 
 }
 
 /** RCA でも出題の監査でもない review —— 宛先がブランチに依存する review と、段階を持つ review(ADR 0468 決定1)と、差分を読む review
- *  (ADR 0468 決定2)と、メモを書く review(ADR 0551 決定9、`taskVerbSwap` —— meta-review はさらに外す)が共有する。 */
+ *  (ADR 0468 決定2)と、メモを書く review(ADR 0551 決定9、`boardVerbsOf` —— meta-review はさらに外す)が共有する。 */
 export function reviewOtherThanRcaOrProbeAudit(db: Db, task: Task): boolean {
   return task.type === "review" && !isRca(db, task.id) && auditedPosedEventId(db, task.id) === undefined;
 }

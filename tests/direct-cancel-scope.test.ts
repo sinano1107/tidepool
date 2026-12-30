@@ -6,7 +6,8 @@ import { DomainError } from "../src/domain-error.js";
 import { listEvents } from "../src/events.js";
 import { blockingRootOf } from "../src/landing.js";
 import { createBehaviorCandidate, proposeMemoryChange } from "../src/memory.js";
-import { registerMetaReview } from "../src/meta-review.js";
+import { MEMORY_REPAIR_VERBS, registerMetaReview } from "../src/meta-review.js";
+import { boardVerbsOf } from "../src/task-verbs.js";
 import {
   cancelTaskDirectly,
   carriesHumanWords,
@@ -26,12 +27,12 @@ import {
   registerTask,
   type Task,
   taskHistoryRows,
-  taskVerbSwap,
   whyNoReturnDestination,
 } from "../src/tasks.js";
 import { redecomposeStoppingResolver, sessionInTeardown } from "../src/teardown.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import type { StopSession } from "../src/watchdog.js";
+import { baseVerbs } from "./base-verbs.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
   answerQuestionViaWebui,
@@ -731,24 +732,24 @@ it("task ごとの verb の差し替えは、cancelled の work の祖先を挟�
 
   const underCancel = [...rcas, ...listChildren(db, cancelled.id)];
   expect(underCancel.map((task) => task.title)).toEqual(["rca (self): B", "rca (auditor): B", "rca (self): X", "rca (auditor): X"]);
-  for (const rca of underCancel) expect(taskVerbSwap(db, rca.id)).toEqual({ withheld: ["decompose", "redecompose", "complete_task", "note"], added: ["complete_rca"] });
+  for (const rca of underCancel) expect(boardVerbsOf(db, rca.id)).toEqual(baseVerbs(["decompose", "redecompose", "complete_task", "note"], ["complete_rca"]));
   const { parent, done, review } = doneSiblingOfFailed(db);
   // cancelled の task 自身も、その子に帰り先が無いので分解の verb を伏せる(ADR 0301 決定1)
-  for (const task of [target, cancelled]) expect(taskVerbSwap(db, task.id)).toEqual({ withheld: ["decompose", "redecompose", "propose_from_material", "log_decision"], added: [] });
+  for (const task of [target, cancelled]) expect(boardVerbsOf(db, task.id)).toEqual(baseVerbs(["decompose", "redecompose", "propose_from_material", "log_decision"]));
   // 生きた系譜の統合レビューも、分解の verb を伏せない
-  for (const task of [parent, done, review]) expect(taskVerbSwap(db, task.id)).toEqual({ withheld: ["propose_from_material", "log_decision"], added: [] });
+  for (const task of [parent, done, review]) expect(boardVerbsOf(db, task.id)).toEqual(baseVerbs(["propose_from_material", "log_decision"]));
 });
 
 it("task ごとの verb の差し替えは、memory_repair で分解の verb と新規の記憶の書き込みの verb を伏せ、祖先の cancel の下でも同じ6本 —— 修理の射程は異議された書き込みが触ったエントリに限る(ADR 0272 決定3)", () => {
   db = openDb(":memory:");
   const { target, child } = doneChildrenWithAttachments(db);
   const memoryRepair = registerTask(db, { type: "memory_repair", title: "memory repair", purpose: "p", completion_criteria: "c", parent_id: child.id }, NOW, ...HUMAN_WEBUI);
-  const withheld = ["decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "propose_from_material", "note"];
-  expect(taskVerbSwap(db, memoryRepair.id)).toEqual({ withheld, added: [] });
+  const verbs = baseVerbs(["decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "propose_from_material", "note"], MEMORY_REPAIR_VERBS);
+  expect(boardVerbsOf(db, memoryRepair.id)).toEqual(verbs);
 
   cancelTaskDirectly(db, target, null, NOW, {}, "webui");
   expect(whyNoReturnDestination(db, memoryRepair.id)).toMatch(/^the cancel of ancestor/);
-  expect(taskVerbSwap(db, memoryRepair.id)).toEqual({ withheld, added: [] });
+  expect(boardVerbsOf(db, memoryRepair.id)).toEqual(verbs);
 });
 
 it("task ごとの verb の差し替えは、meta-review の下の memory_repair では worker の pull verb も伏せる —— 親の主題の読み手(ADR 0283 決定3)", () => {
@@ -756,10 +757,12 @@ it("task ごとの verb の差し替えは、meta-review の下の memory_repair
   const review = registerTask(db, { type: "review", title: "memory meta-review", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, NOW, ...HUMAN_WEBUI);
   const memoryRepair = registerTask(db, { type: "memory_repair", title: "memory repair", purpose: "p", completion_criteria: "c", parent_id: review.id }, NOW, ...HUMAN_WEBUI);
 
-  expect(taskVerbSwap(db, memoryRepair.id)).toEqual({
-    withheld: ["decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "browse_memory", "search_memory", "read_memory", "propose_from_material", "note"],
-    added: [],
-  });
+  expect(boardVerbsOf(db, memoryRepair.id)).toEqual(
+    baseVerbs(
+      ["decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "browse_memory", "search_memory", "read_memory", "propose_from_material", "note"],
+      [...MEMORY_REPAIR_VERBS, "read_memory_entries"],
+    ),
+  );
 });
 
 it("task ごとの verb の差し替えは、meta-review の下の RCA(self / auditor)とその子孫の RCA では worker の pull verb と新規の記憶の書き込みも伏せる —— 両主題とも親の主題の読み手(ADR 0283 追記1)。帰り先の無い系譜なので分解の verb も伏せる(ADR 0301 決定3)", () => {
@@ -771,10 +774,9 @@ it("task ごとの verb の差し替えは、meta-review の下の RCA(self / au
 
   expect(memoryRcas.map((rca) => rca.title)).toEqual([expect.stringMatching(/^rca \(self\)/), expect.stringMatching(/^rca \(auditor\)/)]);
   for (const rca of rcas) {
-    expect(taskVerbSwap(db, rca.id)).toEqual({
-      withheld: ["decompose", "redecompose", "complete_task", "record_knowledge", "define_memory_branch", "browse_memory", "search_memory", "read_memory", "note"],
-      added: ["complete_rca"],
-    });
+    expect(boardVerbsOf(db, rca.id)).toEqual(
+      baseVerbs(["decompose", "redecompose", "complete_task", "record_knowledge", "define_memory_branch", "browse_memory", "search_memory", "read_memory", "note"], ["read_memory_entries", "complete_rca"]),
+    );
   }
 });
 
@@ -782,9 +784,9 @@ it("task ごとの verb の差し替えは、routing_repair で基本の面(get_
   db = openDb(":memory:");
   const { target, child } = doneChildrenWithAttachments(db);
   const routingRepair = registerTask(db, { type: "routing_repair", title: "routing repair", purpose: "p", completion_criteria: "c", parent_id: child.id }, NOW, ...HUMAN_WEBUI);
-  const withheld = ["list_agents", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "browse_memory", "search_memory", "read_memory", "read_task_log", "propose_from_material", "note"];
-  expect(taskVerbSwap(db, routingRepair.id)).toEqual({ withheld, added: [] });
+  const verbs = new Set(["get_current_task", "log_decision", "escalate", "complete_task"]);
+  expect(boardVerbsOf(db, routingRepair.id)).toEqual(verbs);
 
   cancelTaskDirectly(db, target, null, NOW, {}, "webui");
-  expect(taskVerbSwap(db, routingRepair.id)).toEqual({ withheld, added: [] });
+  expect(boardVerbsOf(db, routingRepair.id)).toEqual(verbs);
 });

@@ -4,7 +4,8 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { taskLogOfCommit } from "../src/commit-task-log.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, type RefWriteReason } from "../src/events.js";
-import { completeReportedTask, registerTask, reportCompletion, type Task, taskVerbSwap } from "../src/tasks.js";
+import { boardVerbsOf } from "../src/task-verbs.js";
+import { completeReportedTask, registerTask, reportCompletion, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { boardReaders } from "./board-term-check.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace } from "./harness.js";
@@ -282,7 +283,7 @@ it("作業記録の完了は、門が止めたものには通っていないと�
 
 it("read_task_log を持たないのは、Interview の受験者・root・出題の監査と、基本の面だけの routing_repair(ADR 0263 / ADR 0279 決定4)", () => {
   db = openDb(":memory:");
-  const without = boardReaders(db, NOW).filter(([, task]) => taskVerbSwap(db, task.id).withheld.includes("read_task_log"));
+  const without = boardReaders(db, NOW).filter(([, task]) => !boardVerbsOf(db, task.id).has("read_task_log"));
   expect(without.map(([reader]) => reader)).toEqual(["interview root", "posed interview root", "examinee", "audit", "routing_repair"]);
 });
 

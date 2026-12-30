@@ -19,9 +19,11 @@ import {
   recordKnowledge,
   recordMetaReviewMaterial,
 } from "../src/memory.js";
-import { type MetaReviewSubject, registerMetaReview } from "../src/meta-review.js";
-import { completeTask, escalateTask, getTask, listChildren, logDecision, registerTask, type Task, taskVerbSwap } from "../src/tasks.js";
+import { MEMORY_META_REVIEW_VERBS, type MetaReviewSubject, registerMetaReview, WORKER_MEMORY_VERBS } from "../src/meta-review.js";
+import { boardVerbsOf } from "../src/task-verbs.js";
+import { completeTask, escalateTask, getTask, listChildren, logDecision, registerTask, type Task } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import { baseVerbs } from "./base-verbs.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import { decomposeTaskViaWorker, humanDecomposeTaskViaWebui, injectMemoryMaterial, judgmentRows, objectedJudgment, WORK_COMPLETION } from "./harness.js";
 
@@ -58,10 +60,10 @@ function cycle(db = openDb(":memory:")) {
   return { db, written, ...injectedReview(db) };
 }
 
-it("memory meta-review の verb の差し替えは complete_task と分解の verb を伏せ complete_memory_review を足す —— 帰り先の無い系譜(ADR 0301 決定3)", () => {
+it("memory meta-review の verb の差し替えは complete_task と分解の verb を伏せ complete_memory_review を足し、worker の記憶の verb を主題の専用 verb に置き換える —— 帰り先の無い系譜(ADR 0301 決定3 / ADR 0122 決定2)", () => {
   const { db, review } = cycle();
 
-  expect(taskVerbSwap(db, review.id)).toEqual({ withheld: ["decompose", "redecompose", "complete_task", "propose_from_material", "note"], added: ["complete_memory_review"] });
+  expect(boardVerbsOf(db, review.id)).toEqual(baseVerbs(["decompose", "redecompose", "complete_task", "propose_from_material", "note", ...WORKER_MEMORY_VERBS], [...MEMORY_META_REVIEW_VERBS, "complete_memory_review"]));
 });
 
 it("memory meta-review も、その判断の行への異議から立った RCA も分解できない —— verb を伏せ、worker の decompose も人間の decompose も直接の work の登録も系譜のルートを名指して拒み、何も登録しない(#2505 測定 G / ADR 0301 決定3)", () => {
@@ -73,7 +75,7 @@ it("memory meta-review も、その判断の行への異議から立った RCA �
   const rca = listChildren(db, review.id).find((child) => child.title.startsWith("rca (auditor)"))!;
   const split = { reason: "fix it", children: [{ title: "child", purpose: "p", completion_criteria: "c" }] };
 
-  expect(taskVerbSwap(db, rca.id).withheld).toEqual(expect.arrayContaining(["decompose", "redecompose"]));
+  expect([...boardVerbsOf(db, rca.id)].filter((verb) => verb === "decompose" || verb === "redecompose")).toEqual([]);
   for (const parent of [review, rca]) {
     expect(() => decomposeTaskViaWorker(db, parent, split, "auditor", at)).toThrow(/root is a memory meta-review/);
     expect(() => humanDecomposeTaskViaWebui(db, parent, split, at)).toThrow(/root is a memory meta-review/);

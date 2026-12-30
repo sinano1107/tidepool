@@ -37,7 +37,6 @@ import {
   objectedJudgments,
   partEntries,
   previousMetaReviewWatermark,
-  ROUTING_META_REVIEW_VERBS,
   repairJudgments,
 } from "./meta-review.js";
 import { normalizeText, whyBlank } from "./required-text.js";
@@ -333,11 +332,6 @@ function requireRepairReach(db: Db, repairId: string, proposal: RoutingProposal)
   const name = itemName("tier_id" in outside ? { tier: tierNameOf(db, outside.tier_id) } : outside);
   throw new DomainError(`${name} is not named by the objected judgment: a routing repair proposes only on what that judgment names`);
 }
-
-/** routing_repair の verb(ADR 0279 決定4): routing の判断の行を運べば routing meta-review の読み口と提案 verb —— 親の主題の読み手として
- *  指針の節を受けるので、その id 読み(read_memory_entries)も持つ(ADR 0283 決定3)。型つきの行を運ばなければ無い(基本の面だけ)。
- *  Codex の `enabled_tools` が読み、MCP の登録も同じこの判定で登録する。 */
-export const routingRepairVerbs = (db: Db, taskId: string): string[] => (repairJudgments(db, taskId, "routing").length === 0 ? [] : [...ROUTING_META_REVIEW_VERBS]);
 
 /** 材料の記録の後に誰であれ対象を変えた event(ADR 0278 追記4・追記5): 行は表の行の書き込みと削除(提案の approve の適用も)、agent は既定ティアの
  *  設定と解除(人間の直接の変更も提案の適用も、ADR 0410 決定8)、段は説明の書き換え(位置の移動・段の追加・改名は段の定義を変えない —— 段の説明の

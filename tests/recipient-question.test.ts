@@ -7,6 +7,7 @@ import { questionAnnotations } from "../src/human-reads.js";
 import { questionKindOf } from "../src/question-kind.js";
 import { loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable.js";
+import { boardVerbsOf } from "../src/task-verbs.js";
 import {
   type ChildSpec,
   completeTask,
@@ -20,7 +21,6 @@ import {
   type RegisterTaskInput,
   registerTask,
   type Task,
-  taskVerbSwap,
 } from "../src/tasks.js";
 import { answerQuestionViaWebui, HUMAN_WEBUI, markPickedUp, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 import { makeRegistry } from "./registry-fixture.js";
@@ -191,7 +191,7 @@ function humanRecipientQuestion() {
 /** `task` を deckhand が spawn したときの盤面の文面の全体(`WorkerSessions` と同じく、先に `worker_spawned` を刻む)。 */
 async function proseAtSpawn(db: Db, task: Task): Promise<string> {
   const spawnedEventId = appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at: NOW, payload: WORKER_SPAWNED });
-  const verbs = taskVerbSwap(db, task.id);
+  const verbs = boardVerbsOf(db, task.id);
   return boardProse({
     db,
     recordDir: await tempDir("tidepool-records-"),

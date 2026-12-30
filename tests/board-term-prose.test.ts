@@ -15,6 +15,7 @@ import { buildMemoryInjection, buildMetaReviewMaterial } from "../src/memory.js"
 import { loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
 import type { AttributionInput, StopAttributionInput } from "../src/retrospective.js";
 import { ITEMS_TO_ANSWER } from "../src/task-log.js";
+import { BASE_BOARD_VERBS, type BoardVerb, type BoardVerbs, boardVerbsOf } from "../src/task-verbs.js";
 import {
   CHILD_TAKES_NO_WORKSPACE,
   completeTask,
@@ -24,9 +25,9 @@ import {
   listChildren,
   logDecision,
   pickupTask,
+  probeAccepted,
   registerTask,
   type Task,
-  taskVerbSwap,
 } from "../src/tasks.js";
 import { NO_WORKBENCH } from "../src/workspace.js";
 import { boardReaders, leaks, once, variantSet } from "./board-term-check.js";
@@ -100,6 +101,8 @@ function verbResponses(): Record<string, string> {
 }
 
 const { variants, rendered, add } = variantSet();
+/** 読み手ごとの、盤面 verb の集合と起動時の文(同じ文も読み手ごとに持つ)。 */
+const readings: { reader: string; verbs: BoardVerbs; texts: string[] }[] = [];
 
 /** 部分の中の分岐を部品の名前に写す。 */
 const PART_KIND: Partial<Record<PromptPart["part"], (part: PromptPart, reader: string) => string | string[]>> = {
@@ -141,10 +144,26 @@ async function renderWorkerProse() {
     return registerTask(db, { type: "review", title: "rca", purpose: "p", completion_criteria: "c", parent_id: objected.id, assignee: "deckhand", opened_on_event_ids: [objection] }, AT, ...HUMAN_WEBUI);
   };
   const readers: Array<[string, Task]> = [...boardReaders(db, AT), ["recorded self rca", selfRca(true)], ["unrecorded self rca", selfRca(false)], ...stagedReviews(db)];
+  // 親の主題の読み手(ADR 0283 決定3・追記1): 指針の節を受ける。書き込みの行だけの修理子は判断の行の verb を持たず、work の下の修理子は INDEX を受ける
+  const repair = (parent_id: string) => registerTask(db, { type: "memory_repair", title: "repair", purpose: "p", completion_criteria: "c", parent_id }, AT, ...HUMAN_WEBUI);
+  const metaReviewId = readers.find(([reader]) => reader === "memory_repair")![1].parent_id!;
+  readers.push(
+    // 題と purpose は材料の task の題を写す(記録の値)ので、盤面の語の照合に入れない
+    ["meta-review rca", { ...listChildren(db, metaReviewId).find((child) => child.title.startsWith("rca (auditor)"))!, title: "rca", purpose: "p" }],
+    ["write-row memory_repair", repair(metaReviewId)],
+    ["work memory_repair", repair(readers[0]![1].id)],
+  );
   for (const [reader, task] of readers) {
-    const verbs = taskVerbSwap(db, task.id);
-    const split = verbs.withheld.includes("decompose") ? (verbs.added.includes("pose_probe") && !verbs.probeAccepted ? "pose probe" : "not split") : "split";
-    for (const [harness, vocabulary] of Object.entries(VOCABULARIES)) add(`doctrine: ${split}`, `${reader} (${harness}): doctrine`, boardDoctrine(vocabulary, verbs));
+    const verbs = boardVerbsOf(db, task.id);
+    const accepted = probeAccepted(db, task.id);
+    const texts: string[] = [];
+    readings.push({ reader, verbs, texts });
+    const split = verbs.has("decompose") ? "split" : verbs.has("pose_probe") && !accepted ? "pose probe" : "not split";
+    for (const [harness, vocabulary] of Object.entries(VOCABULARIES)) {
+      const doctrine = boardDoctrine(vocabulary, verbs, accepted);
+      texts.push(doctrine);
+      add(`doctrine: ${split}`, `${reader} (${harness}): doctrine`, doctrine);
+    }
     // 宛先の question への「登録しない」は、process を持たなかった試行を越えて次の実行に届く(ADR 0459 決定6 / ADR 0316 決定4)。
     if (reader === "work") {
       appendEvent(db, { taskId: task.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: AT, payload: { kind: "child_registration_declined", title: "child", question_id: "q1" } });
@@ -174,10 +193,13 @@ async function renderWorkerProse() {
     });
     for (const part of parts)
       // adapter の doctrine は上で語ごとに描く(ここでは空)。profile の Authority は registry の文(ADR 0438 決定4)
-      if (!NOT_BOARD_WRITTEN.has(part.part) && !(part.part === "authority" && part.source === "profile"))
+      if (!NOT_BOARD_WRITTEN.has(part.part) && !(part.part === "authority" && part.source === "profile")) {
         // 材料の JSON の行は記録の値で、盤面が書いた文ではない(ADR 0438 決定4)
-        for (const kind of [PART_KIND[part.part]?.(part, reader) ?? part.part].flat())
-          add(kind, `${reader}: ${part.part}`, part.text.split("\n").filter((line) => !line.startsWith("{")).join("\n"));
+        const text = part.text.split("\n").filter((line) => !line.startsWith("{")).join("\n");
+        texts.push(text);
+        for (const kind of [PART_KIND[part.part]?.(part, reader) ?? part.part].flat()) add(kind, `${reader}: ${part.part}`, text);
+      }
+    texts.push(taskPrompt(task));
     add("task prompt", `${reader}: task prompt`, taskPrompt(task));
   }
 }
@@ -283,6 +305,18 @@ const renderAll = once(async () => {
 it("テスト3: 描画した文の和は、盤面の文の部品をすべて1回以上含む", async () => {
   await renderAll();
   expect(PARTS.filter((part) => !rendered.has(part))).toEqual([]);
+});
+
+it("起動時の文(doctrine・規則・注入の節・task prompt)が名指す盤面 verb は、その読み手がすべて持つ(ADR 0438 決定1)", async () => {
+  await renderAll();
+  // 名前の分母は基本の一覧と読み手の集合の和 —— どの集合にも無い登録名は tests/board-term-tools-boundary.test.ts のテスト3が落とす
+  const names = [...new Set([...BASE_BOARD_VERBS, ...readings.flatMap(({ verbs }) => [...verbs])])];
+  const named = readings.map(({ reader, verbs, texts }) => ({ reader, verbs, names: names.filter((name) => texts.some((text) => new RegExp(`(?<![a-z_])${name}(?![a-z_])`).test(text))) }));
+  expect(named.flatMap(({ reader, verbs, names }) => names.filter((name) => !verbs.has(name)).map((name) => `${reader}: ${name}`))).toEqual([]);
+  // 記憶の節と指針の節が描かれ、それぞれの読み口を名指している(#2303 / #2342 が起きた節)
+  const naming = (verb: BoardVerb) => named.filter(({ names }) => names.includes(verb)).map(({ reader }) => reader);
+  expect(naming("read_memory")).toEqual(expect.arrayContaining(["work", "examinee", "work memory_repair"]));
+  expect(naming("read_memory_entries")).toEqual(expect.arrayContaining(["memory meta-review", "routing_repair", "meta-review rca", "write-row memory_repair"]));
 });
 
 it("テスト2: 盤面の文に出た盤面の語は、出所の定義を運ぶか例外の一覧に載る", async () => {

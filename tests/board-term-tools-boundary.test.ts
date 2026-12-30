@@ -108,8 +108,9 @@ async function renderVerbResponses(slotTaskId: string) {
 
 afterAll(() => t?.stop());
 
-it("テスト3: 描画した tool の和は、worker MCP と management MCP に登録されたすべての tool を含む", async () => {
+it("テスト3: 描画した tool の和は、worker MCP と management MCP に登録されたすべての tool を含む —— worker の盤面 verb はどれも少なくとも1つの task の集合(boardVerbsOf)に入る", async () => {
   await renderAll();
+  // MCP の登録と Codex の宣言は同じ集合を読むので、集合に書き忘れた verb は両方から消え、両者の一致のテスト(ADR 0125 決定2)では捕まらない
   expect([...registeredNames("mcp.ts"), ...finalVerbNames()].filter((name) => !worker.has(name))).toEqual([]);
   expect(registeredNames("management-mcp.ts").filter((name) => !management.has(name))).toEqual([]);
 });

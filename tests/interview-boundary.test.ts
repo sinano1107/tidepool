@@ -1785,7 +1785,7 @@ it("最後の受験者が読む get_current_task の全ページ・tools/list �
     expect(read).not.toContain(text);
   }
   // 写像: 本番の親なし work の tools/list(名前・説明文・schema)との差は分解の verb と記憶を書く verb と、commit から作業記録を引く verb だけ
-  // (ADR 0267 決定7 / ADR 0268 決定2 / ADR 0263)。どの verb を外すかは interview.test.ts の taskVerbSwap が言う
+  // (ADR 0267 決定7 / ADR 0268 決定2 / ADR 0263)。どの verb を外すかは interview.test.ts の boardVerbsOf が言う
   const withheld = ["decompose", "redecompose", "record_knowledge", "define_memory_branch", "read_task_log"];
   expect(production.map((tool) => tool.name)).toEqual(expect.arrayContaining(withheld));
   // search_memory の説明は Memory の節が注入される読み手にだけ節を指す(ADR 0438 決定1)—— 記憶が見えない受験者は節を指さない文を読み、
