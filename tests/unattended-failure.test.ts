@@ -362,7 +362,7 @@ it.each<[Stage, string, string, Record<string, string>]>([
     "名前の場所の側の失敗": "logged(決定 0229 決定1)",
     "git の道具の失敗": "logged(決定 0229 決定1)",
     "host の失敗": "logged(決定 0229 決定1)",
-    "remote の側の失敗": "logged(決定 0229 決定3)",
+    "remote の側の失敗": "gitHubFailure(決定 0549 決定3)",
     "止まりを立て済みの失敗": "nextTick(決定 0549 決定3)",
     "drift": "logged(写し #5112)",
     "repo の食い違い": "stopRoot(決定 0399 決定5)",
@@ -372,7 +372,7 @@ it.each<[Stage, string, string, Record<string, string>]>([
     "どの族にも属さない失敗": "logged(決定 0229 決定1)",
   }],
   ["outsideScan", "merge question と external の走査", "logged", {
-    "remote の側の失敗": "logged(決定 0229 決定3)",
+    "remote の側の失敗": "gitHubFailure(決定 0549 決定6)",
     "止まりを立て済みの失敗": "nextTick(決定 0549 決定3)",
     "drift": "logged(写し #5112)",
     "repo の食い違い": "stopRoot(決定 0399 決定5)",
@@ -382,7 +382,7 @@ it.each<[Stage, string, string, Record<string, string>]>([
     "どの族にも属さない失敗": "logged(決定 0229 決定1)",
   }],
   ["autoMergeFire", "無人 merge を撃つ手", "promotionFailure", {
-    "remote の側の失敗": "mergeFailed(決定 0545 決定4)",
+    "remote の側の失敗": "passOn(決定 0549 決定4)",
     "止まりを立て済みの失敗": "passOn(決定 0444 決定4)",
     "drift": "promotionFailure(決定 0545 決定4)",
     "repo の食い違い": "passOn(決定 0399 決定5)",
@@ -398,7 +398,7 @@ it.each<[Stage, string, string, Record<string, string>]>([
     "どの族にも属さない失敗": "promotionFailure(決定 0433 決定8)",
   }],
   ["ciRerun", "CI の run の再実行", "logged", {
-    "remote の側の失敗": "logged(写し #5112)",
+    "remote の側の失敗": "logged(決定 0549 決定3)",
     "止まりを立て済みの失敗": "nextTick(決定 0549 決定3)",
     "drift": "logged(写し #5112)",
     "repo の食い違い": "passOn(決定 0399 決定5)",
@@ -816,18 +816,13 @@ const UNCLASSIFIED = "どの族にも属さない失敗";
 
 it.each<[Declared, string, Record<string, string[]>, string[]]>([
   ["openPrState", "走査が読む PR の状態", {
-    "決定 0229 決定3": ["remote の側の失敗"],
+    "決定 0549 決定6": ["remote の側の失敗"],
     "決定 0378 決定8": ["宣言が覚えた repo と違う失敗"],
     "決定 0402 決定3": ["gh の版の不一致"],
-    "写し #5034": ["止まりを立て済みの失敗"],
-    "写し #5112": ["drift", "宣言と実態のずれ"],
-    "写し #5078": [UNCLASSIFIED],
+    "決定 0549 決定3": ["止まりを立て済みの失敗", "drift", "宣言と実態のずれ", UNCLASSIFIED],
   }, ["repo の食い違い"]],
   ["prStatus", "PR の状態と CI", {
-    "決定 0229 決定3": ["remote の側の失敗"],
-    "写し #5034": ["止まりを立て済みの失敗"],
-    "写し #5112": ["drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ"],
-    "写し #5078": [UNCLASSIFIED],
+    "決定 0549 決定3": ["remote の側の失敗", "止まりを立て済みの失敗", "drift", "repo の食い違い", "宣言が覚えた repo と違う失敗", "宣言と実態のずれ", UNCLASSIFIED],
   }, ["gh の版の不一致"]],
   ["mergeCheckoutLog", "緑の run が試した保護ブランチの読み", {
     "決定 0529 決定1": ["remote の側の失敗", UNCLASSIFIED],

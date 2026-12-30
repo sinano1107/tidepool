@@ -28,6 +28,8 @@ import type { WorkspaceConfig } from "./workspace.js";
 export const FAILED_TEARDOWN_QUESTION_TITLE = "the board's own teardown failed — pickup is stopped";
 export const UNCLOSED_SESSION_QUESTION_TITLE = "the board could not close a worker session — pickup is stopped";
 export const POLL_FAILURE_QUESTION_TITLE = "the board's poll keeps throwing";
+/** 成功を挟まず続く poll の失敗・issue 展開の一時的失敗・PR の読みの失敗が question になるまで(ADR 0294 決定2 / ADR 0328 決定3 / ADR 0549 決定3): 一過性は秒〜1分で消える。 */
+export const FAILURE_QUESTION_AFTER = 10 * 60 * 1000;
 export const RESTORE_THE_BASELINE = "restore the baseline";
 /** ADR 0373 決定5: 戻す先の object が無い ref だけを今の値で基準に入れ、ほかは `restore the baseline` と同じ。 */
 export const GIVE_UP_THE_LOST_REFS = "give up the lost refs and restore the baseline";
@@ -426,6 +428,21 @@ export const QUARANTINES = [
     }),
   },
   {
+    // 続く PR の読みの失敗(ADR 0549 決定3): 機構だけを借り、何も止めない。値は宣言の repo(`issueRepoOf` の綴り)。
+    // 断言するのは repo・いつから・何回・最初と最新の原因・最後に失敗した PR だけで(呼び出し側が reason に畳む)、原因の所在は言わない
+    kind: "prReadFailure",
+    scope: "none",
+    prose: (repo: string | null, reason: string): QuarantineProse => ({
+      title: `the board's GitHub calls for the PRs of ${repo} keep failing`,
+      purpose:
+        `${reason}\n\n` +
+        "The board keeps trying, and nothing else stops. Answering reads the repo's PRs again: if one still fails the answer is refused, this " +
+        "question stays open, and the refusal carries that failure. This question closes without an answer once the board reads a PR of this repo " +
+        "and knows of no other that fails.",
+      completion_criteria: `the board reads the PRs of ${repo} on GitHub again`,
+    }),
+  },
+  {
     // gh の版(ADR 0402 決定3): 機構だけを借り、何も止めない —— 止めるのは gh を撃つたびの版の門で、question は信号。
     // 断言するのは宣言の版と観測した版(または読めなかった理由)で、呼び出し側が門の拒否の文を reason に渡す
     kind: "ghVersion",
@@ -750,7 +767,7 @@ export const QUARANTINES = [
    *  表の行(selector が表から外す。タスクも entry も止めないので `quarantineStops` に入らない)/
    *  (Harness, workspace) の組(その workspace の task の候補から、その Harness の行だけを外す)/
    *  行でない Interview の対象(鍵に当たる pin の子の候補を外す。資源ではない)/ 何も止めない(続く poll の失敗、ADR 0294 決定2 ・
-   *  続く issue 展開の一時的失敗、ADR 0328 決定3・gh の版、ADR 0402 決定3・保護ブランチの CI の赤、ADR 0535 決定1)。 */
+   *  続く issue 展開の一時的失敗、ADR 0328 決定3・続く PR の読みの失敗、ADR 0549 決定3・gh の版、ADR 0402 決定3・保護ブランチの CI の赤、ADR 0535 決定1)。 */
   scope: "board" | "workspace" | "assignees" | "row" | "pair" | "target" | "none";
   /** entry 経路(ADR 0110 決定3)で値が外す Provider —— 「その Provider では走れない」
    *  種類だけが持つ。agent 名ではなく entry を外すので `QuarantineResolvers` とは別の写像。 */

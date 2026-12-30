@@ -1002,7 +1002,7 @@ it.each(["state", "CI"] as const)("回答が %s の読みを待つ間に questio
   } else {
     vi.spyOn(c.github, "readPullRequest").mockImplementationOnce(async () => {
       await window.hold();
-      return { state: "unreadable", ci: "pending" };
+      return { state: "unreadable", ci: "pending", reason: new Error("network unavailable") };
     });
   }
   const answer = submitAnswer({ ...c, pollNow: () => {} }, original, [read === "state" ? "hold" : "merge"], undefined, () => c.clock.now(), "webui");

@@ -1,7 +1,7 @@
 import { type ExecFileException, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { assertGhVersion, GH_CLI_VERSION } from "./gh-cli-version.js";
-import { authedPush, comparedRepo, GIT_NETWORK_TIMEOUT_MS, type GitHubAuth, githubKey, HEAD_REPO_REMOTE, landingHeadRepo, recordMatches, workspaceNetworkDestination } from "./github-auth.js";
+import { authedPush, comparedRepo, GIT_NETWORK_TIMEOUT_MS, type GitHubAuth, githubKey, HEAD_REPO_REMOTE, landingHeadRepo, RemoteSideError, recordMatches, workspaceNetworkDestination } from "./github-auth.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
 import { parseGitHubRepo, repositoryLabel } from "./repo-access.js";
 import { QUIETLY, settleFailure, tryReadAsync } from "./unattended-failure.js";
@@ -262,10 +262,11 @@ export interface FoundPr extends Pick<PrStateRead, "state" | "head" | "base" | "
 /** One read of a PR, CI, state, merger and head together (ADR 0229 決定2 / ADR 0231
  *  決定1 / ADR 0265 決定5): `head` is the commit the CI was read on, the one a merge pins to. A
  *  read that failed is CI "pending" and state "unreadable" with no head —
- *  never a state the caller would act on. The gh version gate's refusal is thrown instead (ADR 0402 決定3). */
+ *  never a state the caller would act on — and `reason` is what it threw, by which the auto-merge tick picks where the failure goes
+ *  (ADR 0549 決定3). The gh version gate's refusal is thrown instead (ADR 0402 決定3). */
 export type PrStatus =
   | (PrStateRead & { ci: CiStatus })
-  | { ci: "pending"; state: "unreadable" };
+  | { ci: "pending"; state: "unreadable"; reason: unknown };
 
 type GhPrState = {
   state: PrState;
@@ -301,13 +302,41 @@ function prCheck({ name, context, conclusion, state, detailsUrl }: RollupEntry):
 }
 
 /** A `gh` child that failed: it exited non-zero, could not be started, or ran out of time. The landing alone tells it from what failed before the
- *  start (ADR 0545 決定4), and it has no family on purpose (ADR 0522 決定8): the reads that count failures of no family count it. */
+ *  start (ADR 0545 決定4), and it has no family on purpose (ADR 0522 決定8): the reads that count failures of no family count it. The calls whose
+ *  failure the landing's ticks count as GitHub's side (ADR 0549 決定3) throw `GitHubCallError` instead. */
 export class GhProcessError extends Error {
   stderr?: Buffer | string;
   stdout?: Buffer | string;
   constructor(message: string, cause?: unknown) {
     super(message, { cause });
     this.name = "GhProcessError";
+  }
+}
+
+/** ADR 0549 決定3: a call the landing's ticks make failed on GitHub's side: `gh` failed, or its answer could not be decoded. It keeps the message of what it
+ *  holds, which the human doors that share these calls show. */
+export class GitHubCallError extends RemoteSideError {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "GitHubCallError";
+  }
+}
+
+/** `error` of such a call. What failed before `gh` ran keeps its own type. */
+const gitHubSide = (error: unknown): unknown => (error instanceof GhProcessError ? new GitHubCallError(error) : error);
+
+/** Awaits such a call and decodes its answer. */
+async function decodedAnswer<T>(call: Promise<string>, decode: (text: string) => T): Promise<T> {
+  let text: string;
+  try {
+    text = await call;
+  } catch (err) {
+    throw gitHubSide(err);
+  }
+  try {
+    return decode(text);
+  } catch (err) {
+    throw new GitHubCallError(err);
   }
 }
 
@@ -941,10 +970,10 @@ export class GhCliClient implements GitHubClient {
     // ADR 0402 決定3: 版の門の拒否は読めなかったのではなく止まった —— 読みが通し、呼び手が待つか拒むかを決める
     const read = await tryReadAsync(
       "prStatus",
-      () => this.gh(ref.workspace, ["pr", "view", String(ref.number), "--json", PR_STATE_FIELDS]).then((text) => JSON.parse(text) as GhPrState),
+      () => this.getPullRequestState(ref),
     );
-    if (!read.ok) return { ci: "pending", state: "unreadable" };
-    const pr = prStateRead(read.value);
+    if (!read.ok) return { ci: "pending", state: "unreadable", reason: read.reason };
+    const pr = read.value;
     return { ci: ciStatusOf(pr.checks ?? []), ...pr };
   }
 
@@ -959,8 +988,10 @@ export class GhCliClient implements GitHubClient {
   }
 
   async getPullRequestState(ref: PrRef): Promise<PrStateRead> {
-    const output = await this.gh(ref.workspace, ["pr", "view", String(ref.number), "--json", PR_STATE_FIELDS]);
-    return prStateRead(JSON.parse(output) as GhPrState);
+    return decodedAnswer(
+      this.gh(ref.workspace, ["pr", "view", String(ref.number), "--json", PR_STATE_FIELDS]),
+      (text) => prStateRead(JSON.parse(text) as GhPrState),
+    );
   }
 
   async readFailedJobLogs({ workspace }: RepoRef, runId: string): Promise<string> {
@@ -974,23 +1005,24 @@ export class GhCliClient implements GitHubClient {
     } catch (err) {
       const answer = stderrOf(err).trim();
       if (isRerunRefusal(answer)) throw new RunRerunRefusedError(runId, answer, err);
-      throw err;
+      throw gitHubSide(err);
     }
   }
 
   async readRunAttempt({ workspace }: RepoRef, runId: string): Promise<number> {
     const repo = await this.warmDeclaredRepo(workspace, "gh api");
     const path = `repos/${repo}/actions/runs/${runId}`;
-    let text: string;
-    try {
-      text = (await this.run(["api", path, "--jq", ".run_attempt"], repo, workspace)).trim();
-    } catch (err) {
-      const answer = stderrOf(err).trim();
-      if (isRerunRefusal(answer)) throw new RunRerunRefusedError(runId, answer, err);
-      throw err;
-    }
-    if (!/^[1-9][0-9]*$/.test(text)) throw new Error(`\`gh api ${path}\` returned no attempt: ${excerpt(text) || "empty output"}`);
-    return Number(text);
+    return decodedAnswer(
+      this.run(["api", path, "--jq", ".run_attempt"], repo, workspace).catch((err: unknown) => {
+        const answer = stderrOf(err).trim();
+        throw isRerunRefusal(answer) ? new RunRerunRefusedError(runId, answer, err) : err;
+      }),
+      (output) => {
+        const text = output.trim();
+        if (!/^[1-9][0-9]*$/.test(text)) throw new Error(`\`gh api ${path}\` returned no attempt: ${excerpt(text) || "empty output"}`);
+        return Number(text);
+      },
+    );
   }
 
   async readJobLog({ workspace }: RepoRef, jobId: string): Promise<string> {
@@ -1000,7 +1032,7 @@ export class GhCliClient implements GitHubClient {
     } catch (err) {
       // a job cancelled before its first step has no log, and gh says `log not found` (job 156752398256): it has nothing to read, not a failed read
       if (/log not found/.test(stderrOf(err))) return "";
-      throw err;
+      throw gitHubSide(err);
     }
   }
 
@@ -1009,18 +1041,22 @@ export class GhCliClient implements GitHubClient {
     const [owner = "", name = ""] = repo.split("/");
     const query = `query($owner: String!, $name: String!, ${revisions.map((_, i) => `$r${i}: String!`).join(", ")}) { repository(owner: $owner, name: $name) { ` +
       `${revisions.map((_, i) => `c${i}: object(expression: $r${i}) { ...commitChecks }`).join(" ")} } } ${COMMIT_CHECKS_FRAGMENT}`;
-    const output = await this.run(
-      ["api", "graphql", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`, ...revisions.flatMap((revision, i) => ["-f", `r${i}=${revision}`])],
-      repo,
-      workspace,
-    );
     type GqlCommit = { oid?: string; statusCheckRollup: { contexts: { nodes: RollupEntry[] } } | null } | null;
-    const commits = (parseJson(output) as { data?: { repository?: Record<string, GqlCommit> | null } } | undefined)?.data?.repository;
-    if (!commits) throw new Error(`\`gh api graphql\` returned no repository for ${repo}: ${excerpt(output) || "empty output"}`);
-    return revisions.map((_, i) => {
-      const commit = commits[`c${i}`];
-      return commit?.oid ? { sha: commit.oid, checks: (commit.statusCheckRollup?.contexts.nodes ?? []).map(prCheck) } : null;
-    });
+    return decodedAnswer(
+      this.run(
+        ["api", "graphql", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`, ...revisions.flatMap((revision, i) => ["-f", `r${i}=${revision}`])],
+        repo,
+        workspace,
+      ),
+      (output) => {
+        const commits = (parseJson(output) as { data?: { repository?: Record<string, GqlCommit> | null } } | undefined)?.data?.repository;
+        if (!commits) throw new Error(`\`gh api graphql\` returned no repository for ${repo}: ${excerpt(output) || "empty output"}`);
+        return revisions.map((_, i) => {
+          const commit = commits[`c${i}`];
+          return commit?.oid ? { sha: commit.oid, checks: (commit.statusCheckRollup?.contexts.nodes ?? []).map(prCheck) } : null;
+        });
+      },
+    );
   }
 
   /** ADR 0396 帰結: the author is the human who opened it, so the board's PR is matched by its head repo, never its author.

@@ -5066,12 +5066,17 @@ export function recordHeadRepo(db: Db, taskId: string, headRepo: Pick<ReturnType
 const cannotBeCarriedMessage = (taskId: string, workspace: string, was: string, declares: string) =>
   `${taskBranch(taskId)} cannot be carried: ${was}, but workspace ${workspace} now ${declares}, so the board does not carry it there.`;
 
+/** The declared repo recorded for a task (`recordedForm`): null under a purely-local declaration, undefined without a record. */
+export function recordedDeclaredRepo(db: Db, taskId: string): string | null | undefined {
+  const row = db.prepare("SELECT declared_repo FROM tasks WHERE id = ?").get(taskId) as { declared_repo: string | null } | undefined;
+  return row?.declared_repo == null ? undefined : (JSON.parse(row.declared_repo) as string | null);
+}
+
 /** The declared-repo half of `declaredRepoDisagreement`, which the send of task branches to a head repo reads alone (ADR 0419 決定7):
  *  no record —— a task without a row included —— disagrees (fail-closed), a purely-local record agrees with any declaration, a different
  *  kind disagrees, the same kind compares by ADR 0378 決定4. */
 export function declaredRepoHalfDisagreement(db: Db, taskId: string, current: Pick<WorkspaceConfig, "name" | "path" | "repo">): string | undefined {
-  const row = db.prepare("SELECT declared_repo FROM tasks WHERE id = ?").get(taskId) as { declared_repo: string | null } | undefined;
-  const recorded = row?.declared_repo == null ? undefined : (JSON.parse(row.declared_repo) as string | null);
+  const recorded = recordedDeclaredRepo(db, taskId);
   const declared = recordedForm(current);
   if (recorded === null || recorded === declared) return undefined;
   const was = recorded === undefined ? "the board has no record of the repo it was picked up for" : `the board recorded repo ${repositoryLabel(recorded)} for it`;

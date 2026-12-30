@@ -778,7 +778,7 @@ export interface QuarantineCheckDeps {
    *  盤面の外での merge を観測する。ADR 0407 決定2: 失われた ref の give-up は、失われる task のどれかに処理中の印(`isMarked`)が
    *  付いているか、収束がその workspace の根を着地させている(`landingRootIn`、#3732)間は、何も書かずに拒む。Absent → 観測せず(キューの PR は
    *  着地待ちに数えられる)、印も着地中も読まない。 */
-  landing?: Pick<Landing, "observeAutoMergeOutcomes" | "isMarked" | "landingRootIn">;
+  landing?: Pick<Landing, "observeAutoMergeOutcomes" | "isMarked" | "landingRootIn" | "recheckPrReads">;
   /** 盤面の固定点(ADR 0040 の状態パスと ADR 0377 決定3 の registry clone)。workspace の受理が撃つ pickup の述語が名前の場所との
    *  交差を拒み、所属の印を照らす(ADR 0436 決定3)。Absent → 守る固定点も家も持たない盤面で、項は並ぶが何も拒まない。 */
   boardState?: BoardState;
@@ -868,7 +868,7 @@ function checkoutArea({ containers }: Pick<QuarantineCheckDeps, "containers">): 
 /** 解除の門の map(ADR 0137 決定5)。材料が無い種類は map に載らず、その確認への
  *  回答は拒まれる —— 検証できないまま受理する経路は無い。 */
 export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
-  const { containment, registryAvailability, teardownAwaitingRegistry, teardownQuarantine, closeUnclosedSession, rerunPoll, recheckIssueExpansion, readGhVersion, recheckProtectedBranchCi, providerCliAuth, modelProbes, clock, harnessContainment, workerMcpReachability, proxiedServerFault, recordDir, containers } = deps;
+  const { containment, registryAvailability, teardownAwaitingRegistry, teardownQuarantine, closeUnclosedSession, rerunPoll, recheckIssueExpansion, readGhVersion, recheckProtectedBranchCi, providerCliAuth, modelProbes, clock, harnessContainment, workerMcpReachability, proxiedServerFault, recordDir, containers, landing } = deps;
   // modelProbes は下の `modelProbes &&` の内側でだけ呼ぶので、絞った型で受け取る
   const recheckRow = async (
     presentProbes: Partial<Record<Provider, ModelProbe>>,
@@ -1267,6 +1267,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     }),
     // ADR 0402 決定3: 版の門と同じ比較で読み直す —— 不一致は版の不一致を名指す拒否。通った gh の呼び出しは開いた question を観測で決着させる
     ...(readGhVersion && { ghVersion: () => assertGhVersion(readGhVersion) }),
+    ...(landing && { prReadFailure: (repo) => refuseOnError(() => landing.recheckPrReads(repo!)) }),
     ...(recheckProtectedBranchCi && { protectedBranchCi: (value) => refuseOnError(() => recheckProtectedBranchCi(value!)) }),
     // ADR 0266 決定3: 解放の門は同じ器への書き込みそのもの
     ...(recordDir !== undefined && {

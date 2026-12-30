@@ -133,16 +133,20 @@ it.each([
   expect(logged.mock.calls).toEqual(Array.from({ length: logs }, () => [STAYS_QUEUED, failure]));
 });
 
-// ADR 0545 決定4. gh's own failure to merge is in landing-2.test.ts.
-it("merge の token が取れなければ、merge の失敗として merge question になる", async () => {
-  const { db, landing, github, logged, asked } = await queuedPr("merge-token");
-  vi.spyOn(github, "prepareMerge").mockRejectedValueOnce(new RemoteSideError("the broker refused a token"));
+// ADR 0549 決定4. gh's own failure to merge is in landing-2.test.ts.
+it("merge の token が取れなければ、question を立てずに log に出してキューに残し、次の tick が撃ち直す", async () => {
+  const { landing, github, logged, asked } = await queuedPr("merge-token");
+  const failure = new RemoteSideError("the broker refused a token");
+  vi.spyOn(github, "prepareMerge").mockRejectedValueOnce(failure);
 
   await landing.tick("auto_merge");
+  expect(asked()).toEqual({ merge: 0, promotion: 0 });
+  expect(github.merged).toEqual([]);
+  expect(logged.mock.calls).toEqual([[STAYS_QUEUED, failure]]);
 
-  expect(asked()).toEqual({ merge: 1, promotion: 0 });
-  expect(mergeQuestions(db)[0]!.purpose).toContain("could not merge PR #1: the broker refused a token");
-  expect(logged).not.toHaveBeenCalled();
+  await landing.tick("auto_merge");
+  expect(github.merged).toHaveLength(1);
+  expect(asked()).toEqual({ merge: 0, promotion: 0 });
 });
 
 // ADR 0545 決定4 / ADR 0433 決定8: the client checks the destination once more right before it starts gh

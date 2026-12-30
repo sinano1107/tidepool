@@ -483,7 +483,7 @@ it("緑の PR の merge が一時的に失敗しても順番は残り、別の P
     if (ref.number !== 1) return prepareMerge.call(c.github, ref);
     c.github.readPullRequest = async () => {
       c.github.readPullRequest = readPullRequest;
-      return { ci: "pending", state: "unreadable" };
+      return { ci: "pending", state: "unreadable", reason: new Error("HTTP 502: Bad Gateway") };
     };
     throw new GhProcessError("HTTP 502: Bad Gateway");
   };

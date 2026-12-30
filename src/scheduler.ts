@@ -42,6 +42,7 @@ import type { ProcessContainers } from "./process-container.js";
 import type { Provider } from "./provider.js";
 import { type ProxiedServerReads, proxiedServerStops, releaseRecoveredProxiedServers, stopFaultyServersOf } from "./proxied-mcp.js";
 import {
+  FAILURE_QUESTION_AFTER,
   holdSkillInjection,
   openAllotmentStop,
   openQuarantineQuestion,
@@ -148,8 +149,6 @@ import {
 } from "./workspace.js";
 
 export const HOURLY = 60 * 60 * 1000;
-/** 成功を挟まず続く poll の失敗・issue 展開の一時的失敗が question になるまで(ADR 0294 決定2 / ADR 0328 決定3): 一過性は秒〜1分で消える。 */
-const FAILURE_QUESTION_AFTER = 10 * 60 * 1000;
 /** poll が受けた例外の本文。`String()` で文字にできない値(null prototype の object など)でも投げない —— poll の失敗の後始末は投げない(ADR 0294 決定1)。 */
 const pollFailureMessage = (err: unknown): string => {
   if (err instanceof Error) return err.message;

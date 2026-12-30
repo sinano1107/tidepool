@@ -60,7 +60,7 @@ export function createProtectedBranchCiWatch({ db, clock, github, resolveWorkspa
   /** ADR 0535 決定3: 赤い commit の失敗した run のうち、まだ誰も再実行していないもの(attempt 1)を再実行させる。もう盤面の再実行では緑にならないなら
    *  true —— 再実行した run がまた赤いか、GitHub が断ったか、再実行できない赤(Actions の外の status、承認待ち)がある。 */
   const redIsFinal = async (place: WorkspaceConfig, { checks }: CommitChecks): Promise<boolean> => {
-    const spent = await rerunFreshRuns(github, place, idsOf(codeFailures(checks), "runId"), `workspace ${place.name}'s ${protectedBranch(place)}`);
+    const { spent } = await rerunFreshRuns(github, place, idsOf(codeFailures(checks), "runId"), `workspace ${place.name}'s ${protectedBranch(place)}`);
     return spent.length > 0 || redChecks(checks).some((check) => check.runId === undefined || ciRepairVerdict([check]) === "action_required");
   };
 

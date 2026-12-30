@@ -66,7 +66,7 @@ import type {
   RepoSlug,
   WaitingOn,
 } from "../src/github.js";
-import { BOARD_APP_LOGIN, ciRepairVerdict, GhProcessError, IssueGoneError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
+import { BOARD_APP_LOGIN, ciRepairVerdict, GhProcessError, GitHubCallError, IssueGoneError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
 import { comparedRepo, headRepoId, headRepoRecordRef, landingHeadRepo, leaseCheckedPushArgs, networkDestination, workspaceHeadRepoDestination, workspaceNetworkDestination } from "../src/github-auth.js";
 import type { HarnessContainmentCheck } from "../src/harness-containment.js";
 import type { DeliveredIssue } from "../src/issue-trust.js";
@@ -125,6 +125,7 @@ export const unusedLanding: Landing = {
   async tick() {},
   queueReasonOf() { return undefined; },
   protectedBranchRerunSpent() { return undefined; },
+  recheckPrReads: async () => {},
   async cancelResolverBeforePickup() {
     return false;
   },
@@ -692,13 +693,13 @@ interface FakePr {
   base?: string;
   baseSha?: string;
   head?: string;
-  unreadable?: true;
+  unreadable?: Error | null;
   merger?: string;
   /** The head GitHub merged —— frozen when the PR is merged (see `freezeMergedHead`). */
   mergedHead?: string;
   closed?: true;
   mergeFailure?: Error;
-  stateReadFailure?: Error;
+  stateReadFailure?: Error | null;
   mergeable?: PrMergeable;
 }
 
@@ -887,15 +888,15 @@ export class FakeGitHubClient implements GitHubClient {
   async readPullRequest(ref: PrRef): Promise<PrStatus> {
     this.lastWorkspace = ref.workspace;
     // the real client reads every failure, the declaration's included, as unreadable —— and spawns no `gh` for it
-    let unreadable: true | undefined;
+    let unreadable: Error | null | undefined;
     try {
       unreadable = this.field(ref.workspace, ref.number, "unreadable");
-    } catch {
-      return { ci: "pending", state: "unreadable" };
+    } catch (reason) {
+      return { ci: "pending", state: "unreadable", reason };
     }
     await this.ghGate();
     this.ciChecks.push({ path: ref.workspace.path, number: ref.number });
-    if (unreadable) return { ci: "pending", state: "unreadable" };
+    if (unreadable) return { ci: "pending", state: "unreadable", reason: unreadable };
     return { ci: this.ciStatus(), ...this.stateRead(ref) };
   }
 
@@ -970,10 +971,10 @@ export class FakeGitHubClient implements GitHubClient {
     this.findFailure = err;
   }
 
-  /** Makes the combined read on one PR come back unreadable — gh exited
-   *  non-zero. The real client never throws there. */
-  scriptUnreadable(number: number): void {
-    this.scripted(number).unreadable = true;
+  /** Makes the combined read on one PR come back unreadable because of `reason`, by default gh exiting non-zero; null makes it readable again. The
+   *  real client never throws there. */
+  scriptUnreadable(number: number, reason: Error | null = new GitHubCallError(new Error("HTTP 502: Bad Gateway"))): void {
+    this.scripted(number).unreadable = reason;
   }
 
   async getPullRequestState(ref: PrRef): Promise<PrStateRead> {
@@ -1143,8 +1144,8 @@ export class FakeGitHubClient implements GitHubClient {
 
   /** Makes the state read on one PR throw — an offline Pi, a repo the token
    *  lost, a GitHub outage. `gh` exits non-zero and the real client rethrows.
-   *  The combined read (readPullRequest) is untouched. */
-  scriptStateReadFailure(number: number, err: Error): void {
+   *  The combined read (readPullRequest) is untouched. null makes it readable again. */
+  scriptStateReadFailure(number: number, err: Error | null): void {
     this.scripted(number).stateReadFailure = err;
   }
 
