@@ -1,6 +1,6 @@
 import { expect, it, onTestFinished } from "vitest";
 import { openDb } from "../src/db.js";
-import { declaredTreeContext, loadRegistry, prBodyFormFor, whyInvalidPrBody } from "../src/registry.js";
+import { declaredItemsToAnswer, loadRegistry, prBodyFormFor, whyInvalidPrBody } from "../src/registry.js";
 import { updateWorkspace } from "../src/workspace-create.js";
 import { FakeClock } from "./fakes.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
@@ -43,8 +43,8 @@ it.each([
   expect(prBodyFormFor(task, workspace)).toEqual(given);
 });
 
-it("a tree-context field cannot take the PR body's name, which the list of missing records uses", () => {
-  expect(() => declaredTreeContext([{ name: "pr_body", title: "PR", required: true, guide: "g" }])).toThrow('"pr_body" is reserved');
+it("an item to answer cannot take the PR body's name, which the list of missing records uses", () => {
+  expect(() => declaredItemsToAnswer({ items_to_answer: [{ item: "pr_body", question: "q" }] })).toThrow('"pr_body" is reserved');
 });
 
 it("the workspace update writes a declaration, refuses an invalid one without a commit, and null removes it", async () => {

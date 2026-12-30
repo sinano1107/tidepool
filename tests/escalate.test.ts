@@ -364,7 +364,7 @@ it("escalate・declare_premise_breach・complete_task の説明は、先に comm
   expect(description("escalate")).not.toMatch(/commit your work/i);
   expect(description("declare_premise_breach")).toMatch(/^Declare that the premise/);
   expect(description("declare_premise_breach")).not.toMatch(/commit your work/i);
-  expect(description("complete_task")).toContain("a committed work tree. Include only context");
+  expect(description("complete_task")).toContain("a committed work tree. Do not describe landing state");
 });
 
 it("answering is a human steering channel: no MCP tool exposes it", async () => {

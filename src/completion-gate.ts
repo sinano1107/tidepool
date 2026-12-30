@@ -1,4 +1,5 @@
 import { BOARD_ACTOR_ID } from "./actor-id.js";
+import type { CompletionDeclaration } from "./completion-declaration.js";
 import type { CompletionInput } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
@@ -8,7 +9,6 @@ import { judgeOwnInstructionChanges, raiseInstructionStop, recordInstructionTrus
 import { hasContentToLand } from "./landing.js";
 import { protectedBranchRef } from "./pickup-predicates.js";
 import { assertCompletable, completeReportedTask, finishTask, getTask, inInterviewRoomTree, reportCompletion, resolverMarkOf, type Task } from "./tasks.js";
-import type { CompletionDeclaration } from "./tree-context-fields.js";
 import { acceptWorkerTip, resolutionNeedsReview, resolverRetirement, type TaskCheckoutPlace, type WorkspaceConfig } from "./workspace.js";
 
 /** 門を通った完了を記録し、verb が返す status を答える。呼び手は後始末の印と同じ transaction の中で呼ぶ
@@ -26,15 +26,14 @@ export function gateWorkerCompletion(
   agent: string,
   now: () => Date,
   maintainers: () => ReadonlySet<string>,
-  { fields, prBody }: CompletionDeclaration,
+  { items, prBody }: CompletionDeclaration,
 ): RecordCompletion {
   const { namedPlace } = place;
   const { tip, forkSource, judged, uncommitted } = acceptWorkerTip(db, place, task.id, now(), "completion_gate");
   if (uncommitted.length > 0) {
     throw new DomainError(
       "the task workspace has uncommitted changes — commit them on the task branch first, " +
-        "with a message whose body says what changed and why in a few lines, readable from " +
-        `the git history alone, then call complete_task again\n${uncommitted.map((path) => `- ${displayWorktreePath(path)}`).join("\n")}`,
+        `with a message that says what changed, then call complete_task again\n${uncommitted.map((path) => `- ${displayWorktreePath(path)}`).join("\n")}`,
     );
   }
   // ADR 0504 決定3: 書く先と運ばれる側がもう導かれない解き手は、完了させずに盤面の名義で cancel する
@@ -53,12 +52,13 @@ export function gateWorkerCompletion(
   const prBodyDemand = prBody && (hasContentToLand(namedPlace, tip, protectedBranchRef(namedPlace)) ? "required" : "optional");
   return (input, at) => {
     // ADR 0457 決定2: 門が判じた fork 元を完了の記録に凍らせる
-    const records = { ...assertCompletable(db, task, input, fields, prBodyDemand), fork_source: forkSource, ...(needsReview && { resolution_review: true as const }) };
+    const records = { ...assertCompletable(db, task, input, items, prBodyDemand), fork_source: forkSource, ...(needsReview && { resolution_review: true as const }) };
     if (instructions && instructions.untrusted.length > 0) {
       // ADR 0448 決定4 ①: 拒まず承認 question に —— 完了の拒否(記録の欠け・未完了の子)は先に掛け、worker には今の成功の応答を返す(worker は待たない)。
       // ADR 0466 決定1・2: 完了を出した記録は受け取ったここで書く。ADR 0478 決定5: 記録の tip は載せない(答えの時点の値を書く)
       reportCompletion(db, task, records, agent, at, "worker");
-      raiseInstructionStop(db, task, namedPlace, instructions, "completion_gate", records, at);
+      const { task_log: _, ...passed } = records;
+      raiseInstructionStop(db, task, namedPlace, instructions, "completion_gate", passed, at);
       return { id: task.id, status: "done" };
     }
     const { id, status } = finishTask(db, task, { ...records, recorded_tip: tip }, agent, at, "worker");

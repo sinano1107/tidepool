@@ -36,12 +36,12 @@ it.each(["HTTP", "management MCP"])("%s maps the human completion records and re
   const done = (await api(t.baseUrl, "GET", `/api/tasks/${child.id}`)).json;
   expect(done).toMatchObject({
     status: "done",
-    tree_context: [{ name: "verification", title: "Verification", text: "Checked the workbench against the criteria." }],
+    tree_context: [{ name: "verification", title: "verification", text: "Checked the workbench against the criteria." }],
   });
   const { json: events } = await api(t.baseUrl, "GET", `/api/tasks/${child.id}/events`);
   expect(events.find((event: any) => event.kind === "completion_reported").payload).toMatchObject({
     completion_report: "Finished the slice.",
-    tree_context: [{ name: "verification", title: "Verification", text: "Checked the workbench against the criteria." }],
+    tree_context: [{ name: "verification", title: "verification", text: "Checked the workbench against the criteria." }],
   });
   const { json: tasks } = await api(t.baseUrl, "GET", "/api/tasks");
   expect(tasks).toContainEqual(expect.objectContaining({ parent_id: child.id, type: "review", raw_assignee: "reef-crab", review_tier: "standard" }));

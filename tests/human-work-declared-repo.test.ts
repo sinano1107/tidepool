@@ -8,7 +8,7 @@ import { completeThroughHumanDoor, startWorkThroughHumanDoor, takeInWorkThroughH
 import { openQuarantineQuestion } from "../src/quarantine.js";
 import { getTask, listBoard } from "../src/tasks.js";
 import { holdsBaseline } from "../src/workspace.js";
-import { GIT_FIXTURE_TEST_TIMEOUT, git, makeRemoteBackedWorkspace, shimGit, WORK_COMPLETION } from "./harness.js";
+import { GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WORK_COMPLETION, makeRemoteBackedWorkspace, shimGit } from "./harness.js";
 import { fetchHeldAtToken, landingWork, openBoard, registeredReef, reRegister, withTasksSetAside } from "./landing-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -34,7 +34,7 @@ async function startedOnReef() {
   const doors = {
     "start work": start,
     "take in": (auth?: GitHubAuth) => takeInWorkThroughHumanDoor(deps(auth), task.id, () => clock.now(), "webui"),
-    complete: (auth?: GitHubAuth) => completeThroughHumanDoor(deps(auth), task.id, WORK_COMPLETION, () => clock.now(), "webui"),
+    complete: (auth?: GitHubAuth) => completeThroughHumanDoor(deps(auth), task.id, HUMAN_WORK_COMPLETION, () => clock.now(), "webui"),
   };
   const calls = await shimGit();
   /** 盤面の行・task の event・両方の checkout の ref・作業台の tip。 */

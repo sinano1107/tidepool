@@ -34,6 +34,7 @@ import { type PrMergeQuestionContent, type PrMergeReason, type QuestionColumns, 
 import type { AuthorityProfile, InvalidAgentDefinitionError, MergeDial, RegistryCandidates, UnknownAgentError } from "./registry.js";
 import { registryUnreadableOpen } from "./registry-unreadable.js";
 import { repositoryLabel } from "./repo-access.js";
+import { withBridgedDecisions } from "./task-log-bridge.js";
 import { isSettled, unsettledSql } from "./task-status.js";
 import {
   ancestorsFromTop,
@@ -2477,7 +2478,8 @@ export function createLanding(deps: LandingDeps): Landing {
       const comments = laterWorkComments(
         pending.map(({ id, author }) => {
           const later = getTask(deps.db, id)!;
-          return { task: later, author: authorOf(later, author) };
+          // BRIDGE(#5682): PR 本文と同じく、決定は木の文脈に添える(#5674 まで)
+          return { task: withBridgedDecisions(deps.db, later), author: authorOf(later, author) };
         }),
       );
       const resolved = quietlyResolved(task);
@@ -3511,7 +3513,8 @@ export function createLanding(deps: LandingDeps): Landing {
           const title = wrapReferencesInBackticks(prTitleOf(deps.db, task));
           // 帰属の段落は根の assignee(未指定は既定 agent のポインタ、readAuthority と同じ引き方)を名指す。icon は push の前に読む ——
           // registry の読みが落ちても、push 済みで PR の無いブランチを残さない。人間の根は agent でなく、registry を引かない(ADR 0374 決定13)
-          const body = composePrBody(task, authorOf(task, task.assignee ?? deps.defaultAgentName));
+          // BRIDGE(#5682): 決定は木の文脈に添えて PR に載せる(#5674 まで)
+          const body = composePrBody(withBridgedDecisions(deps.db, task), authorOf(task, task.assignee ?? deps.defaultAgentName));
           // PR の作成は push 済みのブランチに作成の要求だけを撃つ —— その失敗や所要時間は予告の範囲に入らない
           const refusal = await push(() => sha, expected);
           if (refusal) return refusal;

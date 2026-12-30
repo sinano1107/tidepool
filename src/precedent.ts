@@ -132,7 +132,7 @@ export type MarkerKind = "decision" | "compaction" | "commit" | "memory" | "memo
  *  ヒューリスティック結合は作らないので、結合は完全一致の1種類しかない。 */
 export type MarkerMissingReason =
   /** transcript のその verb(`log_decision` / memory verb)の tool_result が event id を
-   *  1つも写していない = スライス A(#384)より前の盤面が書いた記録。 */
+   *  1つも写していない = スライス A(#384)より前の盤面が書いた記録か、`complete_task` の作業記録だけが書いた決定(#5672 まで位置を持たない)。 */
   | "no_event_id"
   /** event id は写っているが、このマーカーの event の id はその中に無い。 */
   | "unmatched";

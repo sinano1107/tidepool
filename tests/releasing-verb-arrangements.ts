@@ -16,6 +16,13 @@ export const working: Arrange = async (t) => {
   return { id: task.id };
 };
 
+/** 完了の1回目(ADR 0551 決定3)を済ませた T —— 「何も書かない」を2回目だけで測る。 */
+export const readyToComplete: Arrange = async (t) => {
+  const task = await working(t);
+  await callAsTask(t, task.id, "complete_task", {});
+  return task;
+};
+
 /** 分解済みの T の、走っている子 A。 */
 export const decomposedChild: Arrange = async (t) => {
   const { id: parent } = await working(t);

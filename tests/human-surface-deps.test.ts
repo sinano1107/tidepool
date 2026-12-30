@@ -20,6 +20,7 @@ import {
   failureQuestion,
   GIT_FIXTURE_TEST_TIMEOUT,
   HUMAN_WEBUI,
+  HUMAN_WORK_COMPLETION,
   makeIssueWorkspace,
   makeLandingWorkspace,
   makeWorkspace,
@@ -33,7 +34,6 @@ import {
   servedQuarantineQuestion,
   settleReviews,
   type Tidepool,
-  WORK_COMPLETION,
 } from "./harness.js";
 
 /** 人間面の依存(ADR 0525 決定7)が HTTP から人間の扉へ届くこと。扉がその依存で何をするかは domain 層のテストが言う。 */
@@ -220,7 +220,7 @@ it("完了の扉は、registry に無い reviewer の指名を拒む", async () 
   await bootPaused({ workspace, agentRegistered: (name) => name !== "nobody" });
   const { id } = register({ type: "work", ...TEXT, assignee: "human" });
   seedTaskBranch(t.db, workspace, id);
-  expect(await post(`/${id}/complete`, { ...WORK_COMPLETION, review_by: ["nobody"] })).toEqual({ status: 409, json: { error: "unknown agent: nobody" } });
+  expect(await post(`/${id}/complete`, { ...HUMAN_WORK_COMPLETION, review_by: ["nobody"] })).toEqual({ status: 409, json: { error: "unknown agent: nobody" } });
 });
 
 it("issue へのコメントは、registry が解決した workspace の repo へ書く", async () => {
@@ -264,7 +264,7 @@ it("人間担当の work の扉は、registry が解決した workspace を盤�
   const { task } = await startedWork({ githubAuth: { ensureToken, env: () => process.env } as unknown as GitHubAuth });
   for (const door of HUMAN_WORK_DOORS) {
     ensureToken.mockClear();
-    const { status, json } = await post(`/${task.id}/${door}`, door === "complete" ? WORK_COMPLETION : {});
+    const { status, json } = await post(`/${task.id}/${door}`, door === "complete" ? HUMAN_WORK_COMPLETION : {});
     if (door === "start-work") commitWork(json.path, "one.txt", "one\n");
     expect([door, status]).toEqual([door, 200]);
     expect(ensureToken).toHaveBeenCalled();
@@ -275,7 +275,7 @@ it.each(HUMAN_WORK_DOORS)("%s の準備の失敗が立てる workspace の停止
   const githubAuth = { ensureToken: async () => { throw new RemoteSideError("no token"); }, env: () => process.env } as unknown as GitHubAuth;
   const { task } = await startedWork({ githubAuth }, "https://github.com/acme/registered");
   t.github.scriptUnreachable("acme/registered");
-  expect((await post(`/${task.id}/${door}`, door === "complete" ? WORK_COMPLETION : {})).status).toBe(409);
+  expect((await post(`/${task.id}/${door}`, door === "complete" ? HUMAN_WORK_COMPLETION : {})).status).toBe(409);
   expect(await workspaceStop()).toContain("/installations/new");
 });
 
@@ -283,6 +283,6 @@ it.each(HUMAN_WORK_DOORS)("%s は、盤面の固定点と重なる workspace を
   const paths: { label: string; path: string }[] = [];
   const { workspace, task } = await startedWork({ boardState: { paths, listWorkspaces: () => [] } });
   paths.push({ label: "board home (TIDEPOOL_HOME)", path: workspace.path });
-  expect((await post(`/${task.id}/${door}`, door === "complete" ? WORK_COMPLETION : {})).status).toBe(409);
+  expect((await post(`/${task.id}/${door}`, door === "complete" ? HUMAN_WORK_COMPLETION : {})).status).toBe(409);
   expect(await workspaceStop()).toContain("board home (TIDEPOOL_HOME)");
 });

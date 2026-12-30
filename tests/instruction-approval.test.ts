@@ -11,38 +11,7 @@ import { getTask } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
 import { announcePublishedRepo, boardRefWriter, openHumanContentWorkbench, quarantineWorkspace, type WorkspaceConfig } from "../src/workspace.js";
 import { awaitWindow } from "./fakes.js";
-import {
-  api,
-  type BootOptions,
-  boardAdvancesTaskBranch,
-  bootClaudeOn,
-  bootTidepool,
-  callAsTask,
-  checkoutOf,
-  checkoutTaskBranch,
-  commitSkill,
-  commitWork,
-  completeIntegrationReviews,
-  defaultingTo,
-  expectCompletionReclaimed,
-  fakeRegistry,
-  GIT_FIXTURE_TEST_TIMEOUT,
-  git,
-  HOUR,
-  HUMAN_WEBUI,
-  makeLandingWorkspace,
-  makeWorkspace,
-  questions,
-  queueWork,
-  registerWork,
-  runNow,
-  SETUP_REF_WRITE,
-  servedQuarantineQuestion,
-  sessionId,
-  type Tidepool,
-  WORK_COMPLETION,
-  WORKER_SPAWNED,
-} from "./harness.js";
+import { api, type BootOptions, boardAdvancesTaskBranch, bootClaudeOn, bootTidepool, bridgedTreeContext, callAsTask, checkoutOf, checkoutTaskBranch, commitSkill, commitWork, completeIntegrationReviews, defaultingTo, expectCompletionReclaimed, fakeRegistry, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, HUMAN_WEBUI, HUMAN_WORK_COMPLETION, makeLandingWorkspace, makeWorkspace, questions, queueWork, registerWork, runNow, SETUP_REF_WRITE, servedQuarantineQuestion, sessionId, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -137,14 +106,8 @@ it("approval carries the writer through a non-fast-forward merge back (ADR 0454)
   const parentTip = git(ws.path, "commit-tree", `${parentBase}^{tree}`, "-p", parentBase, "-m", "Record parent progress");
   boardRefWriter(t.db, ws, SETUP_REF_WRITE)(parentRef, parentTip, () => git(ws.path, "update-ref", parentRef, parentTip, parentBase));
   const report = "The guide and instruction change are ready.";
-  const context = [
-    { name: "verification", title: "Verification", text: "Checked the guide against the task criteria." },
-    { name: "assumptions", title: "Assumptions", text: "Uses the existing reader." },
-  ];
-  expect((await callAsTask(t, child.id, "complete_task", {
-    completion_report: report,
-    tree_context: { assumptions: context[1]!.text, verification: context[0]!.text },
-  })).isError ?? false).toBe(false);
+  const context = bridgedTreeContext("Checked the guide against the task criteria.");
+  expect((await callAsTask(t, child.id, "complete_task", workCompletion(report, "Checked the guide against the task criteria."))).isError ?? false).toBe(false);
   await t.clock.advance(HOUR);
   // 承認待ちの間は子は決着せず、親のブランチに CLAUDE.md の変更は無い
   expect((await taskOf(child.id)).status).toBe("blocked");
@@ -161,7 +124,7 @@ it("approval carries the writer through a non-fast-forward merge back (ADR 0454)
   expect(showAt(ws, `task/${parent.id}`, "CLAUDE.md")).toBe("Write short sentences.");
   // ADR 0454 決定1・4: 承認した commit は、それを merge back で受けた親の門も通す
   expect(t.worker.started.at(-1)!.id).toBe(parent.id);
-  await callAsTask(t, parent.id, "complete_task", { completion_report: "The parent integrated the guide.", tree_context: { verification: "Read the merged guide." } });
+  await callAsTask(t, parent.id, "complete_task", workCompletion("The parent integrated the guide.", "Read the merged guide."));
   expect((await taskOf(parent.id)).status).toBe("done");
 
   await t.stopServer();
@@ -657,7 +620,7 @@ async function humanChildWroteInstructions(name: string) {
   ).json;
   const workbench = (await api(t.baseUrl, "POST", `/api/tasks/${human.id}/start-work`, {})).json.path;
   commitWork(workbench, "CLAUDE.md", "The human's rules.\n");
-  expect((await api(t.baseUrl, "POST", `/api/tasks/${human.id}/complete`, WORK_COMPLETION)).status).toBe(200);
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${human.id}/complete`, HUMAN_WORK_COMPLETION)).status).toBe(200);
   await t.clock.advance(HOUR);
   expect(t.worker.started.at(-1)!.id).toBe(parent.id);
   return { ws, parent, checkout: checkoutOf(t.db, parent.id) };
@@ -742,7 +705,7 @@ it("人間担当の task の完了が人間の版として記録するのは人�
   expect((await taskOf(child.id)).status).toBe("done");
   await completeIntegrationReviews(t, child.id);
   expect((await api(t.baseUrl, "POST", `/api/tasks/${human.id}/start-work`, {})).status).toBe(200);
-  expect((await api(t.baseUrl, "POST", `/api/tasks/${human.id}/complete`, WORK_COMPLETION)).status).toBe(200);
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${human.id}/complete`, HUMAN_WORK_COMPLETION)).status).toBe(200);
   expect(git(ws.path, "show", `task/${human.id}:CLAUDE.md`)).toBe("The maintainer's draft.");
   const unrelated = await registerWork(t, "copy the draft");
   await t.clock.advance(HOUR);

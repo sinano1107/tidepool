@@ -1,16 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { ClaudeDraftClient } from "../src/claude-draft-client.js";
-import { TREE_CONTEXT_FIELDS } from "../src/completion-records.js";
 import { openDb } from "../src/db.js";
+import { ITEMS_TO_ANSWER } from "../src/task-log.js";
 import { boardCallStream, boardCallSystemPrompt, CLI_ENVELOPE_USAGE, noUsageReread } from "./fakes.js";
 
 const db = openDb(":memory:");
 
 describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0453)", () => {
-  it("渡された木の文脈の欄を名前と書き方でプロンプトに名指し、その欄の部分集合を起草として返す", async () => {
-    const fields = [
-      { name: "proof", title: "Proof of work", required: true, guide: "What you ran and saw." },
-      { name: "gotchas", title: "Gotchas", required: false, guide: "What surprised you." },
+  it("渡された答える項目を名前と問いでプロンプトに名指し、その欄の部分集合を起草として返す", async () => {
+    const items = [
+      { item: "proof", question: "What did you run and see?" },
+      { item: "gotchas", question: "What surprised you?" },
     ];
     const draft = { completion_report: "sensor mounted and reading", tree_context: { proof: "read the dashboard after mounting" } };
     const calls: (string | undefined)[] = [];
@@ -24,11 +24,11 @@ describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0453)", () => {
     });
 
     await expect(
-      client.draftCompletion("mounted the sensor on the north wall, used the spare bracket", "English", fields),
+      client.draftCompletion("mounted the sensor on the north wall, used the spare bracket", "English", items),
     ).resolves.toHaveProperty("output", draft);
 
     expect(calls[0]).toContain("completion_report");
-    for (const { name, guide } of fields) expect(calls[0]).toContain(`${name}: ${guide}`);
+    for (const { item, question } of items) expect(calls[0]).toContain(`${item}: ${question}`);
   });
 
   it("PR 本文の形を渡されると、その形をプロンプトに載せて pr_body も起草し、渡されなければ求めない(ADR 0453 決定6)", async () => {
@@ -43,8 +43,8 @@ describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0453)", () => {
       },
     });
 
-    await expect(client.draftCompletion("charted it", "English", TREE_CONTEXT_FIELDS, "Summary, then evidence.")).resolves.toHaveProperty("output", draft);
-    await client.draftCompletion("charted it", "English", TREE_CONTEXT_FIELDS);
+    await expect(client.draftCompletion("charted it", "English", ITEMS_TO_ANSWER, "Summary, then evidence.")).resolves.toHaveProperty("output", draft);
+    await client.draftCompletion("charted it", "English", ITEMS_TO_ANSWER);
 
     expect(calls[0]).toContain("in this form:\nSummary, then evidence.");
     expect(calls[1]).not.toContain("pr_body");
@@ -57,7 +57,7 @@ describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0453)", () => {
       exec: async () => boardCallStream({ ...CLI_ENVELOPE_USAGE, result: "not actually JSON" }),
     });
 
-    await expect(client.draftCompletion("mounted the sensor", "English", TREE_CONTEXT_FIELDS)).rejects.toThrow();
+    await expect(client.draftCompletion("mounted the sensor", "English", ITEMS_TO_ANSWER)).rejects.toThrow();
   });
 
   it("プロンプトにフラグメント保存 + 指定言語での散文指示が注入される(issue #46)", async () => {
@@ -71,7 +71,7 @@ describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0453)", () => {
       },
     });
 
-    await client.draftCompletion("mounted the sensor", "Japanese", TREE_CONTEXT_FIELDS);
+    await client.draftCompletion("mounted the sensor", "Japanese", ITEMS_TO_ANSWER);
 
     const prompt = calls[0];
     expect(prompt).toContain(
@@ -92,7 +92,7 @@ describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0453)", () => {
       },
     });
 
-    await client.draftCompletion("mounted the sensor", "English", TREE_CONTEXT_FIELDS);
+    await client.draftCompletion("mounted the sensor", "English", ITEMS_TO_ANSWER);
 
     const args = calls[0]!;
     expect(args[args.indexOf("--system-prompt") + 1]).toBe(await boardCallSystemPrompt());

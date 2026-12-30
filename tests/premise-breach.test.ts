@@ -23,10 +23,10 @@ import {
   taskHistoryRows,
 } from "../src/tasks.js";
 import { listLog } from "../src/triage.js";
-import { answerQuestionViaWebui, decomposeTaskViaWorker, HUMAN_WEBUI, humanDecomposeTaskViaWebui } from "./harness.js";
+import { answerQuestionViaWebui, decomposeTaskViaWorker, HUMAN_WEBUI, humanDecomposeTaskViaWebui, workCompletion } from "./harness.js";
 
 const at = new Date("2026-09-15T00:00:00.000Z");
-const COMPLETION = { completion_report: "done", tree_context: { verification: "checked the result" } };
+const COMPLETION = workCompletion("done", "checked the result");
 type Db = ReturnType<typeof openDb>;
 
 function root(db: Db, title = "T"): Task {

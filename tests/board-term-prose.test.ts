@@ -6,7 +6,6 @@ import { ClaudeBehaviorDraftClient } from "../src/claude-behavior-draft-client.j
 import { ClaudeDraftClient } from "../src/claude-draft-client.js";
 import { ClaudeTranslationClient } from "../src/claude-translation-client.js";
 import type { ExecFn } from "../src/claude-worker.js";
-import { TREE_CONTEXT_FIELDS } from "../src/completion-records.js";
 import { openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
 import type { InstructionStop } from "../src/instruction-files.js";
@@ -15,6 +14,7 @@ import { MANAGEMENT_MCP_INSTRUCTIONS } from "../src/management-mcp.js";
 import { buildMemoryInjection, buildMetaReviewMaterial } from "../src/memory.js";
 import { loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
 import type { AttributionInput, StopAttributionInput } from "../src/retrospective.js";
+import { ITEMS_TO_ANSWER } from "../src/task-log.js";
 import {
   CHILD_TAKES_NO_WORKSPACE,
   completeTask,
@@ -261,7 +261,7 @@ async function renderBoardCalls() {
   const draft = new ClaudeDraftClient({ ...noUsageReread, db: openDb(":memory:"), exec, candidates: () => ({ assignees: ["deckhand", "fugu"], builtIns: ["fugu"], workspaces: ["charts"], icons: {} }) });
   await capture("board call: task draft", () => draft.draftTask("fix the parser", "English"));
   await capture("board call: child draft", () => draft.draftTask("fix the parser", "Japanese", { parentTitle: "p", parentPurpose: "p", parentCompletionCriteria: "c", siblingTitles: ["s"], decomposeReason: "r" }));
-  await capture("board call: completion draft", () => draft.draftCompletion("shipped it", "English", TREE_CONTEXT_FIELDS));
+  await capture("board call: completion draft", () => draft.draftCompletion("shipped it", "English", ITEMS_TO_ANSWER));
   await capture("board call: issue inspection", () => draft.inspectIssue({ number: 1, title: "t", body: "b", url: "u", comments: [] } as never));
   await capture("board call: translation", () => new ClaudeTranslationClient({ exec }).translate(["a line"], "Japanese"));
 }

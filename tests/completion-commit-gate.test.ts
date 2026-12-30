@@ -66,7 +66,7 @@ it("未コミットの変更を残したまま work タスクを完了しよう�
   // ツール結果は agent 向けテキスト = 英語で、要求と本文の粒度が読める
   expect(res.isError).toBe(true);
   expect(res.content[0].text).toContain("uncommitted changes");
-  expect(res.content[0].text).toContain("what changed and why");
+  expect(res.content[0].text).toContain("with a message that says what changed, then call complete_task again");
   // 通った tip を記録し、task と worktree を残して呼び直せるようにする。
   expect(git(ws.path, "rev-parse", `refs/heads/task/${task.id}`)).toBe(passed);
   const after = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json;

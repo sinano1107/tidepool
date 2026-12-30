@@ -32,6 +32,7 @@ import {
   type Task,
   type TaskVerbSwap,
   whyNoReturnDestination,
+  writesTaskLog,
 } from "./tasks.js";
 import { type PromptRecord, TranscriptStore } from "./transcript-store.js";
 import { completionTreeGateApplies, EXCLUDED_FROM_WORKTREE, KEPT_WORKTREE_IGNORE_RULE, RECORDED_PARENT_WORKTREE_HOLDS, taskBranch } from "./workspace.js";
@@ -44,8 +45,8 @@ interface DoctrineVocabulary {
 }
 
 const NOT_SPLIT = `This task is not split: complete it in this session. If it is
-larger than one session can finish, finish what you can and state in the
-completion report what remains.`;
+larger than one session can finish, finish what you can and say what
+remains when you complete it.`;
 
 const authorityDefinition = (verbs: TaskVerbSwap) => verbs.withheld.includes("escalate")
   ? authorityScope
@@ -156,13 +157,21 @@ export const ON_TASK_BRANCH = "on your task branch `task/<id>`, not on a detache
  *  ADR 0462 決定2: 参照と @ を書かないとも言う —— 取りこぼしを拾うのは commit-msg hook で、この1文は hook が包む分を減らす。 */
 const commitBeforeSessionEnds = (holdsDecompose: boolean) =>
   `Before any call that ends this session, commit your work ${ON_TASK_BRANCH}: this task's later sessions${holdsDecompose ? " and its child tasks" : ""} start from that branch. ` +
-  `\`complete_task\` refuses a dirty tree, and the commit body is where you say what changed and why. ${NO_REFERENCES_IN_COMMIT_MESSAGES}`;
+  `\`complete_task\` refuses a dirty tree, and the commit message is where you say what changed. ${NO_REFERENCES_IN_COMMIT_MESSAGES}`;
 
 /** ADR 0551 決定1: 作業中のメモの指示。頼むのは仕事についてで、考えたことではない(考えの断片を求めると安全策が session を止める)。 */
 const NOTES_RULE =
   "While you work, keep the open points of the work with `note`. When you meet something the task, the code or the documents leave open or contradict, " +
   "write what is open and what would answer it. When it is answered, write a note with the answer and what gave it. When you go on without an answer, " +
   "write what you went on with. Write each at that moment, not afterwards. When a subagent's result matters here, write that note yourself.";
+
+/** ADR 0551 決定1〜3・8: 完了で作業記録を書く worker(`writesTaskLog`)に、2回の呼び出しと、作業記録に何を書くか。 */
+const TASK_LOG_RULE = `When you complete this task you leave a task log: the facts, decisions and findings of this session, one thing per record. The first call of \`complete_task\` does not end the session. It returns your notes in time order and the items to answer. Write the task log then, and call it again.
+
+The task log is for the person who gave you this task and for later tasks, who may read nothing else. It has to hold two things:
+- every choice that person might have wanted made differently, and why you made it;
+- what the result does not show: what you tried and dropped, what you rely on without having checked, what you saw and left, what you checked and how.
+Write them there even when the result, a text that goes with it or a commit message says them too. Why you did something belongs in the task log, not in a commit message; if the repository itself asks for reasons in its commits, write them there as well. What someone needs in order to use or change the result belongs in the result itself.`;
 
 // ADR 0017: the worker protocol (rules of the road for a board worker) is a
 // board-wide doctrine, so it lives here and is injected into every session —
@@ -176,7 +185,7 @@ const NOTES_RULE =
 // canonical default agent is therefore an empty-body definition (tako) — it
 // carries no specialty prose, and this section supplies the protocol every
 // worker shares.
-const workerProtocolText = (premiseBreach: boolean, tellsToCommit: boolean, holdsDecompose: boolean, writesNotes: boolean, authorityRules: string, findingsHandling: string, earlierSession: string) => `## Rules of the road
+const workerProtocolText = (premiseBreach: boolean, tellsToCommit: boolean, holdsDecompose: boolean, writesNotes: boolean, writesLog: boolean, authorityRules: string, findingsHandling: string, earlierSession: string) => `## Rules of the road
 
 Do the work in the current working directory. It is the task's workspace.
 
@@ -184,7 +193,7 @@ The tidepool MCP verbs are your only channel back to the board. Invent no side
 channels: no direct edits to the board, no unrecorded decisions. If it is not
 in an MCP verb, it did not happen.
 
-${tellsToCommit ? `${commitBeforeSessionEnds(holdsDecompose)}\n\n` : ""}${writesNotes ? `${NOTES_RULE}\n\n` : ""}${authorityRules}
+${tellsToCommit ? `${commitBeforeSessionEnds(holdsDecompose)}\n\n` : ""}${writesNotes ? `${NOTES_RULE}\n\n` : ""}${writesLog ? `${TASK_LOG_RULE}\n\n` : ""}${authorityRules}
 
 ${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findingsHandling}${outsideScopeSentence(holdsDecompose)}${earlierSession && `\n\n${earlierSession}`}`;
 
@@ -248,6 +257,7 @@ function workerProtocol(
     !verbs.withheld.includes("complete_task") && completionTreeGateApplies(task),
     !verbs.withheld.includes("decompose"),
     !verbs.withheld.includes("note"),
+    !verbs.withheld.includes("complete_task") && writesTaskLog(task),
     `${exit}\n${authorityDefinition(verbs)}.`,
     findingsHandling,
     earlierSession,

@@ -1487,9 +1487,9 @@ const NETWORK_AND_REGISTRY_READS = {
     ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),
     ...counted({ kind: "copied", issue: 5112 }, "drift", "unresolvableAgent"),
   },
-  /** The tree-context fields and the PR body form a completion is checked against, for the read of a human's task and for `complete_task`'s input. Unreadable is null on
+  /** The items to answer and the PR body form a completion is checked against, for the read of a human's task and for `complete_task`'s input. Unreadable is null on
    *  the task; `complete_task` throws it inside the verb (ADR 0442 決定3). The row of no type also holds the refusal of an invalid declaration. */
-  treeContextFields: {
+  completionDeclaration: {
     ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host", "stopRaised"),
     ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
     ...counted(

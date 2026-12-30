@@ -44,21 +44,7 @@ import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import type { StopSession } from "../src/watchdog.js";
 import { quarantineWorkspace, stampTaskRecord, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import { afterCiRead, awaitWindow, BOARD_CALL_USAGE, boardCallStream, FakeClock, FakeDraftClient, FakeGitHubClient, fakeHead, heldInPrepareMerge, holdAfterMerge, noUsageReread, unusedLanding } from "./fakes.js";
-import {
-  answerQuestionViaWebui,
-  blockingRootTree,
-  completeOnTaskBranch,
-  decomposeTaskViaWorker,
-  defaultingTo,
-  failEventInsert,
-  git,
-  HUMAN_WEBUI,
-  humanDecomposeTaskViaWebui,
-  initWorkspaceCheckout,
-  queuedForAutoMerge,
-  recordTaskBranchCreated,
-  WORK_COMPLETION,
-} from "./harness.js";
+import { answerQuestionViaWebui, blockingRootTree, completeOnTaskBranch, decomposeTaskViaWorker, defaultingTo, failEventInsert, git, HUMAN_WEBUI, HUMAN_WORK_COMPLETION, humanDecomposeTaskViaWebui, initWorkspaceCheckout, queuedForAutoMerge, recordTaskBranchCreated, } from "./harness.js";
 
 const NOW = new Date("2026-08-06T00:00:00.000Z");
 /** 回答の検査が書く記録の時刻 —— 盤面のほかの記録と同じ NOW。 */
@@ -660,7 +646,7 @@ it("defaults an issue-backed repair under a human completion review to the human
     type: "work", title: "human work", purpose: "p", completion_criteria: "c", assignee: "human", workspace: "reef",
   }, NOW, ...HUMAN_WEBUI);
   recordTaskBranchCreated(db, root.id, undefined, "reef");
-  completeOnTaskBranch(db, root, "human", NOW, WORK_COMPLETION, "webui");
+  completeOnTaskBranch(db, root, "human", NOW, HUMAN_WORK_COMPLETION, "webui");
   const [review] = listChildren(db, root.id);
   const deps = { db, pollNow: () => {} };
 

@@ -169,7 +169,7 @@ export interface InstructionStop {
   base: string;
   entries: Array<InstructionVersion & InstructionWrite>;
   moves: Array<{ from: string; to: string }>;
-  completion_records?: CompletionRecords;
+  completion_records?: Omit<CompletionRecords, "task_log">;
 }
 
 /** ④(ADR 0448 決定4): 承認待ちの子が受け継ぐ系譜にある、信頼できない指示の file。子の登録の承認 question が保留中の子と一緒に運ぶ。 */

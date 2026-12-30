@@ -1,0 +1,138 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  api,
+  bootTidepool,
+  callAsTask,
+  checkoutOf,
+  commitWork,
+  GIT_FIXTURE_TEST_TIMEOUT,
+  HOUR,
+  makeWorkspace,
+  questions,
+  RESPONSE_BUDGET_BYTES,
+  rawMcpClient,
+  registerWork,
+  runNow,
+  type Tidepool,
+  WORK_COMPLETION,
+} from "./harness.js";
+
+// work の完了の2回の呼び出し(ADR 0551 決定3): 1回目が返すもの、2回目が拒むときと終わらせるとき。検査の1つ1つは tests/task-log.test.ts。
+
+vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
+
+let t: Tidepool;
+afterEach(() => t?.stop());
+
+const payload = (result: any) => JSON.parse(result.content[0].text);
+const taskOf = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}`)).json;
+const eventsOf = async (id: string): Promise<Array<{ kind: string }>> => (await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json;
+const note = async (taskId: string, body: string): Promise<number> => payload(await callAsTask(t, taskId, "note", { body })).event_id;
+/** 2回目を演じない client で1回だけ呼ぶ。 */
+async function callOnce(taskId: string, args: Record<string, unknown> = {}): Promise<any> {
+  const client = await rawMcpClient(t.mcpBaseUrl, taskId);
+  try {
+    return await client.callTool({ name: "complete_task", arguments: args });
+  } finally {
+    await client.close();
+  }
+}
+
+it("1回目は、引数が付いていても記録せず、メモを時刻順に、答える項目と次にすることと一緒に返して session を続ける。2回目が終わらせる", async () => {
+  t = await bootTidepool();
+  const task = await registerWork(t, "chart the shoals", "charts");
+  await t.clock.advance(HOUR);
+  const notes = [{ id: await note(task.id, "Which datum?"), note: "Which datum?" }, { id: await note(task.id, "The low-water datum."), note: "The low-water datum." }];
+  const { event_id: written } = payload(await callAsTask(t, task.id, "record_knowledge", { path: "charts", title: "Datum", text: "Low water.", source: { event_id: notes[1]!.id } }));
+
+  const first = payload(await callOnce(task.id, { completion_report: "done", facts: "not even a list" }));
+  expect(first).toMatchObject({ session_ended: false, notes, next_step: expect.stringMatching(/^This was the first call: nothing is recorded, any arguments you passed were not used, and the session goes on\./) });
+  expect(first.items_to_answer.map(({ item }: any) => item)).toEqual(["verification", "dead_ends", "assumptions", "constraints", "choices", "known_issues", "left_out"]);
+  // 記録が既に示す行為(記憶の書き込み)が答えた項目には印が付く
+  expect(first.items_to_answer.filter((item: object) => "answered_by_memory_writes" in item)).toEqual([expect.objectContaining({ item: "constraints", answered_by_memory_writes: [written] })]);
+  expect((await taskOf(task.id)).status).toBe("in_progress");
+  expect((await eventsOf(task.id)).map(({ kind }) => kind)).not.toContain("completion_reported");
+
+  const done = payload(await callOnce(task.id, WORK_COMPLETION));
+  expect(done).toMatchObject({ id: task.id, status: "done", session_over: expect.any(String) });
+  expect((await taskOf(task.id)).completion_report).toBe(WORK_COMPLETION.completion.conclusion);
+});
+
+it("応答予算を超えるメモは next で読み終えられ、next の呼び出しは2回目に数えず何も記録しない", async () => {
+  t = await bootTidepool();
+  const task = await registerWork(t, "survey the harbor");
+  await t.clock.advance(HOUR);
+  const bodies = [1, 2, 3, 4].map((n) => `${n}: ${"x".repeat(12_000)}`);
+  for (const body of bodies) await note(task.id, body);
+
+  const read: string[] = [];
+  let events: number | undefined;
+  for (let next: string | undefined, calls = 0; calls === 0 || next !== undefined; calls++) {
+    const result = await callOnce(task.id, next === undefined ? {} : { next });
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(RESPONSE_BUDGET_BYTES);
+    const page = payload(result);
+    expect(page.session_over).toBeUndefined();
+    expect("items_to_answer" in page).toBe(calls === 0);
+    read.push(...page.notes.map(({ note }: any) => note));
+    next = page.next;
+    events ??= (await eventsOf(task.id)).length;
+  }
+  expect(read).toEqual(bodies);
+  expect(await eventsOf(task.id)).toHaveLength(events!);
+
+  expect((await callOnce(task.id, { next: "x", ...WORK_COMPLETION })).content[0].text).toContain("pass next alone");
+  expect(payload(await callOnce(task.id, WORK_COMPLETION)).status).toBe("done");
+});
+
+it("検査に落ちた2回目は、形の違反も名指しの違反も一度に返して何も記録せず、session は続いて次の呼び出しで終われる", async () => {
+  t = await bootTidepool();
+  const task = await registerWork(t, "chart the shoals");
+  await t.clock.advance(HOUR);
+  await callOnce(task.id);
+  const before = (await eventsOf(task.id)).length;
+
+  const refused = await callOnce(task.id, { ...WORK_COMPLETION, decisions: [{ decision: "x".repeat(201), based_on: ["f1"] }] });
+  expect(refused.isError).toBe(true);
+  for (const field of ["decisions[0].decision", "decisions[0].why", "decisions[0].based_on"]) expect(refused.content[0].text).toContain(`\n- ${field}: `);
+  expect(await eventsOf(task.id)).toHaveLength(before);
+  expect((await taskOf(task.id)).status).toBe("in_progress");
+  expect(payload(await callOnce(task.id, WORK_COMPLETION)).status).toBe("done");
+});
+
+it("完了の門は2回目に掛かり、拒まれた呼び出しの記録は残らない", async () => {
+  t = await bootTidepool({ workspace: await makeWorkspace("gate-on-the-second-call") });
+  const task = await registerWork(t, "chart the shoals");
+  await t.clock.advance(HOUR);
+  const checkout = checkoutOf(t.db, task.id);
+  commitWork(checkout, "chart.txt", "shoals\n");
+  writeFileSync(join(checkout, "chart.txt"), "shoals and reefs\n");
+
+  expect((await callOnce(task.id)).isError).not.toBe(true);
+  const recorded = async () => (await eventsOf(task.id)).map(({ kind }) => kind).filter((kind) => ["fact_recorded", "completion_reported", "task_completed"].includes(kind));
+  const log = { ...WORK_COMPLETION, facts: [{ fact: "the shoals moved" }] };
+  const refused = await callOnce(task.id, log);
+  expect([refused.isError, refused.content[0].text]).toEqual([true, expect.stringContaining("uncommitted changes")]);
+  expect(await recorded()).toEqual([]);
+
+  commitWork(checkout, "chart.txt", "shoals and reefs\n");
+  expect(payload(await callOnce(task.id, log)).status).toBe("done");
+  expect(await recorded()).toEqual(["fact_recorded", "completion_reported", "task_completed"]);
+});
+
+it("1回目の後に盤面が終われば、失敗の質問がそのことを言い、次の session は1回目からやり直す", async () => {
+  t = await bootTidepool();
+  const task = await registerWork(t, "chart the shoals");
+  await t.clock.advance(HOUR);
+  await note(task.id, "Which datum?");
+  await callOnce(task.id);
+
+  await t.stopServer();
+  t = await bootTidepool({ dir: t.dir });
+  const [question] = (await questions(t)).filter((q: any) => q.parent_id === task.id && q.status === "todo");
+  expect(question.purpose).toContain("The session had made the first call of complete_task");
+  await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["retry"] });
+  await runNow(t, task.id);
+  expect(payload(await callOnce(task.id, WORK_COMPLETION))).toMatchObject({ session_ended: false, notes: [] });
+});

@@ -18,35 +18,7 @@ import { activeTriageSession, addScratchpadLine, closeStaleTriage, closeTriageSe
 import { resolveTaskBranchLineage } from "../src/workspace.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import { FakeAttributionClient, noRetrospectiveCalls, unusedLanding } from "./fakes.js";
-import {
-  answerQuestionViaWebui,
-  api,
-  auditorRcaOn,
-  bootTidepool,
-  decomposeTaskViaWorker,
-  examineeRootId,
-  FIXTURE_SPAWNED_EVENT_ID,
-  FIXTURE_TASK,
-  failEventInsert,
-  HOUR,
-  HUMAN_WEBUI,
-  injectMemoryMaterial,
-  interviewExaminee,
-  loggedEntry,
-  makeWorkspace,
-  markPickedUp,
-  mcpClient,
-  quarantineTestAgent,
-  queueWork,
-  rcaFindings,
-  registerWork,
-  rewriteTreeContext,
-  seedFixtureBoard,
-  settleReview,
-  type Tidepool,
-  WORK_COMPLETION,
-  WORKER_SPAWNED,
-} from "./harness.js";
+import { answerQuestionViaWebui, api, auditorRcaOn, bootTidepool, decomposeTaskViaWorker, examineeRootId, FIXTURE_SPAWNED_EVENT_ID, FIXTURE_TASK, failEventInsert, HOUR, HUMAN_WEBUI, injectMemoryMaterial, interviewExaminee, loggedEntry, makeWorkspace, markPickedUp, mcpClient, quarantineTestAgent, queueWork, rcaFindings, registerWork, rewriteTreeContext, seedFixtureBoard, settleReview, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
 import { makeRegistry } from "./registry-fixture.js";
 
 let t: Tidepool;
@@ -230,15 +202,12 @@ it("an answer during triage persists at once but reaches the queue only at commi
   expect(t.worker.started.map((x) => x.title)).toEqual(["parent work", "parent work"]);
 });
 
-/** Complete the slot task via MCP with a completion report and a tree context. */
+/** Complete the slot task via MCP with a task log. */
 async function completeVia(t: Tidepool, taskId: string) {
   const client = await mcpClient(t.mcpBaseUrl, taskId);
   await client.callTool({
     name: "complete_task",
-    arguments: {
-      completion_report: "criteria met",
-      tree_context: { verification: "checked the result", known_issues: "the code" },
-    },
+    arguments: workCompletion("criteria met", "checked the result"),
   });
   await client.close();
 }

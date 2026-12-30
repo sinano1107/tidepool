@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { api, bootTidepool, HOUR, mcpClient, registerWork, type Tidepool } from "./harness.js";
+import { api, bootTidepool, HOUR, mcpClient, registerWork, type Tidepool, workCompletion } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -152,10 +152,7 @@ async function completeVia(t: Tidepool, taskId: string) {
   const client = await mcpClient(t.mcpBaseUrl, taskId);
   await client.callTool({
     name: "complete_task",
-    arguments: {
-      completion_report: "criteria met",
-      tree_context: { verification: "checked the result", known_issues: "the migration ran" },
-    },
+    arguments: workCompletion("criteria met", "checked the result"),
   });
   await client.close();
 }

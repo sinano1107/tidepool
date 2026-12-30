@@ -15,7 +15,7 @@ import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import { acceptWorkerTip, boardRefWriter, dropWorkspaceState, excludeWorkspaceProjectSettings, quarantineWorkspace, RefsMovedError, releaseWorkspace, removeReleasedTaskCheckoutsOn, resolveTaskBranchLineage, stampTaskRecord, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, FakeWorkerArea, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { commitWork, completeAsEarlierVersion, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, dropBoardBeforeFold, failEventInsert, failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, leaveBaseline, makeLandingWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, recordTaskBranchCreated, restedInterviewRoom, SETUP_REF_WRITE, settleReviews, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { commitWork, completeAsEarlierVersion, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, dropBoardBeforeFold, failEventInsert, failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, HUMAN_WORK_COMPLETION, headRepoRecord, leaveBaseline, makeLandingWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, recordTaskBranchCreated, restedInterviewRoom, SETUP_REF_WRITE, settleReviews, WORKER_SPAWNED } from "./harness.js";
 import { failureQuestionOf, heldEvents, keptQuestions, keptEvents as keptWorkEvents, leaveUntreeablePath, loseTaskBranch, releaseStoppedBefore } from "./kept-work-fixture.js";
 import { attachUnsettledChild, catchUpConflictRoot, commitThroughTaskCheckout, completeThroughTaskCheckout, convergeOn, failPrepareOnce, fellMergeBackResolver, finish, landingWork, openBoard, promotionFailures } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -563,7 +563,7 @@ it("失われた event が効いている H の取り込みと完了は `start_w
 
   for (const [verb, result] of [
     ["take in", await takeInWorkThroughHumanDoor(doorDeps(b), h.id, at, "webui")],
-    ["complete", await completeThroughHumanDoor(doorDeps(b), h.id, WORK_COMPLETION, at, "webui")],
+    ["complete", await completeThroughHumanDoor(doorDeps(b), h.id, HUMAN_WORK_COMPLETION, at, "webui")],
   ] as const) {
     expect(result).toEqual({ ok: false, failure: { kind: "domain_error", error: expect.stringContaining("run start_work") } });
     expect(result.ok || result.failure.error).toContain(verb);
@@ -591,7 +591,7 @@ async function refusedHumanDoors(b: Board, h: Task) {
   const before = [git(b.ws.path, "for-each-ref"), listEvents(b.db, h.id).length];
   const results = [
     ["take in", await takeInWorkThroughHumanDoor(doorDeps(b), h.id, at, "webui")],
-    ["complete", await completeThroughHumanDoor(doorDeps(b), h.id, WORK_COMPLETION, at, "webui")],
+    ["complete", await completeThroughHumanDoor(doorDeps(b), h.id, HUMAN_WORK_COMPLETION, at, "webui")],
   ] as const;
   expect([git(b.ws.path, "for-each-ref"), listEvents(b.db, h.id).length]).toEqual(before);
   return results;

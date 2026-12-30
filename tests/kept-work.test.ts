@@ -305,7 +305,7 @@ const ROUTES: Record<string, { shape?: Shape | "interview" | "posed interview"; 
   redecompose: { shape: "breached parent", act: (s) => redecompose(s.db, current(s), { reason: "split again", children: [CHILD] }, "deckhand", s.clock.now(), undefined, undefined, "worker", {}) },
   continue_decomposition: { shape: "breached parent", act: (s) => continueDecomposition(s.db, current(s), "the split holds", "deckhand", s.clock.now(), "worker") },
   report_broken_probe: { shape: "posed interview", act: (s) => reportBrokenProbe(s.db, current(s), { reason: "the probe leaks", recommendation: "retry" }, "deckhand", s.clock.now(), "worker") },
-  "gateless completion": { shape: "interview", act: (s) => finishTask(s.db, current(s), { completion_report: WORK_COMPLETION.completion_report, tree_context: null }, "deckhand", s.clock.now(), "worker") },
+  "gateless completion": { shape: "interview", act: (s) => finishTask(s.db, current(s), { completion_report: WORK_COMPLETION.completion.conclusion, tree_context: null }, "deckhand", s.clock.now(), "worker") },
 };
 
 const current = (s: Session) => getTask(s.db, s.task.id)!;

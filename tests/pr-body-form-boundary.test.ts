@@ -75,7 +75,7 @@ it("a task given no form has no PR body section in its prompt and no pr_body inp
   const client = await mcpClient(t.mcpBaseUrl, root.id);
   try {
     const tool = (await client.listTools()).tools.find(({ name }) => name === "complete_task")!;
-    expect(Object.keys(tool.inputSchema.properties!)).toEqual(["completion_report", "tree_context"]);
+    expect(Object.keys(tool.inputSchema.properties!)).not.toContain("pr_body");
   } finally {
     await client.close();
   }

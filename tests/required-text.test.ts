@@ -11,7 +11,7 @@ import { tierIdOf } from "../src/tier.js";
 import { raiseObjection } from "../src/triage.js";
 import { declared } from "./declared.js";
 import { unusedLanding } from "./fakes.js";
-import { HUMAN_WEBUI, markPickedUp, rowSession, WORKER_SPAWNED } from "./harness.js";
+import { bridgedTreeContext, HUMAN_WEBUI, markPickedUp, rowSession, WORKER_SPAWNED, workCompletion } from "./harness.js";
 
 it("required text trims surrounding whitespace and refuses text with no visible content", () => {
   expect(normalizeText(" \tfirst\nsecond\n ")).toBe("first\nsecond");
@@ -201,11 +201,11 @@ it("required work completion records are trimmed before they are stored", () => 
   const db = openDb(":memory:");
   try {
     const task = registerTask(db, { type: "work", title: "task", purpose: "purpose", completion_criteria: "criteria" }, new Date(0), ...HUMAN_WEBUI);
-    const records = { completion_report: " outcome\n", tree_context: { verification: " manual check ", known_issues: " known issues " } };
+    const records = workCompletion(" outcome\n", " manual check ");
     completeTask(db, task, records, "worker", new Date(0), "worker");
     expect(getTask(db, task.id)).toMatchObject({
       completion_report: "outcome",
-      tree_context: [expect.objectContaining({ name: "verification", text: "manual check" }), expect.objectContaining({ name: "known_issues", text: "known issues" })],
+      tree_context: bridgedTreeContext("manual check"),
     });
   } finally { db.close(); }
 });

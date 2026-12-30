@@ -9,9 +9,9 @@ import {
   presentTask,
   registerTask,
 } from "../src/tasks.js";
-import { answerQuestionViaWebui, HUMAN_WEBUI, markPickedUp } from "./harness.js";
+import { answerQuestionViaWebui, HUMAN_WEBUI, markPickedUp, workCompletion } from "./harness.js";
 
-const COMPLETION = { completion_report: "done", tree_context: { verification: "checked the result" } };
+const COMPLETION = workCompletion("done", "checked the result");
 
 it("an unsettled decomposition child blocks the parent and prevents completion(issue #181)", () => {
   const db = openDb(":memory:");

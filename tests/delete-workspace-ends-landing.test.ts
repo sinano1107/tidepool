@@ -15,7 +15,7 @@ import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { holdsBaseline, refreshProtectedBranch } from "../src/workspace.js";
 import { deleteWorkspace } from "../src/workspace-create.js";
 import { FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, POSED_HEAD, poseAccepted, WORK_COMPLETION } from "./harness.js";
+import { completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, HUMAN_WORK_COMPLETION, makeRemoteBackedWorkspace, makeWorkspace, POSED_HEAD, poseAccepted, } from "./harness.js";
 import {
   answerHoldOnPr,
   answerPromotion,
@@ -200,7 +200,7 @@ it("purely-local の名前で、local 着地を執行した根・タスクブラ
   await expect(convergeOn(c.landing, held.id)).resolves.toMatchObject({ form: "local_merge_question" });
   await c.answer("hold", held.id);
   const byHand = registerTask(c.db, { type: "work", title: "by hand", purpose: "p", completion_criteria: "c", assignee: HUMAN_ACTOR_ID, workspace: "reef" }, c.clock.now(), ...HUMAN_WEBUI);
-  completeTask(c.db, byHand, WORK_COMPLETION, HUMAN_ACTOR_ID, c.clock.now(), "webui");
+  completeTask(c.db, byHand, HUMAN_WORK_COMPLETION, HUMAN_ACTOR_ID, c.clock.now(), "webui");
   const interview = registerTask(
     c.db,
     { type: "interview", title: "interview", hypothesis: "h", tier: "standard", workspace: "reef", interview_targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }] },

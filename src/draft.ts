@@ -1,8 +1,9 @@
 import { type BoardCallAnswer, recordedAnswer } from "./board-call-usage.js";
 import { quarantineBoardCallRefusal } from "./cli-auth.js";
-import type { CompletionInput, TreeContextDeclaration } from "./completion-records.js";
+import type { ReportInput } from "./completion-records.js";
 import type { Db } from "./db.js";
 import type { DeliveredIssue } from "./issue-trust.js";
+import type { ItemToAnswer } from "./task-log.js";
 import { checkCompletionRecords, type Task } from "./tasks.js";
 
 /** Structured fields an LLM drafts from a free-text brain dump (issue #12).
@@ -55,10 +56,10 @@ export interface DraftClient {
    *  caller at each use — steers only the connective prose the model adds,
    *  never the fragments carried over from the dump. */
   draftTask(dump: string, language: string, context?: ChildDraftContext): Promise<BoardCallAnswer<TaskDraft>>;
-  /** The completion records a human's dump covers: the completion report and the task's declared tree-context fields (ADR 0453
-   *  決定4), every one optional — a field the dump does not cover is omitted, never invented. `prBodyForm`
+  /** The completion records a human's dump covers: the completion report and a text for each item to answer the task's workspace
+   *  declares (ADR 0551 決定4), every one optional — a field the dump does not cover is omitted, never invented. `prBodyForm`
    *  is the instructions of the PR body, for a task that takes one (決定6). */
-  draftCompletion(dump: string, language: string, fields: readonly TreeContextDeclaration[], prBodyForm?: string): Promise<BoardCallAnswer<CompletionInput>>;
+  draftCompletion(dump: string, language: string, items: readonly ItemToAnswer[], prBodyForm?: string): Promise<BoardCallAnswer<ReportInput>>;
   inspectIssue(issue: DeliveredIssue): Promise<BoardCallAnswer<IssueInspection>>;
 }
 
@@ -85,16 +86,16 @@ export async function draftTask(
 export async function draftCompletion(
   db: Db,
   client: DraftClient,
-  { dump, language, task, fields, prBodyForm }: { dump: string; language: string; task: Task; fields: readonly TreeContextDeclaration[]; prBodyForm?: string },
+  { dump, language, task, items, prBodyForm }: { dump: string; language: string; task: Task; items: readonly ItemToAnswer[]; prBodyForm?: string },
   now: () => Date,
-): Promise<CompletionInput & { missing: string[] }> {
-  let draft: CompletionInput;
+): Promise<ReportInput & { missing: string[] }> {
+  let draft: ReportInput;
   try {
-    draft = await recordedAnswer(db, "completion_draft", now, client.draftCompletion(dump, language, fields, prBodyForm));
+    draft = await recordedAnswer(db, "completion_draft", now, client.draftCompletion(dump, language, items, prBodyForm));
   } catch (err) {
     quarantineBoardCallRefusal(db, err, "completion_draft", task.id, now());
     throw err;
   }
   // 着地する中身があるかは完了が作業台を取り込むときに判じるので、起草は形を渡された根の空の PR 本文をいつも名指す
-  return { ...draft, missing: checkCompletionRecords(db, task, draft, fields, prBodyForm === undefined ? undefined : "required").missing };
+  return { ...draft, missing: checkCompletionRecords(db, task, draft, items, prBodyForm === undefined ? undefined : "required").missing };
 }

@@ -161,7 +161,7 @@ it("門の無い type の完了(Interview の root)の解放も、commit した�
   const s = await interviewSession();
   const before = s.namedTip();
   commitWork(s.place.path, ".mcp.json", "{}\n");
-  finishTask(s.db, s.task, { completion_report: WORK_COMPLETION.completion_report, tree_context: null }, "worker", NOW, "worker");
+  finishTask(s.db, s.task, { completion_report: WORK_COMPLETION.completion.conclusion, tree_context: null }, "worker", NOW, "worker");
 
   s.release(true);
 
@@ -426,7 +426,7 @@ it("Interview の root の完了の解放は、面接室に足した合わない
   const s = await interviewSession();
   commitDeclaration(s.place.path, 'AGENTS.md: ["## Release"]\n');
   const head = s.head();
-  finishTask(s.db, s.task, { completion_report: WORK_COMPLETION.completion_report, tree_context: null }, "worker", NOW, "worker");
+  finishTask(s.db, s.task, { completion_report: WORK_COMPLETION.completion.conclusion, tree_context: null }, "worker", NOW, "worker");
 
   s.release(true);
 

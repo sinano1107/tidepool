@@ -40,6 +40,7 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
+  HUMAN_WORK_COMPLETION,
   humanDecomposeTaskViaWebui,
   makeIssueWorkspace,
   makeLandingWorkspace,
@@ -238,7 +239,7 @@ it("付帯子の work が完了しても、そこから置いた根には保存�
   const plan = registerTask(t.db, { type: "work", title: "plan", purpose: "p", completion_criteria: "c", workspace: "origin-a", assignee: HUMAN_ACTOR_ID }, t.clock.now(), ...HUMAN_WEBUI);
   const repair = registerTask(t.db, { type: "work", title: "repair", purpose: "p", completion_criteria: "c", parent_id: plan.id, assignee: HUMAN_ACTOR_ID }, t.clock.now(), ...HUMAN_WEBUI);
   const root = placeInAnotherWorkspace(t.db, repair, { reason: "the registry lives elsewhere", root: { ...ROOT, workspace: "root-b" } }, t.clock.now(), "webui");
-  completeTask(t.db, getTask(t.db, repair.id)!, WORK_COMPLETION, HUMAN_ACTOR_ID, t.clock.now(), "webui");
+  completeTask(t.db, getTask(t.db, repair.id)!, HUMAN_WORK_COMPLETION, HUMAN_ACTOR_ID, t.clock.now(), "webui");
   rewriteTreeContext(t.db, repair.id);
   await runNow(t, root.id);
 

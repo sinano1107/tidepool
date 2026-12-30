@@ -1,20 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  api,
-  bootTidepool,
-  checkoutOf,
-  commitWork,
-  completeIntegrationReviews,
-  GIT_FIXTURE_TEST_TIMEOUT,
-  git,
-  HOUR,
-  makeLandingWorkspace,
-  makeWorkspace,
-  mcpClient,
-  registerQuestion,
-  registerWork,
-  type Tidepool,
-} from "./harness.js";
+import { api, bootTidepool, checkoutOf, commitWork, completeIntegrationReviews, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeLandingWorkspace, makeWorkspace, mcpClient, registerQuestion, registerWork, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -22,19 +7,6 @@ let t: Tidepool;
 afterEach(async () => {
   await t?.stop();
 });
-
-const completion = {
-  completion_report: "done as specified",
-  tree_context: {
-    verification: "checked the report contents",
-    dead_ends: "discarded the template with stale instructions",
-    assumptions: "readers use the repository checkout",
-    constraints: "the file must remain plain text",
-    implicit_decisions: "use the existing section order",
-    known_issues: "notes.txt on the task branch",
-    non_goals: "revising unrelated notes",
-  },
-};
 
 it("work タスクの complete_task 成立後、タスクブランチから PR が作成される", async () => {
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
@@ -46,7 +18,7 @@ it("work タスクの complete_task 成立後、タスクブランチから PR �
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const res: any = await client.callTool({
     name: "complete_task",
-    arguments: completion,
+    arguments: WORK_COMPLETION,
   });
   expect(res.isError ?? false).toBe(false);
   await client.close();
@@ -73,7 +45,7 @@ it("PR 作成が失敗しても complete_task 自体は成立し、ツリーは�
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const res: any = await client.callTool({
     name: "complete_task",
-    arguments: completion,
+    arguments: WORK_COMPLETION,
   });
   expect(res.isError ?? false).toBe(false);
   await client.close();
@@ -118,7 +90,7 @@ it("解放が名前の場所の側で失敗して workspace が quarantine さ�
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const res: any = await client.callTool({
     name: "complete_task",
-    arguments: completion,
+    arguments: WORK_COMPLETION,
   });
   expect(res.isError ?? false).toBe(false); // 完了自体は成立している
 

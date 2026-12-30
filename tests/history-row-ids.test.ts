@@ -56,6 +56,6 @@ it("判断ログの人間向けの4種はそれぞれ history の行になり、
     { id: decided, decision: "read the module", children: [] },
     { id: written, memory_written: "wrote knowledge #1 \"M\" at build (whole board)" },
     { id: breached, premise_breached: "module M is broken" },
-    { id: completed, completion: WORK_COMPLETION.completion_report },
+    { id: completed, completion: WORK_COMPLETION.completion.conclusion },
   ]);
 });

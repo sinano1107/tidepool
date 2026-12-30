@@ -64,7 +64,7 @@ for (const type of ["review", "memory_repair", "routing_repair"] as const) {
 it.each([
   [undefined, null],
   [{ tree_context: { assumptions: "The vendor will call back." } }, [
-    { name: "assumptions", title: "Assumptions", text: "The vendor will call back." },
+    { name: "assumptions", title: "assumptions", text: "The vendor will call back." },
   ]],
 ] as const)("a human-assignee review can omit its report and verification", (input, tree_context) => {
   const db = openDb(":memory:");

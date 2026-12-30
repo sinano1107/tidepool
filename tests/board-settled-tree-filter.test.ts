@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { openDb } from "../src/db.js";
 import { cancelTaskDirectly, completeTask, getTask, listBoard, listQueue, registerTask } from "../src/tasks.js";
-import { HUMAN_WEBUI, humanDecomposeTaskViaWebui, settleReview } from "./harness.js";
+import { HUMAN_WEBUI, humanDecomposeTaskViaWebui, settleReview, workCompletion } from "./harness.js";
 
-const COMPLETION = { completion_report: "done", tree_context: { verification: "checked the result" } };
+const COMPLETION = workCompletion("done", "checked the result");
 
 describe("Board は settled ツリーを退かせる(issue #35)", () => {
   it("cancelled タスクは、計画がまだ生きていても即座に board から消える", () => {

@@ -1,6 +1,7 @@
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import { allowlistRefusalSummary } from "./allowlist-refusals.js";
 import { boardHalts } from "./board-halt.js";
+import { completionDeclarationOf } from "./completion-declaration.js";
 import type { Db } from "./db.js";
 import { getLogCursor, withCheckoutLocationsHidden } from "./events.js";
 import { githubWrites } from "./github-verbs.js";
@@ -19,7 +20,6 @@ import { isSettled } from "./task-status.js";
 import { approvalAnnotation, type BoardTask, type DependencyOwner, dependencyOwners, derivedWorkspace, directCancelDiscards, fallingRoots, getTask, heldCheckoutTotals, holdsCheckout, interviewRoomPath, isFixedChoiceQuestion, latestPosedProbe, listBoard, listQueue, listYourTasks, needsComment, optionDescriptions, passedCompletionId, pickupCandidateIds, placedRoots, presentTask, questionBlocking, questionCancelDiscards, type RecipientRegistry, readsGitHubAtPickup, recipientAnnotation, stopsHolding, type Task, type TaskStop, type TierRef, taskHistoryRows } from "./tasks.js";
 import { sessionInTeardown } from "./teardown.js";
 import { getProviderUsage } from "./throttle.js";
-import { completionDeclarationOf } from "./tree-context-fields.js";
 import { listLog } from "./triage.js";
 import { tryRead } from "./unattended-failure.js";
 import type { PendingReclaim } from "./watchdog.js";
@@ -250,16 +250,16 @@ export function readBoard<Omitted extends "landing_state" | "landing_wait" | "di
 /** task 1件の読みが使う依存。 */
 export type TaskReadDeps = BoardReadDeps & WaitReadDeps & Pick<HumanSurfaceDeps, "workspacesDir" | "workspaceEntryAt">;
 
-function declaredCompletionOf(deps: TaskReadDeps, task: Task): Pick<WireContract["GET /api/tasks/:id"], "tree_context_fields" | "pr_body_form"> {
-  const read = tryRead("treeContextFields", () => completionDeclarationOf(deps, task));
-  if (!read.ok) return { tree_context_fields: null };
-  const { fields, prBody } = read.value;
-  return { tree_context_fields: fields, ...(prBody && { pr_body_form: prBody }) };
+function declaredCompletionOf(deps: TaskReadDeps, task: Task): Pick<WireContract["GET /api/tasks/:id"], "items_to_answer" | "pr_body_form"> {
+  const read = tryRead("completionDeclaration", () => completionDeclarationOf(deps, task));
+  if (!read.ok) return { items_to_answer: null };
+  const { items, prBody } = read.value;
+  return { items_to_answer: items, ...(prBody && { pr_body_form: prBody }) };
 }
 
 /** 人間面の task 1件の読み。`task` は保存された行で、注釈と条件はこれで判定する —— 応答の行の status と assignee は表示用に導いた値である。
  *  全部の欄をここで組む(ADR 0525 決定1)。盤面は同期の1区間で読み、待っている依存だけを GitHub から後で足す。`blockingRootFor` と
- *  積み残しの場所と木の文脈の欄の registry の読みのほかは何も書かない。無い task を断るのは口。 */
+ *  積み残しの場所と完了の宣言の registry の読みのほかは何も書かない。無い task を断るのは口。 */
 export async function readTask<Omitted extends "landing_state" | "landing_wait" | "yet_to_land" | "human_stops" | "placed_roots" | "github_writes" | "interview_room" | "posed_head" = never>(
   deps: TaskReadDeps,
   task: Task,

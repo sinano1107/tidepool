@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { appendEvent, currentAttributions, type EventPayload, type EventRow, hideTaskCheckoutLocations, latestEventOfTask, listEventsOfKinds, SESSION_WINDOW_KINDS, sessionOf, sessionWindow } from "../src/events.js";
-import { api, bootTidepool, bundledObjection, FIXTURE_OTHER_TASK, FIXTURE_TASK, HOUR, mcpClient, QUIET_EXIT, seedFixtureBoard, type Tidepool, WORKER_SPAWNED } from "./harness.js";
+import { api, bootTidepool, bundledObjection, FIXTURE_OTHER_TASK, FIXTURE_TASK, HOUR, mcpClient, QUIET_EXIT, seedFixtureBoard, type Tidepool, WORKER_SPAWNED, workCompletion } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -21,10 +21,7 @@ it("every state change is appended as a typed event, readable via the events API
   try {
     await client.callTool({
       name: "complete_task",
-      arguments: {
-        completion_report: "done as specified",
-        tree_context: { verification: "checked the result" },
-      },
+      arguments: workCompletion("done as specified", "checked the result"),
     });
   } finally {
     await client.close();
@@ -36,13 +33,14 @@ it("every state change is appended as a typed event, readable via the events API
   expect(events.map((e: any) => e.kind)).toEqual([
     "task_registered",
     "task_picked_up",
+    "items_to_answer_returned",
     "completion_reported",
     "task_completed",
     // ADR 0429 決定1: 完了レビューが門を閉じている間、落ちた着地は失敗 question を立てずに待つ
     "landing_deferred",
   ]);
 
-  const [registered, pickedUp, reported, completed] = events;
+  const [registered, pickedUp, , reported, completed] = events;
   // registration through the bare JSON API is attributed to the human worker
   expect(registered.actor_id).toBe("human");
   expect(registered.origin).toBe("webui");

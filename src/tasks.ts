@@ -7,7 +7,7 @@ import type { Cause } from "./cause.js";
 import type { CiFailureLogs } from "./ci-log.js";
 import { isClaudeModelAlias } from "./claude-model-alias.js";
 import type { MergeReferenceWarning } from "./commit-references.js";
-import { type CompletionInput, type CompletionRecords, completionReportRecords, type InstructionFilesReverted, type PassedCompletion, type PassedCompletionView, passedCompletionView, TREE_CONTEXT_FIELDS, type TreeContextDeclaration, type TreeContextField } from "./completion-records.js";
+import { type CompletionInput, type CompletionRecords, completionReportRecords, type InstructionFilesReverted, type PassedCompletion, type PassedCompletionView, passedCompletionView, type ReportInput, type TreeContextField } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
@@ -29,6 +29,8 @@ import type { MergeDial, RegistryCandidates, RosterAgent } from "./registry.js";
 import { RegistryUnreadableError } from "./registry-unreadable-error.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
+import { CONSTRAINTS_ITEM, checkTaskLog, type DecisionRecord, displayOrder, ITEMS_TO_ANSWER, type ItemToAnswer } from "./task-log.js";
+import { bridgedCompletion, decisionLine, withBridgedDecisions } from "./task-log-bridge.js";
 import { isSettled, type TaskStatus, unsettledSql } from "./task-status.js";
 import { assertKnownTier, liveTierId, PRIORITIES, type Priority, proposalTierNames, type Tier, type TierId, tierNames } from "./tier.js";
 import {
@@ -2009,8 +2011,8 @@ export function pickupTask(db: Db, task: Task, actorId: string, now: Date, fill:
   })();
 }
 
-/** ADR 0453 決定2: worker とタスクブランチを持つ人間の work は完了報告を書き、work は木の文脈も書く。`fields` は書き手が指示を受け取った時点の
- *  宣言(決定4、`completionDeclarationOf`)で、省略は宣言の無い workspace の既定。 */
+/** work を完了する worker は作業記録を(ADR 0551 決定1)、ほかの worker とタスクブランチを持つ人間の work は完了報告を書く(ADR 0453 決定2)。`items` は
+ *  書き手が指示を受け取った時点の宣言(ADR 0453 決定4、`completionDeclarationOf`)で、省略は宣言の無い workspace の既定。 */
 export function completeTask(
   db: Db,
   task: Task,
@@ -2018,17 +2020,17 @@ export function completeTask(
   actorId: string,
   now: Date,
   origin: EventOrigin,
-  fields: readonly TreeContextDeclaration[] = TREE_CONTEXT_FIELDS,
+  items: readonly ItemToAnswer[] = ITEMS_TO_ANSWER,
   prBody?: PrBodyDemand,
 ): Task {
-  return finishTask(db, task, assertCompletable(db, task, input, fields, prBody), actorId, now, origin);
+  return finishTask(db, task, assertCompletable(db, task, input, items, prBody), actorId, now, origin);
 }
 
 /** 完了が PR 本文をどう扱うか(ADR 0453 決定6): 形を渡された根だけが書き、着地する中身があれば要る。undefined の task は取らない。 */
 export type PrBodyDemand = "required" | "optional";
 
 /** ADR 0374 決定10 / ADR 0453 決定2: 人間の完了は ref を書く前に、門が止める worker は承認を問う前に、書く記録を確定する。 */
-export function assertCompletable(db: Db, task: Task, input: CompletionInput = {}, fields: readonly TreeContextDeclaration[], prBody?: PrBodyDemand): CompletionRecords {
+export function assertCompletable(db: Db, task: Task, input: CompletionInput = {}, items: readonly ItemToAnswer[], prBody?: PrBodyDemand): CompletionRecords {
   // ADR 0253 決定5: Interview の root は扉を問わず採点完了でだけ終わる —— 子0のまま完了する経路もここで閉じる
   if (interviewTargets(db, task.id) !== null) {
     throw new DomainError(
@@ -2043,40 +2045,96 @@ export function assertCompletable(db: Db, task: Task, input: CompletionInput = {
   }
   if (isRca(db, task.id)) throw new DomainError("an RCA does not complete with complete_task: complete it with complete_rca");
   assertCompletionState(db, task);
-  if (task.assignee !== HUMAN_ACTOR_ID && task.type !== "work" && input.tree_context !== undefined) {
-    throw new DomainError("only a work task takes tree_context in complete_task");
-  }
-  // 人間の扉は宣言を知る前に入力を受けるので、宣言に無い欄はここで拒む —— worker の入力は schema が先に拒む
-  const unknown = Object.keys(input.tree_context ?? {}).filter((name) => !fields.some((field) => field.name === name));
-  if (unknown.length > 0) throw new DomainError(`tree_context has no field ${unknown.join(", ")}; the fields are ${fields.map(({ name }) => name).join(", ")}`);
-  if (input.pr_body !== undefined && prBody === undefined) {
-    throw new DomainError("this task takes no pr_body: only a root task that lands through a pull request writes one, in a workspace whose registry entry declares pr_body");
-  }
-  const { records, missing } = checkCompletionRecords(db, task, input, fields, prBody);
+  if (writesTaskLog(task)) return taskLogRecords(db, task, input, items, prBody);
+  // 人間の扉は宣言を知る前に入力を受けるので、宣言に無い項目はここで拒む
+  const unknown = Object.keys(input.tree_context ?? {}).filter((name) => !items.some(({ item }) => item === name));
+  if (unknown.length > 0) throw new DomainError(`tree_context has no field ${unknown.join(", ")}; the fields are ${items.map(({ item }) => item).join(", ")}`);
+  const { refused } = prBodyRecord(input.pr_body, prBody);
+  if (refused !== undefined) throw new DomainError(refused);
+  const { records, missing } = checkCompletionRecords(db, task, input, items, prBody);
   if (missing.length > 0) throw new DomainError(`completion requires: ${missing.join(", ")}`);
   return records;
 }
 
-/** ADR 0453 決定2: 書く記録と、完了が拒む欠けた名前。完了の扉と、何も保存しない起草の補助が同じこれを読む。 */
-export function checkCompletionRecords(db: Db, task: Task, input: CompletionInput, declared: readonly TreeContextDeclaration[], prBody?: PrBodyDemand): { records: CompletionRecords; missing: string[] } {
+/** 完了の PR 本文(ADR 0453 決定6): 記録に足す欄と、受け取れない理由(`refused`)か、要るのに無いこと(`missing`)。worker の入力は形の検査を通っていない。 */
+function prBodyRecord(given: unknown, demand: PrBodyDemand | undefined): { record: Pick<CompletionRecords, "pr_body" | "pr_body_omitted">; refused?: string; missing: boolean } {
+  const text = typeof given === "string" ? normalizeText(given) : "";
+  const refused = given === undefined ? undefined
+    : demand === undefined ? "this task takes no pr_body: only a root task that lands through a pull request writes one, in a workspace whose registry entry declares pr_body"
+    : typeof given !== "string" ? "pr_body must be a string"
+    : undefined;
+  return {
+    record: text ? { pr_body: text } : demand === undefined ? {} : { pr_body_omitted: true },
+    ...(refused !== undefined && { refused }),
+    missing: refused === undefined && demand === "required" && !text,
+  };
+}
+
+/** 完了で作業記録を書く task か(ADR 0551 決定9): worker が担当する work —— 修理・解き手・受験者を含む。 */
+export const writesTaskLog = (task: Pick<Task, "type" | "assignee">): boolean => task.type === "work" && task.assignee !== HUMAN_ACTOR_ID;
+
+/** 今の session の始まり(最新の pickup)—— session の中の記録はこれより後の event。 */
+const sessionStart = (db: Db, taskId: string) => latestEventOfTask(db, taskId, "task_picked_up")?.id ?? 0;
+
+/** 答える項目を、記録が既に示す行為が答えたものは印つきで(ADR 0551 決定4・spec #5662「答える項目」): この session の記憶の書き込みは、制約の問いの答え。 */
+export function itemsToAnswerOf(db: Db, task: Task, items: readonly ItemToAnswer[]): Array<ItemToAnswer & { answered_by_memory_writes?: number[] }> {
+  const start = sessionStart(db, task.id);
+  const writes = listEvents(db, task.id).flatMap(({ id, kind }) => (id > start && kind === "memory_written" ? [id] : []));
+  return items.map((item) => (item.question === CONSTRAINTS_ITEM.question && writes.length > 0 ? { ...item, answered_by_memory_writes: writes } : item));
+}
+
+/** この session のメモを書いた順に。 */
+export function sessionNotes(db: Db, taskId: string): Array<{ id: number; note: string }> {
+  const start = sessionStart(db, taskId);
+  return listEvents(db, taskId).flatMap(({ id, payload }) => (id > start && payload.kind === "note_written" ? [{ id, note: payload.body }] : []));
+}
+
+/** session を終える verb の1回目を、この session が済ませたか(ADR 0551 決定3)—— 盤面の記録なので再起動をまたぐ。 */
+export const firstCallMade = (db: Db, taskId: string): boolean => (latestEventOfTask(db, taskId, "items_to_answer_returned")?.id ?? 0) > sessionStart(db, taskId);
+
+/** 作業記録の完了の記録。違反は PR 本文の分も含めて全部を1度に拒む(ADR 0551 決定3)。 */
+function taskLogRecords(db: Db, task: Task, { pr_body: given, ...input }: CompletionInput, items: readonly ItemToAnswer[], prBody: PrBodyDemand | undefined): CompletionRecords {
+  const { log, violations } = checkTaskLog(input, {
+    items,
+    answeredByActs: new Set(itemsToAnswerOf(db, task, items).filter(({ answered_by_memory_writes }) => answered_by_memory_writes).map(({ item }) => item)),
+    isOwnNote: (id) => {
+      const event = getEvent(db, id);
+      return event?.kind === "note_written" && event.task_id === task.id;
+    },
+    isAmendableDecision: (id) => {
+      const event = getEvent(db, id);
+      return event?.kind === "decision_logged" && event.task_id !== null && treeRootId(db, event.task_id) === treeRootId(db, task.id);
+    },
+  });
+  const body = prBodyRecord(given, prBody);
+  const refused = [...violations, ...(body.refused === undefined ? [] : [body.refused]), ...(body.missing ? ["completion requires: pr_body"] : [])];
+  if (log === undefined || refused.length > 0) throw new DomainError(`the task log was not recorded, and the session goes on. Fix these and call complete_task again:\n${refused.map((line) => `- ${line}`).join("\n")}`);
+  return {
+    // BRIDGE(#5682): まだ移っていない読み手が読む完了報告と木の文脈
+    ...bridgedCompletion(log),
+    task_log: log,
+    ...body.record,
+  };
+}
+
+/** ADR 0453 決定2: 作業記録を書かない完了の記録と、完了が拒む欠けた名前。完了の扉と、何も保存しない起草の補助が同じこれを読む。人間の work の
+ *  木の文脈は、宣言された答える項目ごとの任意の本文(#5675 まで)。 */
+export function checkCompletionRecords(db: Db, task: Task, input: ReportInput, items: readonly ItemToAnswer[], prBody?: PrBodyDemand): { records: CompletionRecords; missing: string[] } {
   const human = task.assignee === HUMAN_ACTOR_ID;
-  const requiresTreeContext = task.type === "work" && (!human || hasTaskBranch(db, task.id));
   const { completion_report } = completionReportRecords(input.completion_report);
   const missing: string[] = [];
-  const fields: TreeContextField[] = [];
-  if ((!human || requiresTreeContext) && !completion_report) missing.push("completion_report");
-  for (const { name, title, required } of declared) {
-    const text = input.tree_context?.[name] ?? "";
-    if (!whyBlank(text)) fields.push({ name, title, text: normalizeText(text) });
-    else if (requiresTreeContext && required) missing.push(name);
-  }
-  const pr_body = normalizeText(input.pr_body ?? "");
-  if (prBody === "required" && !pr_body) missing.push("pr_body");
+  if ((!human || (task.type === "work" && hasTaskBranch(db, task.id))) && !completion_report) missing.push("completion_report");
+  const fields = items.flatMap(({ item }): TreeContextField[] => {
+    const text = normalizeText(input.tree_context?.[item] ?? "");
+    return text ? [{ name: item, title: item, text }] : [];
+  });
+  const body = prBodyRecord(input.pr_body, prBody);
+  if (body.missing) missing.push("pr_body");
   return {
     records: {
       completion_report,
       tree_context: fields.length > 0 ? fields : null,
-      ...(pr_body ? { pr_body } : prBody !== undefined && { pr_body_omitted: true as const }),
+      ...body.record,
     },
     missing,
   };
@@ -2119,9 +2177,27 @@ export function finishTask(
   return getTask(db, task.id)!;
 }
 
-/** ADR 0466 決定1: 完了を出した記録 —— 出した主体の名義で、完了報告と書いたときの木の文脈を持つ。完了の門が止めた呼び出しはこれだけを書く。 */
-export function reportCompletion(db: Db, task: Task, { completion_report, tree_context }: CompletionRecords, actorId: string, now: Date, origin: EventOrigin): void {
-  appendEvent(db, { taskId: task.id, actorId, origin, payload: { kind: "completion_reported", completion_report, tree_context }, at: now });
+/** ADR 0466 決定1: 完了を出した記録 —— 出した主体の名義で、完了報告と書いたときの木の文脈を持つ。完了の門が止めた呼び出しはこれだけを書く。
+ *  作業記録(ADR 0551)で出した完了は、記録1件を event 1つにして表示する順に書き、完了を出した記録が最後に作業記録の「完了」を持つ。 */
+export function reportCompletion(db: Db, task: Task, { completion_report, tree_context, task_log }: CompletionRecords, actorId: string, now: Date, origin: EventOrigin): void {
+  const append = (payload: TaskScopedPayload) => appendEvent(db, { taskId: task.id, actorId, origin, payload, at: now });
+  db.transaction(() => {
+    if (!task_log) return append({ kind: "completion_reported", completion_report, tree_context });
+    const { findings = [], completion, nothing_to_report } = task_log;
+    const factIds = new Map<string, number>();
+    for (const record of displayOrder(task_log)) {
+      if ("fact" in record) {
+        const id = append({ kind: "fact_recorded", ...record.fact });
+        if (record.fact.name !== undefined) factIds.set(record.fact.name, id);
+        continue;
+      }
+      const { based_on, ...rest } = record.decision;
+      const decision: DecisionRecord = { ...rest, ...(based_on && { based_on: based_on.map((name) => factIds.get(name)!) }) };
+      append({ kind: "decision_logged", line: decisionLine(decision) /* BRIDGE(#5682) */, decision });
+    }
+    for (const finding of findings) append({ kind: "finding_recorded", ...finding });
+    append({ kind: "completion_reported", completion_report, tree_context, completion, ...(nothing_to_report && { nothing_to_report }) });
+  })();
 }
 
 /** ADR 0466 決定2・6・9: task が完了した記録。task の行の成果に通した記録を写し、最後の完了を出した記録より後に盤面が戻した指示の file も写す
@@ -2408,6 +2484,29 @@ function hasOpenIssueVersionQuestion(db: Db, taskId: string): boolean {
 /** What "retry" does on a failure question unless the caller says otherwise. */
 export const TASK_BRANCH_RETRY = `"retry" picks this task up again at the queue head: a new worker session continues on its existing task branch, with the work in progress kept. `;
 
+/** spec #5662「session を終える verb」: 完了の1回目を済ませた session が、2回目を受け取られずに終わったこと。session を終えた verb の記録があれば何も言わない。 */
+function unfinishedCompletion(db: Db, taskId: string): string {
+  if (!firstCallMade(db, taskId) || endedByVerb(db, taskId, latestEventOfTask(db, taskId, "items_to_answer_returned")!.id)) return "";
+  const notes = sessionNotes(db, taskId).length;
+  return "The session had made the first call of complete_task, which returns its notes and the items to answer, but no second call was accepted, so no task log was recorded. " +
+    `${notes === 0 ? "It wrote no notes." : `It left ${notes === 1 ? "1 note" : `${notes} notes`}, which the task's next session reads.`}\n\n`;
+}
+
+/** event `after` より後に、work の session を終える verb のどれかが着地したか —— verb ごとの記録で見る。完了と、解き手の託し(task ごと取りやめ)、
+ *  質問、前提の破綻の宣言は task 自身に、分解と分解し直しは判断を持つ子(承認を待つ question も)の登録に、続行は宣言した子に残る。盤面と人間が書いた
+ *  同じ種類の記録は origin で外れる。 */
+function endedByVerb(db: Db, taskId: string, after: number): boolean {
+  return db
+    .prepare(
+      `SELECT EXISTS (SELECT 1 FROM events e LEFT JOIN tasks c ON c.id = e.task_id AND ${delegatedChildSql("@taskId", "c")}
+        WHERE e.id > @after AND (
+          (e.task_id = @taskId AND (e.kind IN ('completion_reported', 'task_cancelled') OR (e.kind IN ('task_escalated', 'premise_breached') AND e.origin = 'worker')))
+          OR (c.id IS NOT NULL AND e.origin = 'worker' AND (e.kind = 'premise_breach_resolved' OR (e.kind = 'task_registered' AND json_extract(e.payload, '$.based_on_decision') IS NOT NULL)))))`,
+    )
+    .pluck()
+    .get({ taskId, after }) === 1;
+}
+
 /** The failure escalation: a question child in tidepool's own name (the agent
  *  could not self-report), with a standing "retry" option — answering it runs
  *  through the ordinary unblock-to-head path, same as any other escalation.
@@ -2430,7 +2529,7 @@ export function registerFailureQuestion(
       // declared via the system-internal failure kind below, never exposed
       // to agents.
       // ADR 0485 決定3: 題と理由(worker に届いた失敗の文や git の本文を含む)から task の checkout の在り処を伏せる
-      context: `${hideTaskCheckoutLocations(db, task.id, reason)}\n\n${retry ?? ""}${abandonConsequence(db, task)}`,
+      context: `${hideTaskCheckoutLocations(db, task.id, reason)}\n\n${unfinishedCompletion(db, task.id)}${retry ?? ""}${abandonConsequence(db, task)}`,
       questions: [{ title: hideTaskCheckoutLocations(db, task.id, title), ...(retry === null ? { options: ["abandon"], recommendation: "abandon" } : { options: ["retry", "abandon"], recommendation }) }],
       question_kind: { kind: "failure", cancel_option: "abandon" },
     },
@@ -4743,7 +4842,7 @@ export function decomposeTask(
 function assertDecomposable(db: Db, parent: Task): void {
   // ADR 0245 決定1: 受験者は分けない(人間の扉も redecompose もここを通る)
   if (parent.interview_target_id !== null) {
-    throw new DomainError("this task is not split: complete it as one task and state in its completion report what remains");
+    throw new DomainError("this task is not split: complete it as one task and say what remains when you complete it");
   }
   // ADR 0253 決定1・5: Interview の root は分けない —— 出題で進む
   if (interviewTargets(db, parent.id) !== null) {
@@ -5424,7 +5523,7 @@ function ciRepairPurpose(root: Task, prNumber: number, head: string, failedCheck
     `PR #${prNumber} of task "${root.title}" has CI failing on ${head}, the head the board pushed. ` +
       `Failing checks: ${failedChecks.join(", ")}. Fix the code on your task branch so that these checks pass. ` +
       // CI でだけ落ちる失敗(macOS だけ、など)も直せるように
-      "If you cannot reproduce a failure locally, fix it from the log, leave confirming the fix to CI, and say in your completion report that it did not reproduce.",
+      "If you cannot reproduce a failure locally, fix it from the log, leave confirming the fix to CI, and say when you complete the task that it did not reproduce.",
     ...(runIds.length === 0 ? ["No failing check names a GitHub Actions run, so the failed jobs' logs are not available and only their names are given."] : []),
     ...(unreadRunIds.length > 0 ? [`The board could not read the failed job logs of ${runs(unreadRunIds)}; the jobs in them have only their names above.`] : []),
     ...(excerpts.length > 0
@@ -6798,7 +6897,8 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string)
       // 誰がどの model で走ったかは載せない(伏せた完了報告と木の文脈は agent / model を伏せる、ADR 0111 決定6)。id は伏せない(ADR 0322 決定1)
       id: child.id,
       ...(child.premise_breach_decision !== null && { premise_breach: premiseBreachReason(db, child.id) }),
-      ...(child.status === "done" && child.type === "work" ? passedCompletionView(child) : {}),
+      // BRIDGE(#5682): 子の決定の行はこの読み手に届かないので、木の文脈に添える
+      ...(child.status === "done" && child.type === "work" ? passedCompletionView(withBridgedDecisions(db, child)) : {}),
       // 監査の受理 / 却下と findings(ADR 0273 決定3): 却下された root はこれを読んで出題し直す
       ...auditVerdict(db, child.id),
       ...(child.status === "done" && child.type === "question"

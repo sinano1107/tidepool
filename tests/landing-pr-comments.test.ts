@@ -1,26 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { GITHUB_BODY_MAX } from "../src/github-body.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
-import {
-  api,
-  attachChild,
-  bootTidepool,
-  callAsTask,
-  checkoutOf,
-  commitWork,
-  completeIntegrationReviews,
-  completeViaMcp,
-  GIT_FIXTURE_TEST_TIMEOUT,
-  git,
-  HOUR,
-  makeLandingWorkspace,
-  makeWorkspace,
-  nextPoll,
-  questions,
-  registerWork,
-  rewriteTreeContext,
-  type Tidepool,
-} from "./harness.js";
+import { api, attachChild, bootTidepool, bridgedTreeContextRendered, callAsTask, checkoutOf, commitWork, completeIntegrationReviews, completeViaMcp, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeLandingWorkspace, makeWorkspace, nextPoll, questions, registerWork, rewriteTreeContext, type Tidepool } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -87,7 +68,7 @@ async function completeRepair(rootId: string): Promise<string> {
 }
 
 const repairSection = (id: string, title = "repair the login fix") =>
-  `# ${title} (task ${id})\n\n## Completion report\n\ndone as specified\n\n## Verification\n\nchecked against the completion criteria`;
+  `# ${title} (task ${id})\n\n## Completion report\n\ndone as specified\n\n${bridgedTreeContextRendered("checked against the completion criteria")}`;
 const reviewSection = (id: string) => `# review: fix login (task ${id})\n\n## Completion report\n\nthe deliverable meets its completion criteria`;
 
 // #4152 / ADR 0453 決定7: PR が開いた後に根のブランチへ入った修理子の完了報告と木の文脈を、収束が PR の宣言の repo へ1つのコメントで足す

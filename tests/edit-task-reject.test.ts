@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { openDb } from "../src/db.js";
 import { editTask, getTask, registerTask } from "../src/tasks.js";
-import { api, bootTidepool, HOUR, HUMAN_WEBUI, mcpClient, registerWork, type Tidepool } from "./harness.js";
+import { api, bootTidepool, HOUR, HUMAN_WEBUI, mcpClient, registerWork, type Tidepool, workCompletion } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -69,10 +69,7 @@ it("決着済み(done)のタスクの編集は 400 で拒否される", async ()
   const mcp = await mcpClient(t.mcpBaseUrl, task.id);
   await mcp.callTool({
     name: "complete_task",
-    arguments: {
-      completion_report: "done",
-      tree_context: { verification: "checked the result" },
-    },
+    arguments: workCompletion("done", "checked the result"),
   });
   await mcp.close();
 

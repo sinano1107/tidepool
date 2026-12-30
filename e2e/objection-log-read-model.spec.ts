@@ -176,7 +176,7 @@ test("完了エントリの Expand ボタンは木の文脈を開閉する(issue
   const treeContext = page.getByText(`tree context — ${task.id}`);
   await expand.click();
   await expect(treeContext).toBeVisible();
-  await expect(page.getByText("## Verification")).toBeVisible();
+  await expect(page.getByText("## Checked")).toBeVisible();
   await expand.click();
   await expect(treeContext).toHaveCount(0);
 });

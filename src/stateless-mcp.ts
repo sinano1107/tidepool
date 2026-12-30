@@ -15,7 +15,9 @@ function rejectUnknownArguments(server: McpServer): McpServer {
   const register = server.registerTool.bind(server) as (...args: any[]) => any;
   server.registerTool = ((name: string, config: { inputSchema?: z.ZodObject | z.ZodRawShape }, cb: unknown) => {
     const schema = config.inputSchema;
-    const inputSchema = schema instanceof z.ZodObject ? schema.strict() : z.strictObject(schema ?? {});
+    // 何でも受けると書いた schema(looseObject)はそのまま —— 引数の検査を verb の中でする `complete_task` の呼び出し(ADR 0551 決定3)
+    const loose = schema instanceof z.ZodObject && schema.def.catchall instanceof z.ZodUnknown;
+    const inputSchema = loose ? schema : schema instanceof z.ZodObject ? schema.strict() : z.strictObject(schema ?? {});
     return register(name, { ...config, inputSchema }, cb);
   }) as McpServer["registerTool"];
   return server;

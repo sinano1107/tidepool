@@ -6,7 +6,7 @@ import { createLanding, type LandingDeps } from "../src/landing.js";
 import { type AuthorityProfile, type MergeDial, UnknownAgentError } from "../src/registry.js";
 import { getTask, landingSurface, listBoard, registerTask } from "../src/tasks.js";
 import { FakeGitHubClient } from "./fakes.js";
-import { checkoutTaskBranch, commitWork, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeLandingWorkspace, makeWorkspace, WORK_COMPLETION } from "./harness.js";
+import { checkoutTaskBranch, commitWork, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, HUMAN_WORK_COMPLETION, makeLandingWorkspace, makeWorkspace, } from "./harness.js";
 import { agentQuarantines, answerMergeQuestion, convergeOn, mergeQuestions, openBoard, profile, pushPrHead, readOnNextTick, settleRepairNotMergedBack, tearDownRepair } from "./landing-fixture.js";
 
 // ADR 0374 決定12・13 / spec #3273 group C(#3295): タスクブランチを持つ人間担当の work は根になり、profile なしで、常に merge question で
@@ -35,7 +35,7 @@ async function humanRoot(name: string, deps: Partial<LandingDeps> = {}, { conten
   const root = registerTask(db, { type: "work", title: "by hand", purpose: "p", completion_criteria: "c", assignee: HUMAN_ACTOR_ID }, clock.now(), ...HUMAN_WEBUI);
   checkoutTaskBranch(db, workspace, root.id);
   if (content) commitWork(workspace.path, "feature.txt", "ready\n");
-  completeOnTaskBranch(db, getTask(db, root.id)!, HUMAN_ACTOR_ID, clock.now(), WORK_COMPLETION, "webui");
+  completeOnTaskBranch(db, getTask(db, root.id)!, HUMAN_ACTOR_ID, clock.now(), HUMAN_WORK_COMPLETION, "webui");
   return { workspace, db, clock, github, landing, root };
 }
 

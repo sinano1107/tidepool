@@ -13,7 +13,7 @@ import { markTeardown } from "../src/teardown.js";
 import { workbenchPath } from "../src/workbench.js";
 import { acceptWorkerTip, quarantineWorkspace, recordPublishedDeclaredRepo, redoMergeBacks, releaseWorkspace, taskRunPlaceForBoard, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeGitHubClient, unusedLanding } from "./fakes.js";
-import { checkoutTaskBranch, commitWork, completeAtGate, completeOnTaskBranch, failQuarantineQuestion, failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeLandingWorkspace, prepareAtPickup, quarantineQuestion, WORK_COMPLETION } from "./harness.js";
+import { checkoutTaskBranch, commitWork, completeAtGate, completeOnTaskBranch, failQuarantineQuestion, failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, HUMAN_WORK_COMPLETION, makeLandingWorkspace, prepareAtPickup, quarantineQuestion, WORK_COMPLETION } from "./harness.js";
 import { afterEachPush, attachUnsettledChild, completeResolver, convergeOn, fellMergeBackResolver, finish, landingWork, openBoard, openPushedPr, promotionFailures, resolversOf, settleRepairNotMergedBack, tearDownRepair } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 import { type Board, boardWithParent, childOf, completedChild, openReceivers, receivingLanding, resolveInWorkbench, takeInReceiver } from "./workbench-fixture.js";
@@ -324,7 +324,7 @@ it("人間担当の子の内容を agent の書く先へ運ぶ conflict は、�
   checkoutTaskBranch(b.db, b.ws, human.id, "main");
   commitWork(b.ws.path, "work.txt", "from the human child\n");
   git(b.ws.path, "checkout", "--quiet", "main");
-  completeOnTaskBranch(b.db, human, HUMAN_WEBUI[0], b.clock.now(), WORK_COMPLETION, "webui");
+  completeOnTaskBranch(b.db, human, HUMAN_WEBUI[0], b.clock.now(), HUMAN_WORK_COMPLETION, "webui");
 
   await receivingLanding(b).converge();
 

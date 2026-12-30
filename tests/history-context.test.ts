@@ -188,7 +188,7 @@ it("history orders decisions, completion, and children outside decomposition by 
     const payload = JSON.parse(result.content[0].text);
     expect(payload.parent.history).toEqual([
       { id: expect.any(Number), decision: "publish soundings in fathoms", children: [] },
-      { id: expect.any(Number), completion: WORK_COMPLETION.completion_report },
+      { id: expect.any(Number), completion: WORK_COMPLETION.completion.conclusion },
       {
         id: expect.any(Number),
         child_outside_the_decomposition: {
@@ -237,7 +237,7 @@ it("a work child of a done parent receives the parent's tree context rendered wi
     const result: any = await client.callTool({ name: "get_current_task", arguments: {} });
     const payload = JSON.parse(result.content[0].text);
     expect(payload.parent.tree_context).toBe(STORED_TREE_CONTEXT_RENDERED);
-    expect(payload.parent.history).toContainEqual({ id: expect.any(Number), completion: WORK_COMPLETION.completion_report });
+    expect(payload.parent.history).toContainEqual({ id: expect.any(Number), completion: WORK_COMPLETION.completion.conclusion });
   } finally {
     await client.close();
   }

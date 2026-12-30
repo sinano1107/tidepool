@@ -360,7 +360,8 @@ export interface WorkspaceConfig {
   instruction_paths?: string[];
   /** ADR 0546 決定8: whether the board puts state labels on this workspace's delegated issues. */
   issue_state_labels?: boolean;
-  /** ADR 0453 決定5: the entry's tree-context fields as written —— read them through `declaredTreeContext`. */
+  /** ADR 0551 決定4: the entry's items to answer as written, and the declaration they replaced —— read them through `declaredItemsToAnswer`. */
+  items_to_answer?: unknown;
   tree_context?: unknown;
   /** ADR 0453 決定5: the form of the entry's PR bodies as written —— read it through `prBodyFormFor`. */
   pr_body?: unknown;
@@ -460,6 +461,7 @@ export function resolveExecutionWorkspace(
     human_merge_paths: entry.human_merge_paths,
     instruction_paths: entry.instruction_paths,
     issue_state_labels: entry.issue_state_labels,
+    items_to_answer: entry.items_to_answer,
     tree_context: entry.tree_context,
     pr_body: entry.pr_body,
     registry_commit: registry.commit,
