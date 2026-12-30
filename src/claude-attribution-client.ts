@@ -25,8 +25,8 @@ const judgmentSchema = z.object({
 
 /** The question the board asks when an objection is bundled (ADR 0115 決定2):
  *  the human has already objected and the objection stands; this call says
- *  whose shortfall the objection points at — so a matter of taste or a
- *  requirement that changed afterwards is never read as a worker failure. */
+ *  whose shortfall the objection points at — so a way of working the
+ *  human wants from now on, or a requirement that changed afterwards, is never read as a worker failure. */
 function buildPrompt(input: AttributionInput): string {
   const f = attributionInputFields(input);
   const when = explain(input, {
@@ -67,7 +67,7 @@ function buildStopPrompt(input: StopAttributionInput): string {
     `Judge whose shortfall the stop points at from that testimony and the rest of the input, including ${f.actions}.${when.actions_null} ` +
     "What the worker did that appears in actions but not in decision_log is " +
     "evidence — a worker that breaks a rule seldom logs it. A reason saying the work is no longer needed, or that what was wanted " +
-    `changed, is requirement_change.${when.rca_findings} ` +
+    `from this task alone changed, is requirement_change.${when.rca_findings} ` +
     `${f.decision_log}${rcaFindingsField} ${responseFields(input, STOPPED_CONDUCT, f)}\n\n` +
     `Input:\n${JSON.stringify(input, null, 2)}`
   );
@@ -106,9 +106,11 @@ const responseFields = (
     "surroundings — board tooling, network or sandbox trouble, or an upstream change — when the " +
     "worker's judgment was sound given what it had (working around or guessing past such trouble " +
     `instead of escalating is capability; following ${f.board_text} as written ` +
-    "is environment, while misreading that text is capability); preference is the human's taste where the " +
-    "worker's choice was equally valid; requirement_change is a requirement the human changed " +
-    `or introduced after the fact; memory is when a memory entry the worker read before ${w.before}, and followed, ` +
+    "is environment, while misreading that text is capability); " +
+    // ADR 0115 追記(#5570): 2つを分けるのは、後の task の worker に使い道があるか
+    "preference is how the human wants work done from now on, however they word it, when nothing the worker was given had " +
+    "said so and the worker's choice was equally valid; requirement_change is a requirement the human changed or introduced " +
+    `after the fact that a worker on a later task would have no use for; memory is when a memory entry the worker read before ${w.before}, and followed, ` +
     "was itself wrong — the shortfall is the memory entry's, not the worker's; agent_definition is when " +
     `${f.agent_definition} was itself wrong and ${w.sound} was sound against it${when.board_code}${when.agent_definition_null}; workspace_document is when a document ` +
     "placed in the task's workspace (AGENTS.md, a README) was itself wrong and the worker followed " +

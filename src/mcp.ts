@@ -2247,7 +2247,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
     {
       description:
         withDefinitions("List memory candidates with their cause, author, and source. include_invalidated adds invalidated " +
-        "candidates with their invalidation reason, successor, and invalidated_by: question_id when a human answered a proposal " +
+        "candidates with their invalidation reason (capability: it was wrong; environment / requirement_change: it went stale), successor, and invalidated_by: question_id when a human answered a proposal " +
         "(read its comment in list_memory_proposals), activity when a meta-review retired or replaced it, worker otherwise. A candidate superseded " +
           "by a successor a human wrote was approved with the human's amendment, or replaced by a consolidation the human amended; successor " +
           "shows the wording they approved instead. Candidates come in id order. " +
@@ -2388,7 +2388,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
         "candidate keeps the source the replaced entries share, and takes based_on_decision as its source when they share none. With " +
         "text.kind exemplar it is an Exemplar: give annotations instead of text.text; the replaced entries must share a source that " +
         "renders a case; an Exemplar candidate_id likewise needs replaces that share its source. op invalidate asks to drop the " +
-        "approved Behavior or Exemplar target_id, with no successor, for reason capability / environment / requirement_change. rationale is why you propose it (the question's context). " +
+        "approved Behavior or Exemplar target_id, with no successor, for reason capability (it was wrong) or environment / requirement_change (it went stale). rationale is why you propose it (the question's context). " +
         PROMOTION_RULE +
         " " +
         "The board applies the answer itself, so you can complete this task without waiting for it. Returns the question id. " +
@@ -2495,7 +2495,7 @@ function registerMemoryMoves(server: McpServer, deps: McpDeps, run: MetaReviewRu
     "invalidate_memory",
     {
       description: withDefinitions("Drop a candidate of any kind, a Knowledge entry, or a Definition with no successor. reason is " +
-        "capability / environment / requirement_change, or rejected — only for a candidate you judge should not be approved. " +
+        "capability (it was wrong), environment / requirement_change (it went stale), or rejected — only for a candidate you judge should not be approved. " +
         (side.judges
           ? "To replace an entry, use fold_memory, define_memory's supersedes, move_memory or move_memory_branch. " +
             "An approved Behavior or Exemplar cannot be invalidated here — propose it instead."
