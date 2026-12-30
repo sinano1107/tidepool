@@ -52,7 +52,7 @@ it("PR を読めない失敗は、10分に届くまで question を立てず、�
 });
 
 /** 同じ repo の、キューで待つもう1つの根。 */
-async function alongside(pr: Queued) {
+async function alongside(pr: Pick<Queued, "db" | "clock" | "workspace" | "landing">) {
   const root = await completeThroughTaskCheckout(pr.db, pr.clock, pr.workspace, landingWork(pr.db, pr.clock), "two.txt", "ready\n");
   settleReviews(pr.db, pr.clock.now());
   await pr.landing.converge();
@@ -439,6 +439,36 @@ function boardWithRegistry(pr: Pick<Queued, "db" | "clock" | "workspace" | "gith
 }
 const DIAL = { askedPr: "escalate", externalPr: "external", resolvedPr: "auto_if_ci_green", closedPr: "escalate" } as const;
 const dialOf = (scene: (typeof surfaces)[number][1]) => DIAL[scene.name as keyof typeof DIAL];
+
+// 回の頭の走査(`observeOutsideChanges`)が解決できた後で解決できなくなる窓 —— 閉じた PR の走査が別の根の PR を読む間
+it("閉じた PR の根の読み取りの失敗の間に、閉じた PR の走査だけが workspace を解決できない回を挟めば、計測は戻る", async () => {
+  const pr = await closedPr("github-failure-closed-reset");
+  const second = await alongside(pr);
+  attachUnsettledChild(pr.db, pr.clock, second.id);
+  pr.github.scriptClosedOutside(2);
+  const { registry, landing } = boardWithRegistry(pr, "escalate");
+  await landing.tick("outside_merge");
+  pr.github.scriptStateReadFailure(2, down());
+  await landing.tick("outside_merge");
+  await pr.clock.advance(5 * MINUTE);
+  const read = pr.github.getPullRequestState.bind(pr.github);
+  vi.spyOn(pr.github, "getPullRequestState").mockImplementationOnce((ref) => {
+    registry.workspace = DRIFT;
+    return read(ref);
+  });
+  await landing.tick("outside_merge");
+  registry.workspace = undefined;
+
+  await pr.clock.advance(MINUTE);
+  await landing.tick("outside_merge");
+  await pr.clock.advance(9 * MINUTE);
+  await landing.tick("outside_merge");
+  expect(asked(pr)).toEqual([]);
+
+  await pr.clock.advance(MINUTE);
+  await landing.tick("outside_merge");
+  expect(asked(pr)).toHaveLength(1);
+});
 
 // 「読まれるか分からない」は「もう読まれない」ではない
 it.each(surfaces.flatMap(([name, scene]) => ([

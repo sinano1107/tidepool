@@ -1,12 +1,13 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { blockingRootOf, landingState } from "../src/landing.js";
+import { blockingRootOf, createLanding, landingState, registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { cancelTaskDirectly, getTask, listBoard } from "../src/tasks.js";
+import { dropWorkspaceState } from "../src/workspace.js";
 import { awaitWindow } from "./fakes.js";
 import {
-  addTaskChange, attachChild, bootTidepool, checkoutOf, commitWork, completeIntegrationReviews, completeViaMcp, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeLandingWorkspace, registerWork, type Tidepool,
+  addTaskChange, api, attachChild, bootTidepool, checkoutOf, commitWork, completeIntegrationReviews, completeViaMcp, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeLandingWorkspace, makeRemoteBackedWorkspace, registerWork, type Tidepool,
 } from "./harness.js";
 import {
-  attachUnsettledChild, autoMergeOutcomeEvents, boardEvents, closedPr, completeThroughTaskCheckout, MINUTE, mergeOnGitHub, mergeOutside, profile, promotionFailures, readOnNextTick,
+  answerPromotion, attachUnsettledChild, autoMergeOutcomeEvents, boardEvents, closedPr, completeThroughTaskCheckout, MINUTE, mergeOnGitHub, mergeOutside, profile, promotionFailures, readOnNextTick,
 } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -111,6 +112,51 @@ it("走査が閉じた PR を読む間に別の走査が merge を刻めば、me
   expect(boardEvents(c.db, c.work.id, "pr_merge_observed")).toHaveLength(1);
 });
 
+it("走査が閉じた PR を読む間に人間が根の着地を終えたら、走査は merge の観測を刻まない", async () => {
+  const c = await closedPr("reopened-ended-while-reading");
+  registerPrPromotionFailureQuestion(c.db, c.work, "push failed", c.clock.now());
+  const [question] = promotionFailures(c.db, c.work.id);
+  c.github.scriptMergedOutside(1);
+  const window = awaitWindow();
+  const read = c.github.getPullRequestState.bind(c.github);
+  vi.spyOn(c.github, "getPullRequestState").mockImplementationOnce(async (ref) => {
+    const result = await read(ref);
+    await window.hold();
+    return result;
+  });
+
+  const scan = c.landing.tick("outside_merge");
+  await window.entered;
+  try {
+    await answerPromotion(c.db, c.clock, c.landing, c.workspace, question!, "end landing");
+  } finally {
+    window.open();
+    await scan;
+  }
+
+  expect(boardEvents(c.db, c.work.id, "pr_merge_observed")).toEqual([]);
+});
+
+it("閉じた PR の根の記録の repo が今の宣言と食い違えば、走査は根に食い違いの question を1枚立て、次の tick は問い直さない", async () => {
+  const c = await closedPr("reopened-repo-mismatch");
+  // 出元 repo の無い checkout —— 覚えた値の確かめで workspace が止まらず、根の記録との比較に届く
+  const { workspace: moved } = await makeRemoteBackedWorkspace("reopened-repo-mismatch-moved");
+  // 削除の扉を通らない登録し直し(tests/landing-fixture.ts の `reDeclareOutsideDoor` と同じ床)
+  dropWorkspaceState(c.db, c.workspace.name);
+  const landing = createLanding({
+    defaultAgentName: "tako", db: c.db, clock: c.clock, github: c.github,
+    resolveWorkspace: () => ({ ...moved, name: c.workspace.name }),
+    resolveAuthority: () => profile("escalate"),
+  });
+
+  await landing.tick("outside_merge");
+  await landing.tick("outside_merge");
+
+  expect(promotionFailures(c.db, c.work.id)).toMatchObject([
+    { question_pr_promotion_repo_mismatch: 1, purpose: expect.stringContaining(`now declares repo ${moved.repo}`) },
+  ]);
+});
+
 it("閉じた PR の根の下の子だけが残る盤面で、GitHub で開き直して merge すれば、ほかの登録も pickup も無しに次の走査の後で子が走る", async () => {
   const { workspace } = await makeLandingWorkspace("reopened-server");
   const board = await bootTidepool({ workspace, resolveAuthority: () => profile("escalate") });
@@ -119,12 +165,13 @@ it("閉じた PR の根の下の子だけが残る盤面で、GitHub で開き�
   addTaskChange(checkoutOf(board.db, root.id), root.id);
   await completeViaMcp(board, root.id);
   await completeIntegrationReviews(board, root.id);
-  await vi.waitFor(() => expect(getTask(board.db, root.id)!.pr_number).toBe(1), { timeout: 15_000 });
+  await vi.waitFor(async () => expect((await api(board.baseUrl, "GET", `/api/tasks/${root.id}`)).json).toMatchObject({ pr_number: 1 }), { timeout: 15_000 });
   const child = attachChild(board, root.id, "repair");
   board.github.scriptClosedOutside(1);
   const started = () => board.worker.started.map(({ id }) => id);
   await board.clock.advance(10 * MINUTE);
-  await vi.waitFor(() => expect(boardEvents(board.db, root.id, "pr_close_observed")).toHaveLength(1), { timeout: 15_000 });
+  const rootKinds = async () => ((await api(board.baseUrl, "GET", `/api/tasks/${root.id}/events`)).json as Array<{ kind: string }>).map(({ kind }) => kind);
+  await vi.waitFor(async () => expect(await rootKinds()).toContain("pr_close_observed"), { timeout: 15_000 });
   await board.clock.advance(HOUR);
   expect(started()).not.toContain(child.id);
 
