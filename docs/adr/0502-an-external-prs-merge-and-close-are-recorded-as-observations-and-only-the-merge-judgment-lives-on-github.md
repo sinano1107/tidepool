@@ -1,5 +1,7 @@
 # `external` の PR の merge・close も観測として記録する —— GitHub の面に住むのは merge の判断の記録だけ
 
+**Status 追記: 下の追記の例外が広がる —— 閉じたと記録した PR に限らず、着地が終わっておらず、下に未決着の task(question を除く)が残る根の PR を走査が読む。未決着の task が無くなれば読むのをやめるので、全 open PR の常設監視にならないことは変わらない([ADR 0265](0265-a-prs-outcome-is-recorded-on-the-root-that-opened-it-and-every-reader-goes-through-one-predicate.md) 決定6 の Status 追記、2026-12-31、issue #2163 / #2121)。**
+
 **Status 追記: 決定2 の「新しい読みは足さない」に例外が1つできる —— 閉じたと記録した PR を、ダイヤルに依らず、根の下に未決着の task が残る間だけ走査が読む。全 open PR の常設監視にはならない([ADR 0265](0265-a-prs-outcome-is-recorded-on-the-root-that-opened-it-and-every-reader-goes-through-one-predicate.md) 決定6 の Status 追記、2026-12-30、issue #2122)。**
 
 2026-12-15 の triage と grilling(issue #4681、発端は #4517 の ponytail-review)で決定。ADR 0079 決定2 は「`external` の PR では判断も
