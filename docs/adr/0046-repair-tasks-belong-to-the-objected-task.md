@@ -1,6 +1,6 @@
 # 異議由来の修理タスクは異議されたタスクの子である
 
-**Status 追記: 根拠の「worker が他タスクを読む手段が存在しない」は、同じ workspace の作業記録を id で読む verb ができるので真でなくなる([ADR 0551](0551-a-worker-notes-open-points-while-working-and-ends-with-a-typed-task-log-and-the-why-is-written-there-alone.md) 決定10、2026-12-30、issue #5247)。修理を異議された task の子にする決定は変わらない。**
+**Status 追記: 根拠の「worker が他タスクを読む手段が存在しない」は、同じ workspace の作業記録を commit の id で引く verb ができるので真でなくなる([ADR 0551](0551-a-worker-notes-open-points-while-working-and-ends-with-a-typed-task-log-and-the-why-is-written-there-alone.md) 決定10、2026-12-30、issue #5247)。修理を異議された task の子にする決定は変わらない。**
 
 issue #178 で決定。triage コミットが登録する修理タスクは元タスクへの構造的参照を一切持たず、
 手掛かりは title の `repair: <元 title>` 文字列だけだった — 同じ関数が並べて登録する RCA

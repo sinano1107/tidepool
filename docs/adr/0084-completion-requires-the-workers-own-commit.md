@@ -1,6 +1,6 @@
 # 完了は worker 自身のコミットを門で要求する — 盤面は本文を起草しない
 
-**Status 追記: 決定1 の拒否文が求める「何を・なぜ変えたかが git 履歴だけで読める本文」は「何が変わったか」だけになる —— 「なぜ」は作業記録に書く。盤面は commit の末尾に task の id の印を付け、そこから作業記録を引く。worker 自身に commit させることと決定4 は変わらない([ADR 0551](0551-a-worker-notes-open-points-while-working-and-ends-with-a-typed-task-log-and-the-why-is-written-there-alone.md) 決定2・10、2026-12-30、issue #5247)。**
+**Status 追記: 決定1 の拒否文が求める「何を・なぜ変えたかが git 履歴だけで読める本文」は「何が変わったか」だけになる —— 「なぜ」は作業記録に書く。commit の id から、それを書いた task の作業記録を引ける。worker 自身に commit させることと決定4 は変わらない([ADR 0551](0551-a-worker-notes-open-points-while-working-and-ends-with-a-typed-task-log-and-the-why-is-written-there-alone.md) 決定2・10、2026-12-30、issue #5247)。**
 
 **Status 追記: 決定1 の「門が worker MCP の verb 側に立つ」は置き換わる —— tip を判じる順は `task/<id>` に書く口が、完了だけに要る判定と記録の順は完了の門の module が持つ。verb に残るのは、走る場所を導くことと、拒否か回収かの分岐である。人間の経路と共有する `completeTask` に門を置かないこと(退けた形 (c))は変わらない([ADR 0539](0539-the-mouth-that-writes-a-workers-tip-owns-what-is-judged-and-in-what-order-and-the-completion-gate-module-returns-only-how-to-record-the-completion.md) 決定1・2、2026-12-28、issue #5043)。**
 
