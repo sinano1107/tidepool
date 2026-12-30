@@ -175,12 +175,15 @@ it.each(REVIEWS)("%s の見届けは、完了した修理が2回に達するま�
 
   repairOnce(db, review);
   expect(withheldSplitVerbs(db, review)).toEqual(SPLIT_VERBS);
-  const refusal = "this review can file no more repair now: 2 of its repair tasks have completed";
+  const refusal = (verb: string) =>
+    "this review can file no more repair now: 2 of its repair tasks have completed, and no human has answered a question of this review between them or since, " +
+    `so ${verb} is refused. If a defect that should stop the landing remains, ask a human with escalate; after the answer, this review can file repairs again. ` +
+    "Otherwise give each finding of the last repair task its handling (fixed, tracked, left or not_a_problem) and complete the review.";
   const current = getTask(db, review.id)!;
   // 開いた破綻が無いので、redecompose と continue_decomposition は回数の床が無くても拒まれる —— 文で回数の床を確かめる
-  expect(() => decompose(db, review, [FIX])).toThrow(refusal);
-  expect(() => redecomposeViaWorker(db, review, [FIX])).toThrow(refusal);
-  expect(() => continueDecomposition(db, current, "keep it", "fugu", NOW, "worker")).toThrow(refusal);
+  expect(() => decompose(db, review, [FIX])).toThrow(refusal("decompose"));
+  expect(() => redecomposeViaWorker(db, review, [FIX])).toThrow(refusal("redecompose"));
+  expect(() => continueDecomposition(db, current, "keep it", "fugu", NOW, "worker")).toThrow(refusal("continue_decomposition"));
   expect(listChildren(db, review.id).filter(({ type }) => type === "work")).toHaveLength(2);
 });
 
@@ -231,11 +234,11 @@ it("修理子が完了せずに決着した review は、帰り先があれば�
   expect(taskVerbSwap(db, review.id).withheld).toEqual(["decompose", "redecompose", "propose_from_material", "log_decision"]);
 });
 
-it("人間の扉の分解は見届けの床を通らない —— 人間が立てた修理子が完了した後も、人間はもう一度分解できる(ADR 0468 決定6)", () => {
+it("人間の扉の分解は、完了した修理の回数の床を通らない —— 人間が立てた修理子が2つ完了した後も、人間はもう一度分解できる(ADR 0468 決定6)", () => {
   const db = openDb(":memory:");
   const review = integrationReview(db);
-  const [repair] = humanDecomposeTaskViaWebui(db, review, { reason: "file the findings", children: [FIX] }, NOW);
-  completeTask(db, repair!, WORK_COMPLETION, "reef-crab", NOW, "worker");
+  const repairs = humanDecomposeTaskViaWebui(db, review, { reason: "file the findings", children: [FIX, { ...FIX, title: "fix 2" }] }, NOW);
+  for (const repair of repairs) completeTask(db, repair, WORK_COMPLETION, "reef-crab", NOW, "worker");
 
-  expect(humanDecomposeTaskViaWebui(db, getTask(db, review.id)!, { reason: "one more fix", children: [{ ...FIX, title: "fix 2" }] }, NOW)).toHaveLength(1);
+  expect(humanDecomposeTaskViaWebui(db, getTask(db, review.id)!, { reason: "one more fix", children: [{ ...FIX, title: "fix 3" }] }, NOW)).toHaveLength(1);
 });

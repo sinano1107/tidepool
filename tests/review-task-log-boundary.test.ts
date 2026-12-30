@@ -81,49 +81,49 @@ it("レビューの分解は直す指摘から修理の task を1つ立て、分
   expect((await taskOf(repair.id)).status).toBe("cancelled");
 });
 
-it("修理の1回目は渡された指摘を項目に加え、見届けの1回目は最後の修理に渡した指摘だけを返す。見届けは2回目の修理を立てられ、それが完了した見届けには分解の verb が無い(ADR 0551 決定6)", async () => {
+it("渡された指摘のある修理と、上限の前と後の見届けで、1回目が項目と答え方を返し、見届けの完了の説明が指摘への答え方を言い、修理の完了は渡された指摘に照らされる(ADR 0551 決定6)", async () => {
   t = await bootTidepool();
   const { id } = await integrationReview(t);
-  const listed = async () => {
-    const client = await rawMcpClient(t.mcpBaseUrl, id);
-    const { tools } = await client.listTools();
-    await client.close();
-    return new Map(tools.map(({ name, description }) => [name, description]));
-  };
-  /** 直す指摘から修理を立て、渡された指摘に答えて完了させ、見届けを始める。返すのは、修理に渡した指摘の項目。 */
-  const repairWith = async (findings: object[]): Promise<Array<{ item: string }>> => {
+  const fileRepair = async (findings: object[]): Promise<string> => {
     const filed = await callAsTask(t, id, "decompose", { repair: { title: "fix the parser" }, findings });
     expect(filed.isError, filed.content[0].text).toBeFalsy();
     const [repairId] = payload(filed).child_ids;
     await runNow(t, repairId);
-    const first = payload(await callOnce(repairId, "complete_task"));
-    expect(first.next_step).toContain("An item about a finding you were given takes a record, not nothing_to_report.");
-    const items = first.items_to_answer.slice(7);
-    const answers = items.map(({ item }: { item: string }) => item);
-    const done = await callAsTask(t, repairId, "complete_task", { ...WORK_COMPLETION, findings: [{ finding: "f", handling: "fixed", reason: "r", answers }] });
-    expect(payload(done).status).toBe("done");
+    return repairId;
+  };
+  /** 修理を、渡された指摘 `item` に答えて完了させ、見届けを始める。 */
+  const completeRepair = async (repairId: string, item: string) => {
+    const done = await callAsTask(t, repairId, "complete_task", { ...WORK_COMPLETION, findings: [{ finding: "f", handling: "fixed", reason: "r", answers: [item] }] });
+    expect(done.isError, done.content[0].text).toBeFalsy();
     await runNow(t, id);
-    return items;
   };
 
-  const [given, ...others] = await repairWith([TABS, FLAG]);
-  expect(others).toEqual([]);
+  const repairId = await fileRepair([TABS]);
+  const first = payload(await callOnce(repairId, "complete_task"));
+  const given = first.items_to_answer.at(-1);
   expect(given).toEqual({ item: expect.stringMatching(/^finding_\d+$/), question: expect.stringContaining(TABS.finding), finding: expect.any(Number) });
-  expect((await listed()).get("complete_task")).toContain("Every item needs an answer: a record in findings that names the item in answers and gives its handling.");
+  expect(first.next_step).toContain("An item about a finding you were given takes a record, not nothing_to_report.");
+  const refused = await callOnce(repairId, "complete_task", WORK_COMPLETION);
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toContain(given.item);
+  await completeRepair(repairId, given.item);
+
+  const client = await rawMcpClient(t.mcpBaseUrl, id);
+  const { tools } = await client.listTools();
+  await client.close();
+  expect(tools.find(({ name }) => name === "complete_task")!.description).toContain(
+    "Every item needs an answer: a record in findings that names the item in answers and gives its handling.",
+  );
   const inspection = payload(await callOnce(id, "complete_task"));
-  expect(inspection.items_to_answer.map(({ item }: { item: string }) => item)).toEqual([given!.item]);
+  expect(inspection.items_to_answer).toEqual([{ ...given, question: expect.stringContaining(TABS.finding) }]);
   expect(inspection.next_step).toContain(
     "Answer each finding with a record in findings that names the item in answers and gives its handling, and record a defect the repair brought in as a finding of its own. " +
       "If any of them is to repair, end the session with decompose, not complete_task",
   );
 
-  const [again] = await repairWith([{ ...TABS, finding: "tabs are still dropped", answers: [given!.item] }]);
-  expect([...(await listed()).keys()]).not.toContain("decompose");
-  const last = payload(await callOnce(id, "complete_task"));
-  expect(last.items_to_answer).toEqual([{ ...again, question: expect.stringContaining("tabs are still dropped") }]);
-  expect(last.next_step).toContain("None of them can be handled as repair: this review can file no more repair now");
-  const done = await callOnce(id, "complete_task", { completion: REVIEW_COMPLETION.completion, findings: [{ finding: "tabs", handling: "fixed", reason: "a test covers it", answers: [again!.item] }] });
-  expect(payload(done).status).toBe("done");
+  const secondId = await fileRepair([{ ...TABS, answers: [given.item] }]);
+  await completeRepair(secondId, payload(await callOnce(secondId, "complete_task")).items_to_answer.at(-1).item);
+  expect(payload(await callOnce(id, "complete_task")).next_step).toContain("None of them can be handled as repair: this review can file no more repair now");
 });
 
 it("tools/list は、レビューの読み手に、分解の理由・本文・完了基準の欄を出さず、完了の説明で修理が分解を通ることを言う(ADR 0551 決定11)", async () => {

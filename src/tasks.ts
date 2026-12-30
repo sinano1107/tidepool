@@ -3860,7 +3860,7 @@ export type ReviewStage = "first" | "premise_breach_judgment" | "inspection" | "
 
 /** ADR 0278 Status 追記 / ADR 0457 決定1: 盤面で修理子を動かしても、見届けと完了の判断は同じ、最後に登録した修理子を読む。
  *  ADR 0468 決定2: `stage` は最後の修理子と開いた破綻から導く段階で、帰り先を問わない —— 差分の選び方と完了の値は帰り先を失った系譜でも
- *  今の読みのまま。段階を持つ review かは `reviewStage` が問う。修理子が未決着で破綻が開いていなければ "repair_unsettled"(review は
+ *  今の読みのまま。段階を持つ review かは `holdsReviewStage` が問う。修理子が未決着で破綻が開いていなければ "repair_unsettled"(review は
  *  blocked で spawn されず、段階ではない)。 */
 export function reviewRepairHistory(db: Db, reviewId: string) {
   const repairs = repairChildren(db, reviewId);
@@ -3929,14 +3929,15 @@ export function instructedReviewStage(db: Db, task: Task): { stage: ReviewStage;
 function assertRepairsLeft(db: Db, parent: Task, verb: string): void {
   if (holdsReviewStage(db, parent) && repairsLeft(db, parent.id) === 0) {
     throw new DomainError(
-      `${REPAIR_LIMIT_REACHED}, so ${verb} is refused — give each finding of the last repair task its handling (fixed, tracked, left or not_a_problem) ` +
-        "and complete the review, or ask a human with escalate if a defect that should stop the landing remains",
+      `${REPAIR_LIMIT_REACHED}, so ${verb} is refused. ${ASK_AT_REPAIR_LIMIT} ` +
+        "Otherwise give each finding of the last repair task its handling (fixed, tracked, left or not_a_problem) and complete the review.",
     );
   }
 }
 
-/** ADR 0468 決定3: 段階を持つ review の agent の分解は一度に修理子1つ —— 呼び出しの時点の記録を読む。決着した修理子と、決着した question
- *  (却下なら修理子は立たず、承認なら立った修理子のほうを数える)は数えない。人間の扉は通らない(決定6)。 */
+/** ADR 0468 決定3: 段階を持つ review の agent の分解は一度に修理子1つ —— 呼び出しの時点の記録を読む。完了した修理子は数えない
+ *  (ADR 0551 決定6 —— 回数は assertRepairsLeft が見る)。取りやめた修理子と、決着した question(却下なら修理子は立たず、承認なら立った修理子のほうを
+ *  数える)も数えない。人間の扉は通らない(ADR 0468 決定6)。 */
 function assertOneRepair(db: Db, parent: Task, children: DecomposeInput["children"]): void {
   if (!holdsReviewStage(db, parent)) return;
   if (children.some((child) => child.place_in_workspace !== undefined)) {
