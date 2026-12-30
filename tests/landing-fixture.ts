@@ -810,6 +810,28 @@ export function answerMergeQuestion({
 /** PR #1 の開いている merge question。 */
 export const openPrMergeQuestion = (db: Db) => listBoard(db).find((q) => q.question_pending_merge_pr === 1 && q.status === "todo");
 
+/** PR #1 の開いている merge question の全部、列ごと。 */
+export const askedMergeQuestions = (db: Db) =>
+  listBoard(db).filter((q) => q.question_pending_merge_pr === 1 && q.status === "todo").map(({ id }) => getTask(db, id)!);
+
+/** 人間の回答が PR の状態の読みで止まっている間に、遅い走査を1回終える。その間、答えている merge question `question` は開いたまま残る。回答の結果を返す。 */
+export async function answerAcrossScan(c: { db: Db; github: FakeGitHubClient; landing: Landing; question: string }, answer: () => Promise<unknown>) {
+  const window = awaitWindow();
+  const read = c.github.getPullRequestState.bind(c.github);
+  vi.spyOn(c.github, "getPullRequestState").mockImplementationOnce(async (ref) => {
+    const state = await read(ref);
+    await window.hold();
+    return state;
+  });
+  const answered = answer();
+  answered.catch(() => {});
+  await window.entered;
+  await c.landing.tick("outside_merge");
+  expect(openPrMergeQuestion(c.db)?.id).toBe(c.question);
+  window.open();
+  return answered;
+}
+
 /** PR #1 の開いている merge question に人間が「hold」と答える。答えた question を返す。 */
 export async function answerHoldOnPr({ db, clock, landing, workspace, github }: { db: Db; clock: FakeClock; landing: Landing; workspace: WorkspaceConfig; github?: FakeGitHubClient }) {
   const question = getTask(db, openPrMergeQuestion(db)!.id)!;

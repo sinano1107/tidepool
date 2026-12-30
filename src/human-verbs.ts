@@ -1560,7 +1560,7 @@ function assertLandingAllowed(db: Db, landingTaskId: string): void {
 }
 
 /** 積み残しの拒否(ADR 0240 決定5): 運ぶ面を名指しする —— workspace の quarantine question、PR 昇格失敗 question、
- *  どちらも無ければ盤面が運んでいる途中。積み残し `left` に、記録が今の宣言と食い違って盤面が運ばない内容があれば、待っても question に答えても
+ *  どちらも無ければ盤面が運んでいる途中。昇格を断念した根の PR では、問い直しが開いていなければ運ぶ面は無い。積み残し `left` に、記録が今の宣言と食い違って盤面が運ばない内容があれば、待っても question に答えても
  *  届かないので、先にそのタスクブランチを名指す(ADR 0435 決定1)。PR とローカル着地の merge 回答が共有する(ADR 0289 決定2)。 */
 function leftBehindRefusal(db: Db, workspace: WorkspaceConfig, landingTaskId: string, subject: string, left: string[]): string {
   const lacking = `cannot merge yet: ${subject} does not carry all of the task's content yet — `;
@@ -1571,8 +1571,15 @@ function leftBehindRefusal(db: Db, workspace: WorkspaceConfig, landingTaskId: st
       `Waiting does not change this; a human has to deal with ${notCarried}`
     );
   }
-  const quarantineQuestionId = openQuarantineQuestion(db, "workspace", workspace.name)?.id;
   const promotionQuestionId = openPrPromotionQuestionIds(db, landingTaskId)[0];
+  // ADR 0225 の Status 追記: 断念した根の PR へは、Quarantine に答えても盤面は push しない。PR の無い根のタスクブランチへは、断念していても書く先の pass が運ぶ
+  if (!promotionQuestionId && getTask(db, landingTaskId)!.pr_number !== null && promotionAbandoned(db, landingTaskId)) {
+    return (
+      `cannot merge: ${subject} does not carry all of the task's content, and the board does not carry the rest because promotion of this task was abandoned. ` +
+      "To merge the PR as it is, merge it on GitHub"
+    );
+  }
+  const quarantineQuestionId = openQuarantineQuestion(db, "workspace", workspace.name)?.id;
   const carrier = quarantineQuestionId
     ? `the open workspace quarantine question (${quarantineQuestionId})`
     : promotionQuestionId && `the open PR promotion failure question (${promotionQuestionId})`;
@@ -2288,6 +2295,8 @@ export async function submitAnswer(
             );
           };
           assertAbandonOffered();
+          // ADR 0225 の Status 追記: 受けると、断念したと記録した PR が merge されるか push される。ここから回答の commit まで、番号のある根では await を挟まない
+          if (deps.landing.refusesAbandon(root)) throw new DomainError(inFlightRefusalOf(deps.db, deps.landing, [root])!);
           const record = rootPrRecord(deps.db, root);
           if (record !== "recorded") {
             // 番号の無い根の印は回答の commit まで持つ —— 印を持つ収束は PR を作る途中でありえ、下の探索の間に収束が PR を作れば探した答えが古くなる
