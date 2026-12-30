@@ -1,5 +1,7 @@
 # 無人 merge は PR をキューに残す理由を必ず持ち、10分続いた失敗は壊れたものの単位で人間に問い、直れば盤面が閉じる
 
+**Status 追記: 決定5 の理由「断念はキューの行を外さず、断念した PR が次の tick で merge される」は、#5635 で無くなる —— 断念した根の PR は merge question に倒れる([ADR 0225](0225-abandon-promotion-gives-up-the-content-of-that-moment-and-a-later-change-re-asks.md) の Status 追記)。選択肢を2つにする決定は変えない(2026-12-30、issue #5635)。**
+
 2026-12-30 の grilling(issue #1866)で決定。無人 merge の tick が PR をキューに残す出口は、どれも理由を返さなかった。残る理由には、相手が
 動けば消える**待ち**(CI、着地の門、走らせ直しの順番)と、直るまで消えない**失敗**(GitHub を読めない、手元の git が落ちた、盤面のバグ)が
 あるが、外からは同じ「キューにいる」に見え、失敗が何日続いても人間に届かない。同じ穴が別々の issue で見つかり続けた。pickup の側の同じ根は

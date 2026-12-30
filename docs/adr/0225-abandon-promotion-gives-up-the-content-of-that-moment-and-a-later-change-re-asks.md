@@ -1,5 +1,7 @@
 # abandon promotion が断念するのはその時点の内容の昇格であり、後の内容の変化は昇格の question を立て直す
 
+**Status 追記: PR のある根の断念は、盤面が自分からは push も merge もしないことである。決定は昇格を止めるとしか言わず、開いた PR が無人 merge のキューに残って、断念の後に無人で merge されえた。merge の行き先の判定(ADR 0217 決定1)が、設定と内容に加えて効いている断念を読み、`auto_if_ci_green` の PR は推奨 `hold` の merge question に倒れる —— ダイヤルが `escalate` の根を断念したときと同じ形である。PR を開く時点の判定は断念を読まない —— 開くのは `retry` の結果で、断念はその記録で効かなくなる。question が開いている間に後の `retry` が push して断念が効かなくなれば、盤面が閉じて無人 merge のキューに戻す —— `retry` が人間の最新の判断である。盤面が PR を処理している間の断念は、「この根の着地を終える」と同じく拒む —— 受けると、断念したと記録した PR が merge される。キューの行を外すだけの形は退けた —— その PR を見る面が無くなり、GitHub での merge を盤面が観測しない。PR のある根に断念を出さない形も退けた —— PR と下の子を残したまま push だけを止める答えが無くなる(2026-12-30、issue #5635)。**
+
 **Status 追記: 決定1 の「盤面名義の event」は改める。hold・abandon の回答の `landing_declined` は回答者の名義で書く。断った内容は payload が運ぶ([ADR 0400](0400-an-answer-names-only-the-act-its-option-names-and-what-the-boards-rules-decide-after-it-is-the-boards.md) 決定3、2026-11-22、issue #3507)。**
 
 **Status 追記: 決定1 の「回答の時点のタスクブランチの head」は「question が問うた時点の内容」に改める。記録は PR の hold・ローカル着地の hold と同じ1種類になる。断念が何を止め、いつ効かなくなるか(決定2)は変わらない([ADR 0394](0394-a-merge-question-carries-what-it-asks-about-an-answer-executes-only-on-that-and-a-hold-or-abandon-declines-that-through-one-record.md) 決定5・6、2026-11-21、issue #3402)。**
