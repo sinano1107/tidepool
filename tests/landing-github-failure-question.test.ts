@@ -560,10 +560,12 @@ it("着地の門が計測を戻した後に、失敗中だった PR が読まれ
   const pr = await queuedPr("github-failure-gate-left");
   pr.github.scriptUnreadable(1);
   await failForTenMinutes(pr);
-  attachUnsettledChild(pr.db, pr.clock, pr.work.id);
+  const child = attachUnsettledChild(pr.db, pr.clock, pr.work.id);
   await pr.landing.tick("auto_merge");
   expect(asked(pr)).toHaveLength(1);
 
+  // 未決着の子が残る根の PR は、キューを外れても走査が読む(ADR 0265 決定6 の Status 追記)
+  cancelTaskDirectly(pr.db, child, null, pr.clock.now(), {}, "webui");
   clearPendingAutoMerge(pr.db, pr.work.id);
   await pr.landing.tick("auto_merge");
 

@@ -1596,10 +1596,10 @@ function openPrRootsOffTheBoardSurfaces(db: Db): Array<{ id: string; pr_number: 
 const unendedPrRoots = (db: Db) =>
   db.prepare(`SELECT t.id, t.pr_number FROM tasks t WHERE t.pr_number IS NOT NULL AND ${landingUnendedSql("t")} ORDER BY t.rowid`).all() as Array<{ id: string; pr_number: number }>;
 
-/** ADR 0265 決定6 の Status 追記: 閉じたと記録した PR のうち、reopen して merge されたかを走査が読むもの —— 着地が終わっておらず、根の下に
- *  未決着の task が残る間だけ。 */
-const closedPrRootsToRead = (db: Db) =>
-  unendedPrRoots(db).filter(({ id }) => rootPrOutcome(db, id)?.state === "CLOSED" && hasUnsettledTaskUnder(db, id));
+/** ADR 0265 決定6 の Status 追記: 走査が決着を読む PR —— 着地が終わっておらず、merge を記録しておらず、根の下に未決着の task が残る間だけ。
+ *  merge の設定にも着地の面にも依らない。 */
+const prRootsWithUnsettledTasks = (db: Db) =>
+  unendedPrRoots(db).filter(({ id }) => rootPrOutcome(db, id)?.state !== "MERGED" && hasUnsettledTaskUnder(db, id));
 
 /** ADR 0535 決定4: 開いている PR の、盤面が最後に push した head が、赤でない(cancel か未報告の)保護ブランチの commit `base` を待っているもの、登録順。
  *  `since` は今の理由の待ちの記録の時刻。待ちの記録は PR の決着や hold では消えないので、記録の決着と hold も読む —— GitHub での決着は呼び手が読む。 */
@@ -2337,9 +2337,10 @@ export function createLanding(deps: LandingDeps): Landing {
     const workspace = resolvedRoot(getTask(deps.db, root)!);
     return workspace.ok ? workspace.value && issueRepoOf(workspace.value) : recordedDeclaredRepo(deps.db, root) ?? undefined;
   };
-  /** What a pass of a tick met on GitHub, by root: a call that failed on GitHub's side, a PR whose state was read, and a stop before the PR was tried. */
-  type GitHubPass = Record<"failed" | "read" | "stopped", Set<string>>;
-  const gitHubPass = (): GitHubPass => ({ failed: new Set(), read: new Set(), stopped: new Set() });
+  /** What a pass of a tick met on GitHub, by root: a call that failed on GitHub's side, a PR whose state was read, and a stop before the PR was tried.
+   *  `scanned` keeps what the scans read of each PR, null for a read that failed. */
+  type GitHubPass = Record<"failed" | "read" | "stopped", Set<string>> & { scanned: Map<string, PrStateRead | null> };
+  const gitHubPass = (): GitHubPass => ({ failed: new Set(), read: new Set(), stopped: new Set(), scanned: new Map() });
   const gitHubFailed = (pass: GitHubPass, root: string, prNumber: number, cause: unknown) => {
     pass.failed.add(root);
     const repo = repoOfRoot(root);
@@ -2414,6 +2415,7 @@ export function createLanding(deps: LandingDeps): Landing {
   /** A scan's read of one PR. ADR 0229 決定3: one that fails is left to the next tick without a log line —— none for every blip of the network. */
   const scanPr = (pass: GitHubPass, root: string, prNumber: number, asks?: () => boolean) => async (reading: Promise<PrStateRead>): Promise<PrStateRead | null> => {
     const read = await tryReadAsync("openPrState", () => reading);
+    pass.scanned.set(root, read.ok ? read.value : null);
     if (read.ok) {
       pass.read.add(root);
       return read.value;
@@ -2919,7 +2921,7 @@ export function createLanding(deps: LandingDeps): Landing {
       if (answers.some(holds)) watched.set(id, { prNumber: pr_number });
       else if (unread) watched.set(id, { prNumber: pr_number, undecided: { cause: unread.reason } });
     }
-    for (const { id, pr_number } of closedPrRootsToRead(deps.db)) watched.set(id, { prNumber: pr_number });
+    for (const { id, pr_number } of prRootsWithUnsettledTasks(deps.db)) watched.set(id, { prNumber: pr_number });
     for (const { root, pr_number } of listOpenMergeQuestions(deps.db)) watched.set(root, { prNumber: pr_number });
     for (const { task_id, pr_number } of listPendingAutoMerges(deps.db)) watched.set(task_id, { prNumber: pr_number });
     return watched;
@@ -3976,23 +3978,10 @@ export function createLanding(deps: LandingDeps): Landing {
           })();
           return true;
         };
-        // ADR 0265 決定6 の Status 追記: reopen して merge された PR の merge だけを刻む。下の2つの走査がこの回に閉じたと刻む PR を読み直さないよう、先に読む
-        for (const { id, pr_number } of closedPrRootsToRead(deps.db)) {
-          try {
-            const resolved = resolveOrQuarantine(deps.db, resolve, getTask(deps.db, id)!.workspace, deps.clock.now());
-            if (!resolved) {
-              pass.stopped.add(id);
-              continue;
-            }
-            const read = await scanPr(pass, id, pr_number)(readPrState(github, enterRoot(resolved, id), pr_number));
-            if (read?.state === "MERGED" && !landingEnded(deps.db, id) && rootPrOutcome(deps.db, id)?.state === "CLOSED") {
-              recordPrOutcome(id, prOutcome(read, pr_number), deps.clock.now());
-            }
-          } catch (error) {
-            settleFailure("outsideScan", error, outsideScan(pass, id, pr_number, `merge scan of closed PR #${pr_number} (task ${id}) failed`));
-          }
-        }
+        // この回に、決着も刻む2つの走査が受け持った PR
+        const covered = new Set<string>();
         for (const question of listOpenMergeQuestions(deps.db)) {
+          covered.add(question.root);
           const { id, pr_number, workspace: taskWorkspace } = question;
           try {
             const resolved = resolveOrQuarantine(deps.db, resolve, taskWorkspace, deps.clock.now());
@@ -4044,6 +4033,7 @@ export function createLanding(deps: LandingDeps): Landing {
             if (!outside.ok) pass.stopped.add(id);
             continue;
           }
+          covered.add(id);
           const asks = () => external && !landingEnded(deps.db, id) && !holds(awaitsOutsideChange(id));
           try {
             const resolved = resolveOrQuarantine(deps.db, resolve, task.workspace, deps.clock.now());
@@ -4078,6 +4068,25 @@ export function createLanding(deps: LandingDeps): Landing {
             if (read) handled(id, catchUps.request);
           } catch (error) {
             settleFailure("outsideScan", error, outsideScan(pass, id, pr_number, `${external ? "conflict scan of external" : "outcome scan of"} PR #${pr_number} (task ${id}) failed`, { asks }));
+          }
+        }
+        // ADR 0265 決定6 の Status 追記: 上の2つが受け持たない PR は、決着だけを刻む。この回に外の変化の走査が読んだ PR は、その読みを使う
+        for (const { id, pr_number } of prRootsWithUnsettledTasks(deps.db)) {
+          if (covered.has(id)) continue;
+          try {
+            const resolved = resolveOrQuarantine(deps.db, resolve, getTask(deps.db, id)!.workspace, deps.clock.now());
+            if (!resolved) {
+              pass.stopped.add(id);
+              continue;
+            }
+            const read = pass.scanned.has(id) ? pass.scanned.get(id) : await scanPr(pass, id, pr_number)(readPrState(github, enterRoot(resolved, id), pr_number));
+            // 印は await の後に見る —— 盤面が merge 中の PR の決着は執行側が書く(ADR 0236 決定3)
+            if (!read || read.state === "OPEN" || isMarked(id) || landingEnded(deps.db, id)) continue;
+            const recorded = rootPrOutcome(deps.db, id)?.state;
+            if (recorded === "MERGED" || recorded === read.state) continue;
+            recordPrOutcome(id, prOutcome(read, pr_number), deps.clock.now());
+          } catch (error) {
+            settleFailure("outsideScan", error, outsideScan(pass, id, pr_number, `outcome scan of PR #${pr_number} (task ${id}) failed`));
           }
         }
         // 走査の中の2つが同じ PR を見ることがあるので、全部の後に
