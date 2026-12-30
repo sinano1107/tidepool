@@ -377,8 +377,8 @@ export type EventPayload =
   // (`external`・ダイヤル無し)に変わっていたので、盤面が PR をキューから外した事実。
   // merge は変わった入力 — ダイヤルの新しい値(null はダイヤル無し)
   | { kind: "auto_merge_withdrawn"; pr_number: number; merge: "external" | null }
-  // ADR 0227 の Status 追記: check の未報告を問うた merge question を、盤面が最後に push した head に check が報告されたので回答なしで閉じ、PR を無人 merge の
-  // キューに戻した。question 自身に刻む —— PR の後の決着より先に、この question が閉じた理由を言う
+  // 立った理由が無くなった merge question を回答なしで閉じ、PR を無人 merge のキューに戻した —— check の未報告を問うた question は盤面が最後に push した head に
+  // check が報告されたとき(ADR 0227 の Status 追記)、昇格の断念で立った question は断念が効かなくなったとき(ADR 0225 の Status 追記)。question 自身に刻む —— PR の後の決着より先に、この question が閉じた理由を言う
   | { kind: "auto_merge_requeued"; pr_number: number; head: string }
   // 着地の収束(ADR 0241)が着地を成立させ、PR 昇格失敗の question を人間の回答なしに引退させた
   // (issue #406)。`pr_merge_observed` と同じ「執行ではなく観測」の記録で、決着した

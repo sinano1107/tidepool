@@ -4533,7 +4533,7 @@ const SETTLED_BY_OBSERVATION_COPY = {
   pr_merged: "board merged \xB7 no answer recorded",
   pr_merge_observed: "observed \xB7 PR merged",
   pr_close_observed: "observed \xB7 PR closed",
-  auto_merge_requeued: "observed \xB7 CI reported, so the PR went back to the auto-merge queue",
+  auto_merge_requeued: "observed \xB7 the reason to ask went away, so the PR went back to the auto-merge queue",
   pr_promotion_observed: "observed \xB7 PR promoted",
   conflict_settled_outside_observed: "observed \xB7 conflict settled outside the board",
   task_branch_lost_observed: "observed \xB7 task branch lost",
@@ -4687,7 +4687,6 @@ const QUEUE_WAIT_COPY = {
   protected_branch_ci: "waits for the protected branch's CI",
   conflict: "waits for a merge conflict to be resolved",
   question: "waits for your answer to an open question",
-  promotion_abandoned: "is behind the protected branch, and the board does not push it because its promotion was abandoned",
   content_left_behind: CONTENT_LEFT_BEHIND_COPY
 };
 const QUEUE_FAILURE_COPY = {

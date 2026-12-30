@@ -1822,15 +1822,19 @@ it("merge に失敗した後に保護ブランチの先端が読めなければ�
   expect(await readOnNextTick(c.landing, c.github)).toEqual([1]);
 });
 
-it("昇格を断念した根の PR の merge が失敗すれば、保護ブランチと conflict していても先端を読まず、追いつきへ渡さずに merge の失敗の question に倒れる", async () => {
+// ADR 0225 の Status 追記: 断念した根の PR は、盤面が merge を試みないので merge の失敗にも着かない
+it("昇格を断念した根の PR は、merge が失敗する状態でも盤面が merge を試みず、保護ブランチと conflict していても追いつきへ渡さずに断念の question に倒れる", async () => {
   const c = await prOnMovedProtected("merge-fails-abandoned", "auto_if_ci_green");
   await testedOnTip(c);
   await abandonPromotion(c, c.work);
   const converged = c.converged();
+  const prepareMerge = vi.spyOn(c.github, "prepareMerge");
+  c.github.scriptMergeFailure(1, new GhProcessError(CONFLICT));
 
-  await mergeFailsWithTipUnread(c);
+  await c.landing.tick("auto_merge");
 
-  expect(askedReasons(c)).toEqual(["merge_failed"]);
+  expect(prepareMerge).not.toHaveBeenCalled();
+  expect(askedReasons(c)).toEqual(["promotion_abandoned"]);
   expect(c.converged()).toBe(converged);
 });
 

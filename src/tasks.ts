@@ -4184,7 +4184,7 @@ export function settleQuestionAsObserved(
 
 /** Queues a completed low-risk task's PR for the auto_if_ci_green poll (issue
  *  #11). Two writers: recordPrOpened's low-risk branch, and the slow scan returning a PR whose
- *  CI-unreported question lost its premise (ADR 0227 の Status 追記). The landing module (landing.ts)
+ *  merge question lost its reason (CI unreported, ADR 0227 の Status 追記; promotion abandoned, ADR 0225 の Status 追記). The landing module (landing.ts)
  *  is the only reader. Rows leave only through `clearPendingAutoMerge`. */
 export function queuePendingAutoMerge(db: Db, taskId: string, prNumber: number): void {
   db.prepare("INSERT INTO pending_auto_merges (task_id, pr_number) VALUES (?, ?)").run(
@@ -4296,7 +4296,9 @@ export function recordPrOpened(
  *  poll(landing.ts)の両方がこれを呼ぶ。着地の面は人間の merge 判断が住む場所で、3つある
  *  (ADR 0079 決定1): 盤面の merge question / 無人 merge キュー / 盤面の外(`external` の
  *  PR 面)。question 面へ倒れる理由(保護・人間の根・ダイヤル・risk・人間が merge する path、ADR 0395 決定4)にかかわらず面は1つで、違うのは
- *  question 本文に書く理由だけなので `reason` で返す。保護はダイヤルに依らない資源側の
+ *  question 本文に書く理由だけなので `reason` で返す。昇格の断念(`abandoned`)が効いている根は、`auto_if_ci_green` でも問う(ADR 0225 の Status 追記)——
+ *  ほかのダイヤルは自分の行き先のまま。PR を開く時点の呼び手は断念を渡さない —— 開くのは `retry` の結果で、その記録までは古い断念が効いて見える。
+ *  保護はダイヤルに依らない資源側の
  *  不変条件なので最初に読む。人間の根は profile を持たず、dial に依らず常に問う(ADR 0374 決定13)ので次に読む。
  *  `external` は宣言された不作為(ADR 0079 決定2)で、盤面の外。
  *  ダイヤル無し(undefined)に届くのは registry の無い盤面(profile を解決しない)だけで、
@@ -4306,15 +4308,16 @@ type LandingSurface<Reason> =
   | { surface: "merge_question"; reason: Reason }
   | { surface: "auto_merge_queue" }
   | { surface: "outside_board" };
-type MergeQuestionReason = "protected" | "human_root" | "dial" | "risk" | "human_merge_paths";
-export function landingSurface(isProtected: boolean | undefined, humanRoot: false, merge: MergeDial | undefined, riskFlag: number, humanMergeRequired?: boolean): LandingSurface<Exclude<MergeQuestionReason, "human_root">>;
-export function landingSurface(isProtected: boolean | undefined, humanRoot: boolean, merge: MergeDial | undefined, riskFlag: number, humanMergeRequired?: boolean): LandingSurface<MergeQuestionReason>;
+type MergeQuestionReason = "protected" | "human_root" | "dial" | "abandoned" | "risk" | "human_merge_paths";
+export function landingSurface(isProtected: boolean | undefined, humanRoot: false, merge: MergeDial | undefined, riskFlag: number, humanMergeRequired: boolean, abandoned: boolean): LandingSurface<Exclude<MergeQuestionReason, "human_root">>;
+export function landingSurface(isProtected: boolean | undefined, humanRoot: boolean, merge: MergeDial | undefined, riskFlag: number, humanMergeRequired?: boolean): LandingSurface<Exclude<MergeQuestionReason, "abandoned">>;
 export function landingSurface(
   isProtected: boolean | undefined,
   humanRoot: boolean,
   merge: MergeDial | undefined,
   riskFlag: number,
   humanMergeRequired = false,
+  abandoned = false,
 ): LandingSurface<MergeQuestionReason> {
   if (isProtected) return { surface: "merge_question", reason: "protected" };
   if (humanRoot) return { surface: "merge_question", reason: "human_root" };
@@ -4322,6 +4325,7 @@ export function landingSurface(
     case "escalate":
       return { surface: "merge_question", reason: "dial" };
     case "auto_if_ci_green":
+      if (abandoned) return { surface: "merge_question", reason: "abandoned" };
       if (riskFlag) return { surface: "merge_question", reason: "risk" };
       if (humanMergeRequired) return { surface: "merge_question", reason: "human_merge_paths" };
       return { surface: "auto_merge_queue" };

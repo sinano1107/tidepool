@@ -11,7 +11,6 @@ import type { QueueReason } from "../src/wire-contract.js";
 import { DeclaredRepoMismatchError, quarantineWorkspace, UnknownWorkspaceError, WorkspaceRepoMismatchError } from "../src/workspace.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, settleReviews, whenPrepared } from "./harness.js";
 import {
-  answerPromotion,
   attachUnsettledChild,
   breakPackedRefs,
   completeThroughTaskCheckout,
@@ -20,7 +19,6 @@ import {
   mergeQuestions,
   openPushedPr,
   profile,
-  promotionFailures,
   raiseUnbundledObjection,
   resolversOf,
   unresolvable,
@@ -47,10 +45,6 @@ const waiting = (wait: Extract<QueueReason, { waiting: unknown }>["waiting"]) =>
 const failing = (failure: Extract<QueueReason, { failing: unknown }>["failing"]) => ({ queue_reason: { failing: failure } });
 
 const moveProtectedBranch = ({ publish }: Queued) => publish("direct.txt", "advanced\n", "commit on main");
-const abandonPromotion = async ({ db, clock, landing, workspace, work }: Queued) => {
-  registerPrPromotionFailureQuestion(db, work, "push failed", clock.now());
-  await answerPromotion(db, clock, landing, workspace, promotionFailures(db, work.id)[0]!, "abandon promotion");
-};
 const RED = [{ name: "test", verdict: "FAILURE", runId: "101", jobId: "9001" }];
 const BASE = "b".repeat(40);
 /** PR の赤を読んだ run が試した保護ブランチの commit と、その CI。 */
@@ -83,10 +77,6 @@ it.each<[string, (pr: Queued) => unknown, ReturnType<typeof waiting>]>([
     moveProtectedBranch(pr);
     quarantineWorkspace(pr.db, pr.workspace.name, new Error("broken"), pr.clock.now());
   }, waiting("question")],
-  ["昇格の断念のために push しない追いつき", async (pr) => {
-    await abandonPromotion(pr);
-    moveProtectedBranch(pr);
-  }, waiting("promotion_abandoned")],
 ])("%sを待つ PR は、最初の tick の後にそう言う", async (_, arrange, reason) => {
   const pr = await queuedPr("reason-wait");
   await arrange(pr);

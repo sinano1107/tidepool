@@ -140,6 +140,9 @@ export const unusedLanding: Landing = {
   isMarked() {
     return false;
   },
+  refusesAbandon() {
+    return false;
+  },
   landingRootIn() {
     return undefined;
   },
