@@ -8,6 +8,7 @@ import { assertAssigneeCanTake } from "./assignee.js";
 import { ON_TASK_BRANCH, rosterOf } from "./board-prose.js";
 import { authorityScope, BOARD_TERMS, type BoardTerm, withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
+import { commitIdOf, taskLogOfCommit } from "./commit-task-log.js";
 import { type CompletionDeclaration, type CompletionDeclarationDeps, completionDeclarationOf } from "./completion-declaration.js";
 import { gateWorkerCompletion, type RecordCompletion } from "./completion-gate.js";
 import { prBodyInputSchema } from "./completion-input-schema.js";
@@ -1961,6 +1962,48 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     },
     async (input) =>
       runVerb(deps, attributedTaskId, "propose_from_material", (task) => proposeFromMaterial(deps.db, task.id, input, deps, attributedActorId(deps, task), deps.clock.now(), memoryWriteDeps(currentDeclarations(deps)))),
+  );
+
+  if (!withheld.includes("read_task_log")) server.registerTool(
+    "read_task_log",
+    {
+      description: "Read the task log of the task that wrote a commit of this workspace: what its worker found out, what it decided and why, the problems it saw, and its result. " +
+        "Use it when you need the reason behind a change, which the commit message may not say. Pass the commit's id as git shows it (git blame, git log), short or full. " +
+        "The records come in the order they were written: a fact, a decision, a finding or a completion each; based_on and amends point at other records by id. " +
+        "A completion with accepted: false did not complete the task, and the log of a task that is not done can be empty or partial. " +
+        "What the log does not say was not written down; that does not mean there was nothing. " +
+        "not_a_task_commit means that no task of this board wrote the commit; could_not_check means that the board could not find out. " +
+        nextDescription("read_task_log", "records", "The commit and the task come"),
+      inputSchema: { commit: requiredTextSchema.optional().describe("The commit's id, at least 4 characters."), next },
+    },
+    async (input) =>
+      runVerb(deps, attributedTaskId, "read_task_log", (task) => {
+        const position = readPosition<{ commit?: string }>("read_task_log", input);
+        const id = commitIdOf(position.args.commit ?? "");
+        // ADR 0551 決定10: 引けないことと、確かめられなかったことを分けて答える
+        const read = tryRead("commitTaskLog", () => {
+          const place = taskRunPlaceForBoard(deps.db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
+          return place ? taskLogOfCommit(deps.db, place.namedPlace, id) : ({ kind: "could_not_check" } as const);
+        });
+        if (!read.ok) console.error("read_task_log could not check a commit:", read.reason);
+        const found = read.ok ? read.value : ({ kind: "could_not_check" } as const);
+        if (found.kind === "could_not_check") {
+          return {
+            could_not_check: "The board does not know whether a task wrote this commit: it could not read the repository or its records, " +
+              "or its records name the commit but do not settle which task wrote it.",
+          };
+        }
+        if (found.kind === "ambiguous") {
+          throw new DomainError(`${id} does not name exactly one commit: it is too short, and more characters are needed, or it names something other than a commit, such as a tree or a file`);
+        }
+        if (found.kind === "not_a_task_commit") {
+          return {
+            not_a_task_commit: "No task of this board wrote this commit in this workspace. A squash or a rebase gives a commit a new id, " +
+              "so the work of a task that landed that way cannot be looked up by the id it has now.",
+          };
+        }
+        return packItems(position, "task_log", found.records, { commit: found.commit, task: found.task });
+      }),
   );
 
   // ADR 0273 決定2・9: interview の root は routing の読み口と、根拠があれば根拠の history の読み口を持つ

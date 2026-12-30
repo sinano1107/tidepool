@@ -68,13 +68,13 @@ export interface PassedCompletionView {
   instruction_files_reverted_by_board?: InstructionFilesReverted;
 }
 
-/** ADR 0466 帰結: task の行の通した完了を描く唯一の描画 —— 戻した事実を報告に付けて運ぶ(決定9)。人間の面の描画もこの形から描く。 */
+/** ADR 0466 帰結: task の行の通した完了を、agent に届く面と WebUI に描く描画 —— 戻した事実を報告に付けて運ぶ(決定9)。人間の面の描画もこの形から描く。PR の本文とコメントはここを通らず、作業記録から組んで決定9 の節を自分で持つ(`src/pr-text.ts`、ADR 0466 Status 追記)。 */
 export function passedCompletionView(task: PassedCompletion): PassedCompletionView {
   const reverted = task.instruction_files_reverted_by_board;
   return { completion_report: task.completion_report, tree_context: renderTreeContext(task.tree_context), ...(reverted && { instruction_files_reverted_by_board: reverted }) };
 }
 
-/** 人間の面(PR 本文とコメント、WebUI の完了の行の展開)の描画: 完了報告(`report: "include"` のとき)・戻した指示の file の節・木の文脈の順。 */
+/** WebUI の完了の行の展開の描画: 完了報告(`report: "include"` のとき)・戻した指示の file の節・木の文脈の順。 */
 export function renderPassedCompletionDoc(task: PassedCompletion, { report }: { report: "include" | "omit" }): string | null {
   const view = passedCompletionView(task);
   return [
@@ -84,13 +84,7 @@ export function renderPassedCompletionDoc(task: PassedCompletion, { report }: { 
   ].filter(Boolean).join("\n\n") || null;
 }
 
-function revertedSection({ instruction_files_reverted_by_board: reverted }: PassedCompletionView): string | undefined {
+/** 報告の後に盤面が戻した指示の file の節(ADR 0466 決定9)。 */
+export function revertedSection({ instruction_files_reverted_by_board: reverted }: { instruction_files_reverted_by_board?: InstructionFilesReverted | null }): string | null | undefined {
   return reverted && `## Instruction files reverted by the board\n\n${reverted.paths.map((path) => `- ${path}`).join("\n")}\n\nCommit ${reverted.commit}`;
-}
-
-/** 着地で開く PR の中身(ADR 0453 決定6): 根が書いた PR 本文と、報告の後に盤面が戻した指示の file の節(ADR 0466 決定9)。根が書いていなければ、
- *  完了報告と木の文脈の描画。 */
-export function renderPrBodyContent(task: PassedCompletion & { pr_body: string | null }): string | null {
-  if (task.pr_body === null) return renderPassedCompletionDoc(task, { report: "include" });
-  return [task.pr_body, revertedSection(passedCompletionView(task))].filter(Boolean).join("\n\n");
 }

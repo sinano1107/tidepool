@@ -4,6 +4,8 @@
 
 **Status 追記: 伏せるものに1行足す —— 受験者には盤面の GitHub の verb を出さない。受験者の workspace は実環境の名前で、宛先が本物の repo に解決され、面接室の匿名化が崩れるため。宛先を面接室の写しに差し替えれば本番と同じ面に戻せる。受験者の代理 MCP の役の上限も既定で `read` —— 書き込みは本番の店(context-vault など)を測定のごみで汚す。人間が盤面設定で開けられる([ADR 0450](0450-a-worker-files-and-reads-issues-through-board-github-verbs-and-what-it-may-reach-is-the-intersection-of-its-request-its-authority-ceiling-and-its-roles-ceiling.md) 決定5、2026-11-29、issue #4045)。**
 
+**Status 追記: 伏せるものにもう1行足す —— 受験者には、commit の id から作業記録を引く verb(`read_task_log`)を出さない。実際の workspace の記録が読めると、測定が見破られ、対象ごとに条件がずれるため([ADR 0551](0551-a-worker-notes-open-points-while-working-and-ends-with-a-typed-task-log-and-the-why-is-written-there-alone.md) 決定10、2026-12-31、issue #5673)。**
+
 **Status 追記: 決定5 の「決着した pin の子のブランチの ref を外す」は [ADR 0276](0276-an-interview-examinee-solves-in-its-own-checkout-fetched-from-the-posed-head-and-a-settled-examinees-checkout-stays-as-the-record.md) で要らなくなった(2026-10-19)—— 受験者は出題の head から fetch した自分の checkout で解き、兄弟の checkout は床の外にある。決定6 の「出題が記録した head から分岐する」はそのまま(分岐の形が fetch になる)。**
 
 **Status 追記: 追記5 の「workspace を解決できなければ出題を拒む」は [ADR 0363](0363-drift-is-observed-by-the-pickup-gate-before-running-and-by-teardown-after-and-the-completion-gate-rejects-an-unresolvable-name.md) 決定1〜3 の Status 追記で置き換わった(2026-11-10、issue #3120)—— `pose_probe` は実環境の名前を解かずに出題の head を面接室へ書く。**

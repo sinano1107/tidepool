@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { passedCompletionView, renderPassedCompletionDoc, renderPrBodyContent, renderTreeContext } from "../src/completion-records.js";
+import { passedCompletionView, renderPassedCompletionDoc, renderTreeContext } from "../src/completion-records.js";
 
 it("木の文脈の描画は保存した欄名を保存した順に見出しにし、宣言の既定の欄名に読み替えない。木の文脈が無ければ null(ADR 0453 決定4)", () => {
   expect(
@@ -29,7 +29,7 @@ it("task の行の通した完了は、完了報告・描いた木の文脈・�
   });
 });
 
-it("人間の面の描画は、完了報告の後に盤面が戻した指示の file の節(path と commit)を置き、その後に木の文脈を描く(ADR 0466 決定9)", () => {
+it("通した完了の描画は、完了報告の後に盤面が戻した指示の file の節(path と commit)を置き、その後に木の文脈を描く(ADR 0466 決定9)", () => {
   expect(renderPassedCompletionDoc(PASSED, { report: "include" })).toBe(
     "## Completion report\n\nTidied the docs and the house rules.\n\n" +
       "## Instruction files reverted by the board\n\n- CLAUDE.md\n- docs/CLAUDE.md\n\nCommit abc123\n\n" +
@@ -39,10 +39,4 @@ it("人間の面の描画は、完了報告の後に盤面が戻した指示の 
     "## Instruction files reverted by the board\n\n- CLAUDE.md\n- docs/CLAUDE.md\n\nCommit abc123\n\n## Verification\n\nRead the docs back.",
   );
   expect(renderPassedCompletionDoc({ ...PASSED, instruction_files_reverted_by_board: null, tree_context: null }, { report: "omit" })).toBeNull();
-});
-
-it("根が書いた PR 本文は、報告の後に盤面が戻した指示の file の節だけを後ろに持ち、書いていなければ完了報告と木の文脈の描画になる(ADR 0453 決定6)", () => {
-  expect(renderPrBodyContent({ ...PASSED, pr_body: "Summary." })).toBe("Summary.\n\n## Instruction files reverted by the board\n\n- CLAUDE.md\n- docs/CLAUDE.md\n\nCommit abc123");
-  expect(renderPrBodyContent({ ...PASSED, pr_body: "Summary.", instruction_files_reverted_by_board: null })).toBe("Summary.");
-  expect(renderPrBodyContent({ ...PASSED, pr_body: null })).toBe(renderPassedCompletionDoc(PASSED, { report: "include" }));
 });

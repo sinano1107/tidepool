@@ -8,7 +8,6 @@ import { withDefinitions } from "./board-terms.js";
 import { type CiFailureLogs, checkoutMergeBase, ciFailureExcerpts } from "./ci-log.js";
 import type { Clock } from "./clock.js";
 import { commitsWithUnwrappedReferences, type MergeReferenceWarning } from "./commit-references.js";
-import { type PassedCompletion, renderPassedCompletionDoc, renderPrBodyContent } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import {
@@ -29,12 +28,12 @@ import { type HumanMergePathReview, humanMergePathChanges } from "./human-merge-
 import { changedInstructionFiles, judgedTip } from "./instruction-stop.js";
 import { declaredProtectedBranchRef, exactProtectedBranchRef, isRemoteBacked, taskIdOfBranch } from "./pickup-predicates.js";
 import { createPrReadFailures, describeStreak, extendStreak, type FailureStreak, isPastQuestionLine } from "./pr-read-failures.js";
+import { renderPrBody, renderPrTaskLog } from "./pr-text.js";
 import { openQuarantineQuestion, openQuarantineValues, parseWorkspaceContainmentValue, type QuarantineKind, quarantineAgent } from "./quarantine.js";
 import { type PrMergeQuestionContent, type PrMergeReason, type QuestionColumns, type QuestionKind, questionKindOf } from "./question-kind.js";
 import type { AuthorityProfile, InvalidAgentDefinitionError, MergeDial, RegistryCandidates, UnknownAgentError } from "./registry.js";
 import { registryUnreadableOpen } from "./registry-unreadable.js";
 import { repositoryLabel } from "./repo-access.js";
-import { withBridgedDecisions } from "./task-log-bridge.js";
 import { isSettled, unsettledSql } from "./task-status.js";
 import {
   ancestorsFromTop,
@@ -1292,11 +1291,11 @@ const LANDING_NOTICE =
 /** ADR 0396 決定5: 作者が人間になる PR を、人間が手で開いた PR と見分ける手がかり。 */
 const PR_OPENED_BY = "Opened by the tidepool board.";
 
-/** ADR 0453 決定6・7: 根が書いた PR 本文か、根自身の完了報告と保存した欄名の木の文脈 → 定型フッタ → `Closes #N` → 帰属の段落。末尾の PR_OPENED_BY も上限に数える(#4149)。 */
-function composePrBody(task: Pick<Task, "id" | "github_issue_number" | "pr_body"> & PassedCompletion, author: VerbAuthor): string {
+/** ADR 0453 決定6・7: 根が書いた PR 本文か、根自身の作業記録から組んだ文 → 定型フッタ → `Closes #N` → 帰属の段落。末尾の PR_OPENED_BY も上限に数える(#4149)。 */
+function composePrBody(db: Db, task: Task, author: VerbAuthor): string {
   const closes = task.github_issue_number == null ? [] : [`Closes #${task.github_issue_number}`];
   return composeGitHubBody({
-    content: renderPrBodyContent(task),
+    content: renderPrBody(db, task),
     trailer: [LANDING_NOTICE, ...closes, attribution(author, task.id), PR_OPENED_BY],
     taskId: task.id,
   });
@@ -1304,11 +1303,11 @@ function composePrBody(task: Pick<Task, "id" | "github_issue_number" | "pr_body"
 
 /** #4152 / ADR 0453 決定7: PR 本文の後に根のブランチへ入った task のコメント —— task ごとに見出し・記録・帰属の段落。まとめて上限に収まれば
  *  1つに、収まらなければ task ごとに分ける —— 切れるのは長い task 自身だけで、印はその task を名指し、後の task の記録は欠けない。 */
-function laterWorkComments(entries: Array<{ task: Pick<Task, "id" | "title"> & PassedCompletion; author: VerbAuthor }>): Array<{ taskIds: string[]; body: string }> {
+function laterWorkComments(db: Db, entries: Array<{ task: Task; author: VerbAuthor }>): Array<{ taskIds: string[]; body: string }> {
   const comments = entries.map(({ task, author }) => ({
     taskIds: [task.id],
     body: composeGitHubBody({
-      content: [`# ${task.title} (task ${task.id})`, renderPassedCompletionDoc(task, { report: "include" })].filter(Boolean).join("\n\n"),
+      content: `# ${task.title} (task ${task.id})\n\n${renderPrTaskLog(db, task)}`,
       trailer: [attribution(author, task.id)],
       taskId: task.id,
     }),
@@ -2507,10 +2506,10 @@ export function createLanding(deps: LandingDeps): Landing {
       if (pending.length === 0 || !deps.github) return;
       unposted = pending.map(({ id }) => id);
       const comments = laterWorkComments(
+        deps.db,
         pending.map(({ id, author }) => {
           const later = getTask(deps.db, id)!;
-          // BRIDGE(#5682): PR 本文と同じく、決定は木の文脈に添える(#5674 まで)
-          return { task: withBridgedDecisions(deps.db, later), author: authorOf(later, author) };
+          return { task: later, author: authorOf(later, author) };
         }),
       );
       const resolved = quietlyResolved(task);
@@ -3544,8 +3543,7 @@ export function createLanding(deps: LandingDeps): Landing {
           const title = wrapReferencesInBackticks(prTitleOf(deps.db, task));
           // 帰属の段落は根の assignee(未指定は既定 agent のポインタ、readAuthority と同じ引き方)を名指す。icon は push の前に読む ——
           // registry の読みが落ちても、push 済みで PR の無いブランチを残さない。人間の根は agent でなく、registry を引かない(ADR 0374 決定13)
-          // BRIDGE(#5682): 決定は木の文脈に添えて PR に載せる(#5674 まで)
-          const body = composePrBody(withBridgedDecisions(deps.db, task), authorOf(task, task.assignee ?? deps.defaultAgentName));
+          const body = composePrBody(deps.db, task, authorOf(task, task.assignee ?? deps.defaultAgentName));
           // PR の作成は push 済みのブランチに作成の要求だけを撃つ —— その失敗や所要時間は予告の範囲に入らない
           const refusal = await push(() => sha, expected);
           if (refusal) return refusal;
