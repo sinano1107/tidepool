@@ -4,6 +4,7 @@ import type { CompletionRecords, PassedCompletion } from "./completion-records.j
 import type { Db } from "./db.js";
 import { latestEventOfTask, listEvents } from "./events.js";
 import type { DecisionRecord, TaskLog } from "./task-log.js";
+import type { TaskType } from "./tasks.js";
 
 /** 判断ログの1行。 */
 export const decisionLine = ({ decision, why, rejected = [], caution }: Pick<DecisionRecord, "decision" | "why" | "rejected" | "caution">): string =>
@@ -14,7 +15,7 @@ export const decisionLine = ({ decision, why, rejected = [], caution }: Pick<Dec
 /** 完了報告と木の文脈。決定は入れない —— 判断ログの行を並べて読む読み手に2度届くので、木の文脈だけを読む口が `withBridgedDecisions` で足す。 */
 export function bridgedCompletion({ facts = [], findings = [], completion }: TaskLog): Pick<CompletionRecords, "completion_report" | "tree_context"> {
   const fields = [
-    { name: "checked", title: "Checked", lines: completion.checked.map(({ check, confidence }) => `${check} (confidence: ${confidence})`) },
+    { name: "checked", title: "Checked", lines: completion.checked.map(({ check, confidence }) => (confidence === undefined ? check : `${check} (confidence: ${confidence})`)) },
     { name: "not_done", title: "Not done", lines: completion.not_done },
     { name: "facts", title: "Facts", lines: facts.map(({ fact }) => fact) },
     { name: "findings", title: "Findings", lines: findings.map(({ finding, handling, reason, where }) => `${finding} (${[handling, where, reason].filter(Boolean).join(": ")})`) },
@@ -23,6 +24,14 @@ export function bridgedCompletion({ facts = [], findings = [], completion }: Tas
     completion_report: completion.conclusion,
     tree_context: fields.length > 0 ? fields.map(({ name, title, lines }) => ({ name, title, text: bullets(lines) })) : null,
   };
+}
+
+/** 人間の完了の完了報告と木の文脈。答えは項目の名前が無いと意味が読めないことがあるので、判明にまとめず、項目の名前の欄に1つずつ置く。work でない
+ *  task は木の文脈を書かない(ADR 0453 決定2)。 */
+export function bridgedHumanCompletion(type: TaskType, { facts = [], completion }: TaskLog): Pick<CompletionRecords, "completion_report" | "tree_context"> {
+  const { completion_report, tree_context } = bridgedCompletion({ completion });
+  const fields = [...(tree_context ?? []), ...facts.flatMap(({ fact, answers = [] }) => answers.map((item) => ({ name: item, title: item, text: fact })))];
+  return { completion_report, tree_context: type === "work" && fields.length > 0 ? fields : null };
 }
 
 /** 通した完了に、その task の作業記録の決定を木の文脈の欄として足す —— 判断ログの行を並べて読まない読み手(兄弟の子・受験者を採点する root・PR)の分。

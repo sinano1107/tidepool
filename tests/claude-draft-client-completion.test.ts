@@ -6,13 +6,13 @@ import { boardCallStream, boardCallSystemPrompt, CLI_ENVELOPE_USAGE, noUsageRere
 
 const db = openDb(":memory:");
 
-describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0453)", () => {
+describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0551)", () => {
   it("渡された答える項目を名前と問いでプロンプトに名指し、その欄の部分集合を起草として返す", async () => {
     const items = [
       { item: "proof", question: "What did you run and see?" },
       { item: "gotchas", question: "What surprised you?" },
     ];
-    const draft = { completion_report: "sensor mounted and reading", tree_context: { proof: "read the dashboard after mounting" } };
+    const draft = { conclusion: "sensor mounted and reading", checked: ["read the dashboard", "tugged the bracket"], not_done: ["the night reading"], answers: { proof: "read the dashboard after mounting" } };
     const calls: (string | undefined)[] = [];
     const client = new ClaudeDraftClient({
       ...noUsageReread,
@@ -27,12 +27,12 @@ describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0453)", () => {
       client.draftCompletion("mounted the sensor on the north wall, used the spare bracket", "English", items),
     ).resolves.toHaveProperty("output", draft);
 
-    expect(calls[0]).toContain("completion_report");
+    for (const field of ["conclusion", "checked", "not_done", "answers"]) expect(calls[0]).toContain(`"${field}" (`);
     for (const { item, question } of items) expect(calls[0]).toContain(`${item}: ${question}`);
   });
 
   it("PR 本文の形を渡されると、その形をプロンプトに載せて pr_body も起草し、渡されなければ求めない(ADR 0453 決定6)", async () => {
-    const draft = { completion_report: "charted", pr_body: "Charts the reef." };
+    const draft = { conclusion: "charted", pr_body: "Charts the reef." };
     const calls: (string | undefined)[] = [];
     const client = new ClaudeDraftClient({
       ...noUsageReread,
@@ -67,7 +67,7 @@ describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0453)", () => {
       db,
       exec: async (_command, _args, _env, input) => {
         calls.push(input);
-        return boardCallStream({ ...CLI_ENVELOPE_USAGE, result: JSON.stringify({ completion_report: "done" }) });
+        return boardCallStream({ ...CLI_ENVELOPE_USAGE, result: JSON.stringify({ conclusion: "done" }) });
       },
     });
 
@@ -88,7 +88,7 @@ describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0453)", () => {
       db,
       exec: async (_command, args) => {
         calls.push(args);
-        return boardCallStream({ ...CLI_ENVELOPE_USAGE, result: JSON.stringify({ completion_report: "o" }) });
+        return boardCallStream({ ...CLI_ENVELOPE_USAGE, result: JSON.stringify({ conclusion: "o" }) });
       },
     });
 

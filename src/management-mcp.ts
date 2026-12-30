@@ -345,8 +345,8 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     "get_task",
     {
       description: withDefinitions(`Get a task and its event history, newest first (event id descending). ${nextDescription("get_task", "events", "The task itself comes", getTaskResumesByKey)} ` +
-        "A completion_reported event is a completion the actor reported, with its completion report and tree context, and the fact_recorded and finding_recorded events before it, and the decision_logged events that carry a decision field, are the facts, findings and decisions of a worker's task log; task_completed only records " +
-        `that the task became done — the board writes it alone when a human lets through a completion it stopped. \`items_to_answer\`, on an unsettled task assigned to the human that is not a question, lists the items complete_task's tree_context may answer, each with its question; it is null while the workspace's declaration in the registry is invalid or cannot be read. \`pr_body_form\`, on such a task when it is a root that lands through a pull request and its workspace declares one, is the form of complete_task's pr_body: \`text\`, or the \`skill\` in the workspace's repository to follow. ${WAITING_ON_DESCRIPTION} ` +
+        "A completion_reported event is a completion the actor reported, with its completion report and tree context, and the fact_recorded and finding_recorded events before it, and the decision_logged events that carry a decision field, are the facts, findings and decisions of the actor's task log; task_completed only records " +
+        `that the task became done — the board writes it alone when a human lets through a completion it stopped. \`items_to_answer\`, on an unsettled task assigned to the human that is not a question, lists the items that complete_task's answers can take, each with its question; it is null while the workspace's declaration in the registry is invalid or cannot be read. \`pr_body_form\`, on such a task when it is a root that lands through a pull request and its workspace declares one, is the form of complete_task's pr_body: \`text\`, or the \`skill\` in the workspace's repository to follow. ${WAITING_ON_DESCRIPTION} ` +
         QUESTION_ANNOTATIONS_DESCRIPTION, "tier", "settled", "objection", "premiseBreach", "quarantine", "interview", "attachedChild", "heldCheckout"),
       inputSchema: { task_id: z.string().optional(), next: z.string().optional() },
     },
@@ -1132,8 +1132,9 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
   server.registerTool(
     "complete_task",
     {
-      description: withDefinitions("Complete a task assigned to the human. A task without a task branch can omit the completion report and tree context. A work task with a task branch " +
-        "requires completion_report, and pr_body when get_task has a pr_body_form and the branch has content to land; it takes its workbench in and deletes the workbench. " +
+      description: withDefinitions("Complete a task assigned to the human with its completion record. conclusion is always required. A task with a task branch also " +
+        "requires checked, and pr_body when get_task has a pr_body_form and the branch has content to land; it takes its workbench in and deletes the workbench. " +
+        "answers takes what the human has to say on the task's items to answer; leave out an item the human said nothing about. " +
         "A root or risk-flag child with a task branch raises a completion review. Set review_flag on another child with a task branch to review it individually. " +
         "When a review will be raised, review_by names one reviewer per review (omitted: the board's default reviewer agent) and review_tier requests its tier. " +
         `${TASK_ACK_DESCRIPTION} A completion that kept the workbench also returns its notice.`, "tier", "reviewFlag", "riskFlag"),

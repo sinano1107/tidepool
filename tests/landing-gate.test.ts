@@ -184,7 +184,7 @@ it("purely-local: 人間が付帯子を complete しても着地する", async (
   await completeIntegrationReviews(t, task.id);
   expect(await questions(t)).toEqual([]);
 
-  const completed = await api(t.baseUrl, "POST", `/api/tasks/${attached.id}/complete`, {});
+  const completed = await api(t.baseUrl, "POST", `/api/tasks/${attached.id}/complete`, { conclusion: "done" });
 
   expect(completed.status).toBe(200);
   expect(await questions(t)).toMatchObject([
@@ -212,7 +212,7 @@ it("待機中に付いた2つ目の付帯子が着地をもう一度待たせ、
   const events = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json;
   expect(events.filter((event: any) => event.kind === "landing_deferred")).toHaveLength(1);
 
-  await api(t.baseUrl, "POST", `/api/tasks/${repair.id}/complete`, {});
+  await api(t.baseUrl, "POST", `/api/tasks/${repair.id}/complete`, { conclusion: "done" });
 
   expect(await questions(t)).toMatchObject([
     { question_pending_local_merge_task_id: task.id },
@@ -255,7 +255,7 @@ it("決着済み分解子に付いた異議修理が未決着なら、親の着�
 
   expect(await questions(t)).toEqual([]);
 
-  await api(t.baseUrl, "POST", `/api/tasks/${repair.id}/complete`, {});
+  await api(t.baseUrl, "POST", `/api/tasks/${repair.id}/complete`, { conclusion: "done" });
 
   expect(await questions(t)).toMatchObject([
     { question_pending_local_merge_task_id: parent.id },
@@ -325,13 +325,13 @@ it("付帯子の付帯子(修理に付いたレビュー)も、根の着地を�
   const repairReview = attachChild(t, repair.id, "review the repair", "human");
 
   await completeViaMcp(t, task.id);
-  await api(t.baseUrl, "POST", `/api/tasks/${repair.id}/complete`, {});
+  await api(t.baseUrl, "POST", `/api/tasks/${repair.id}/complete`, { conclusion: "done" });
   await completeIntegrationReviews(t, task.id);
 
   // 修理は決着したが、その成果は根のブランチへ流れ込んでおり、そのレビューが未決着
   expect(await questions(t)).toEqual([]);
 
-  await api(t.baseUrl, "POST", `/api/tasks/${repairReview.id}/complete`, {});
+  await api(t.baseUrl, "POST", `/api/tasks/${repairReview.id}/complete`, { conclusion: "done" });
 
   expect(await questions(t)).toMatchObject([
     { question_pending_local_merge_task_id: task.id },
@@ -357,7 +357,7 @@ it("着地済みの根の下で自分が着地の根になった付帯子も、�
   await completeViaMcp(t, repair.id);
   expect((await questions(t)).filter((q: any) => q.status === "todo")).toEqual([]);
 
-  await api(t.baseUrl, "POST", `/api/tasks/${repairReview.id}/complete`, {});
+  await api(t.baseUrl, "POST", `/api/tasks/${repairReview.id}/complete`, { conclusion: "done" });
 
   expect((await questions(t)).filter((q: any) => q.status === "todo")).toMatchObject([
     { question_pending_local_merge_task_id: repair.id },

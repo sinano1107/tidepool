@@ -89,7 +89,7 @@ it.each([false, true])(
 it("human task の完了は統合点レビューを生成しない", async () => {
   t = await bootTidepool();
   const task = await registerWork(t, "human work", undefined, "human");
-  expect((await api(t.baseUrl, "POST", `/api/tasks/${task.id}/complete`, {})).status).toBe(200);
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${task.id}/complete`, { conclusion: "done" })).status).toBe(200);
   expect((await api(t.baseUrl, "GET", "/api/tasks")).json).toEqual([]);
 });
 

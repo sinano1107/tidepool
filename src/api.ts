@@ -1327,8 +1327,8 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     sendJson(res, result.value satisfies WireContract["POST /api/tasks/:id/take-in"]);
   });
 
-  // the completion-draft route (issue #13 / ADR 0453 決定2): same propose-don't-commit shape as
-  // /tasks/draft — drafts the completion records from a free-text/voice dump but
+  // the completion-draft route (issue #13): same propose-don't-commit shape as
+  // /tasks/draft — drafts the human's completion from a free-text/voice dump but
   // never completes the task itself; the human reviews/edits, then calls
   // /complete separately. `missing` names what /complete would refuse for this task.
   // Gated to `assignee === human` (code review, issue #13), same reasoning

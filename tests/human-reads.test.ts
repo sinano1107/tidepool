@@ -120,7 +120,7 @@ it("task 1件の読みは、停止と置いた根と GitHub の verb で書い�
   expect(await fields(interview)).toEqual([...notQuestion, "interview_room", "posed_head"].sort());
 });
 
-it("人間担当の task の読みは、registry が読めなくても、書き始めに記録した commit が clone に無くても答え、木の文脈の欄は null になる。タスクブランチの無い task は完了できる", async () => {
+it("人間担当の task の読みは、registry が読めなくても、書き始めに記録した commit が clone に無くても答え、答える項目は null になる。タスクブランチの無い task は完了できる", async () => {
   const db = openDb(":memory:");
   const registryDir = await makeRegistry();
   const deps = {
@@ -138,7 +138,7 @@ it("人間担当の task の読みは、registry が読めなくても、書き�
   expect(await items(started)).toBeNull();
   breakRegistry(registryDir);
   expect(await items(fresh)).toBeNull();
-  expect(await completeThroughHumanDoor(deps, fresh.id, {}, () => at, "webui")).toMatchObject({ ok: true, value: { status: "done" } });
+  expect(await completeThroughHumanDoor(deps, fresh.id, { conclusion: "done" }, () => at, "webui")).toMatchObject({ ok: true, value: { status: "done" } });
 });
 
 it("塞ぐ根は、保存された status が todo で人間担当でない行の一覧に、キューでも詳細でも載る —— 自分の子を待つ blocked の行と、祖先の question を待つ held の行にも載り、その status は変わらない", async () => {

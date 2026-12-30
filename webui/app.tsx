@@ -1284,7 +1284,10 @@ type HumanCompletionTask = Pick<WireContract['GET /api/tasks/:id'],
   'id' | 'title' | 'type' | 'assignee' | 'parent_id' | 'risk_flag' | 'interview_root_id' | 'has_task_branch' | 'workbench' | 'items_to_answer' | 'pr_body_form'>
   & { blocking: string | null };
 
-// ADR 0453 決定2: タスクブランチを持つ人間担当の work は完了報告が要る。答える項目(ADR 0551 決定4)は任意の欄で並べる(#5675 まで)。
+/** 1行に1件ずつ書く欄の、空でない行。 */
+const completionLines = (text: string | undefined) => (text ?? '').split('\n').map(TidepoolRules.normalizeText).filter(Boolean);
+
+// ADR 0551 帰結: 人間の完了は結論が、タスクブランチを持つなら確かめたことも要る。答える項目(決定4)は任意の欄で並べる。
 function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
   task: HumanCompletionTask;
   onCompleted: () => Promise<void> | void;
@@ -1308,13 +1311,15 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
     ...task, examinee: task.interview_root_id != null, review_flag: reviewFlag,
   });
   const showReviewControls = review.flag || review.designation;
-  const requiresRecords = task.type === 'work' && task.has_task_branch;
   const items = task.items_to_answer ?? [];
-  const completionFields = [
-    { name: 'completion_report', title: 'Completion report', required: true, guide: undefined },
-    ...items.map(({ item, question }) => ({ name: item, title: item, required: false, guide: question })),
+  // 答えの欄の名前は `answers.` を付けて分ける —— 項目の名前は workspace が決めるので、ほかの欄と重なりうる
+  const completionFields: Array<{ name: string; title: string; required: boolean; hint?: string; placeholder?: string }> = [
+    { name: 'conclusion', title: 'Conclusion', required: true, hint: 'The result against the completion criteria' },
+    { name: 'checked', title: 'Checked', required: task.has_task_branch, hint: 'What you checked, how, and what came out — one per line' },
+    { name: 'not_done', title: 'Not done', required: false, hint: 'What you did not check, and what is not met — one per line' },
+    ...items.map(({ item, question }) => ({ name: `answers.${item}`, title: item, required: false, hint: question })),
     // ADR 0453 決定6: 要るかは着地する中身で決まり、完了の扉が判じる —— ここでは必須と言い切らない
-    ...(task.pr_body_form ? [{ name: 'pr_body', title: 'PR body — required if the branch has content to land', required: false, guide: 'text' in task.pr_body_form
+    ...(task.pr_body_form ? [{ name: 'pr_body', title: 'PR body — required if the branch has content to land', required: false, placeholder: 'text' in task.pr_body_form
       ? task.pr_body_form.text
       : `the pull request's description, in the form of the repository's ${task.pr_body_form.skill} skill` }] : []),
   ];
@@ -1328,9 +1333,10 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
     try {
       const d = await api('POST /api/tasks/:id/complete/draft', { params: { id: task.id }, body: { dump: TidepoolRules.normalizeText(dump) } });
       // 下書きが埋めた欄だけを写す —— 人間が打った欄を空の下書きで消さない
-      const drafted = Object.fromEntries(completionFields
-        .map(({ name }) => [name, name === 'completion_report' ? d.completion_report : name === 'pr_body' ? d.pr_body : d.tree_context?.[name]])
-        .filter(([, value]) => value));
+      const drafted = Object.fromEntries(Object.entries({
+        conclusion: d.conclusion, checked: d.checked?.join('\n'), not_done: d.not_done?.join('\n'), pr_body: d.pr_body,
+        ...Object.fromEntries(Object.entries(d.answers ?? {}).map(([item, text]) => [`answers.${item}`, text])),
+      }).flatMap(([name, text]) => (text ? [[name, text]] : [])));
       setFields((current) => ({ ...current, ...drafted }));
       setMissing(d.missing);
     } catch (err) {
@@ -1342,14 +1348,15 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
     setBusy(true);
     setRefusal(null);
     try {
-      const completion_report = TidepoolRules.normalizeText(fields.completion_report ?? '');
-      const tree_context = Object.fromEntries(items
-        .map(({ item }) => [item, TidepoolRules.normalizeText(fields[item] ?? '')]).filter(([, value]) => value));
+      const answers = Object.fromEntries(items
+        .map(({ item }) => [item, TidepoolRules.normalizeText(fields[`answers.${item}`] ?? '')]).filter(([, value]) => value));
       const pr_body = TidepoolRules.normalizeText(fields.pr_body ?? '');
       const body = {
-        ...(completion_report && { completion_report }),
+        conclusion: fields.conclusion,
+        checked: completionLines(fields.checked),
+        not_done: completionLines(fields.not_done),
+        answers,
         ...(pr_body && { pr_body }),
-        ...(Object.keys(tree_context).length > 0 && { tree_context }),
         ...(review.flag && reviewFlag && { review_flag: true }),
         ...(review.designation && reviewBy.length > 0 && { review_by: reviewBy }),
         ...(review.designation && reviewTier && { review_tier: reviewTier }),
@@ -1369,15 +1376,12 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
     // DS の Dialog は高さを縛らないので、この面自身が巻き取る。
     <div style={{ padding: '20px 16px', maxHeight: '70vh', overflowY: 'auto' }}>
       <h1 style={{ fontSize: 'var(--text-xl)', margin: '0 0 2px' }}>Complete task</h1>
-      {(requiresRecords || task.blocking) && (
-        <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)', margin: '0 0 16px' }}>
-          {requiresRecords
-            ? <>"{task.title}" has a task branch — these are required: {completionFields.filter(({ required }) => required).map(({ title }) => title).join(', ')}</>
-            : <>"{task.title}" blocks {task.blocking} — these records are available to the parent when it resumes</>}
-        </p>
-      )}
+      <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)', margin: '0 0 16px' }}>
+        "{task.title}" — required: {completionFields.filter(({ required }) => required).map(({ title }) => title).join(', ')}
+        {task.blocking && <><br />It blocks {task.blocking} — these records are available to the parent when it resumes</>}
+      </p>
       {task.workbench && (
-        <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)', margin: '0 0 16px' }}>
+        <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)', margin: '0 0 16px', overflowWrap: 'anywhere' }}>
           Completing deletes the workbench at {task.workbench}, including ignored files.
         </p>
       )}
@@ -1391,9 +1395,9 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
       <Card style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         {/* 警告は DS の hint(muted)でも error(coral)でもない — 送る前に埋めれば済むので
             危険色は誇張になる。kit のモックと同じ sun-4 で言う */}
-        {completionFields.map(({ name: field, title, guide }) => (
+        {completionFields.map(({ name: field, title, hint, placeholder }) => (
           <div key={field}>
-            <Input label={title} multiline rows={2} placeholder={guide} value={fields[field] ?? ''}
+            <Input label={title} multiline rows={2} hint={hint} placeholder={placeholder} value={fields[field] ?? ''}
               onChange={(e) => setFields((f) => ({ ...f, [field]: e.target.value }))} />
             {missing.includes(field) && !fields[field] && (
               <span style={{ display: 'block', marginTop: 5, fontSize: 'var(--text-xs)', color: 'var(--sun-4)' }}>
@@ -1408,7 +1412,7 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
           <Select label="Review tier" options={tierOptions(tiers, "(reviewer's tier, then board default)")} value={reviewTier} onChange={(e) => setReviewTier(e.target.value)} />
         </>}
         {refusal && <TpRefusal text={refusal} />}
-        <Button variant="primary" size="lg" full disabled={busy || (requiresRecords && completionFields.some(({ name, required }) => required && TidepoolRules.whyBlank(fields[name] ?? '')))} onClick={submit}>Done</Button>
+        <Button variant="primary" size="lg" full disabled={busy || completionFields.some(({ name, required }) => required && TidepoolRules.whyBlank(fields[name] ?? ''))} onClick={submit}>Done</Button>
         <Button variant="ghost" size="lg" full disabled={busy} onClick={onClose}>Not yet</Button>
       </Card>
     </div>
@@ -1436,8 +1440,7 @@ function App() {
   const [editTaskCard, setEditTaskCard] = React.useState<BoardScreenTask | null>(null);
   const [cancelTaskCard, setCancelTaskCard] = React.useState<BoardScreenTask | null>(null);
   const [stopTaskCard, setStopTaskCard] = React.useState<BoardScreenTask | null>(null);
-  // issue #301: the your-tasks row whose completion dialog is open (a row that
-  // blocks a parent), or null when closed
+  // issue #301: the your-tasks row whose completion dialog is open, or null when closed
   const [completeHumanCard, setCompleteHumanCard] = React.useState<HumanCompletionTask | null>(null);
   const [deepLinkQuestionId, setDeepLinkQuestionId] = React.useState(
     () => new URLSearchParams(location.search).get('question'),
@@ -1769,19 +1772,11 @@ function App() {
     }
   };
 
-  // 親を塞ぐ task(#301)とタスクブランチを持つ task(ADR 0374 決定1)は完了の dialog を開く。
-  // ブランチの有無は task の読みが運ぶ。ほかは1タップで完了する。
+  // 要る欄を決めるタスクブランチの有無と、答える項目は task の読みが運ぶ
   const doneHuman = async (id: string) => {
-    const task = data!.humanTasks.find((t) => t.id === id);
+    const { title, blocking } = data!.humanTasks.find((t) => t.id === id)!;
     try {
-      const read = await api('GET /api/tasks/:id', { params: { id } });
-      if (task && (task.blocking || read.has_task_branch)) {
-        setCompleteHumanCard({ ...read, title: task.title, blocking: task.blocking });
-        return;
-      }
-      await api('POST /api/tasks/:id/complete', { params: { id }, body: {} });
-      say('success', 'task completed', id);
-      await refreshFull();
+      setCompleteHumanCard({ ...await api('GET /api/tasks/:id', { params: { id } }), title, blocking });
     } catch (err) {
       say('danger', 'complete failed', String((err as Error).message || err));
     }

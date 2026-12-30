@@ -7,7 +7,7 @@ import type { Cause } from "./cause.js";
 import type { CiFailureLogs } from "./ci-log.js";
 import { isClaudeModelAlias } from "./claude-model-alias.js";
 import type { MergeReferenceWarning } from "./commit-references.js";
-import { type CompletionInput, type CompletionRecords, completionReportRecords, type InstructionFilesReverted, type PassedCompletion, type PassedCompletionView, passedCompletionView, type ReportInput, type TreeContextField } from "./completion-records.js";
+import { type CompletionInput, type CompletionRecords, completionReportRecords, type HumanCompletionReport, type InstructionFilesReverted, type PassedCompletion, type PassedCompletionView, passedCompletionView, type TreeContextField } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
@@ -29,8 +29,8 @@ import type { MergeDial, RegistryCandidates, RosterAgent } from "./registry.js";
 import { RegistryUnreadableError } from "./registry-unreadable-error.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
-import { CONSTRAINTS_ITEM, checkTaskLog, type DecisionRecord, displayOrder, ITEMS_TO_ANSWER, type ItemToAnswer } from "./task-log.js";
-import { bridgedCompletion, decisionLine, withBridgedDecisions } from "./task-log-bridge.js";
+import { CONSTRAINTS_ITEM, checkTaskLog, type DecisionRecord, displayOrder, ITEMS_TO_ANSWER, type ItemToAnswer, type TaskLog, unknownItem } from "./task-log.js";
+import { bridgedCompletion, bridgedHumanCompletion, decisionLine, withBridgedDecisions } from "./task-log-bridge.js";
 import { isSettled, type TaskStatus, unsettledSql } from "./task-status.js";
 import { assertKnownTier, liveTierId, PRIORITIES, type Priority, proposalTierNames, type Tier, type TierId, tierNames } from "./tier.js";
 import {
@@ -2011,7 +2011,7 @@ export function pickupTask(db: Db, task: Task, actorId: string, now: Date, fill:
   })();
 }
 
-/** work を完了する worker は作業記録を(ADR 0551 決定1)、ほかの worker とタスクブランチを持つ人間の work は完了報告を書く(ADR 0453 決定2)。`items` は
+/** work を完了する worker と人間は作業記録を(ADR 0551 決定1・帰結)、ほかの worker は完了報告を書く(ADR 0453 決定2)。`items` は
  *  書き手が指示を受け取った時点の宣言(ADR 0453 決定4、`completionDeclarationOf`)で、省略は宣言の無い workspace の既定。 */
 export function completeTask(
   db: Db,
@@ -2046,13 +2046,14 @@ export function assertCompletable(db: Db, task: Task, input: CompletionInput = {
   if (isRca(db, task.id)) throw new DomainError("an RCA does not complete with complete_task: complete it with complete_rca");
   assertCompletionState(db, task);
   if (writesTaskLog(task)) return taskLogRecords(db, task, input, items, prBody);
-  // 人間の扉は宣言を知る前に入力を受けるので、宣言に無い項目はここで拒む
-  const unknown = Object.keys(input.tree_context ?? {}).filter((name) => !items.some(({ item }) => item === name));
-  if (unknown.length > 0) throw new DomainError(`tree_context has no field ${unknown.join(", ")}; the fields are ${items.map(({ item }) => item).join(", ")}`);
-  const { refused } = prBodyRecord(input.pr_body, prBody);
-  if (refused !== undefined) throw new DomainError(refused);
-  const { records, missing } = checkCompletionRecords(db, task, input, items, prBody);
-  if (missing.length > 0) throw new DomainError(`completion requires: ${missing.join(", ")}`);
+  if (task.assignee === HUMAN_ACTOR_ID) {
+    const { records, refused, missing } = checkHumanCompletion(db, task, input, items, prBody);
+    const reasons = [...refused, ...(missing.length > 0 ? [`completion requires: ${missing.join(", ")}`] : [])];
+    if (reasons.length > 0) throw new DomainError(reasons.join("; "));
+    return records;
+  }
+  const records = completionReportRecords(input.completion_report);
+  if (records.completion_report === null) throw new DomainError("completion requires: completion_report");
   return records;
 }
 
@@ -2117,26 +2118,35 @@ function taskLogRecords(db: Db, task: Task, { pr_body: given, ...input }: Comple
   };
 }
 
-/** ADR 0453 決定2: 作業記録を書かない完了の記録と、完了が拒む欠けた名前。完了の扉と、何も保存しない起草の補助が同じこれを読む。人間の work の
- *  木の文脈は、宣言された答える項目ごとの任意の本文(#5675 まで)。 */
-export function checkCompletionRecords(db: Db, task: Task, input: ReportInput, items: readonly ItemToAnswer[], prBody?: PrBodyDemand): { records: CompletionRecords; missing: string[] } {
-  const human = task.assignee === HUMAN_ACTOR_ID;
-  const { completion_report } = completionReportRecords(input.completion_report);
-  const missing: string[] = [];
-  if ((!human || (task.type === "work" && hasTaskBranch(db, task.id))) && !completion_report) missing.push("completion_report");
-  const fields = items.flatMap(({ item }): TreeContextField[] => {
-    const text = normalizeText(input.tree_context?.[item] ?? "");
-    return text ? [{ name: item, title: item, text }] : [];
+/** 人間の完了の記録と、完了が受け取れない理由(`refused`)と、欠けた欄の名前(`missing`)。完了の扉と、何も保存しない起草の補助が同じこれを読む。
+ *  ADR 0551 帰結: 必須は結論と、タスクブランチを持つなら確かめたことだけ。答える項目は空でも拒まず、空なら記録しない。字数の上限は worker にだけ掛かる。 */
+export function checkHumanCompletion(db: Db, task: Task, input: HumanCompletionReport, items: readonly ItemToAnswer[], prBody?: PrBodyDemand): { records: CompletionRecords; refused: string[]; missing: string[] } {
+  const texts = (values: string[] = []) => values.map(normalizeText).filter(Boolean);
+  const conclusion = normalizeText(input.conclusion ?? "");
+  const checked = texts(input.checked).map((check) => ({ check }));
+  const facts = items.flatMap(({ item }) => {
+    const fact = normalizeText(input.answers?.[item] ?? "");
+    return fact ? [{ fact, answers: [item] }] : [];
   });
+  const task_log: TaskLog = { facts, completion: { conclusion, checked, not_done: texts(input.not_done) } };
   const body = prBodyRecord(input.pr_body, prBody);
-  if (body.missing) missing.push("pr_body");
   return {
     records: {
-      completion_report,
-      tree_context: fields.length > 0 ? fields : null,
+      // BRIDGE(#5682): まだ移っていない読み手が読む完了報告と木の文脈
+      ...bridgedHumanCompletion(task.type, task_log),
+      task_log,
       ...body.record,
     },
-    missing,
+    // 人間の扉は宣言を知る前に入力を受けるので、宣言に無い項目はここで拒む
+    refused: [
+      ...Object.keys(input.answers ?? {}).filter((name) => !items.some(({ item }) => item === name)).map((name) => `answers: ${unknownItem(name, items)}`),
+      ...(body.refused === undefined ? [] : [body.refused]),
+    ],
+    missing: [
+      ...(conclusion ? [] : ["conclusion"]),
+      ...(hasTaskBranch(db, task.id) && checked.length === 0 ? ["checked"] : []),
+      ...(body.missing ? ["pr_body"] : []),
+    ],
   };
 }
 
@@ -6652,8 +6662,7 @@ export function listQueue(
 /** How a your-tasks row appears (issue #301): `blocking` names the parent this
  *  row is holding up — the ADR 0049 predicate applied to the row itself — or
  *  null when it holds up nobody. Presentation of this read口 only, not a column
- *  on `Task`: it decides which completion door the human surface opens (one tap
- *  vs. the completion dialog). */
+ *  on `Task`: the row and its completion dialog name that parent. */
 type YourTask = BoardTask & { blocking: string | null };
 
 /** The your-tasks list (issue #13): every unsettled `human`-assignee task,

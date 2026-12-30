@@ -2,9 +2,8 @@ import { FakeDraftClient } from "../tests/fakes.js";
 import { api, queueWork, type Tidepool } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
-// 親を塞ぐ human タスクの完了(issue #13 / #301)。孤立行のワンタップは
-// your-tasks-completion.spec.ts が持ち、こちらはもう一方の扉 —— 完了の下書きを
-// 挟む経路を押さえる。2つの扉の分岐がこのスライスの主題なので、両方に錘を置く。
+// 完了の下書きを挟む経路(issue #13 / #301)。親を塞ぐ human タスクで見る —— 完了で親が動くことも画面で確かめるため。
+// 下書きを使わない完了は your-tasks-completion.spec.ts が持つ。
 
 const ROOT = { type: "work", purpose: "p", completion_criteria: "c" } as const;
 const PARENT_TITLE = "parent work";
@@ -25,14 +24,15 @@ async function blockingTree(t: Tidepool): Promise<string> {
   return parent.id;
 }
 
-test("親を塞ぐ human タスクの Done は完了ダイアログを開き、draft を完了報告と答える項目の欄に写して送れる", async ({
+test("親を塞ぐ human タスクの Done は完了ダイアログを開き、draft を完了の欄に写して送れる", async ({
   boot,
   page,
 }) => {
   const draftClient = new FakeDraftClient();
   draftClient.scriptCompletionDraft({
-    completion_report: "greenhouse watered — criteria met",
-    tree_context: { verification: "read the moisture meter", dead_ends: "the hose kinked at the spigot" },
+    conclusion: "greenhouse watered — criteria met",
+    checked: ["read the moisture meter", "looked at the beds"],
+    answers: { dead_ends: "the hose kinked at the spigot" },
   });
   const t = await boot({ draftClient });
   const parentId = await blockingTree(t);
@@ -48,27 +48,26 @@ test("親を塞ぐ human タスクの Done は完了ダイアログを開き、d
   await page.getByLabel("How did it go?").fill("watered it, the hose kinked");
   await page.getByRole("button", { name: "Draft completion" }).click();
 
-  await expect(page.getByLabel("Completion report")).toHaveValue("greenhouse watered — criteria met");
-  await expect(page.getByLabel("verification")).toHaveValue("read the moisture meter");
+  await expect(page.getByLabel("Conclusion")).toHaveValue("greenhouse watered — criteria met");
+  await expect(page.getByLabel(/^Checked/)).toHaveValue("read the moisture meter\nlooked at the beds");
   await expect(page.getByLabel("dead_ends")).toHaveValue("the hose kinked at the spigot");
   await expect(page.getByLabel("choices")).toHaveValue("");
-  // タスクブランチを持たない人間の task は記録を求めない —— 欠けた欄の警告は出ない
   await expect(page.getByText("the draft found nothing for this")).toHaveCount(0);
 
   // 下書きし直しは、下書きが埋めた欄だけを写し、人間が打った欄を消さない
   await page.getByLabel("assumptions").fill("The watering schedule stays weekly.");
-  draftClient.scriptCompletionDraft({ completion_report: "greenhouse watered" });
+  draftClient.scriptCompletionDraft({ conclusion: "greenhouse watered" });
   await page.getByRole("button", { name: "Draft completion" }).click();
 
-  await expect(page.getByLabel("Completion report")).toHaveValue("greenhouse watered");
+  await expect(page.getByLabel("Conclusion")).toHaveValue("greenhouse watered");
   await expect(page.getByLabel("assumptions")).toHaveValue("The watering schedule stays weekly.");
-  await expect(page.getByLabel("verification")).toHaveValue("read the moisture meter");
+  await expect(page.getByLabel("dead_ends")).toHaveValue("the hose kinked at the spigot");
 
   await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
   await expect(page.getByText(CHILD_TITLE)).toHaveCount(0);
 });
 
-test("draft client 不在(503)でもダイアログは使え、欄が空のまま完了して親が blocked から外れる", async ({
+test("draft client 不在(503)でもダイアログは使え、結論だけで完了して親が blocked から外れる", async ({
   boot,
   page,
 }) => {
@@ -90,8 +89,7 @@ test("draft client 不在(503)でもダイアログは使え、欄が空のま�
   await page.getByRole("button", { name: "Draft completion" }).click();
   await expect(page.getByText("no draft — fill it in yourself")).toBeVisible();
 
-  // 下書きを諦めても欄は使える。空のままでも完了できる(human タスクの免除)
-  await expect(page.getByLabel("Completion report")).toHaveValue("");
+  await page.getByLabel("Conclusion").fill("signed it");
   await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
 
   await expect(page.getByText(CHILD_TITLE)).toHaveCount(0);

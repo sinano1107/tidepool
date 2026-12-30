@@ -90,7 +90,9 @@ type RecordOf<K extends "facts" | "decisions" | "findings"> = NonNullable<Parsed
 export type FactRecord = RecordOf<"facts">;
 export type DecisionRecord = Omit<RecordOf<"decisions">, "based_on"> & { based_on?: number[] };
 export type FindingRecord = RecordOf<"findings">;
-export type CompletionRecord = NonNullable<Parsed["completion"]>;
+type WorkerCompletion = NonNullable<Parsed["completion"]>;
+/** 確信度は worker だけが書く。人間には訊かないので、人間の確かめたことには無い(spec #5662「人間の完了と PR」)。 */
+export type CompletionRecord = Omit<WorkerCompletion, "checked"> & { checked: Array<{ check: string; confidence?: WorkerCompletion["checked"][number]["confidence"] }> };
 
 /** 検査を通った作業記録。 */
 export type TaskLog = Omit<Parsed, "completion"> & { completion: CompletionRecord };
@@ -127,7 +129,6 @@ export function checkTaskLog(input: unknown, { items, answeredByActs, isOwnNote,
   });
 
   const known = new Set(items.map(({ item }) => item));
-  const unknownItem = (name: string) => `${JSON.stringify(name)} is not an item of this task; the items are ${[...known].join(", ")}`;
   const answered = new Set<string>();
   const records: Array<[string, Record<string, unknown>]> = [
     ...facts.map((record, i): [string, typeof record] => [`facts[${i}]`, record]),
@@ -138,13 +139,13 @@ export function checkTaskLog(input: unknown, { items, answeredByActs, isOwnNote,
   for (const [at, { answers, notes }] of records) {
     for (const name of strings(list(answers))) {
       if (known.has(name)) answered.add(name);
-      else out.push(`${at}.answers: ${unknownItem(name)}`);
+      else out.push(`${at}.answers: ${unknownItem(name, items)}`);
     }
     for (const id of list(notes)) if (Number.isInteger(id) && !isOwnNote(id as number)) out.push(`${at}.notes: ${id} is not the event id of a note of this task`);
   }
   const nothing = strings(list(raw.nothing_to_report));
   for (const name of nothing) {
-    if (!known.has(name)) out.push(`nothing_to_report: ${unknownItem(name)}`);
+    if (!known.has(name)) out.push(`nothing_to_report: ${unknownItem(name, items)}`);
     else if (answered.has(name)) out.push(`nothing_to_report: ${name} is also answered by a record; keep one`);
   }
   if (raw.completion === undefined) out.push("completion: required to complete the task");
@@ -157,6 +158,9 @@ export function checkTaskLog(input: unknown, { items, answeredByActs, isOwnNote,
   if (first !== undefined) return { violations: [first, ...rest] };
   return { log: parsed.data as TaskLog, violations: [] };
 }
+
+/** 宣言に無い項目の名前を拒む文。worker と人間の完了が同じ文で拒む。 */
+export const unknownItem = (name: string, items: readonly ItemToAnswer[]): string => `${JSON.stringify(name)} is not an item of this task; the items are ${items.map(({ item }) => item).join(", ")}`;
 
 const fieldName = (path: readonly PropertyKey[]) => path.map((key, i) => (typeof key === "number" ? `[${key}]` : `${i > 0 ? "." : ""}${String(key)}`)).join("");
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);

@@ -707,7 +707,7 @@ it("discards an initial judgment when another objection joins the bundle while t
 it("人間担当の work の完了への異議は修理子だけを立て、帰責の対象外(ADR 0437 決定2)", async () => {
   const db = openDb(":memory:");
   const task = registerTask(db, { type: "work", title: "approve the invoice", purpose: "p", completion_criteria: "c", assignee: HUMAN_ACTOR_ID }, at, ...HUMAN_WEBUI);
-  await completeThroughHumanDoor({ db, pollNow: () => {} }, task.id, {}, () => at, "webui");
+  await completeThroughHumanDoor({ db, pollNow: () => {} }, task.id, { conclusion: "done" }, () => at, "webui");
   const [entry] = taskDecisionLog(db, task.id);
   const session = startTriage(db, at);
   raiseObjection(db, entry!.id, "require a second signature", at);

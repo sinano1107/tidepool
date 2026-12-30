@@ -716,10 +716,6 @@ export const itemsToAnswerDeclarationSchema = z.array(z.strictObject({ item: z.s
 const shapeIssues = ({ issues }: z.ZodError): string =>
   issues.map(({ path, message }) => (path.length > 0 ? `${path.join(".")}: ${message}` : message)).join("; ");
 
-/** Names that would collide in a human's completion (until #5675): with the other records in the list of missing records, and with what every
- *  object inherits. */
-const RESERVED_ITEM_NAMES = ["completion_report", "pr_body", "constructor"];
-
 /** Why a workspace entry's `items_to_answer` cannot be used, or undefined when it can —— an absent one can. */
 function whyInvalidItemsToAnswer(declared: unknown): string | undefined {
   if (declared === undefined) return undefined;
@@ -730,7 +726,8 @@ function whyInvalidItemsToAnswer(declared: unknown): string | undefined {
   for (const { item, question } of parsed.data) {
     const quoted = JSON.stringify(item);
     if (!/^[a-z][a-z0-9_]*$/.test(item)) return `${quoted} is not an item name; use lower-case letters, digits and underscores, starting with a letter`;
-    if (RESERVED_ITEM_NAMES.includes(item)) return `${quoted} is reserved`;
+    // a human's answers are read by item name, and every object already has this one
+    if (item === "constructor") return `${quoted} is reserved`;
     if (names.has(item)) return `the name ${quoted} is used twice`;
     names.add(item);
     if (whyBlank(question)) return `the question of ${quoted} is blank`;

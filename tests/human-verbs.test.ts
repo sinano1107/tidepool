@@ -1772,7 +1772,7 @@ function completeHumanTask(db: Db, taskId: string, outcome: string, pollNow: () 
   return completeThroughHumanDoor(
     { db, pollNow },
     taskId,
-    { completion_report: outcome },
+    { conclusion: outcome },
     () => NOW,
     "webui",
   );

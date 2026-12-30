@@ -226,7 +226,7 @@ it("branchless human work refuses a completion review designation and completes 
   expect(getTask(b.db, root.id)).toEqual(before);
   expect(kinds(b.db, root.id)).toEqual(["task_registered"]);
 
-  expect((await completeThroughHumanDoor(deps(b), root.id, {}, () => b.clock.now(), "webui")).ok).toBe(true);
+  expect((await completeThroughHumanDoor(deps(b), root.id, { conclusion: "done" }, () => b.clock.now(), "webui")).ok).toBe(true);
   expect(listChildren(b.db, root.id)).toEqual([]);
 });
 
@@ -651,7 +651,7 @@ it("タスクブランチを持つ H の完了は作業台の tip を包む comm
   const main = git(b.ws.path, "rev-parse", "main");
   const before = untouched(b, h);
 
-  expect(await complete(b, h, {})).toEqual(refused("completion requires: completion_report"));
+  expect(await complete(b, h, {})).toEqual(refused("completion requires: conclusion, checked"));
   expect(untouched(b, h)).toEqual(before);
   expect(existsSync(path)).toBe(true);
 

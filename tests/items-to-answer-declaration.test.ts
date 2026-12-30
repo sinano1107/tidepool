@@ -24,7 +24,6 @@ const REFUSED: Array<[string, unknown, string]> = [
   ["a duplicate name", [PROOF, { ...GOTCHAS, item: "proof" }], 'the name "proof" is used twice'],
   ["a name with an upper-case letter", [{ ...PROOF, item: "Proof" }], '"Proof" is not an item name'],
   ["a name that starts with a digit", [{ ...PROOF, item: "2nd" }], '"2nd" is not an item name'],
-  ["a name the completion report uses", [{ ...PROOF, item: "completion_report" }], '"completion_report" is reserved'],
   ["a name every object already has", [{ ...PROOF, item: "constructor" }], '"constructor" is reserved'],
   ["a blank question", [{ ...PROOF, question: "" }], 'the question of "proof" is blank'],
   ["something that is not a list", "verification", "expected array"],

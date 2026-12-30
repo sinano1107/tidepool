@@ -6,7 +6,7 @@
  *  import してよいのは leaf の語彙だけ(ADR 0133 決定3)。動的セグメントはテンプレート形(`:id`)を
  *  キーにする。 */
 import type { Cause } from "./cause.js";
-import type { InstructionFilesReverted, PrBodyDeclaration, ReportInput, TreeContextField } from "./completion-records.js";
+import type { HumanCompletionReport, InstructionFilesReverted, PrBodyDeclaration, TreeContextField } from "./completion-records.js";
 import type { HaltKind } from "./halt-kind.js";
 import type { IssueTextVerdict } from "./issue-text-verdict.js";
 import type { ItemToAnswer } from "./task-log.js";
@@ -635,8 +635,8 @@ export interface WireContract {
     risk_flag?: boolean;
     review_flag?: boolean;
   };
-  /** `tree_context` の欄名は task の `items_to_answer`。`missing` は完了が拒む欠けた名前 —— `pr_body` は、タスクブランチを持つ根なら着地する中身があるかを判じずに載せる(判じるのは完了)。 */
-  "POST /api/tasks/:id/complete/draft": ReportInput & { missing: string[] };
+  /** `answers` の欄名は task の `items_to_answer`。`missing` は完了が拒む欠けた名前 —— `pr_body` は、タスクブランチを持つ根なら着地する中身があるかを判じずに載せる(判じるのは完了)。 */
+  "POST /api/tasks/:id/complete/draft": HumanCompletionReport & { missing: string[] };
   /** ADR 0485 決定3: 盤面が持つ checkout の file の一覧(lstat、`.git` の下は出さない)—— 上限で止まれば complete が偽。 */
   "GET /api/tasks/:id/held-checkout": { entries: Array<{ path: string; size: number; kind: "file" | "symlink" | "other" }>; complete: boolean };
   /** ADR 0485 決定3: 一覧が出した regular file の中身 —— binary は大きさだけ、上限を超えれば先頭だけ(truncated)。 */

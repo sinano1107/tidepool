@@ -5,11 +5,12 @@ import { api, bootTidepool, type Tidepool } from "./harness.js";
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-it("POST /api/tasks/:id/complete/draft は下書きの記録と欠けた名前を返し、タスク自体は完了しない(issue #13 / ADR 0453)", async () => {
+it("POST /api/tasks/:id/complete/draft は下書きの記録と欠けた名前を返し、タスク自体は完了しない(issue #13)", async () => {
   const draftClient = new FakeDraftClient();
   draftClient.scriptCompletionDraft({
-    completion_report: "sensor mounted and reading",
-    tree_context: { known_issues: "greenhouse, north wall" },
+    conclusion: "sensor mounted and reading",
+    checked: ["read the dashboard"],
+    answers: { known_issues: "greenhouse, north wall" },
   });
   t = await bootTidepool({ draftClient });
 
@@ -28,7 +29,7 @@ it("POST /api/tasks/:id/complete/draft は下書きの記録と欠けた名前�
   });
   expect(res.status).toBe(200);
   // missing の中身は tests/draft.test.ts が言う —— ここは応答の写像だけ
-  expect(res.json).toMatchObject({ completion_report: "sensor mounted and reading", tree_context: { known_issues: "greenhouse, north wall" }, missing: expect.any(Array) });
+  expect(res.json).toMatchObject({ conclusion: "sensor mounted and reading", checked: ["read the dashboard"], answers: { known_issues: "greenhouse, north wall" }, missing: expect.any(Array) });
 
   // 下書きは complete させない — 人間が確認/編集してから /complete を別途呼ぶ
   expect((await api(t.baseUrl, "GET", `/api/tasks/${human.id}`)).json.status).toBe("todo");

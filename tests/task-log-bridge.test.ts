@@ -1,11 +1,12 @@
 import { expect, it } from "vitest";
+import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { passedCompletionView } from "../src/completion-records.js";
 import { openDb } from "../src/db.js";
 import { ITEMS_TO_ANSWER } from "../src/task-log.js";
 import { bridgedCompletion, decisionLine, withBridgedDecisions } from "../src/task-log-bridge.js";
-import { assertCompletable, completeTask, finishTask, getTask, reportCompletion, taskHistoryRows } from "../src/tasks.js";
+import { assertCompletable, completeTask, finishTask, getTask, registerTask, reportCompletion, taskHistoryRows } from "../src/tasks.js";
 import { boardReaders } from "./board-term-check.js";
-import { decomposeTaskViaWorker, WORK_COMPLETION } from "./harness.js";
+import { decomposeTaskViaWorker, HUMAN_WEBUI, WORK_COMPLETION } from "./harness.js";
 
 // BRIDGE(#5682): まだ移っていない読み手へ、作業記録から描く文。#5682 が file ごと消す。
 
@@ -32,6 +33,26 @@ it("完了は結論が完了報告に、ほかは種類ごとの欄になり、�
     { name: "findings", title: "Findings", text: "- leak (tracked: #12)\n- rust (left: cosmetic)" },
   ]);
   expect(bridgedCompletion({ completion: { ...completion, checked: [] } }).tree_context).toBeNull();
+});
+
+it("人間の完了は、確信度を言わず、答えを項目の名前の欄に1つずつ置く。work でなければ木の文脈は持たない", () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-30T00:00:00.000Z");
+  const input = { conclusion: "Charted.", checked: ["read it back"], answers: { dead_ends: "The lead line.\n\nIt snapped.", choices: "none" } };
+  const complete = (type: "work" | "review") => {
+    const task = registerTask(db, { type, title: "t", purpose: "p", completion_criteria: "c", assignee: HUMAN_ACTOR_ID }, at, ...HUMAN_WEBUI);
+    return completeTask(db, task, input, HUMAN_ACTOR_ID, at, "webui");
+  };
+
+  expect(complete("work")).toMatchObject({
+    completion_report: "Charted.",
+    tree_context: [
+      { name: "checked", title: "Checked", text: "- read it back" },
+      { name: "dead_ends", title: "dead_ends", text: "The lead line.\n\nIt snapped." },
+      { name: "choices", title: "choices", text: "none" },
+    ],
+  });
+  expect(complete("review")).toMatchObject({ completion_report: "Charted.", tree_context: null });
 });
 
 it("親が読む子の成果には決定も載り、その task 自身の history では決定は1行として1度だけ載る", () => {
