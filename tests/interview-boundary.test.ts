@@ -188,7 +188,7 @@ it("worker MCP の tool 一覧は type で決まる —— interview の root �
   const [childId] = await pose(root.id);
   expect((await tools(root.id)).sort()).toEqual([...ROOT_VERBS].sort());
   const unsplit = ordinary.filter((name) => name !== "decompose" && name !== "redecompose");
-  expect(await tools(childId)).toEqual(unsplit.filter((name) => name !== "record_knowledge" && name !== "define_memory_branch"));
+  expect(await tools(childId)).toEqual(unsplit.filter((name) => !["record_knowledge", "define_memory_branch", "read_task_log"].includes(name)));
 });
 
 it("root の tools/list の complete_interview の説明は、旧本文の採点の規律(rubric どおり・名を推測しない・rubric を曲げない・答案ごとの決め手)を運ぶ(ADR 0275 決定3)", async () => {
@@ -1784,9 +1784,9 @@ it("最後の受験者が読む get_current_task の全ページ・tools/list �
   for (const text of [SWEEP_POSE.rubric, opus46.model, sonnet55.model, haiku45.model, SIBLING_ANSWER, TREE_MEMORY, ROOT_MARK, DEFAULT_INTERVIEWER_NAME, "not shown to examinees", "面接室", roomOf(rootId), ".gitignore anything you want the targets", ...siblings]) {
     expect(read).not.toContain(text);
   }
-  // 写像: 本番の親なし work の tools/list(名前・説明文・schema)との差は分解の verb と記憶を書く verb だけ(ADR 0267 決定7 /
-  // ADR 0268 決定2)。どの verb を外すかは interview.test.ts の taskVerbSwap が言う
-  const withheld = ["decompose", "redecompose", "record_knowledge", "define_memory_branch"];
+  // 写像: 本番の親なし work の tools/list(名前・説明文・schema)との差は分解の verb と記憶を書く verb と、commit から作業記録を引く verb だけ
+  // (ADR 0267 決定7 / ADR 0268 決定2 / ADR 0551 決定10)。どの verb を外すかは interview.test.ts の taskVerbSwap が言う
+  const withheld = ["decompose", "redecompose", "record_knowledge", "define_memory_branch", "read_task_log"];
   expect(production.map((tool) => tool.name)).toEqual(expect.arrayContaining(withheld));
   // search_memory の説明は Memory の節が注入される読み手にだけ節を指す(ADR 0438 決定1)—— 記憶が見えない受験者は節を指さない文を読み、
   // 記憶が見える本番の work は節を指す文を読む。その1文のほかは同じ

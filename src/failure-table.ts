@@ -1363,6 +1363,16 @@ const REF_BASELINE_READS = {
   /** The task branch of another stop that an `approve` lets through, read once that answer is committed. Unreadable, that stop's question stays open,
    *  and the answer stands. */
   approvedStopTip: counted({ kind: "decided", adr: "0427 決定1" }, "gitTool"),
+  /** Which task wrote a commit, for `read_task_log`: the workspace's place, its git and the board's records. Unreadable, the verb says that it could
+   *  not check, not that no task wrote the commit. */
+  commitTaskLog: {
+    ...counted({ kind: "decided", adr: "0551 決定10" }, "gitTool", "host", "stopRaised", "drift", "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "refsMoved", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
   /** The deletion door's commit for a name that left the registry. Unreadable, the exit says so, not that the board found none. */
   deletionCommit: {
     ...counted({ kind: "decided", adr: "0427 決定1" }, "gitTool", "host"),
