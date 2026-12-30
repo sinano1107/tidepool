@@ -114,7 +114,9 @@ it("a root whose content is already on the protected branch completes without pr
   await completeIntegrationReviews(t, root.id);
 
   expect(await openedPayload(root.id)).toMatchObject({ pr_body_fallback: true });
-  expect(t.github.requests[0]?.body).toContain(`## Conclusion\n\ncharted\n\n## Checked\n\n- read it back (confidence: high)`);
+  // 組んだ文の形は tests/pr-text.test.ts が持つ —— ここは根の記録の中身が届くことだけ
+  expect(t.github.requests[0]?.body).toContain("charted");
+  expect(t.github.requests[0]?.body).toContain("read it back");
 });
 
 it("a root with no content completes without pr_body", async () => {

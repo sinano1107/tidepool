@@ -69,14 +69,13 @@ async function completeRepair(rootId: string): Promise<string> {
 const leaveFinding = (id: string, finding: string) =>
   recordTaskLog(t.db, getTask(t.db, id)!, { findings: [{ finding, handling: "left", reason: "cosmetic" }] }, "fake-worker", t.clock.now(), "worker");
 
-const repairSection = (id: string, title = "repair the login fix") =>
-  `# ${title} (task ${id})\n\n## Conclusion\n\ndone as specified\n\n## Checked\n\n- checked against the completion criteria (confidence: high)`;
-/** レビューが渡した指摘への答え —— 修理と見届けの両方が書く(ADR 0551 決定4・6)。 */
-const GIVEN_ANSWERED = "- the given findings\n  - Handling: fixed\n  - Reason: they are repaired";
-/** `split` は修理を立てた review: 初回の指摘も載る(spec #5662「人間の完了と PR」)。 */
-const reviewSection = (id: string, { split = false } = {}) =>
-  `# review: fix login (task ${id})\n\n## Conclusion\n\nthe deliverable meets its completion criteria\n\n## Checked\n\n- read the diff against the criteria (confidence: high)` +
-  (split ? `\n\n## Findings\n\n- a gap\n  - Handling: repair\n${GIVEN_ANSWERED}` : "");
+/** コメントごとの宛先と、task の見出しと帰属の段落を現れる順に。組んだ文の形と session の順は tests/pr-text.test.ts が持つ。 */
+const outlineOf = (from = 0) => commentsOf(from).map(({ ref, body }) => ({ ref, lines: body.match(/^(# .*|\S+ \S+ · task \S+ · tidepool)$/gm) }));
+
+const repairLines = (id: string, title = "repair the login fix") => [`# ${title} (task ${id})`, `🦀 fake-worker · task ${id} · tidepool`];
+const reviewLines = (id: string) => [`# review: fix login (task ${id})`, `🐡 fugu · task ${id} · tidepool`];
+/** 統合レビューの作業記録の結論 —— コメントがその task の記録から組まれた印。 */
+const REVIEW_CONCLUSION = "the deliverable meets its completion criteria";
 
 // #4152 / ADR 0453 決定7: PR が開いた後に根のブランチへ入った修理子の作業記録を、収束が PR の宣言の repo へ1つのコメントで足す
 it("PR が開いた後に merge back された修理子は、その作業記録から組んだ文と帰属の段落を載せたコメント1つになって PR に届く", async () => {
@@ -87,9 +86,8 @@ it("PR が開いた後に merge back された修理子は、その作業記録�
 
   const repairId = await completeRepair(root.id);
 
-  expect(commentsOf(before)).toEqual([
-    { ref: { path: workspace.path, number: root.pr_number }, body: `${repairSection(repairId)}\n\n🦀 fake-worker · task ${repairId} · tidepool` },
-  ]);
+  expect(outlineOf(before)).toEqual([{ ref: { path: workspace.path, number: root.pr_number }, lines: repairLines(repairId) }]);
+  expect(commentsOf(before)[0]!.body).toContain("done as specified");
 });
 
 // #4152 / ADR 0092・ADR 0455 決定6: 着地は統合レビューを待つので、その findings は PR より先に揃う —— PR が開いた収束で載り、次の収束では重ねない
@@ -100,9 +98,8 @@ it("根の統合レビューの findings は PR が開いた収束でコメン�
   const root = await landRoot();
   await nextPoll(t);
 
-  expect(commentsOf()).toEqual([
-    { ref: { path: workspace.path, number: root.pr_number }, body: `${reviewSection(root.reviewId)}\n\n🐡 fugu · task ${root.reviewId} · tidepool` },
-  ]);
+  expect(outlineOf()).toEqual([{ ref: { path: workspace.path, number: root.pr_number }, lines: reviewLines(root.reviewId) }]);
+  expect(commentsOf()[0]!.body).toContain(REVIEW_CONCLUSION);
 });
 
 // #4152 / ADR 0455 決定6: 統合レビューが分解した修理子は、根の完了の後・PR の作成の前に根のブランチへ入る —— PR が開いた収束で、統合レビューと完了の順に1つのコメントに
@@ -116,14 +113,11 @@ it("根の完了から PR の作成までに入った統合レビューの修理
   await completeIntegrationReviews(t, root.id);
 
   const prNumber = (await api(t.baseUrl, "GET", `/api/tasks/${root.id}`)).json.pr_number;
-  expect(commentsOf()).toEqual([
-    {
-      ref: { path: workspace.path, number: prNumber },
-      body:
-        `${repairSection(repairId, "add the null check")}\n\n## Findings\n\n${GIVEN_ANSWERED}\n\n🦀 fake-worker · task ${repairId} · tidepool\n\n` +
-        `${reviewSection(reviewId, { split: true })}\n\n🐡 fugu · task ${reviewId} · tidepool`,
-    },
+  expect(outlineOf()).toEqual([
+    { ref: { path: workspace.path, number: prNumber }, lines: [...repairLines(repairId, "add the null check"), ...reviewLines(reviewId)] },
   ]);
+  // review の decompose に渡した指摘がコメントに届く —— verb からの配線はこの seam にだけ現れる
+  expect(commentsOf()[0]!.body).toContain("a gap");
 });
 
 // spec #4144: 1つにまとめると GitHub の上限で切れるなら task ごとのコメントに分ける —— 切れるのは長い task 自身だけで印はその task を名指し、
@@ -143,7 +137,8 @@ it("まとめると上限を超えるなら task ごとのコメントに分け�
   expect(repairComment!.body.length).toBeLessThanOrEqual(GITHUB_BODY_MAX);
   expect(repairComment!.body).toContain(`The full text is in board task ${repairId}.`);
   expect(repairComment!.body.endsWith(`🦀 fake-worker · task ${repairId} · tidepool`)).toBe(true);
-  expect(reviewComment).toEqual({ ref: { path: workspace.path, number: prNumber }, body: `${reviewSection(reviewId, { split: true })}\n\n🐡 fugu · task ${reviewId} · tidepool` });
+  expect(outlineOf()[1]).toEqual({ ref: { path: workspace.path, number: prNumber }, lines: reviewLines(reviewId) });
+  expect(reviewComment!.body).toContain("a gap");
   expect(await commentEvents(root.id)).toEqual([
     { kind: "pr_comment_posted", pr_number: prNumber, task_ids: [repairId], comment_id: expect.any(Number) },
     { kind: "pr_comment_posted", pr_number: prNumber, task_ids: [reviewId], comment_id: expect.any(Number) },
@@ -161,9 +156,7 @@ it("取りやめた task は、作業記録を残していてもどのコメン�
 
   const repairId = await completeRepair(root.id);
 
-  expect(commentsOf(before)).toEqual([
-    { ref: { path: workspace.path, number: root.pr_number }, body: `${repairSection(repairId)}\n\n🦀 fake-worker · task ${repairId} · tidepool` },
-  ]);
+  expect(outlineOf(before)).toEqual([{ ref: { path: workspace.path, number: root.pr_number }, lines: repairLines(repairId) }]);
   expect(t.github.issueComments.some(({ body }) => body.includes(cancelled.id))).toBe(false);
 });
 
@@ -181,9 +174,7 @@ it("PR が開いた後に完了した統合レビューでない review は、�
 
   const repairId = await completeRepair(root.id);
 
-  expect(commentsOf(before)).toEqual([
-    { ref: { path: workspace.path, number: root.pr_number }, body: `${repairSection(repairId)}\n\n🦀 fake-worker · task ${repairId} · tidepool` },
-  ]);
+  expect(outlineOf(before)).toEqual([{ ref: { path: workspace.path, number: root.pr_number }, lines: repairLines(repairId) }]);
   expect(t.github.issueComments.some(({ body }) => body.includes(review.id))).toBe(false);
 });
 
@@ -207,9 +198,8 @@ it("GitHub がコメントを拒めば理由を根に1回だけ刻んで PR の�
   t.github.scriptCommentFailure(null);
   await nextPoll(t);
 
-  await vi.waitFor(() => expect(commentsOf()).toEqual([
-    { ref: { path: workspace.path, number: root.pr_number }, body: `${reviewSection(root.reviewId)}\n\n🐡 fugu · task ${root.reviewId} · tidepool` },
-  ]));
+  await vi.waitFor(() => expect(outlineOf()).toEqual([{ ref: { path: workspace.path, number: root.pr_number }, lines: reviewLines(root.reviewId) }]));
+  expect(commentsOf()[0]!.body).toContain(REVIEW_CONCLUSION);
 });
 
 // ADR 0289: purely-local の workspace の根はローカルに着地する —— PR が無く、コメントも無い

@@ -43,9 +43,11 @@ async function landRootAfterChild(issueNumber?: number, conclusion = "done as sp
 it("着地で開く PR の本文は、根自身の作業記録から組んだ文、定型フッタ、Closes、帰属の段落の順に並ぶ", async () => {
   const { root, body } = await landRootAfterChild(49);
 
-  expect(body).toBe(
-    `## Conclusion\n\ndone as specified\n\n## Checked\n\n- checked the report contents (confidence: high)\n\n## Decisions\n\n- kept the old form\n  - Why: its readers know it\n\n${NOTICE}\n\nCloses #49\n\n🦀 fake-worker · task ${root.id} · tidepool\n\nOpened by the tidepool board.`,
-  );
+  const [composed, footer] = body.split(NOTICE);
+  // 組んだ文の形は tests/pr-text.test.ts が持つ —— ここは根の記録の中身が届くことだけ
+  expect(composed).toContain("done as specified");
+  expect(composed).toContain("kept the old form");
+  expect(footer).toBe(`\n\nCloses #49\n\n🦀 fake-worker · task ${root.id} · tidepool\n\nOpened by the tidepool board.`);
   expect(body).not.toContain("child report marker");
 });
 

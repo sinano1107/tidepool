@@ -68,7 +68,7 @@ export interface PassedCompletionView {
   instruction_files_reverted_by_board?: InstructionFilesReverted;
 }
 
-/** ADR 0466 帰結: task の行の通した完了を描く唯一の描画 —— 戻した事実を報告に付けて運ぶ(決定9)。人間の面の描画もこの形から描く(作業記録を読む PR の文は `src/pr-text.ts`)。 */
+/** ADR 0466 帰結: task の行の通した完了を、agent に届く面と WebUI に描く描画 —— 戻した事実を報告に付けて運ぶ(決定9)。人間の面の描画もこの形から描く。PR の本文とコメントはここを通らず、作業記録から組んで決定9 の節を自分で持つ(`src/pr-text.ts`、ADR 0466 Status 追記)。 */
 export function passedCompletionView(task: PassedCompletion): PassedCompletionView {
   const reverted = task.instruction_files_reverted_by_board;
   return { completion_report: task.completion_report, tree_context: renderTreeContext(task.tree_context), ...(reverted && { instruction_files_reverted_by_board: reverted }) };
