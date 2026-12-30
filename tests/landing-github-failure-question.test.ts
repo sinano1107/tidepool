@@ -3,13 +3,13 @@ import { listEvents } from "../src/events.js";
 import { GitToolError } from "../src/git.js";
 import { GhProcessError, GitHubCallError, RunRerunRefusedError } from "../src/github.js";
 import { RemoteSideError } from "../src/github-auth.js";
-import { createLanding, lastPushedHead } from "../src/landing.js";
+import { createLanding, lastPushedHead, registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { cancelTaskDirectly, clearPendingAutoMerge, issueRepoOf, listBoard } from "../src/tasks.js";
 import { DeclaredRepoMismatchError, UnknownWorkspaceError, WorkspaceRepoMismatchError } from "../src/workspace.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, git, settleReviews, whenPrepared } from "./harness.js";
 import {
-  answerHoldOnPr, attachUnsettledChild, boardEvents, completeThroughTaskCheckout, escalatedRoot, finish, landingWork, mergeQuestions, openPushedPr, profile, promotionFailures, resolversOf,
+  answerHoldOnPr, answerPromotion, attachUnsettledChild, boardEvents, completeThroughTaskCheckout, escalatedRoot, finish, landingWork, mergeQuestions, openPushedPr, profile, promotionFailures, resolversOf,
 } from "./landing-fixture.js";
 
 // ADR 0549 決定3・4・6: 盤面が GitHub の側の失敗で PR を10分処理できなければ、宣言の repo ごとに確認 question が1枚立ち、読めれば盤面が閉じる。
@@ -322,8 +322,18 @@ async function resolvedPr(name: string) {
   return pr;
 }
 
+/** 昇格を断念し、倒れた merge question に `hold` と答えた PR #1 の根。走査が決着だけを読む(ADR 0225 の Status 追記)。 */
+async function abandonedPr(name: string) {
+  const pr = await queuedPr(name);
+  registerPrPromotionFailureQuestion(pr.db, pr.work, "push failed", pr.clock.now());
+  await answerPromotion(pr.db, pr.clock, pr.landing, pr.workspace, promotionFailures(pr.db, pr.work.id)[0]!, "abandon promotion");
+  await pr.landing.tick("auto_merge");
+  await answerHoldOnPr(pr);
+  return pr;
+}
+
 // ADR 0549 決定6
-it.each([["merge question の開いている", askedPr], ["`external` の", externalPr], ["解き手が外の変化を待つ", resolvedPr]] as const)("%s PR を走査が10分読めなければ question が立ち、読めれば閉じる", async (_, scene) => {
+it.each([["merge question の開いている", askedPr], ["`external` の", externalPr], ["解き手が外の変化を待つ", resolvedPr], ["昇格を断念した", abandonedPr]] as const)("%s PR を走査が10分読めなければ question が立ち、読めれば閉じる", async (_, scene) => {
   const pr = await scene("github-failure-scan");
   logged.mockClear();
   pr.github.scriptStateReadFailure(1, down());

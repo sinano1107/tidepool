@@ -17,7 +17,7 @@ const SETTLED_BY_OBSERVATION_COPY = {
   pr_merged: 'board merged · no answer recorded',
   pr_merge_observed: 'observed · PR merged',
   pr_close_observed: 'observed · PR closed',
-  auto_merge_requeued: 'observed · CI reported, so the PR went back to the auto-merge queue',
+  auto_merge_requeued: 'observed · the reason to ask went away, so the PR went back to the auto-merge queue',
   pr_promotion_observed: 'observed · PR promoted',
   conflict_settled_outside_observed: 'observed · conflict settled outside the board',
   task_branch_lost_observed: 'observed · task branch lost',
@@ -176,7 +176,6 @@ const QUEUE_WAIT_COPY = {
   protected_branch_ci: "waits for the protected branch's CI",
   conflict: 'waits for a merge conflict to be resolved',
   question: 'waits for your answer to an open question',
-  promotion_abandoned: 'is behind the protected branch, and the board does not push it because its promotion was abandoned',
   content_left_behind: CONTENT_LEFT_BEHIND_COPY,
 } satisfies Record<Extract<QueueReason, { waiting: unknown }>['waiting'], string>;
 /** 同じく失敗の文 —— 待ちと読み分けられるよう、`queueReasonText` が頭に failing と付ける。 */

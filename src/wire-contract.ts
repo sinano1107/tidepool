@@ -358,8 +358,6 @@ export type QueueWait =
   | "conflict"
   /** 開いている question の答え。 */
   | "question"
-  /** 昇格を断念した根には、要る追いつきを push しない。 */
-  | "promotion_abandoned"
   | "content_left_behind";
 
 /** 無人 merge の tick が PR をキューに残した失敗(ADR 0549 決定1・2)—— 直るまで消えない。 */

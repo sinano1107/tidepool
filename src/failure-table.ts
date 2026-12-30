@@ -614,8 +614,8 @@ const LANDING_TICKS = {
     // inside its PR, logged and still queued
     ...cells(decided("logged", "0229 決定1"), "namedPlaceSide", "gitTool", "host"),
   },
-  /** The outside-merge tick's scans, each over one PR: the changes a resolver or a workbench waits on, the open merge questions, the `external` PRs.
-   *  The destinations are as in `autoMergeTick`. */
+  /** The outside-merge tick's scans, each over one PR: the changes a resolver or a workbench waits on, the open merge questions, the `external` PRs,
+   *  and the PRs of abandoned roots. The destinations are as in `autoMergeTick`. */
   outsideScan: {
     remoteSide: decided("gitHubFailure", "0549 決定6"),
     declaredRepo: decided("stopRoot", "0399 決定5"),
