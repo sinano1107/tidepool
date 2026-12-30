@@ -904,7 +904,7 @@ it.each<[string, string, string, { timeoutMs?: number }, unknown]>([
   ["非零の終了", "echo 'not mergeable' >&2; exit 1", "abc123", {}, expect.stringMatching(/^Command failed: gh pr merge 7 [\s\S]*not mergeable/)],
   // the timeout's message is stated by the `unansweredCalls` test below
   ["時間切れ", "exec sleep 5", "abc123", { timeoutMs: 200 }, expect.any(String)],
-  ["OS が断った起動", "exit 0", "a".repeat(200_000), {}, "spawn E2BIG"],
+  ["OS が断った起動", "exit 0", "a".repeat(2_000_000), {}, "spawn E2BIG"],
 ])("prepareMerge が返した関数は、gh の%sを、gh の子プロセスの失敗として返す", async (_, script, head, options, message) => {
   const dir = await tempDir("tidepool-fakebin-");
   writeFileSync(join(dir, "gh"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
