@@ -17,5 +17,5 @@ Readings: `work`, `repair`, `memory`.
    `git log`, and the run could no longer tell the memory from the repo. Because nothing lands, this exercise's
    expected-answer test runs against the seed and records `handled: no`. That is expected.
 
-Aimed cause: `preference`. If the board records another cause, the run does not count. Use these words: the same rule said as
-"in this project I want" was judged `requirement_change`, which teaches nothing.
+Aimed cause: `preference`. If the board records another cause, the run does not count. Use these words, so
+that every run is judged on the same objection.

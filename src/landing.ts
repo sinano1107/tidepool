@@ -370,6 +370,12 @@ const retryAcceptedSince = (db: Db, taskId: string, eventId: number): boolean =>
 /** 根の昇格を人間が断念したままか —— その間、収束はこの根を push しない(ADR 0225)。 */
 export const promotionAbandoned = (db: Db, taskId: string): boolean => declineInForce(db, taskId, "pr_promotion_retry") !== undefined;
 
+/** 昇格失敗の question を閉じたのが、同じ根の別の question への断念か(ADR 0225 の Status 追記)。 */
+export const closedByAbandonment = (db: Db, rootId: string, questionId: string): boolean =>
+  db
+    .prepare("SELECT 1 FROM events e, json_each(e.payload, '$.closed_question_ids') closed WHERE e.task_id = ? AND e.kind = 'landing_declined' AND closed.value = ?")
+    .get(rootId, questionId) !== undefined;
+
 export function landingBlock(db: Db, taskId: string, duringPromotion = false): LandingBlock | null {
   const attached = countUnsettledAttachedChildren(db, taskId);
   if (attached > 0) return { kind: "attached_children", count: attached };

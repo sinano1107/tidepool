@@ -125,6 +125,7 @@ import {
   taskHistoryRows,
   taskVerbSwap,
   type Unstored,
+  writeNote,
 } from "./tasks.js";
 import { markTeardown, redecomposeStoppingResolver, runTeardown, type TeardownDeps, teardownStep } from "./teardown.js";
 import { readTiers } from "./tier.js";
@@ -972,6 +973,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "failure question the board raised when a session failed. " +
         "An interrupted_by_limit is an earlier session of the task whose history lists it, cut off by a limit before it finished: limit is usage for a model usage limit, " +
         "and otherwise names a resource: the session reached the limit the board sets on it for one session, and amount_at_that_time is that limit as it was then, which may have changed since; session_records is the records the board keeps of a session, such as its transcript. " +
+        (withheld.includes("note") ? "" : "A note is an open point this task wrote down with the note verb, or how one was answered. ") +
         "The histories and github_writes are read in rows: each child of a decision is one row (a decision without children is one row), and every other entry is " +
         "one row; the parent's rows come first, then github_writes, then this task's history. " +
         "github_writes lists the gh_issue_create, gh_issue_comment and gh_issue_edit calls that wrote to an issue or tried a dependency edge: those of this task's earlier sessions; " +
@@ -1139,6 +1141,22 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         );
         return { logged: true, event_id: eventId };
       }),
+  );
+
+  if (!withheld.includes("note")) server.registerTool(
+    "note",
+    {
+      description: "Record an open point of the work, or how one was answered, in a sentence or two, and keep working. " +
+        "Open: what the task, the code or the documents leave open or contradict, and what would answer it. " +
+        "Answered: the answer and what gave it. Not answered: what you went on with. " +
+        "If this task runs again in a later session, that session reads your notes in the order you wrote them. " +
+        BOARD_WRITE_LANGUAGE_RULE,
+      inputSchema: { body: requiredTextSchema },
+    },
+    async ({ body }) =>
+      runVerb(deps, attributedTaskId, "note", (task) => ({
+        event_id: writeNote(deps.db, task, body, attributedActorId(deps, task), deps.clock.now(), "worker"),
+      })),
   );
 
   if (!withheld.includes("decompose")) {
@@ -1740,7 +1758,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           `instead of rediscovering it. ${workerSight} You cannot edit or ` +
           "withdraw it. path is a \"/\"-separated hierarchy (e.g. build/tests). When you open a new branch, " +
           "define it first with define_memory_branch. source is exactly " +
-          "one of {event_id} (a board event id, such as one log_decision returned) or {commit} " +
+          `one of {event_id} (a board event id, such as one log_decision${withheld.includes("note") ? "" : " or note"} returned) or {commit} ` +
           "(a commit hash from this workspace's repository or your task branch). " +
           BOARD_WRITE_LANGUAGE_RULE,
         // the schema stays permissive: the exactly-one-source invariant is
@@ -2247,7 +2265,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
     {
       description:
         withDefinitions("List memory candidates with their cause, author, and source. include_invalidated adds invalidated " +
-        "candidates with their invalidation reason, successor, and invalidated_by: question_id when a human answered a proposal " +
+        "candidates with their invalidation reason (capability: it was wrong; environment / requirement_change: it went stale), successor, and invalidated_by: question_id when a human answered a proposal " +
         "(read its comment in list_memory_proposals), activity when a meta-review retired or replaced it, worker otherwise. A candidate superseded " +
           "by a successor a human wrote was approved with the human's amendment, or replaced by a consolidation the human amended; successor " +
           "shows the wording they approved instead. Candidates come in id order. " +
@@ -2388,7 +2406,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
         "candidate keeps the source the replaced entries share, and takes based_on_decision as its source when they share none. With " +
         "text.kind exemplar it is an Exemplar: give annotations instead of text.text; the replaced entries must share a source that " +
         "renders a case; an Exemplar candidate_id likewise needs replaces that share its source. op invalidate asks to drop the " +
-        "approved Behavior or Exemplar target_id, with no successor, for reason capability / environment / requirement_change. rationale is why you propose it (the question's context). " +
+        "approved Behavior or Exemplar target_id, with no successor, for reason capability (it was wrong) or environment / requirement_change (it went stale). rationale is why you propose it (the question's context). " +
         PROMOTION_RULE +
         " " +
         "The board applies the answer itself, so you can complete this task without waiting for it. Returns the question id. " +
@@ -2495,7 +2513,7 @@ function registerMemoryMoves(server: McpServer, deps: McpDeps, run: MetaReviewRu
     "invalidate_memory",
     {
       description: withDefinitions("Drop a candidate of any kind, a Knowledge entry, or a Definition with no successor. reason is " +
-        "capability / environment / requirement_change, or rejected — only for a candidate you judge should not be approved. " +
+        "capability (it was wrong), environment / requirement_change (it went stale), or rejected — only for a candidate you judge should not be approved. " +
         (side.judges
           ? "To replace an entry, use fold_memory, define_memory's supersedes, move_memory or move_memory_branch. " +
             "An approved Behavior or Exemplar cannot be invalidated here — propose it instead."

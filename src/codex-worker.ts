@@ -76,6 +76,7 @@ const BOARD_VERBS = [
   "list_agents",
   "complete_task",
   "log_decision",
+  "note",
   "decompose",
   "escalate",
   "declare_premise_breach",

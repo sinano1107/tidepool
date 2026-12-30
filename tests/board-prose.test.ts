@@ -31,6 +31,7 @@ import {
   whyNoReturnDestination,
 } from "../src/tasks.js";
 import { recordHumanStop } from "../src/watchdog.js";
+import { boardReaders } from "./board-term-check.js";
 import { definitionPart, recordPrompt } from "./fakes.js";
 import { abandonRepair, auditorRcaOn, decomposeTaskViaWorker, endLandingByWorkspaceDeletion, fileRepair, HUMAN_WEBUI, poseAccepted, QUIET_EXIT, skillCall, skillsInit, toolCall, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 import { makeRegistry } from "./registry-fixture.js";
@@ -1486,6 +1487,23 @@ it("自タスク外の発見の1文は、decompose を持つ読み手にだけ�
     expect(taskVerbSwap(db, task.id).withheld).toContain("decompose");
     expect(proseOf(task)).toContain(`${OUTSIDE_SCOPE}.`);
     expect(proseOf(task)).not.toContain(NEVER_DECOMPOSE);
+  }
+});
+
+/** メモの共通の指示(ADR 0551 決定1)。 */
+const NOTES =
+  "While you work, keep the open points of the work with `note`. When you meet something the task, the code or the documents leave open or contradict, " +
+  "write what is open and what would answer it. When it is answered, write a note with the answer and what gave it. When you go on without an answer, " +
+  "write what you went on with. Write each at that moment, not afterwards. When a subagent's result matters here, write that note yourself.";
+
+it("規則の節は、note を持つ読み手にだけ、未決の点とその答えをその時にメモせよと言う(ADR 0551 決定1 / ADR 0438 決定1)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-30T00:00:00.000Z");
+  const dirs = await boardDirs();
+  for (const [reader, task] of boardReaders(db, at)) {
+    const prose = reviewProse(db, dirs, task, spawn(db, task, at));
+    const holds = !taskVerbSwap(db, task.id).withheld.includes("note");
+    expect([reader, prose.includes(NOTES), prose.includes("`note`")]).toEqual([reader, holds, holds]);
   }
 });
 
