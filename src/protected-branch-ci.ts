@@ -148,6 +148,7 @@ export function createProtectedBranchCiWatch({ db, clock, github, resolveWorkspa
             await watch(workspace);
           } catch (error) {
             settleFailure("protectedBranchWatch", error, {
+              nextTick: () => {},
               logged: () => console.error(`[protected branch] could not read the CI of workspace ${name ?? "(default)"}'s protected branch; the next tick reads it again:`, error),
             });
           }
