@@ -535,12 +535,12 @@ it.each(named(DRIFT, BUG))("無人 merge の直前に今の宣言を %s で引�
   expect(mergeQuestions(db).map(({ purpose }) => purpose)).toEqual([expect.stringContaining(UNREADABLE_PATHS)]);
 });
 
-// ADR 0444 決定4
-it("無人 merge の直前に registry の止まりが立てば、読めない path に数えず、PR は question 無しでキューに残る", async () => {
+// ADR 0444 決定4 / ADR 0549 決定3: 止まりは自分の question を既に持つので、log に出さない
+it("無人 merge の直前に registry の止まりが立てば、読めない path に数えず、PR は question 無しで、log にも出さずにキューに残る", async () => {
   const { db, landing, github, logged } = await pathsUnresolvedAtMerge(REGISTRY_STOP);
 
   expect(mergeQuestions(db)).toEqual([]);
-  expect(logged.mock.calls).toEqual([[expect.stringContaining("it stays queued"), REGISTRY_STOP]]);
+  expect(logged).not.toHaveBeenCalled();
   expect(await readOnNextTick(landing, github)).toEqual([1]);
 });
 
