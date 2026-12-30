@@ -12,8 +12,8 @@ import { type PassedCompletion, renderPassedCompletionDoc, renderPrBodyContent }
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import {
-  appendEvent, type CiPursuitStop, type EventOrigin, type EventRowOf, 
-  latestEventId,latestEventOfTask, listEvents, listEventsOfKinds, type PrOutsideChange, parseEventRow, type ResolverBoardCancel, type ResourceStop,
+  appendEvent, type CiPursuitStop, type EventOrigin, type EventRowOf,
+  latestEventId, latestEventOfTask, listEvents, listEventsOfKinds, type PrOutsideChange, parseEventRow, type ResolverBoardCancel, type ResourceStop,
   type TaskScopedPayload, type UncheckedProtectedBranch,
 } from "./events.js";
 import { type ConflictedPath, diffTreeEntries, git, isAncestor, keepAroundRef, overlapsAnyOf, refsOrAbsent, requiredRef, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
