@@ -4,7 +4,7 @@ import { z } from "zod";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import { verifyAgentRepaired } from "./agent.js";
 import { type AgentAdmin, type AgentView, agentViewProviders } from "./agent-create.js";
-import { currentIngestLimit } from "./allotments.js";
+import { allotmentOf, currentIngestLimit, parseAllotmentStopValue } from "./allotments.js";
 import { type AssigneeDeps, assertAssigneeCanTake } from "./assignee.js";
 import { recordedAnswer } from "./board-call-usage.js";
 import type { BoardState } from "./board-state.js";
@@ -74,7 +74,6 @@ import type { AllotmentHit, ProcessContainers } from "./process-container.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import {
   allotmentHitSentence,
-  allotmentOf,
   cancelGateStops,
   DO_NOT_RUN_TASK,
   endSentence,
@@ -82,7 +81,6 @@ import {
   openAllotmentStop,
   openQuarantineQuestion,
   parseAgentWorkspacePair,
-  parseAllotmentStopValue,
   parseTableRowEffortValue,
   parseTableRowValue,
   parseWorkspaceContainmentValue,

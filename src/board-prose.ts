@@ -5,7 +5,7 @@ import { type BoardRef, beyondBranchWording } from "./beyond-branch.js";
 import { authorityScope, BOARD_TERMS, definitionsOf, withDefinitions } from "./board-terms.js";
 import { NO_REFERENCES_IN_COMMIT_MESSAGES } from "./commit-references.js";
 import type { Db } from "./db.js";
-import { type EventRow, getEvent, keptWorkRefPrefix, keptWorktreeRef, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionTurnObservationsBySpawn, sessionWindow, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
+import { type EventRow, getEvent, keptWorkRefPrefix, keptWorktreeRef, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionRan, sessionTurnObservationsBySpawn, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
 import { fenced } from "./fence.js";
 import { displayWorktreePath } from "./git.js";
 import type { GitHubVerb } from "./github-verbs.js";
@@ -183,14 +183,10 @@ ${tellsToCommit ? `${commitBeforeSessionEnds(holdsDecompose)}\n\n` : ""}${author
 ${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findingsHandling}${outsideScopeSentence(holdsDecompose)}${earlierSession && `\n\n${earlierSession}`}`;
 
 /** ADR 0468 決定8: 今の段階が始まった event(`instructed.since`、段階を言われない task は登録から)より後、この session の spawn より前に、
- *  走った session があるときだけ言う。ADR 0487 決定2・5: 0ターンと never-ran を除き、ターンが不明なら跡がある側に倒す。 */
+ *  走った session(`sessionRan`、ADR 0487 決定2)があるときだけ言う。 */
 function earlierSessionSentence(task: Task, instructed: ReturnType<typeof instructedReviewStage>, events: readonly EventRow[], turnsBySpawn: ReadonlyMap<number, boolean | undefined>): string {
   const since = instructed?.since ?? 0;
-  const earlierSession = events.some((e) => {
-    if (e.kind !== "worker_spawned" || e.id <= since) return false;
-    // ADR 0316 決定4: exit があれば never-ran ではない。
-    return turnsBySpawn.get(e.id) ?? (turnsBySpawn.has(e.id) || !sessionWindow(events, e).neverRan);
-  });
+  const earlierSession = events.some((e) => e.kind === "worker_spawned" && e.id > since && sessionRan(events, e, turnsBySpawn));
   if (!earlierSession) return "";
   // ADR 0463 決定1: read-only 保証を運ぶ type のタスクブランチは前の session の跡を運ばない
   const whereToLook = carriesReadOnly(task.type) ? "read what it left in the task history" : "inspect what it left on the task branch with `git log`";

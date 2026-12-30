@@ -4,7 +4,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { BoardCall } from "../src/board-call.js";
 import { enumerateHostSkills, enumerateToolsThrough, probeToolSurfaceCapability } from "../src/claude-worker.js";
 import { FakeContainerRuntime, FakeWorkerArea, recordingSpawn, ScriptedWorker } from "./fakes.js";
-import { api, type BootOptions, bootClaudeOn, bootTidepool, checkoutOf, claudeSpawnOf, failQuarantineQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, QUIET_EXIT, questions, queueWork, sessionId, shimGit, type Tidepool } from "./harness.js";
+import { api, type BootOptions, bootClaudeOn, bootTidepool, callAsTask, checkoutOf, claudeSpawnOf, failQuarantineQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, QUIET_EXIT, questions, queueWork, sessionId, shimGit, type Tidepool } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 /** 取り分の停止(GLOSSARY.md / ADR 0477 決定6): session が取り分に当たると回収し、worker の取り分という資源の
@@ -84,6 +84,10 @@ it("「取り分を広げた」は、導き直した取り分が広がってい�
 
   await vi.waitFor(() => expect(t.worker.started.map((x) => x.id)).toEqual([task.id, task.id]), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
   expect((await queueOrder()).indexOf(task.id)).toBeLessThan((await queueOrder()).indexOf(next.id));
+
+  // 走り直した session は、広げる前の値で切られたことを読む(ADR 0104 決定4)
+  const { history } = JSON.parse((await callAsTask(t, task.id, "get_current_task", {})).content[0].text);
+  expect(history).toEqual([{ id: expect.any(Number), interrupted_by_limit: { limit: "memory", amount_at_that_time: "4096 MiB of memory" } }]);
 });
 
 it("どちらの選択肢でもない回答は「取り分を広げた」と同じ検査に掛かる", async () => {

@@ -1437,6 +1437,13 @@ export function sessionTurnObservationsBySpawn(events: readonly EventRow[]): Rea
   return turnsBySpawn;
 }
 
+/** 後の session から見て、`spawned` の session が走ったか(ADR 0487 決定1・5): 0ターンと never-ran を除き、ターンが不明なら走った側に倒す。
+ *  `turnsBySpawn` は同じ `events` の `sessionTurnObservationsBySpawn`。 */
+export function sessionRan(events: readonly EventRow[], spawned: EventRow, turnsBySpawn: ReadonlyMap<number, boolean | undefined>): boolean {
+  // ADR 0316 決定4: exit があれば never-ran ではない。
+  return turnsBySpawn.get(spawned.id) ?? (turnsBySpawn.has(spawned.id) || !sessionWindow(events, spawned).neverRan);
+}
+
 /** `anchor` を含む session を開いた `worker_spawned`: anchor 自身が spawn ならそれ、そうでなければ anchor より前で最後に
  *  開いた同じ task の session で、その窓に anchor が入るもの —— 窓の外(session 無しに書かれた entry)なら undefined。
  *  `events` は同じ task の、payload を解いた event(pickup・spawn・exit・never-ran の決着があれば足りる —— `SESSION_WINDOW_KINDS`)。`sessionOf` と決定ログの一覧が共有する。 */
