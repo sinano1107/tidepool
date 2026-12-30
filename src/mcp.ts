@@ -1133,9 +1133,10 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     registerFinalVerb(
       name,
       {
-        description: `${description}${FIRST_CALL_SENTENCES}Answer the items you can; an item without an answer does not stop this call. ${TEXT_LIMIT_SENTENCE}${limits}${BOARD_WRITE_LANGUAGE_RULE}`,
-        // 形の違反も検査(`assertEndingLog`)が記録の違反と一緒に返すので、呼び出しの schema は何でも受ける(complete_task と同じ)
-        inputSchema: called ? z.looseObject({}) : (z.strictObject({ ...inputSchema.shape, ...endingLogShape, next: next.describe(NOTES_NEXT_DESCRIPTION) }) as z.ZodObject),
+        description: `${description}${FIRST_CALL_SENTENCES}Answer the items you can; an item without an answer does not stop this call. The second call requires ${Object.keys(inputSchema.shape).join(" and ")}. ${TEXT_LIMIT_SENTENCE}${limits}${BOARD_WRITE_LANGUAGE_RULE}`,
+        // ADR 0551 決定3: 形の違反も検査(`assertEndingLog`)が記録の違反と一緒に返すので、呼び出しの schema は何でも受ける。1回目は引数が無いので、
+        // `tools/list` の schema は verb の欄(どれも必須)を省けると言い、2回目に要ることは説明が言う
+        inputSchema: called ? z.looseObject({}) : (z.strictObject({ ...inputSchema.partial().shape,...endingLogShape, next: next.describe(NOTES_NEXT_DESCRIPTION) }) as z.ZodObject),
         terms,
         firstCall: (task, input) => itemsToAnswerReply(deps, task, name, input, declaration().items),
       },
@@ -1245,7 +1246,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       })),
   );
 
-  // 作業記録を書く task の分解の理由は「決定」1件の「なぜ」になり、記録の1欄の上限が掛かる(ADR 0551 決定11)
+  // 作業記録を書く task の分解の理由は「決定」1件の「なぜ」になり(ADR 0551 決定11)、記録の1欄の上限が掛かる(spec #5662「記録」)
   const decompositionInput = z.strictObject({ reason: writesLog ? logTextSchema : requiredTextSchema, children: decomposeChildrenSchema(deps.db, hasRoster) });
   const decompositionLimits =
     "reason takes at most 200 characters too: the board records the split as one decision of the task log, with the children's titles as what you decided and reason as why, " +

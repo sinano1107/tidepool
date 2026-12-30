@@ -31,7 +31,7 @@ import { RegistryUnreadableError } from "./registry-unreadable-error.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
 import { CONSTRAINTS_ITEM, checkEndingLog, checkTaskLog, type DecisionRecord, displayOrder, type EndingLog, ITEMS_TO_ANSWER, type ItemToAnswer, type TaskLogContext, type TaskLogVerb } from "./task-log.js";
-import { bridgedCompletion, decisionLine, withBridgedDecisions } from "./task-log-bridge.js";
+import { bridgedCompletion, decisionLine, recordsOutsideCompletions, withBridgedDecisions } from "./task-log-bridge.js";
 import { isSettled, type TaskStatus, unsettledSql } from "./task-status.js";
 import { assertKnownTier, liveTierId, PRIORITIES, type Priority, proposalTierNames, type Tier, type TierId, tierNames } from "./tier.js";
 import {
@@ -6813,13 +6813,16 @@ function limitReached(payload: QueueReturnPayload): LimitReached | null {
   }
 }
 
-/** 行の `id` はその行の event id(ADR 0322 決定2): 判断は decision_logged、停止と上限による中断とメモはその event、retry は interview_retried、分解外の子は登録 event。 */
+/** 行の `id` はその行の event id(ADR 0322 決定2): 判断は decision_logged、停止と上限による中断とメモと判明と指摘はその event、retry は interview_retried、分解外の子は登録 event。 */
 type TaskHistoryEntry = Exclude<LogHistoryEntry, { decision: string }> | ({ id: number } & (
   | { decision: string; children: HistoryChildContext[] }
   /** cause / evidence は停止の帰責があるときだけ(ADR 0310 決定5)。 */
   | { stopped_by_human: { reason: string; cause?: Cause; evidence?: string } }
   | { interrupted_by_limit: LimitReached }
   | { note: string }
+  /** BRIDGE(#5682): 完了せずに終わった session の作業記録の判明と指摘。 */
+  | { fact: string }
+  | { finding: string }
   /** retry が登録した Interview の root だけ(ADR 0248 決定3): 測り直す前の root と、その壊れた probe・rubric・破綻の理由・人間のコメント。 */
   | { retry_of: Omit<Extract<EventPayload, { kind: "interview_retried" }>, "kind"> }
   | { child_outside_the_decomposition: HistoryChildContext }
@@ -6874,7 +6877,7 @@ export function evidenceHistoryRows(db: Db, rootId: string, taskId: string) {
 
 /** 1つの task の worker が読む history(event の順)を、decision の子ごとに分けた行の列(ADR 0195: 兄弟の木の文脈の群が応答予算を超えても続きで読めるように)。
  *  子を持つ decision は子1件ごとに `{ decision, children: [子] }` の行になり、`id` はその子の登録 event。子の無い decision・完了・
- *  分解外の子・人間の停止・上限による中断・メモ(`readingChildId` の無い読みだけ)・retry が登録した Interview の root の `retry_of`(ADR 0248 決定3)は1行で、`id` はそれぞれの event。`readingChildId` は親の
+ *  分解外の子・人間の停止・上限による中断・メモ(`readingChildId` の無い読みだけ)・完了せずに終わった session の判明と指摘・retry が登録した Interview の root の `retry_of`(ADR 0248 決定3)は1行で、`id` はそれぞれの event。`readingChildId` は親の
  *  history を読む子: その子に `you` を付ける。受験者自身の history の failure と escalation の question は、盤面が人間に足した
  *  「この対象にだけ届く」と failure の Interview の帰結の一文だけを外す(issue #1932 / ADR 0263 決定9)。 */
 export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string): HistoryRow[] {
@@ -6907,6 +6910,8 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string)
     timeline.push({ eventId: retried.id, kind: "entry", value: { id: retried.id, retry_of } });
   }
   const events = listEvents(db, taskId);
+  // BRIDGE(#5682)
+  for (const record of recordsOutsideCompletions(events)) timeline.push({ eventId: record.id, kind: "entry", value: record });
   const judgments = stopJudgments(events);
   const turnsBySpawn = sessionTurnObservationsBySpawn(events);
   let opened: EventRow | undefined;

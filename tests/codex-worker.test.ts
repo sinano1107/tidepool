@@ -988,9 +988,8 @@ describe("CodexWorker (ADR 0098)", () => {
       "-C", f.workspace, "-m", "gpt-6.1-terra",
     ]));
     const config = call.args.filter((_, index) => call.args[index - 1] === "-c").join("\n");
-    // 前提の破綻と自タスク外の発見の2文(ADR 0121 / issue #631)
+    // 前提の破綻の1文(ADR 0121 / issue #631)
     expect(boardText(call.args)).toContain("When the premise of the decomposition decision your task rests on turns out to be false, declare a premise breach rather than working around it or escalating it.");
-    expect(boardText(call.args)).toContain("A finding outside your task's scope is not your task: write it as a finding of the task log, saying whether it is tracked or left, and never decompose it into a child.");
     expect(config).toContain('model_reasoning_effort="medium"');
     expect(config).toContain('default_permissions="tidepool-work"');
     expect(config).toContain('\":root\"=\"deny\"');

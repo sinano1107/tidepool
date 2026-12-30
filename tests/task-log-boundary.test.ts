@@ -141,7 +141,7 @@ it("1回目の後に盤面が終われば、失敗の質問がそのことを言
 
 const QUESTION = { context: "c", questions: [{ title: "which datum?", options: ["low", "mean"], recommendation: "low" }] };
 
-it("どの verb から始めても1回目は session に1回だけで、2回目は違う verb でも、答えの無い項目があっても、記録を残して終わる", async () => {
+it("どの verb から始めても1回目は session に1回だけで、2回目は違う verb でも、記録を残して終わる", async () => {
   t = await bootTidepool();
   const task = await registerWork(t, "survey the harbor");
   await t.clock.advance(HOUR);
@@ -160,18 +160,16 @@ it("どの verb から始めても1回目は session に1回だけで、2回目�
   expect((await eventsOf(task.id)).map(({ kind }) => kind).filter((kind) => records.includes(kind))).toEqual(records);
 });
 
-it("完了のほかの verb の2回目も、verb の欄と記録の違反を一度に返し、verb 自身の拒否でも記録を残さず、session は続く", async () => {
+it("完了のほかの verb の2回目も、検査の拒否でも verb 自身の拒否でも記録を残さず、session は続く", async () => {
   t = await bootTidepool();
   const task = await registerWork(t, "survey the harbor");
   await t.clock.advance(HOUR);
   await callOnce(task.id, {}, "decompose");
   const before = (await eventsOf(task.id)).length;
 
-  const invalid = { reason: "x".repeat(201), children: [{ title: "north" }], facts: [{ fact: "f", answers: ["tides"] }], completion: WORK_COMPLETION.completion };
-  const refused = await callOnce(task.id, invalid, "decompose");
-  expect(refused.isError).toBe(true);
-  for (const line of ["reason: 201 characters", "children[0].purpose: ", 'facts[0].answers: "tides"', 'Unrecognized key: "completion"']) expect(refused.content[0].text).toContain(`\n- ${line}`);
   const facts = [{ fact: "the chart names no datum" }];
+  const refused = await callOnce(task.id, { reason: "the basins share nothing", facts }, "decompose");
+  expect([refused.isError, refused.content[0].text]).toEqual([true, expect.stringContaining("\n- children: ")]);
   expect((await callOnce(task.id, { context: "c", questions: [], facts }, "escalate")).isError).toBe(true);
   expect(await eventsOf(task.id)).toHaveLength(before);
   expect((await taskOf(task.id)).status).toBe("in_progress");
@@ -192,4 +190,31 @@ it("tools/list は work の読み手にだけ、終える verb に作業記録�
       expect([reader, name, "facts" in (inputSchema.properties ?? {})]).toEqual([reader, name, work]);
     }
   }
+});
+
+it("tools/list は、作業記録を書く task の終える verb にどの欄も必須と言わず、2回目に要る欄を説明で言う。1回で終わるレビューの verb の欄は必須のまま", async () => {
+  t = await bootTidepool();
+  const own: Record<string, string[]> = {
+    decompose: ["reason", "children"],
+    redecompose: ["reason", "children"],
+    escalate: ["context", "questions"],
+    declare_premise_breach: ["reason"],
+    continue_decomposition: ["line"],
+    hand_conflict_to_human: ["analysis"],
+  };
+  const listed = { work: new Set<string>(), review: new Set<string>() };
+  for (const [reader, task] of boardReaders(t.db, t.clock.now())) {
+    if (task.type !== "work" && task.type !== "review") continue;
+    const client = await rawMcpClient(t.mcpBaseUrl, task.id);
+    const { tools } = await client.listTools();
+    await client.close();
+    for (const { name, description, inputSchema } of tools.filter(({ name }) => name in own || (name === "complete_task" && task.type === "work"))) {
+      listed[task.type].add(name);
+      expect([reader, name, inputSchema.required ?? []]).toEqual([reader, name, task.type === "work" ? [] : own[name]]);
+      if (task.type === "work" && name in own) expect(description).toContain(`The second call requires ${own[name]!.join(" and ")}. `);
+    }
+  }
+  expect([...listed.work].sort()).toEqual([...TASK_LOG_VERBS].sort());
+  // conflict の引き渡しは解き手(work)だけが持つ
+  expect([...listed.review].sort()).toEqual(Object.keys(own).filter((name) => name !== "hand_conflict_to_human").sort());
 });

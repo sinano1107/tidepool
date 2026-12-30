@@ -1,7 +1,9 @@
 import { expect, it } from "vitest";
+import { z } from "zod";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
-import { completeTask, continueDecomposition, declarePremiseBreach, getTask, logDecision, redecompose, registerTask, type Task, writeNote } from "../src/tasks.js";
+import { ITEMS_TO_ANSWER, logTextSchema } from "../src/task-log.js";
+import { assertEndingLog, completeTask, continueDecomposition, declarePremiseBreach, getTask, logDecision, redecompose, registerTask, type Task, writeNote } from "../src/tasks.js";
 import { boardReaders } from "./board-term-check.js";
 import { decomposeTaskViaWorker, HUMAN_WEBUI, humanDecomposeTaskViaWebui, WORK_COMPLETION } from "./harness.js";
 
@@ -101,6 +103,21 @@ it("文字列でない pr_body は型の違いとして、作業記録の違反�
     const given = { ...WORK_COMPLETION, facts: [{ fact: " " }], pr_body: ["Summary."] as unknown as string };
     expect(refusal(() => completeTask(db, task, given, "deckhand", at, "worker", undefined, demand))).toEqual(["- facts[0].fact: must not be blank", "- pr_body must be a string"]);
   }
+});
+
+it("完了のほかの終わり方は、答えの無い項目があっても通り、完了の記録を拒み、verb の欄と記録の違反を一緒に返す", () => {
+  const { db, task } = board();
+  const shape = { reason: logTextSchema, children: z.array(z.object({ title: z.string() })) };
+  const ending = (input: object) => assertEndingLog(db, task, "decompose", shape, input, ITEMS_TO_ANSWER);
+  const valid = { reason: "r", children: [{ title: "north" }], facts: [{ fact: "f" }] };
+  expect(ending(valid)).toEqual(valid);
+  expect(refusal(() => ending({ ...valid, completion: COMPLETION }))).toEqual(['- Unrecognized key: "completion"']);
+  expect(refusal(() => ending({ reason: long, facts: [{ fact: " " }], findings: [{ finding: "a", handling: "left" }] }))).toEqual([
+    "- reason: 201 characters; at most 200 fit. Split it into records or shorten it.",
+    "- children: Invalid input: expected array, received undefined",
+    "- facts[0].fact: must not be blank",
+    "- findings[0].reason: required when handling is left",
+  ]);
 });
 
 const spec = (title: string) => ({ title, purpose: "p", completion_criteria: "c" });
