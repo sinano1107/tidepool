@@ -3,6 +3,7 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { appendEvent } from "../src/events.js";
 import { lastPushedHead } from "../src/landing.js";
 import { recordPrNumber } from "../src/tasks.js";
+import { stampTaskRecord } from "../src/workspace.js";
 import {
   api,
   attachChild,
@@ -97,6 +98,21 @@ it("PR が動いていない理由を、一覧と単体ビューの根の行が�
 
   const rows = (await api(t.baseUrl, "GET", "/api/tasks")).json;
 
+  expect(rows.find((row: any) => row.id === queued.id).landing_wait).toEqual(wait);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${queued.id}`)).json.landing_wait).toEqual(wait);
+});
+
+it("無人 merge の tick が PR をキューに残した理由を、一覧と単体ビューの根の行が運ぶ(ADR 0549 決定2)", async () => {
+  const workspace = await makeWorkspace("sandbox");
+  t = await bootTidepool({ workspace });
+  // 完了時レビューが todo で残るので、着地の門が閉じている
+  const queued = queuedForAutoMerge(t.db, t.clock.now(), "tako");
+  stampTaskRecord(t.db, queued.id, workspace);
+
+  await t.clock.advance(60 * 1000);
+
+  const wait = { queue_reason: { waiting: "landing_gate" } };
+  const rows = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   expect(rows.find((row: any) => row.id === queued.id).landing_wait).toEqual(wait);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${queued.id}`)).json.landing_wait).toEqual(wait);
 });

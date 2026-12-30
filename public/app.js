@@ -4675,10 +4675,32 @@ const PROTECTED_BRANCH_WAIT_COPY = {
   unreported: "whose CI has not reported"
 };
 const LANDING_CONFLICT_COPY = "conflicts with the protected branch \u2014 answer merge and the board resolves it, then answer merge again once CI is green";
-const landingWaitText = ({ ci_repair, ci_protected_branch_wait: wait, content_left_behind }) => [
-  ci_repair && "waits for its CI repair",
+const CI_REPAIR_WAIT_COPY = "waits for its CI repair";
+const CONTENT_LEFT_BEHIND_COPY = "some finished work is missing from what would merge";
+const QUEUE_WAIT_COPY = {
+  ci: "waits for its CI to pass",
+  landing_gate: "waits for attached children or objections to settle",
+  ci_repair: CI_REPAIR_WAIT_COPY,
+  ci_rerun: "waits for the CI jobs the board re-ran",
+  catch_up: "waits for the board to merge the protected branch in and re-run its CI",
+  retest_turn: "waits for another PR that is re-running its CI first",
+  protected_branch_ci: "waits for the protected branch's CI",
+  conflict: "waits for a merge conflict to be resolved",
+  question: "waits for your answer to an open question",
+  promotion_abandoned: "is behind the protected branch, and the board does not push it because its promotion was abandoned",
+  content_left_behind: CONTENT_LEFT_BEHIND_COPY
+};
+const QUEUE_FAILURE_COPY = {
+  pr_unreadable: "the board cannot read the PR from GitHub",
+  head_uncomparable: "the board cannot compare the head it pushed with the finished work",
+  step_failed: "the board hit an error while handling the PR, and tries again every minute"
+};
+const queueReasonText = (reason) => "waiting" in reason ? QUEUE_WAIT_COPY[reason.waiting] : `failing: ${QUEUE_FAILURE_COPY[reason.failing]}`;
+const landingWaitText = ({ ci_repair, ci_protected_branch_wait: wait, content_left_behind, queue_reason }) => [
+  ci_repair && CI_REPAIR_WAIT_COPY,
   wait && `waits for the protected branch, ${PROTECTED_BRANCH_WAIT_COPY[wait.result]}`,
-  content_left_behind && "some finished work is missing from what would merge"
+  content_left_behind && CONTENT_LEFT_BEHIND_COPY,
+  queue_reason && queueReasonText(queue_reason)
 ].filter(Boolean).join(" \xB7 ");
 const waitedDependencyText = (waited) => {
   const from = waited.inherited_from;
@@ -5225,6 +5247,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
   const review = completionReviewLine(task);
   const settled = TidepoolRules.isSettled(task.status);
   const [yetToLand, setYetToLand] = React.useState(false);
+  const [landingWait, setLandingWait] = React.useState("");
   const [interview, setInterview] = React.useState(null);
   const [humanStops, setHumanStops] = React.useState([]);
   const [workbench, setWorkbench] = React.useState(null);
@@ -5244,6 +5267,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
     setPlacedRoots([]);
     setGithubWrites([]);
     setYetToLand(false);
+    setLandingWait("");
     setIssueTexts([]);
     api("GET /api/tasks/:id", { params: { id: task.id } }).then((full) => {
       setHumanStops(full.human_stops);
@@ -5252,6 +5276,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
       setPlacedRoots(full.placed_roots);
       setGithubWrites(full.github_writes);
       setYetToLand(full.yet_to_land ?? false);
+      setLandingWait(landingWaitText(full.landing_wait ?? {}));
       setWaitingOn(full.waiting_on ?? []);
       setDeliveryStop(full.delivery_stopped_by);
       if (full.workbench) setWorkbench({ path: full.workbench, commands: full.workbench_commands ?? [] });
@@ -5260,7 +5285,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
     });
   }, [task.id]);
   const meta = { fontSize: "var(--text-2xs)", fontFamily: "var(--font-mono)", color: "var(--text-muted)", margin: "0 0 8px", overflowWrap: "anywhere" };
-  return /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px", display: "flex", flexDirection: "column", gap: 10 } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-lg)", margin: "0 0 2px" } }, task.title), /* @__PURE__ */ React.createElement("p", { style: meta }, task.id, " \xB7 ", task.type), review && /* @__PURE__ */ React.createElement("p", { style: meta }, review), humanStops.map((row) => /* @__PURE__ */ React.createElement("p", { key: row.id, style: meta }, "stopped by human \xB7 ", row.reason, row.cause && ` \xB7 ${row.cause}: ${row.evidence}`)), origin && /* @__PURE__ */ React.createElement("p", { style: meta, "data-testid": "origin" }, "placed from ", /* @__PURE__ */ React.createElement(IdChip, { id: origin, style: { display: "inline-block", verticalAlign: "bottom" } })), placedRoots.map((root) => /* @__PURE__ */ React.createElement("p", { key: root.id, style: meta, "data-testid": "placed-root" }, "placed in another workspace \xB7 ", /* @__PURE__ */ React.createElement(IdChip, { id: root.id, style: { display: "inline-block", verticalAlign: "bottom" } }), " ", root.title, " \xB7 ", root.status)), interview && /* @__PURE__ */ React.createElement("p", { style: meta, "data-testid": "interview-room" }, "interview room: ", interview.room, /* @__PURE__ */ React.createElement("br", null), "posed head: ", interview.head), waitingOn.map((waited, i) => /* @__PURE__ */ React.createElement("p", { key: waitedForText(waited), style: { ...meta, color: "var(--text-secondary)" }, "data-testid": "waiting-on" }, waitedForDetail(waitingOn, i, (id) => /* @__PURE__ */ React.createElement(IdChip, { id, style: { display: "inline-block", verticalAlign: "bottom" } })))), deliveryStop && !waitingOn.some((waited) => stoppedBy(waited, deliveryStop)) && /* @__PURE__ */ React.createElement("p", { style: { ...meta, color: "var(--text-secondary)" }, "data-testid": "delivery-stop" }, DELIVERY_STOP_DETAIL_COPY(/* @__PURE__ */ React.createElement(IdChip, { id: deliveryStop, style: { display: "inline-block", verticalAlign: "bottom" } }))), workbench && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", { style: meta }, "workbench: ", workbench.path), workbench.commands.map((command) => /* @__PURE__ */ React.createElement("div", { key: command, style: { display: "flex", alignItems: "center", gap: 8 } }, /* @__PURE__ */ React.createElement("code", { style: { ...meta, margin: 0, flex: 1, userSelect: "all" } }, command), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", "aria-label": `copy ${command}`, onClick: () => {
+  return /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px", display: "flex", flexDirection: "column", gap: 10 } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-lg)", margin: "0 0 2px" } }, task.title), /* @__PURE__ */ React.createElement("p", { style: meta }, task.id, " \xB7 ", task.type), review && /* @__PURE__ */ React.createElement("p", { style: meta }, review), landingWait && /* @__PURE__ */ React.createElement("p", { style: meta, "data-testid": "detail-landing-wait" }, "landing \xB7 ", landingWait), humanStops.map((row) => /* @__PURE__ */ React.createElement("p", { key: row.id, style: meta }, "stopped by human \xB7 ", row.reason, row.cause && ` \xB7 ${row.cause}: ${row.evidence}`)), origin && /* @__PURE__ */ React.createElement("p", { style: meta, "data-testid": "origin" }, "placed from ", /* @__PURE__ */ React.createElement(IdChip, { id: origin, style: { display: "inline-block", verticalAlign: "bottom" } })), placedRoots.map((root) => /* @__PURE__ */ React.createElement("p", { key: root.id, style: meta, "data-testid": "placed-root" }, "placed in another workspace \xB7 ", /* @__PURE__ */ React.createElement(IdChip, { id: root.id, style: { display: "inline-block", verticalAlign: "bottom" } }), " ", root.title, " \xB7 ", root.status)), interview && /* @__PURE__ */ React.createElement("p", { style: meta, "data-testid": "interview-room" }, "interview room: ", interview.room, /* @__PURE__ */ React.createElement("br", null), "posed head: ", interview.head), waitingOn.map((waited, i) => /* @__PURE__ */ React.createElement("p", { key: waitedForText(waited), style: { ...meta, color: "var(--text-secondary)" }, "data-testid": "waiting-on" }, waitedForDetail(waitingOn, i, (id) => /* @__PURE__ */ React.createElement(IdChip, { id, style: { display: "inline-block", verticalAlign: "bottom" } })))), deliveryStop && !waitingOn.some((waited) => stoppedBy(waited, deliveryStop)) && /* @__PURE__ */ React.createElement("p", { style: { ...meta, color: "var(--text-secondary)" }, "data-testid": "delivery-stop" }, DELIVERY_STOP_DETAIL_COPY(/* @__PURE__ */ React.createElement(IdChip, { id: deliveryStop, style: { display: "inline-block", verticalAlign: "bottom" } }))), workbench && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", { style: meta }, "workbench: ", workbench.path), workbench.commands.map((command) => /* @__PURE__ */ React.createElement("div", { key: command, style: { display: "flex", alignItems: "center", gap: 8 } }, /* @__PURE__ */ React.createElement("code", { style: { ...meta, margin: 0, flex: 1, userSelect: "all" } }, command), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", "aria-label": `copy ${command}`, onClick: () => {
     navigator.clipboard?.writeText(command).catch(() => {
     });
   } }, "Copy")))), task.status === "in_progress" && /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, onClick: onStop }, "Stop session"), settled || task.status === "in_progress" ? takesLeaveCiRed(task) && (!settled || task.status === "done" && yetToLand) && /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, onClick: onEdit }, "Edit") : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, onClick: onAddChild }, "Add child"), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, onClick: onPlace }, "Place in another workspace"), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, onClick: onEdit }, "Edit")), !settled && /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, onClick: onCancel }, "Cancel task"), githubWrites.map((write) => /* @__PURE__ */ React.createElement("p", { key: write.id, style: meta, "data-testid": "github-write" }, /* @__PURE__ */ React.createElement(GitHubWriteLine, { write }))), issueTexts.map((text) => /* @__PURE__ */ React.createElement("div", { key: text.url ?? text.part, "data-testid": "issue-text" }, /* @__PURE__ */ React.createElement("p", { style: { ...meta, margin: "0 0 2px" } }, text.heading, text.awaiting_approval ? " \xB7 awaiting approval" : !text.delivered && " \xB7 not delivered to the worker"), text.url && /* @__PURE__ */ React.createElement("p", { style: { ...meta, margin: "0 0 2px", overflowWrap: "anywhere" } }, text.url), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", whiteSpace: "pre-wrap", overflowWrap: "anywhere", color: text.delivered ? "var(--text-secondary)" : "var(--text-muted)" } }, text.text))), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, onClick: onClose }, "Close"));

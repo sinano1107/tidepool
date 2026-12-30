@@ -596,14 +596,15 @@ const WRITE_TARGET_PASS = {
 
 /** The landing's ticks. A failure that is logged is met again by the next tick. */
 const LANDING_TICKS = {
-  /** The auto-merge tick, over one queued PR, which stays queued. `nextTick` says nothing: what stopped the PR has its own question. */
+  /** The auto-merge tick, over one queued PR, which stays queued. `nextTick` says nothing: what stopped the PR has its own question. So does
+   *  `loggedStop`, which still logs it. */
   autoMergeTick: {
     remoteSide: decided("logged", "0229 決定3"),
     declaredRepo: decided("stopRoot", "0399 決定5"),
     // The check that throws it stopped the workspace
     rememberedRepo: decided("nextTick", "0378 決定8"),
     ghVersion: decided("nextTick", "0402 決定3"),
-    stopRaised: copied("logged", 3840),
+    stopRaised: copied("loggedStop", 3840),
     ...cells(copied("logged", 5112), "drift", "remoteMismatch"),
     // #5077 asks again whether these reach a human
     unclassified: decided("logged", "0229 決定1"),
