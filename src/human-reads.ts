@@ -40,7 +40,8 @@ function undeclaredFields<Fields extends { [field: string]: (() => unknown) | un
 }
 
 /** 盤面の一覧の読みが使う依存。 */
-type BoardReadDeps = Pick<HumanSurfaceDeps, "db" | "workspace" | "resolveWorkspace" | "registryCandidates" | "defaultAgentName" | "auditorName" | "interviewerName">;
+type BoardReadDeps = Pick<HumanSurfaceDeps, "db" | "workspace" | "resolveWorkspace" | "registryCandidates" | "defaultAgentName" | "auditorName" | "interviewerName"> &
+  Partial<Pick<HumanSurfaceDeps, "landing">>;
 
 /** 閉じた根に塞がれた子(ADR 0265 決定6)の述語。scheduler と同じ1本。registry を読み、読めなければその読み込みが盤面全体の停止を立てる(ADR 0403 決定5)。 */
 const blockingRootFor = ({ db, resolveWorkspace, workspace }: Pick<HumanSurfaceDeps, "db" | "resolveWorkspace" | "workspace">) => blockingRootOf(db, buildWorkspaceResolver(resolveWorkspace, workspace));
@@ -234,7 +235,7 @@ export function readBoard<Omitted extends "landing_state" | "landing_wait" | "di
           ...undeclaredFields(
             {
               landing_state: () => landingState(db, row),
-              landing_wait: () => landingWait(db, row, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)),
+              landing_wait: () => landingWait(db, row, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace), deps.landing),
               // 直接の cancel が倒す未決着の根(ADR 0384 決定4)
               falling_roots: () => fallingRoots(db, row, blockingRoot),
               // 直接の cancel が捨てる成果(ADR 0271 決定5)。その門は保存された行で判定する —— 応答の行の status と assignee は表示用に導いた値
@@ -278,7 +279,7 @@ export async function readTask<Omitted extends "landing_state" | "landing_wait" 
         github_writes: () => githubWrites(db, task.id),
         ...(task.type !== "question" && {
           landing_state: () => landingState(db, task),
-          landing_wait: () => landingWait(db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)),
+          landing_wait: () => landingWait(db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace), deps.landing),
           // ADR 0516 決定8: 完了した根でも、着地が終わるまでは「CI の赤を追わない」を編集できる
           yet_to_land: () => yetToLand(db, task.id),
         }),

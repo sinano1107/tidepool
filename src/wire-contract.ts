@@ -339,6 +339,45 @@ export interface LandingWait {
   content_left_behind?: true;
 }
 
+/** 無人 merge の tick が PR をキューに残した待ち(ADR 0549 決定1・2)—— 相手が動けば消える。 */
+export type QueueWait =
+  /** この head の CI の結果。 */
+  | "ci"
+  /** 着地の門 —— 付帯子か異議の決着。 */
+  | "landing_gate"
+  /** 決着していない CI 修理子(か宛先の question)。 */
+  | "ci_repair"
+  /** 盤面が頼んだ、失敗した・cancel されたジョブの再実行。 */
+  | "ci_rerun"
+  /** 保護ブランチを取り込んで CI を走らせ直す、盤面の push。 */
+  | "catch_up"
+  /** 別の PR の走らせ直しの順番。 */
+  | "retest_turn"
+  | "protected_branch_ci"
+  /** conflict の追いつきか解き手。 */
+  | "conflict"
+  /** 開いている question の答え。 */
+  | "question"
+  /** 昇格を断念した根には、要る追いつきを push しない。 */
+  | "promotion_abandoned"
+  | "content_left_behind";
+
+/** 無人 merge の tick が PR をキューに残した失敗(ADR 0549 決定1・2)—— 直るまで消えない。 */
+export type QueueFailure =
+  | "pr_unreadable"
+  /** 盤面が最後に push した head の内容を比べられない。 */
+  | "head_uncomparable"
+  /** 処理の途中の手が落ちた。 */
+  | "step_failed";
+
+export type QueueReason = { waiting: QueueWait } | { failing: QueueFailure };
+
+/** 根の行の着地の待ち。`queue_reason` は無人 merge のキューにいる PR を最後の tick が残した理由(ADR 0549 決定2)—— 盤面が起動してから最初の tick までと、
+ *  ほかの欄が同じ理由を言うときは無い。 */
+export interface RootLandingWait extends LandingWait {
+  queue_reason?: QueueReason;
+}
+
 /** 着地 question の注釈(ADR 0092 決定4, src/landing.ts の landingAnnotation)。question 行にだけ載り、着地 question なら非 null で
  *  `blocked_by` は着地の門が閉じている理由、一般 question は null。`blocked_by` が null でも、`content_left_behind` などの待ちがある間 `merge` は拒まれる。
  *  `conflict_awaits_merge` は、`blocked_by` が null で積み残しも無く、PR が保護ブランチと conflict していて、盤面が人間の `merge` の回答を契機に
@@ -419,7 +458,7 @@ export interface WireContract {
       /** question でない行だけ: 着地の状態(question 行の `landing` 注釈とは別物)。 */
       landing_state?: LandingState | null;
       /** question でない行だけ: PR を開いた根の、PR が動いていない理由(無ければ null)。 */
-      landing_wait?: LandingWait | null;
+      landing_wait?: RootLandingWait | null;
     }
   >;
   "GET /api/tasks/:id": BoardTask & {
@@ -441,6 +480,7 @@ export interface WireContract {
     free_text?: boolean;
     settled_by_observation?: SettledByObservation | null;
     landing_state?: LandingState | null;
+    landing_wait?: RootLandingWait | null;
     /** question でない行だけ: 完了した成果がまだ着地していないか(`WaitedFor` の同名の欄と同じ)。 */
     yet_to_land?: boolean;
     /** question 行は cancel option の、それ以外はその task の直接 cancel の、捨てられる done の work(ADR 0271 決定4)。 */

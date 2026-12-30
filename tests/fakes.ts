@@ -123,6 +123,7 @@ export const unusedLanding: Landing = {
   async observeAutoMergeOutcomes() {},
   reviewMergePaths() { return undefined; },
   async tick() {},
+  queueReasonOf() { return undefined; },
   protectedBranchRerunSpent() { return undefined; },
   async cancelResolverBeforePickup() {
     return false;

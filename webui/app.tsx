@@ -162,13 +162,38 @@ const PROTECTED_BRANCH_WAIT_COPY = {
 } satisfies Record<NonNullable<import('../src/wire-contract').LandingWait['ci_protected_branch_wait']>['result'], string>;
 /** `landing.conflict_awaits_merge` の文(ADR 0482 の Status 追記)—— 人間の回答で進むので、`landingWaitText` には混ぜない。 */
 const LANDING_CONFLICT_COPY = 'conflicts with the protected branch — answer merge and the board resolves it, then answer merge again once CI is green';
-/** 着地が動いていない理由の文 —— 盤面の札と triage の merge 判断が同じ文を出す。`ci_repair` は修理の担当を選ぶ question のこともあるので、
+type QueueReason = import('../src/wire-contract').QueueReason;
+const CI_REPAIR_WAIT_COPY = 'waits for its CI repair';
+const CONTENT_LEFT_BEHIND_COPY = 'some finished work is missing from what would merge';
+/** 無人 merge のキューに PR が残る待ちの文(ADR 0549 決定2)。種類を足して文を足さないと typecheck が落ちる。 */
+const QUEUE_WAIT_COPY = {
+  ci: 'waits for its CI to pass',
+  landing_gate: 'waits for attached children or objections to settle',
+  ci_repair: CI_REPAIR_WAIT_COPY,
+  ci_rerun: 'waits for the CI jobs the board re-ran',
+  catch_up: 'waits for the board to merge the protected branch in and re-run its CI',
+  retest_turn: 'waits for another PR that is re-running its CI first',
+  protected_branch_ci: "waits for the protected branch's CI",
+  conflict: 'waits for a merge conflict to be resolved',
+  question: 'waits for your answer to an open question',
+  promotion_abandoned: 'is behind the protected branch, and the board does not push it because its promotion was abandoned',
+  content_left_behind: CONTENT_LEFT_BEHIND_COPY,
+} satisfies Record<Extract<QueueReason, { waiting: unknown }>['waiting'], string>;
+/** 同じく失敗の文 —— 待ちと読み分けられるよう、`queueReasonText` が頭に failing と付ける。 */
+const QUEUE_FAILURE_COPY = {
+  pr_unreadable: 'the board cannot read the PR from GitHub',
+  head_uncomparable: 'the board cannot compare the head it pushed with the finished work',
+  step_failed: 'the board hit an error while handling the PR, and tries again every minute',
+} satisfies Record<Extract<QueueReason, { failing: unknown }>['failing'], string>;
+const queueReasonText = (reason: QueueReason): string => 'waiting' in reason ? QUEUE_WAIT_COPY[reason.waiting] : `failing: ${QUEUE_FAILURE_COPY[reason.failing]}`;
+/** 着地が動いていない理由の文 —— 盤面の札と task の詳細と triage の merge 判断が同じ文を出す。`ci_repair` は修理の担当を選ぶ question のこともあるので、
  *  修理が走っているとは言わない(CI 修理と保護ブランチの待ちは ADR 0516 決定3・5)。積み残し(門ではない別の待ち —— ADR 0231 決定3)は、昇格を abandon した後は盤面が運ばないので、運んでいる途中とは言わない。 */
-const landingWaitText = ({ ci_repair, ci_protected_branch_wait: wait, content_left_behind }: import('../src/wire-contract').LandingWait): string =>
+const landingWaitText = ({ ci_repair, ci_protected_branch_wait: wait, content_left_behind, queue_reason }: import('../src/wire-contract').RootLandingWait): string =>
   [
-    ci_repair && 'waits for its CI repair',
+    ci_repair && CI_REPAIR_WAIT_COPY,
     wait && `waits for the protected branch, ${PROTECTED_BRANCH_WAIT_COPY[wait.result]}`,
-    content_left_behind && 'some finished work is missing from what would merge',
+    content_left_behind && CONTENT_LEFT_BEHIND_COPY,
+    queue_reason && queueReasonText(queue_reason),
   ].filter(Boolean).join(' · ');
 /** 待っている依存の1件の文(ADR 0528 決定8)。相手の issue を持つ task の状態と、祖先から下った待ちならその祖先の issue までを言い、task の id は詳細だけが添える。 */
 const waitedDependencyText = (waited: WaitedIssue): string => {
@@ -915,6 +940,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
   const settled = TidepoolRules.isSettled(task.status);
   // ADR 0516 決定8: 完了した根の「CI の赤を追わない」は、着地が終わるまで編集できる —— 詳細だけが運ぶ
   const [yetToLand, setYetToLand] = React.useState(false);
+  const [landingWait, setLandingWait] = React.useState('');
   // Interview の root の面接室の在り処と出題の head は詳細だけが運ぶ(ADR 0273 決定1・3 / ADR 0082)。受験者の checkout の在り処は出さない(ADR 0485 決定3)
   const [interview, setInterview] = React.useState<{ room: string; head: string } | null>(null);
   const [humanStops, setHumanStops] = React.useState<WireContract['GET /api/tasks/:id']['human_stops']>([]);
@@ -940,6 +966,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
     setPlacedRoots([]);
     setGithubWrites([]);
     setYetToLand(false);
+    setLandingWait('');
     setIssueTexts([]);
     api('GET /api/tasks/:id', { params: { id: task.id } })
       .then((full) => {
@@ -949,6 +976,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
         setPlacedRoots(full.placed_roots);
         setGithubWrites(full.github_writes);
         setYetToLand(full.yet_to_land ?? false);
+        setLandingWait(landingWaitText(full.landing_wait ?? {}));
         setWaitingOn(full.waiting_on ?? []);
         setDeliveryStop(full.delivery_stopped_by);
         if (full.workbench) setWorkbench({ path: full.workbench, commands: full.workbench_commands ?? [] });
@@ -962,6 +990,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
       <h1 style={{ fontSize: 'var(--text-lg)', margin: '0 0 2px' }}>{task.title}</h1>
       <p style={meta}>{task.id} · {task.type}</p>
       {review && <p style={meta}>{review}</p>}
+      {landingWait && <p style={meta} data-testid="detail-landing-wait">landing · {landingWait}</p>}
       {humanStops.map((row) => <p key={row.id} style={meta}>stopped by human · {row.reason}{row.cause && ` · ${row.cause}: ${row.evidence}`}</p>)}
       {origin && (
         <p style={meta} data-testid="origin">
