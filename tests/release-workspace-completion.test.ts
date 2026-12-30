@@ -40,7 +40,7 @@ import {
   placeUngatedTip,
   prepareAtPickup,
   quarantineQuestion,
-  REPORT_ONLY_COMPLETION,
+  REVIEW_COMPLETION,
   readOnlyResidues,
   SETUP_REF_WRITE,
   STAGING_FAILURES,
@@ -830,7 +830,7 @@ it("task の checkout を削除できなければ解放は quarantine に包ま�
 it.each(["repository", "task branch"])("review の完了後に %s が無ければ read-only の残り物として記録して checkout を削除する(ADR 0359 決定5 / ADR 0463 決定2)", async (missing) => {
   const { db, task, ws, place } = await pickedUpSession("review");
   try {
-    completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
+    completeTask(db, task, REVIEW_COMPLETION, "worker", NOW, "worker");
     const branch = `task/${task.id}`;
     const tip = git(ws.path, "rev-parse", branch);
     writeFileSync(join(place.path, "reviewer-leavings.txt"), "notes\n");

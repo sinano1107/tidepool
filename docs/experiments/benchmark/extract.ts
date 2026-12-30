@@ -20,7 +20,7 @@ import { listRoutingShadow } from "../../../src/routing-review.js";
 import { declaredRegistryMode } from "../../../src/server-options.js";
 import { parseStreamLine } from "../../../src/stream-json.js";
 import { isSettled } from "../../../src/task-status.js";
-import { getTask, interviewRoomPath, isRca, isRepairType, latestPosedProbe, listChildren, listExaminees, type Task } from "../../../src/tasks.js";
+import { getTask, interviewRoomPath, isIntegrationReview, isRca, isRepairType, latestPosedProbe, listChildren, listExaminees, type Task } from "../../../src/tasks.js";
 import { type PromptRecord, TranscriptStore } from "../../../src/transcript-store.js";
 
 /** 実行設定の表の1行。綴りは盤面の表の行を足す変更(`setting: "row"`)の row で、検査もその schema に任せる。 */
@@ -346,12 +346,11 @@ const HUMAN_VIEWING = new Set(["log_entry_displayed", "objection_raised"]);
 /** 木の event(人間が見ただけの記録を除く)。 */
 const workEvents = (db: Db, tasks: readonly Task[]) => tasks.flatMap((task) => listEvents(db, task.id)).filter((e) => !HUMAN_VIEWING.has(e.kind));
 
-/** 盤面の決着: root の status、root を成果物とする統合レビューの最後の判断(event id 順)、着地の最後の事実。 */
+/** 盤面の決着: root の status、root を成果物とする統合レビューの最後の受理の値(event id 順)、着地の最後の事実。 */
 function settlement(db: Db, root: Task, tasks: readonly Task[]) {
-  const verdicts = workEvents(db, tasks)
-    .flatMap(({ id, payload: p }) =>
-      p.kind === "decision_logged" && p.judgment?.kind === "integration_review" && p.judgment.deliverable === root.id ? [{ id, value: p.judgment.value }] : [],
-    )
+  const reviews = tasks.filter((task) => task.parent_id === root.id && isIntegrationReview(db, task.id));
+  const verdicts = workEvents(db, reviews)
+    .flatMap(({ id, payload: p }) => (p.kind === "completion_reported" && p.review_outcome ? [{ id, value: p.review_outcome }] : []))
     .sort((a, b) => a.id - b.id);
   const landing = listEvents(db, root.id)
     .filter((e) => (LANDINGS as readonly string[]).includes(e.kind))

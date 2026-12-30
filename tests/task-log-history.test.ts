@@ -157,9 +157,9 @@ it("人間の完了も同じ形の行になり、答えは項目の名前つき�
 
 it("まだ作業記録に移っていない行は、判断の文と完了報告だけの今までの形で並ぶ", () => {
   const db = openDb(":memory:");
-  const review = registerTask(db, { type: "review", title: "audit", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const review = registerTask(db, { type: "review", title: "audit", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
   logDecision(db, review, "read the chart first", "auditor", at, "worker");
-  completeTask(db, getTask(db, review.id)!, { completion_report: "sound" }, "auditor", at, "worker");
+  finishTask(db, getTask(db, review.id)!, { completion_report: "sound", tree_context: null }, "auditor", at, "worker");
 
   expect(history(db, review)).toEqual([{ id, decision: "read the chart first", children: [] }, { id, completion: "sound" }]);
 });

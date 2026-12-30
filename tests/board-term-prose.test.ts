@@ -193,12 +193,14 @@ function stagedReviews(db: ReturnType<typeof openDb>): Array<[string, Task]> {
   declarePremiseBreach(db, fileRepair(db, breached, AT), "the premise is false", "reef-crab", AT, "worker");
   const inspecting = review("ship 2");
   completeTask(db, fileRepair(db, inspecting, AT), WORK_COMPLETION, "reef-crab", AT, "worker");
+  const limited = review("ship 5");
+  for (let i = 0; i < 2; i++) completeTask(db, fileRepair(db, limited, AT), WORK_COMPLETION, "reef-crab", AT, "worker");
   const settled = review("ship 3");
   abandonRepair(db, fileRepair(db, settled, AT), AT);
   const lost = review("ship 4");
   abandonRepair(db, fileRepair(db, lost, AT), AT);
   endLandingByWorkspaceDeletion(db, lost.parent_id!, "reef", AT);
-  return ([["premise-breach judgment review", breached], ["inspecting review", inspecting], ["settled review", settled], ["lost-lineage settled review", lost]] as const).map(
+  return ([["premise-breach judgment review", breached], ["inspecting review", inspecting], ["repair-limited review", limited], ["settled review", settled], ["lost-lineage settled review", lost]] as const).map(
     ([reader, task]) => [reader, getTask(db, task.id)!],
   );
 }

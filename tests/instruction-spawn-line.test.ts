@@ -31,6 +31,7 @@ import {
   questions,
   queueWork,
   registerWork,
+  repairFiling,
   runNow,
   SETUP_REF_WRITE,
   seedTaskBranch,
@@ -653,7 +654,8 @@ it("完了時レビューは保守役の版も直前の信頼できる版に置�
 
   // ADR 0459 決定1: 省くと保守役(レビュー対象の Executor)が取る —— 保守役でない修理子は名指して承認する。review は自分のブランチを持たないので、
   // ④の系譜はレビュー対象のブランチ
-  await decompose(review.id, [{ title: "repair the rules", assignee: "tako" }]);
+  expect((await callAsTask(t, review.id, "decompose", repairFiling({ title: "repair the rules", assignee: "tako" }))).isError).toBeFalsy();
+  await t.clock.advance(HOUR);
   const question = await stopOf(review.id);
   expect(question.purpose).toContain(`- "CLAUDE.md": changed by task ${root.id} in commit ${rules}`);
   expect((await answer(question.id, ["approve"])).status).toBe(200);

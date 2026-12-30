@@ -70,23 +70,25 @@ import { type BoardCallers, type ServerOptions, startServer, type WorkerFactory 
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import type { Slot } from "../src/slot.js";
 import { claudeSubagents, codexSubagents } from "../src/subagent-ledger.js";
-import { ITEMS_TO_ANSWER } from "../src/task-log.js";
+import { ITEMS_TO_ANSWER, type ItemToAnswer } from "../src/task-log.js";
 import {
   answerQuestion,
   assertCompletable,
   cancelTaskDirectly,
   completeAudit,
-  completeIntegrationReview,
   completeTask,
   decomposeTask,
   fillEmptyWorkspace,
   finishTask,
   getTask,
+  givenFindingItems,
   humanDecomposeTask,
   interviewRoomPath,
   interviewRootIdOf,
+  isIntegrationReview,
   isRca,
   issueRepoOf,
+  itemsToAnswerOf,
   listBoard,
   listChildren,
   listExaminees,
@@ -102,7 +104,7 @@ import {
   type Task,
   type TaskType,
   taskCheckoutPath,
-  taskVerbSwap,
+  writesTaskLog,
 } from "../src/tasks.js";
 import { tierIdOf } from "../src/tier.js";
 import { TranscriptStore } from "../src/transcript-store.js";
@@ -848,7 +850,6 @@ const RELEASING_VERBS = new Set([
   "redecompose",
   "pose_probe",
   "complete_interview",
-  "complete_integration_review",
   "complete_memory_review",
   "complete_routing_review",
   "complete_rca",
@@ -1358,7 +1359,7 @@ function rememberNamedPlace(db: Db, workspace: WorkspaceConfig): void {
 /** setup のみ: 完了の門を通らずに、work の完了の記録だけを作る。タスクブランチを持てば、門が通したのと同じく記録の tip を持たせる(ADR 0478 決定5)—— fixture が置いた
  *  名前の場所に `task/<id>` が在ればその今の値(名前の場所で直に commit した内容が門を通った内容として運ばれる)、無ければ作ったときの sha
  *  (git を持たない記録だけの fixture)。持たなければ普段の `completeTask`。 */
-export function completeOnTaskBranch(db: Db, task: Task, actorId: string, now: Date, input: CompletionInput = completionFor(task), origin: EventOrigin = "worker"): Task {
+export function completeOnTaskBranch(db: Db, task: Task, actorId: string, now: Date, input: CompletionInput = completionFor(db, task), origin: EventOrigin = "worker"): Task {
   const current = getTask(db, task.id)!;
   const created = latestEventOfTask(db, task.id, "task_branch_created")?.payload;
   if (created === undefined) return completeTask(db, current, input, actorId, now, origin);
@@ -2290,20 +2291,38 @@ export const writeObservations = (db: Db, taskId: string) =>
 export const readOnlyResidues = (db: Db, taskId: string) =>
   listEvents(db, taskId).map(({ payload }) => payload).filter(({ kind }) => kind === "task_checkout_read_only_residue");
 
-/** work は木の文脈も書く(ADR 0453 決定2)。 */
+/** 渡された指摘の項目(ADR 0551 決定4)の全部に、1つの指摘の記録で答える。項目が無ければ空。 */
+const answeringFindings = (items: readonly ItemToAnswer[]) => {
+  const answers = items.flatMap(({ item, finding }) => (finding === undefined ? [] : [item]));
+  return answers.length > 0 ? { findings: [{ finding: "the given findings", handling: "fixed" as const, reason: "they are repaired", answers }] } : {};
+};
+
+/** work は木の文脈も書く(ADR 0453 決定2)。レビューの修理は、渡された指摘にも答える。 */
 export async function completeViaMcp(t: Tidepool, taskId: string, work = true): Promise<any> {
-  return callAsTask(t, taskId, "complete_task", work ? WORK_COMPLETION : REPORT_ONLY_COMPLETION);
+  return callAsTask(t, taskId, "complete_task", work ? { ...WORK_COMPLETION, ...answeringFindings(givenFindingItems(t.db, getTask(t.db, taskId)!)) } : REPORT_ONLY_COMPLETION);
 }
 
-/** 修理子の無い統合レビューを閉じる complete_integration_review の引数(ADR 0278 決定2)。 */
-export const NOTHING_TO_REPAIR = { findings: "the deliverable meets its completion criteria", nothing_to_repair: true } as const;
+/** 直すものが無いレビューの初回の完了(ADR 0551 決定6)。 */
+export const REVIEW_COMPLETION = {
+  completion: { conclusion: "the deliverable meets its completion criteria", checked: [{ check: "read the diff against the criteria", confidence: "high" as const }], not_done: [] },
+  needs_repair: "no" as const,
+};
 
-/** 統合レビューか —— その完了の verb が足されているかで見る(述語そのものは production の内側)。 */
-const isIntegrationReview = (db: Db, taskId: string) => taskVerbSwap(db, taskId).added.includes("complete_integration_review");
+/** 言うことの無いレビューの完了 —— 今の段階が問う項目に答える: 初回は「直すものがあるか」、見届けは渡した指摘の1件ずつ。 */
+export const reviewCompletion = (db: Db, review: Task) => {
+  const items = itemsToAnswerOf(db, review, []);
+  return items.some(({ values }) => values) ? REVIEW_COMPLETION : { completion: REVIEW_COMPLETION.completion, ...answeringFindings(items) };
+};
 
-/** 統合レビューを MCP の complete_integration_review の「指摘なし」で完了させる。 */
+/** レビューが、直す指摘1つから修理の task を立てる decompose の引数(ADR 0551 決定11)。 */
+export const repairFiling = (repair: { title: string; assignee?: string }) => ({
+  repair,
+  findings: [{ finding: "a gap", handling: "repair" as const, repair_instruction: "close it" }],
+});
+
+/** レビューを MCP の complete_task で、直すもの無しで完了させる。 */
 export async function completeIntegrationReviewViaMcp(t: Tidepool, reviewId: string): Promise<any> {
-  return callAsTask(t, reviewId, "complete_integration_review", NOTHING_TO_REPAIR);
+  return callAsTask(t, reviewId, "complete_task", reviewCompletion(t.db, getTask(t.db, reviewId)!));
 }
 
 /** meta-review の spawn の注入を記録し、材料を返す(setup、ADR 0278 追記4): 記録を書くのは `WorkerSessions` の spawn だけで ScriptedWorker は
@@ -2537,10 +2556,10 @@ export function rcaFindings(db: Db, reviewId: string, root_cause = RCA_ROOT_CAUS
   return { findings: [{ material: entries, root_cause, no_act: true as const }], completion_report: WORK_COMPLETION.completion.conclusion };
 }
 
-/** slot task をその種別の完了の verb で完了させる: 統合レビューは「指摘なし」、memory meta-review は項目をすべて据え置き、
- *  routing meta-review は対象をすべて no_change、RCA は材料を1つの所見に、他は complete_task(work だけ木の文脈付き)。 */
+/** slot task をその種別の完了の verb で完了させる: レビューは直すもの無し、memory meta-review は項目をすべて据え置き、
+ *  routing meta-review は対象をすべて no_change、RCA は材料を1つの所見に、他は complete_task(work だけ作業記録付き)。 */
 export async function completeByKindViaMcp(t: Tidepool, task: { id: string; type: string }): Promise<any> {
-  if (isIntegrationReview(t.db, task.id)) return completeIntegrationReviewViaMcp(t, task.id);
+  if (task.type === "review" && writesTaskLog(t.db, getTask(t.db, task.id)!)) return completeIntegrationReviewViaMcp(t, task.id);
   const subject = metaReviewSubjectOf(t.db, task.id);
   if (subject) return (subject === "memory" ? completeMemoryReviewViaMcp : completeRoutingReviewViaMcp)(t, task.id);
   if (isRca(t.db, task.id)) return callAsTask(t, task.id, "complete_rca", rcaFindings(t.db, task.id));
@@ -2607,7 +2626,8 @@ export const completionRow = ({ completion: { conclusion, ...rest } }: Pick<Retu
 export const bridgedTreeContext = (check: string): TreeContextField[] => [{ name: "checked", title: "Checked", text: `- ${check} (confidence: high)` }];
 export const bridgedTreeContextRendered = (check: string) => `## Checked\n\n- ${check} (confidence: high)`;
 /** 担当に合わせた、言うことの無い work の完了。 */
-const completionFor = (task: Pick<Task, "assignee">): CompletionInput => (task.assignee === HUMAN_ACTOR_ID ? HUMAN_WORK_COMPLETION : WORK_COMPLETION);
+const completionFor = (db: Db, task: Task): CompletionInput =>
+  task.assignee === HUMAN_ACTOR_ID ? HUMAN_WORK_COMPLETION : task.type === "review" && writesTaskLog(db, task) ? reviewCompletion(db, task) : WORK_COMPLETION;
 /** 人間の work の完了(ADR 0551 帰結): 結論と、タスクブランチを持つなら要る確かめたこと。 */
 export const HUMAN_WORK_COMPLETION = { conclusion: REPORT_ONLY_COMPLETION.completion_report, checked: ["checked against the completion criteria"] };
 
@@ -2663,11 +2683,11 @@ export function settleReviews(db: Db, now: Date): void {
   for (const review of listBoard(db).filter((t) => t.type === "review" && t.status === "todo")) settleReview(db, getTask(db, review.id)!, "shako", now);
 }
 
-/** review をドメインで完了させる(setup): 統合レビューは complete_integration_review の「指摘なし」、memory / routing meta-review は
+/** review をドメインで完了させる(setup): レビューは直すもの無し、memory / routing meta-review は
  *  材料の注入を記録して complete_memory_review で項目をすべて据え置き / complete_routing_review で対象をすべて no_change に、RCA は
  *  complete_rca で材料を1つの所見に、他は complete_task。 */
 export function settleReview(db: Db, review: Task, actorId: string, now: Date): Task {
-  if (isIntegrationReview(db, review.id)) return completeIntegrationReview(db, review, NOTHING_TO_REPAIR, actorId, now, "worker");
+  if (writesTaskLog(db, review)) return completeOnTaskBranch(db, review, actorId, now);
   if (review.meta_review_subject === "memory") return completeMemoryReview(db, review, { judgments: injectMemoryMaterial(db, review.id, actorId, now) }, actorId, now, "worker");
   if (review.meta_review_subject === "routing") return completeRoutingReview(db, review, { judgments: injectRoutingMaterial(db, review.id, actorId, now) }, actorId, now, "worker", routingPrecedents(db, review.id), declared);
   if (isRca(db, review.id)) return completeRca(db, review, rcaFindings(db, review.id), actorId, now, "worker");

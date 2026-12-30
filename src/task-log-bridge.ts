@@ -53,7 +53,7 @@ function recordsOutsideCompletions(events: readonly EventRow[]): Array<{ id: num
 }
 
 /** 通した完了に、その task の作業記録の決定と、完了せずに終わった session の判明と指摘を、木の文脈の欄として足す —— 判断ログの行を並べて読まない
- *  読み手(受験者を採点する root・PR)の分。通らなかった完了(指示の承認が rework と答えた、など)の決定も残す —— まだ効いていても、
+ *  読み手(受験者を採点する root・配分評価・PR)の分。通らなかった完了(指示の承認が rework と答えた、など)の決定も残す —— まだ効いていても、
  *  後の session が繰り返すとは限らない。通したのは最新のもの(`passedCompletionId`)。 */
 export function withBridgedDecisions<T extends PassedCompletion & { id: string }>(db: Db, task: T): T {
   const events = listEvents(db, task.id);

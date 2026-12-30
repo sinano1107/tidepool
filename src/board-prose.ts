@@ -18,6 +18,7 @@ import { effectiveAuthority, roleOfTask } from "./role.js";
 import { expandSkillReferences, skillReferenceNames } from "./skill-allowlist.js";
 import type { PrBodyForm } from "./skill-injection.js";
 import {
+  ASK_AT_REPAIR_LIMIT,
   AUTHORITY_WILDCARD,
   carriesReadOnly,
   getTask,
@@ -26,13 +27,12 @@ import {
   isIntegrationReview,
   isRca,
   isRepairType,
+  REPAIR_LIMIT_REACHED,
   REVIEW_SCOPE,
-  type ReviewStage,
   reviewedTaskExecutor,
   type Task,
   type TaskVerbSwap,
   whyNoReturnDestination,
-  writesTaskLog,
 } from "./tasks.js";
 import { type PromptRecord, TranscriptStore } from "./transcript-store.js";
 import { completionTreeGateApplies, EXCLUDED_FROM_WORKTREE, KEPT_WORKTREE_IGNORE_RULE, RECORDED_PARENT_WORKTREE_HOLDS, taskBranch } from "./workspace.js";
@@ -131,23 +131,31 @@ function findingsHandlingLine(db: Db, task: Task, source: ReturnType<typeof guid
   return `${REVIEW_SCOPE} `;
 }
 
-/** 段階の指示(ADR 0468 決定7): 段階の名前と手順だけを言う。どの task の差分か・差分が無い理由は始点の1文(ADR 0457 決定4)が言う。 */
-const STAGE_INSTRUCTIONS: Record<Exclude<ReviewStage, "settled_without_completing">, string> = {
-  first: "This review is at its first stage: file the findings within its scope as one repair task with decompose, or complete the review if nothing within its scope needs repair.",
-  premise_breach_judgment: withDefinitions(
-    "This review is at its premise-breach judgment stage: judge the premise breach its repair task declared with redecompose or continue_decomposition.",
-    "premiseBreach",
-  ),
-  inspection:
-    "This review is at its inspection stage: check the diff your checkout reads finding by finding (fixed, or declined with a reason) and for changes beyond the findings, " +
-    "then complete the review without filing a new repair task.",
-};
-
-/** ADR 0468 決定5: 分解の verb が伏せられていれば(帰り先を失った系譜)、立て直しは言わない。 */
-function stageInstruction(stage: ReviewStage, verbs: TaskVerbSwap): string {
-  if (stage !== "settled_without_completing") return STAGE_INSTRUCTIONS[stage];
-  const refile = verbs.withheld.includes("decompose") ? "" : "file the repair again with decompose, or ";
-  return withDefinitions(`This review is at the stage where its repair task settled without completing: ${refile}complete the review without it.`, "settled");
+/** 段階の指示(ADR 0468 決定7): 段階の名前と手順だけを言う。どの task の差分か・差分が無い理由は始点の1文(ADR 0457 決定4)が言う。
+ *  見届けと修理子が完了せずに決着した段階は、渡した指摘への答え方と、あと何回修理が完了できるかも言う(ADR 0551 決定6)。ADR 0468 決定5: `repairsLeft` が
+ *  無ければ(帰り先を失った系譜)分解の verb は伏せられているので、修理は言わない。 */
+function stageInstruction({ stage, repairsLeft }: NonNullable<ReturnType<typeof instructedReviewStage>>): string {
+  if (stage === "first") {
+    return "This review is at its first stage: file the findings within its scope as one repair task with decompose, or complete the review if nothing within its scope needs repair.";
+  }
+  if (stage === "premise_breach_judgment") {
+    return withDefinitions(
+      "This review is at its premise-breach judgment stage: judge the premise breach its repair task declared with redecompose or continue_decomposition.",
+      "premiseBreach",
+    );
+  }
+  const files = repairsLeft !== undefined && repairsLeft > 0;
+  const answers = `Answer each finding that repair task was given with the handling ${files ? "repair, " : ""}fixed, tracked, left or not_a_problem.`;
+  const limit = files
+    ? ` ${repairsLeft} more repair ${repairsLeft === 1 ? "task" : "tasks"} can complete before this review needs a human's answer to a question of its own to file another.`
+    : repairsLeft === 0 ? ` ${REPAIR_LIMIT_REACHED[0]!.toUpperCase()}${REPAIR_LIMIT_REACHED.slice(1)}. ${ASK_AT_REPAIR_LIMIT} Otherwise complete the review.` : "";
+  if (stage === "settled_without_completing") {
+    const refile = files ? "file the repair again with decompose, or " : "";
+    return withDefinitions(`This review is at the stage where its repair task settled without completing: ${refile}complete the review without it. ${answers}${limit}`, "settled");
+  }
+  const exit = files ? " File what is to repair as one repair task with decompose, or complete the review if nothing is." : repairsLeft === undefined ? " Then complete the review." : "";
+  return "This review is at its inspection stage: check the diff your checkout reads for the findings its last repair task was given and for defects that repair brought in, " +
+    `and do not review the deliverable again from the start. ${answers}${exit}${limit}`;
 }
 
 /** ADR 0481 決定8: commit を置く先 —— 盤面はタスクブランチだけを読むので、detached HEAD や別のブランチの作業は記録に届かない。id は埋めない ——
@@ -167,7 +175,7 @@ const NOTES_RULE =
   "write what is open and what would answer it. When it is answered, write a note with the answer and what gave it. When you go on without an answer, " +
   "write what you went on with. Write each at that moment, not afterwards. When a subagent's result matters here, write that note yourself.";
 
-/** ADR 0551 決定1〜3・8: 作業記録を書く worker(`writesTaskLog`)に、2回の呼び出しと、作業記録に何を書くか。 */
+/** ADR 0551 決定1〜3・8: 作業記録を書く worker(work とレビュー)に、2回の呼び出しと、作業記録に何を書くか。 */
 const TASK_LOG_RULE = `When you end this session you leave a task log: the facts, decisions and findings of this session, one thing per record. The first call you make to any verb that ends the session, \`complete_task\` or another, does not end it. It returns your notes in time order and the items to answer. Write the task log then, and call the verb again.
 
 The task log is for the person who gave you this task and for later tasks, who may read nothing else. It has to hold two things:
@@ -187,7 +195,7 @@ Write them there even when the result, a text that goes with it or a commit mess
 // canonical default agent is therefore an empty-body definition (tako) — it
 // carries no specialty prose, and this section supplies the protocol every
 // worker shares.
-const workerProtocolText = (premiseBreach: boolean, tellsToCommit: boolean, holdsDecompose: boolean, writesNotes: boolean, writesLog: boolean, authorityRules: string, findingsHandling: string, earlierSession: string) => `## Rules of the road
+const workerProtocolText = (premiseBreach: boolean, tellsToCommit: boolean, holdsDecompose: boolean, writesLog: boolean, authorityRules: string, findingsHandling: string, earlierSession: string) => `## Rules of the road
 
 Do the work in the current working directory. It is the task's workspace.
 
@@ -195,7 +203,7 @@ The tidepool MCP verbs are your only channel back to the board. Invent no side
 channels: no direct edits to the board, no unrecorded decisions. If it is not
 in an MCP verb, it did not happen.
 
-${tellsToCommit ? `${commitBeforeSessionEnds(holdsDecompose)}\n\n` : ""}${writesNotes ? `${NOTES_RULE}\n\n` : ""}${writesLog ? `${TASK_LOG_RULE}\n\n` : ""}${authorityRules}
+${tellsToCommit ? `${commitBeforeSessionEnds(holdsDecompose)}\n\n` : ""}${writesLog ? `${NOTES_RULE}\n\n${TASK_LOG_RULE}\n\n` : ""}${authorityRules}
 
 ${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findingsHandling}${outsideScopeSentence(holdsDecompose, writesLog)}${earlierSession && `\n\n${earlierSession}`}`;
 
@@ -258,8 +266,8 @@ function workerProtocol(
     !verbs.withheld.includes("declare_premise_breach"),
     !verbs.withheld.includes("complete_task") && completionTreeGateApplies(task),
     !verbs.withheld.includes("decompose"),
+    // `note` を持つのは、作業記録を書く読み手だけ(`taskVerbSwap`)
     !verbs.withheld.includes("note"),
-    !verbs.withheld.includes("complete_task") && writesTaskLog(task),
     `${exit}\n${authorityDefinition(verbs)}.`,
     findingsHandling,
     earlierSession,
@@ -599,14 +607,13 @@ export function boardProse(input: {
   // 組み込みか registry から消えた review・独立監査には節が無い)。reviewer の guidance は役の上限で空
   const authority = authoritySection(source === "reviewer" && roster !== undefined ? REVIEWER_ROSTER_LINE : guidance, source !== "profile");
   const instructed = instructedReviewStage(db, task);
-  const stage = instructed?.stage;
   const opened = latestEventOfTask(db, task.id, "task_checkout_opened", input.spawnedEventId)?.payload;
   const pastEvents = listEvents(db, task.id).filter((e) => e.id < input.spawnedEventId);
   const turnsBySpawn = sessionTurnObservationsBySpawn(pastEvents);
   const undelivered = eventsAfterLastSpawnWithObservedTurn(pastEvents, turnsBySpawn);
   const sections: Array<[Exclude<PromptPart["part"], "definition" | "authority" | "injected_skill" | "pr_body_form">, string]> = [
     ["roster", rosterSection(roster)],
-    ["doctrine", `\n\n${input.doctrine}${stage ? `\n\n${stageInstruction(stage, input.verbs)}` : ""}`],
+    ["doctrine", `\n\n${input.doctrine}${instructed ? `\n\n${stageInstruction(instructed)}` : ""}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
     ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.reviewAllowedCommands, input.verbs, input.githubVerbs, input.proxied, findingsHandlingLine(db, task, source), earlierSessionSentence(task, instructed, pastEvents, turnsBySpawn))}`],
     ["task_diff", opened?.task_diff ? `\n\n${taskDiffSentence(opened.task_diff, task.id)}` : ""],
