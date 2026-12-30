@@ -67,7 +67,7 @@ function buildStopPrompt(input: StopAttributionInput): string {
     `Judge whose shortfall the stop points at from that testimony and the rest of the input, including ${f.actions}.${when.actions_null} ` +
     "What the worker did that appears in actions but not in decision_log is " +
     "evidence — a worker that breaks a rule seldom logs it. A reason saying the work is no longer needed, or that what was wanted " +
-    `changed, is requirement_change.${when.rca_findings} ` +
+    `from this task alone changed, is requirement_change.${when.rca_findings} ` +
     `${f.decision_log}${rcaFindingsField} ${responseFields(input, STOPPED_CONDUCT, f)}\n\n` +
     `Input:\n${JSON.stringify(input, null, 2)}`
   );
@@ -108,10 +108,9 @@ const responseFields = (
     `instead of escalating is capability; following ${f.board_text} as written ` +
     "is environment, while misreading that text is capability); " +
     // ADR 0115 追記(#5570): 2つを分けるのは、後の task の worker に使い道があるか
-    "preference is how the human wants such work done from now on, when nothing the worker was given had said so and the " +
-    "worker's choice was equally valid — a standing convention is this, however the human words it; requirement_change is a " +
-    "requirement the human changed or introduced after the fact for this task's own result, which a worker on a later task " +
-    `would have no use for; memory is when a memory entry the worker read before ${w.before}, and followed, ` +
+    "preference is how the human wants work done from now on, however they word it, when nothing the worker was given had " +
+    "said so and the worker's choice was equally valid; requirement_change is a requirement the human changed or introduced " +
+    `after the fact that a worker on a later task would have no use for; memory is when a memory entry the worker read before ${w.before}, and followed, ` +
     "was itself wrong — the shortfall is the memory entry's, not the worker's; agent_definition is when " +
     `${f.agent_definition} was itself wrong and ${w.sound} was sound against it${when.board_code}${when.agent_definition_null}; workspace_document is when a document ` +
     "placed in the task's workspace (AGENTS.md, a README) was itself wrong and the worker followed " +

@@ -260,7 +260,7 @@ it("停止の帰責の prompt は理由を人間の証言と名乗らせ、要�
   await expect(client.judgeStop(stop, { provider: "anthropic", model: "fable", effort: "high" })).resolves.toHaveProperty("output", judgment);
 
   expect(prompts[0]).toContain("human_stop.reason is the human's testimony");
-  expect(prompts[0]).toContain("A reason saying the work is no longer needed, or that what was wanted changed, is requirement_change");
+  expect(prompts[0]).toContain("A reason saying the work is no longer needed, or that what was wanted from this task alone changed, is requirement_change");
   expect(prompts[0]).toContain("What the worker did that appears in actions but not in decision_log is evidence");
   expect(prompts[0]).toContain("memory is when a memory entry the worker read before the stop, and followed, was itself wrong");
   expect(prompts[0]).not.toContain("objected");
