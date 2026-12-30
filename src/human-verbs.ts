@@ -66,7 +66,7 @@ import {
 } from "./instruction-stop.js";
 import { ancestorWaitRefusal } from "./issue-dependencies.js";
 import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
-import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, hasContentToLand, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, leftOnGitHub, type MergeReferenceCheck, observePrHead, ownMergeRoute, type PrHeadOrigin, prInFlightRefusal, promotionAbandoned, promotionFailureOptions, type RootVerdict, raiseRootResolver, refuseUnaskedHead, rootPrOutcome, rootPrRecord, settledByObservation, staleCiPair, stopCiPursuit, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
+import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, closedByAbandonment, conflictedPrRoute, contentLeftBehindLocally, hasContentToLand, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, leftOnGitHub, type MergeReferenceCheck, observePrHead, ownMergeRoute, type PrHeadOrigin, prInFlightRefusal, promotionAbandoned, promotionFailureOptions, type RootVerdict, raiseRootResolver, refuseUnaskedHead, rootPrOutcome, rootPrRecord, settledByObservation, staleCiPair, stopCiPursuit, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf, taskIdOfBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
@@ -1660,8 +1660,16 @@ async function answerThroughConvergence(db: Db, landing: Landing, question: stri
   const root = verdicts.find((verdict) => verdict.taskId === taskId);
   if (leftBehind && root?.verdict?.kind === "deferred" && root.verdict.reason === "live_receivers") return root;
   const error = convergenceRefusal(db, taskId, root?.verdict);
-  if (error) throw new (root?.reraised ? ReraisedRefusal : DomainError)(withNotice(error, root?.notice));
+  if (error && root?.reraised) throw new ReraisedRefusal(withNotice(error, root.notice));
+  if (error) throw new ConvergenceRefusal(error, root?.notice);
   return root;
+}
+
+/** 収束が回答を拒んだ文。`notice` は、別の理由に言い換える拒否(断念が閉じた question)にも添えられるように別にも持つ。 */
+class ConvergenceRefusal extends DomainError {
+  constructor(message: string, readonly notice: string | undefined) {
+    super(withNotice(message, notice));
+  }
 }
 
 const withNotice = (message: string, notice: string | undefined) => (notice === undefined ? message : `${message}\n${notice}`);
@@ -2268,7 +2276,9 @@ export async function submitAnswer(
           const verdict = await answerThroughConvergence(deps.db, deps.landing, task.id, origin, kind.task_id, kind.left_behind).catch((err: unknown) => {
             deps.pollNow();
             // ADR 0288 決定4: 待つ間に閉じた question への回答は、収束の verdict でなく閉じた理由で応える
-            throw getTask(deps.db, task.id)?.status === "todo" ? err : new QuestionClosedError();
+            if (getTask(deps.db, task.id)?.status === "todo") throw err;
+            if (err instanceof ConvergenceRefusal) notice = err.notice;
+            throw new QuestionClosedError();
           });
           notice = verdict?.notice;
         } else if (answers[0] === END_LANDING_OPTION) {
@@ -2321,7 +2331,12 @@ export async function submitAnswer(
             }
             assertAbandonOffered();
           }
-          rootRecord = { root, payload: landingDeclined(task.id, kind) };
+          // ADR 0225 の Status 追記: 断念は根への判断なので、同じ根の開いている他の昇格失敗の question も回答と同じ transaction で閉じる
+          withAnswer = (questionId) => {
+            const others = openPrPromotionQuestionIds(deps.db, root).filter((id) => id !== questionId);
+            for (const id of others) settleQuestionAsObserved(deps.db, id, null, now());
+            rootRecord = { root, payload: { ...landingDeclined(questionId, kind), closed_question_ids: others } };
+          };
         }
         break;
       }
@@ -2879,6 +2894,12 @@ export async function submitAnswer(
     if (err instanceof QuestionClosedError) {
       assertQuarantineNotReplaced(deps.db, task);
       if (settledByObservation(deps.db, task)) return presentAnswered(deps, task);
+      // ADR 0225 の Status 追記: 断念が閉じた question への処理中の retry は、断念を理由に拒む。取り込みは済んでいるので、残した作業台の告知(text C6)も添える
+      if (kind.kind === "pr_promotion_retry" && closedByAbandonment(deps.db, kind.task_id, task.id)) {
+        throw new DomainError(
+          withNotice("promotion of this task was abandoned while this answer was being checked, which closed this question — the answer was not recorded", notice),
+        );
+      }
     }
     throw err;
   } finally {

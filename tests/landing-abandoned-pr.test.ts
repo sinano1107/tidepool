@@ -1,12 +1,13 @@
 import { expect, it, vi } from "vitest";
+import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { listEvents } from "../src/events.js";
 import { RemoteSideError } from "../src/github-auth.js";
 import { createLanding, landingState, lastPushedHead, prRootIdsWithUnpushedContentInWorkspace, registerPrPromotionFailureQuestion, settledByObservation, yetToLand } from "../src/landing.js";
 import type { MergeDial } from "../src/registry.js";
-import { getTask, listChildren } from "../src/tasks.js";
+import { cancelTaskDirectly, getTask, listChildren, registerResolver, registerTask, settleQuestionAsObserved } from "../src/tasks.js";
 import { quarantineWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import { awaitWindow, type FakeGitHubClient, heldInPrepareMerge, holdAfterMerge } from "./fakes.js";
-import { GIT_FIXTURE_TEST_TIMEOUT, git, makeWorkspace } from "./harness.js";
+import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, makeWorkspace } from "./harness.js";
 import {
   answerAcrossScan,
   answerHoldOnPr,
@@ -15,6 +16,7 @@ import {
   answerPromotion,
   askedMergeQuestions,
   boardEvents,
+  catchUpConflictRoot,
   commitThroughTaskCheckout,
   convergeOn,
   droppedRepair,
@@ -31,10 +33,12 @@ import {
   profile,
   pushedRoot,
   pushOutsideBoard,
+  recordPushedHeadRepo,
   settleRepairNotMergedBack,
   tearDownRepair,
   unresolvable,
 } from "./landing-fixture.js";
+import { tookIn } from "./workbench-fixture.js";
 
 // ADR 0225 の Status 追記(#5635): PR のある根の昇格の断念は、盤面が自分からは push も merge もしないことである。
 // 断念した根の PR の行き先と、断念の始まりと終わりはここで述べる(ADR 0107)。PR を持たない根の断念と、内容の変化で問い直すことは landing-4.test.ts、
@@ -560,4 +564,153 @@ it("書き換えられた head の question への merge が内容を運ぶ間�
 
   expect(await merging).toContain("promotion of this task was abandoned");
   expect(c.github.pushes).toHaveLength(pushes);
+});
+
+// ADR 0225 の Status 追記(#5659): 断念は根への判断なので、同じ根の開いている他の昇格失敗の question も回答と同じ transaction で閉じる
+
+it("持ち越しになる retry の回が別の根の GitHub の読みを待つ間に、別の昇格失敗の question に断念と答えれば、retry は断念を名指して拒まれ、受け手が片づいた後も PR は push も merge もされない", async () => {
+  const c = await pushedRoot("abandoned-mid-deferred-retry", { pr: "recorded", merge: "auto_if_ci_green", openFailure: true });
+  const { db, clock, workspace, landing, github, work } = c;
+  const other = openPromotionQuestions(db, work.id)[0]!;
+  const resolver = registerResolver(db, work, { mark: { target: c.target, counterpart: "refs/heads/task/x" }, conflicted: ["x.txt"], prNumber: null }, clock.now())!;
+  const title = "PR promotion left content behind: ship";
+  const leftBehind = registerTask(db, {
+    type: "question", title, purpose: "content was left behind", completion_criteria: "answered",
+    question: [{ title, options: ["retry", "abandon promotion"], recommendation: "retry" }],
+    question_kind: { kind: "pr_promotion_retry", task_id: work.id, tip: git(workspace.path, "rev-parse", c.target), left_behind: true },
+  }, clock.now(), BOARD_ACTOR_ID, "board");
+  const second = landingWork(db, clock);
+  await commitThroughTaskCheckout(db, clock, workspace, second, "second.txt", "ready\n");
+  finish(db, clock, second);
+  const window = heldIn(github, "findPullRequestByHead");
+  const retrying = answerPromotion(db, clock, landing, workspace, leftBehind, "retry").then(() => "accepted", (error: Error) => error.message);
+  await window.entered;
+
+  await answerPromotion(db, clock, landing, workspace, other, "abandon promotion");
+  window.open();
+
+  expect(await retrying).toContain("promotion of this task was abandoned");
+  cancelTaskDirectly(db, resolver, null, clock.now(), {}, "webui");
+  await landing.converge();
+  await landing.tick("auto_merge");
+  await landing.tick("auto_merge");
+  expect(github.pushes.filter(({ branch }) => branch === c.target)).toEqual([]);
+  expect(github.merged.map(({ number }) => number)).not.toContain(1);
+  expect(asked(c)).toContainEqual(["promotion_abandoned", "hold"]);
+});
+
+it("追いつきの作業台を取り込んで残した retry が、別の昇格失敗の question への断念で閉じられれば、拒否は断念と残した作業台の両方を言う", async () => {
+  const c = await catchUpConflictRoot("abandoned-after-take-in", { openFailure: true, fallen: true });
+  const { db, clock, workspace, landing, github, repair, target, workbench } = c;
+  const [other] = openPromotionQuestions(db, repair.id);
+  await expect(answerPromotion(db, clock, landing, workspace, other!, "retry")).rejects.toThrow("does not merge cleanly");
+  const catchUp = openPromotionQuestions(db, repair.id).find(({ id }) => id !== other!.id)!;
+  c.resolve();
+  const tip = git(workbench(), "rev-parse", "HEAD");
+  git(workbench(), "checkout", "--quiet", "-b", "side");
+  commitWork(workbench(), "side.txt", "the human's other work\n");
+  git(workbench(), "checkout", "--quiet", target);
+  const second = landingWork(db, clock);
+  await commitThroughTaskCheckout(db, clock, workspace, second, "second.txt", "ready\n");
+  finish(db, clock, second);
+  const window = awaitWindow();
+  const refused = new Error("the token was refused");
+  vi.spyOn(github, "preparePush").mockRejectedValueOnce(refused).mockImplementationOnce(async () => {
+    await window.hold();
+    throw refused;
+  });
+  const retrying = answerPromotion(db, clock, landing, workspace, catchUp, "retry").then(() => "accepted", (error: Error) => error.message);
+  await window.entered;
+
+  await answerPromotion(db, clock, landing, workspace, other!, "abandon promotion");
+  window.open();
+
+  const refusal = await retrying;
+  expect(refusal).toContain("promotion of this task was abandoned");
+  expect(refusal).toContain(tookIn(tip, git(workspace.path, "rev-parse", target), target));
+});
+
+const closedByAbandoning = (db: Scene["db"], rootId: string) =>
+  listEvents(db, rootId).flatMap(({ payload }) => (payload.kind === "landing_declined" ? [payload.closed_question_ids] : []));
+
+it("断念は、追いつきの作業台を含む同じ根の他の昇格失敗の question を閉じ、閉じた id を断念の記録に残す", async () => {
+  const { db, clock, workspace, landing, repair } = await catchUpConflictRoot("abandoned-closes-catch-up", { openFailure: true, fallen: true });
+  const [first] = openPromotionQuestions(db, repair.id);
+  await expect(answerPromotion(db, clock, landing, workspace, first!, "retry")).rejects.toThrow("does not merge cleanly");
+  askPromotion({ db, clock, workspace, work: repair });
+  const others = openPromotionQuestions(db, repair.id).map(({ id }) => id).filter((id) => id !== first!.id);
+  expect(others).toHaveLength(2);
+
+  await answerPromotion(db, clock, landing, workspace, first!, "abandon promotion");
+
+  expect(openPromotionQuestions(db, repair.id)).toEqual([]);
+  expect(closedByAbandoning(db, repair.id).map((ids) => new Set(ids))).toEqual([new Set(others)]);
+  // 観測で閉じた印は付かない —— 付くと、処理中の retry が成功の応答になる(ADR 0288 決定4)
+  expect(others.map((id) => settledByObservation(db, getTask(db, id)!))).toEqual([null, null]);
+});
+
+it("断念は、同じ根の merge question と merge back の作業台の question も、別の根の昇格失敗の question も閉じない", async () => {
+  const pr = await queuedPr("abandoned-closes-only-promotion", "escalate");
+  const { db, clock, workspace, work } = pr;
+  const target = `task/${work.id}`;
+  const title = `take in the merge of task/child into ${target}`;
+  const mergeBack = registerTask(db, {
+    type: "question", parent_id: work.id, title, purpose: "p", completion_criteria: "c",
+    question: [{ title, options: ["take in"], recommendation: "take in" }],
+    question_kind: { kind: "merge_back_workbench", target, carried: "task/child" },
+  }, clock.now(), BOARD_ACTOR_ID, "board");
+  const otherRoot = landingWork(db, clock, workspace.name);
+  registerPrPromotionFailureQuestion(db, otherRoot, "push failed", clock.now());
+  askPromotion(pr);
+
+  await answerOpen(pr, "abandon promotion");
+
+  expect(closedByAbandoning(db, work.id)).toEqual([[]]);
+  expect(openPrMergeQuestion(db)).toBeDefined();
+  expect(getTask(db, mergeBack.id)!.status).toBe("todo");
+  expect(openPromotionQuestions(db, otherRoot.id)).toHaveLength(1);
+});
+
+it("盤面が PR を処理していて拒まれた断念は、どの question も閉じない", async () => {
+  const pr = await queuedWithOpenFailure("abandoned-refused-closes-nothing");
+  askPromotion(pr);
+  pr.landing.takeInFlightMark(pr.work.id);
+
+  await expect(answerOpen(pr, "abandon promotion")).rejects.toThrow("answer again in a moment");
+
+  expect(openPromotionQuestions(pr.db, pr.work.id)).toHaveLength(2);
+});
+
+it("PR を探す間に答えている question が閉じて拒まれた断念は、他の question を閉じず、断念も記録しない", async () => {
+  const c = await pushedRoot("abandoned-closed-while-searching", { openFailure: true });
+  recordPushedHeadRepo(c.db, c.work.id, c.workspace);
+  askPromotion(c);
+  const [answered, other] = openPromotionQuestions(c.db, c.work.id);
+  const window = heldIn(c.github, "findPullRequestByHead");
+  const abandoning = answerPromotion(c.db, c.clock, c.landing, c.workspace, answered!, "abandon promotion").then(() => "accepted", (error: Error) => error.message);
+  await window.entered;
+
+  settleQuestionAsObserved(c.db, answered!.id, null, c.clock.now());
+  window.open();
+
+  expect(await abandoning).toBe("this question was settled while the answer was being checked — read it again");
+  expect(openPromotionQuestions(c.db, c.work.id).map(({ id }) => id)).toEqual([other!.id]);
+  expect(closedByAbandoning(c.db, c.work.id)).toEqual([]);
+});
+
+it("古い tip の question に断念と答えれば、今の tip を問う question も閉じ、次の収束が今の内容を1枚で問い直して、その間は push も merge もしない", async () => {
+  const pr = await queuedWithOpenFailure("abandoned-old-tip");
+  await commitThroughTaskCheckout(pr.db, pr.clock, pr.workspace, pr.work, "repair.txt", "fixed\n");
+  const [old] = openPromotionQuestions(pr.db, pr.work.id);
+  askPromotion(pr);
+
+  await answerPromotion(pr.db, pr.clock, pr.landing, pr.workspace, old!, "abandon promotion");
+  expect(openPromotionQuestions(pr.db, pr.work.id)).toEqual([]);
+  await pr.landing.converge();
+  await pr.landing.tick("auto_merge");
+  await pr.landing.converge();
+
+  expect(openPromotionQuestions(pr.db, pr.work.id).map((q) => q.title)).toEqual(["PR promotion re-asked: ship"]);
+  expect(pr.github.pushes).toEqual([]);
+  expect(pr.github.merged).toEqual([]);
 });
