@@ -12,6 +12,7 @@ import {
   callAsTask,
   checkoutOf,
   commitWork,
+  completionRow,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -120,7 +121,7 @@ it("approve は盤面の task_completed だけを書いて task の行に報告�
   ]);
 });
 
-it("根が直接 revert and continue で通ると、戻した指示の file が task の行と完了時レビューの親の欄に付き、case と親の history の完了の行には付かない(ADR 0466 決定8・9)", async () => {
+it("根が直接 revert and continue で通ると、戻した指示の file が task の行と、完了時レビューが読む親の history の完了の行に付き、case には付かない(ADR 0466 決定8・9)", async () => {
   const { ws, task, checkout, spawned } = await pickedUp("completion-reported-revert-root");
   const stop = await stoppedCompletion(task.id, checkout);
 
@@ -138,12 +139,11 @@ it("根が直接 revert and continue で通ると、戻した指示の file が 
   await t.clock.advance(HOUR);
   expect(t.worker.started.at(-1)!.id).toBe(review.id);
   const { parent } = await currentTask(review.id);
-  expect(parent).toMatchObject({ completion_report: REPORTED.completion.conclusion, tree_context: REPORTED_TREE_CONTEXT, instruction_files_reverted_by_board: reverted });
   const completionRows = parent.history.filter((row: any) => "completion" in row);
-  expect(completionRows).toEqual([{ id: expect.any(Number), completion: REPORTED.completion.conclusion }]);
+  expect(completionRows).toEqual([{ id: expect.any(Number), ...completionRow(REPORTED), instruction_files_reverted_by_board: reverted }]);
 });
 
-it("分解した子が revert and continue で通ると、統合に戻った親の history の子の要約に戻した指示の file が付く(ADR 0466 決定9 / #4350)", async () => {
+it("分解した子が revert and continue で通ると、統合に戻った親の history に、子が残した commit の題と、戻した指示の file つきの子の完了が並ぶ(ADR 0466 決定9 / #4350)", async () => {
   const { ws, task: parent } = await pickedUp("completion-reported-revert-child");
   const decomposed = await callAsTask(t, parent.id, "decompose", {
     reason: "the docs slice is independent",
@@ -161,8 +161,10 @@ it("分解した子が revert and continue で通ると、統合に戻った親�
   const reverted = { commit: git(ws.path, "rev-parse", `task/${child.id}`), paths: ["CLAUDE.md"] };
   expect(t.worker.started.at(-1)!.id).toBe(parent.id);
   const { history } = await currentTask(parent.id);
-  const summary = history.flatMap((row: any) => row.children ?? []).find((c: any) => c.id === child.id);
-  expect(summary).toMatchObject({ completion_report: REPORTED.completion.conclusion, tree_context: REPORTED_TREE_CONTEXT, instruction_files_reverted_by_board: reverted });
+  expect(history.filter((row: any) => row.child_id === child.id)).toEqual([
+    { id: expect.any(Number), child_id: child.id, commits: "add CLAUDE.md\nadd docs.txt" },
+    { id: expect.any(Number), child_id: child.id, ...completionRow(REPORTED), instruction_files_reverted_by_board: reverted },
+  ]);
 });
 
 it("rework では最初の session の完了報告と木の文脈が最初の session の case に残り、task の行は戻した後の session の報告で通る(ADR 0466 決定1・6)", async () => {
@@ -173,6 +175,12 @@ it("rework では最初の session の完了報告と木の文脈が最初の se
   await t.clock.advance(HOUR);
   expect(t.worker.started.at(-1)!.id).toBe(task.id);
   const second = spawn(task.id);
+  // 戻された session の worker は、通らなかった自分の task の完了と、その session の commit の題を読む
+  const { history } = await currentTask(task.id);
+  expect(history.filter((row: any) => "commits" in row || "completion" in row)).toEqual([
+    { id: expect.any(Number), commits: "add CLAUDE.md\nadd docs.txt" },
+    { id: expect.any(Number), ...completionRow(REPORTED), not_accepted: true, instruction_files_reverted_by_board: { commit: expect.any(String), paths: ["CLAUDE.md"] } },
+  ]);
   commitWork(checkoutOf(t.db, task.id), "docs.txt", "tidier\n");
   expect((await callAsTask(t, task.id, "complete_task", SECOND)).isError ?? false).toBe(false);
 

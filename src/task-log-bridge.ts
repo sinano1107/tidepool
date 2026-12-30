@@ -44,7 +44,7 @@ function completionHolding(events: readonly EventRow[], { id, actor_id }: EventR
 }
 
 /** 完了せずに終わった session の判明と指摘。完了が持つものは `bridgedCompletion` と `bridgedHumanCompletion` が木の文脈に描く。 */
-export function recordsOutsideCompletions(events: readonly EventRow[]): Array<{ id: number } & ({ fact: string } | { finding: string })> {
+function recordsOutsideCompletions(events: readonly EventRow[]): Array<{ id: number } & ({ fact: string } | { finding: string })> {
   return events.flatMap((event) => {
     const { id, payload } = event;
     if ((payload.kind !== "fact_recorded" && payload.kind !== "finding_recorded") || completionHolding(events, event)) return [];
@@ -53,7 +53,7 @@ export function recordsOutsideCompletions(events: readonly EventRow[]): Array<{ 
 }
 
 /** 通した完了に、その task の作業記録の決定と、完了せずに終わった session の判明と指摘を、木の文脈の欄として足す —— 判断ログの行を並べて読まない
- *  読み手(兄弟の子・受験者を採点する root・PR)の分。通らなかった完了(指示の承認が rework と答えた、など)の決定も残す —— まだ効いていても、
+ *  読み手(受験者を採点する root・PR)の分。通らなかった完了(指示の承認が rework と答えた、など)の決定も残す —— まだ効いていても、
  *  後の session が繰り返すとは限らない。通したのは最新のもの(`passedCompletionId`)。 */
 export function withBridgedDecisions<T extends PassedCompletion & { id: string }>(db: Db, task: T): T {
   const events = listEvents(db, task.id);

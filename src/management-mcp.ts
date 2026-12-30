@@ -1108,7 +1108,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     {
       description: withDefinitions("Place work in another workspace from a human task: registers a root in the named workspace that keeps task_id as its " +
         "origin, with the reason recorded as a decision on task_id. The root forks from its own workspace's protected branch " +
-        "and lands there; its worker reads task_id's text, tree context and history.", "tier"),
+        "and lands there; its worker reads task_id's text and history.", "tier"),
       inputSchema: {
         task_id: z.string(),
         reason: z.string(),

@@ -46,8 +46,6 @@ it("a blocked parent is skipped and get_current_task exposes the parent context"
       title: "ship the moon-phase widget",
       purpose: "surf forecast needs moon phase",
       completion_criteria: "widget renders on the dashboard",
-      completion_report: null,
-      tree_context: null,
       history: [
         {
           id: expect.any(Number),

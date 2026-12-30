@@ -2,12 +2,11 @@ import { afterEach, expect, it } from "vitest";
 import {
   api,
   bootTidepool,
+  completionRow,
   HOUR,
   logLine,
   mcpClient,
   queueWork,
-  rewriteTreeContext,
-  STORED_TREE_CONTEXT_RENDERED,
   type Tidepool,
   WORK_COMPLETION,
 } from "./harness.js";
@@ -15,7 +14,7 @@ import {
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-it("review タスクの get_current_task に、親(レビュー対象)の history と、保存した欄名で描いた木の文脈が含まれる", async () => {
+it("review タスクの get_current_task に、親(レビュー対象)の history が作業記録つきで含まれ、同じ成果を親の欄で繰り返さない", async () => {
   t = await bootTidepool();
   const reviewed = (
     await api(t.baseUrl, "POST", "/api/tasks", {
@@ -30,7 +29,6 @@ it("review タスクの get_current_task に、親(レビュー対象)の histor
   const client = await mcpClient(t.mcpBaseUrl, reviewed.id);
   await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
-  rewriteTreeContext(t.db, reviewed.id);
 
   const list = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   const review = list.find((x: any) => x.type === "review");
@@ -41,20 +39,20 @@ it("review タスクの get_current_task に、親(レビュー対象)の histor
   try {
     const result: any = await reviewClient.callTool({ name: "get_current_task", arguments: {} });
     const payload = JSON.parse(result.content[0].text);
-    expect(payload.parent.tree_context).toBe(STORED_TREE_CONTEXT_RENDERED);
+    for (const field of ["completion_report", "tree_context"]) expect(payload.parent).not.toHaveProperty(field);
     expect(payload.parent.history[0]).toEqual({
       id: expect.any(Number),
       decision: "kept the API surface small",
       children: [],
     });
-    expect(payload.parent.history[1]).toEqual({ id: expect.any(Number), completion: WORK_COMPLETION.completion.conclusion });
+    expect(payload.parent.history[1]).toEqual({ id: expect.any(Number), ...completionRow(WORK_COMPLETION) });
     expect(payload.parent.decision_log).toBeUndefined();
   } finally {
     await reviewClient.close();
   }
 });
 
-it("review でない子にも親の history / 木の文脈が同じ形で含まれる", async () => {
+it("review でない子にも親の history が同じ形で含まれる", async () => {
   t = await bootTidepool();
   // 扉を通すと登録の契機(ADR 0119 決定2)で親が slot に入り、人間 decompose できなくなる
   const parent = queueWork(t, "parent 3");
@@ -75,7 +73,6 @@ it("review でない子にも親の history / 木の文脈が同じ形で含ま�
     const result: any = await client.callTool({ name: "get_current_task", arguments: {} });
     const payload = JSON.parse(result.content[0].text);
     expect(payload.parent.decision_log).toBeUndefined();
-    expect(payload.parent.tree_context).toBeNull();
     expect(payload.parent.history).toEqual([
       {
         id: expect.any(Number),

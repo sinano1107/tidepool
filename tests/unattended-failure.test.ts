@@ -954,6 +954,7 @@ it.each<[Declared, string, Record<string, string[]>]>([
   ["registryRefresh", "registry の refresh", { "決定 0052 決定5": ["git の道具の失敗", "remote の側の失敗"], "写し #5112": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["installationToken", "仲介が repo の token を出すかの読み", { "決定 0093 決定8": ["remote の側の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["registryDefaultBranch", "registry clone の origin/HEAD の読み", { "決定 0427 決定2": ["git の道具の失敗"], "写し #5112": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["historyCommits", "history に載せる commit の題の読み", { "決定 0551 決定10": ["git の道具の失敗", "host の失敗", "止まりを立て済みの失敗", "drift", UNCLASSIFIED] }],
   ["completionDeclaration", "task の完了が照らされる宣言(答える項目と PR 本文の形)の読み", { "写し #5112": ["git の道具の失敗", "host の失敗", "止まりを立て済みの失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["githubOperationSurface", "task に開いた GitHub の操作の読み", {
     "写し #5034": ["止まりを立て済みの失敗"],
