@@ -459,17 +459,19 @@ function gqlPage(comments: GqlComment[], over: Record<string, unknown> = {}): un
 /** Stands in for `gh` at the process boundary for the issue read: `gh api graphql` prints the slurped pages, each
  *  `gh api repos/acme/widget/collaborators/<login>/permission` prints that login's role name, or fails with the given stderr.
  *  A graphql call asking for `duplicateOf` answers `duplicateRead` instead —— gh's shape on a GraphQL `errors[]` (v2.105.0
- *  pkg/cmd/api/api.go processResponse) is the body, partial data included, on stdout, `gh: <message>` on stderr and exit 1. */
+ *  pkg/cmd/api/api.go processResponse) is the body, partial data included, on stdout, `gh: <message>` on stderr and exit 1.
+ *  `next` answers by the id asked about instead, for a chain of duplicates. */
 async function fakeGhIssueRead(
   pages: unknown[], roles: Record<string, string | { stderr: string }> = {}, permissionDelay = 0,
   otherIssue?: { number: number; pages: unknown[] },
-  duplicateRead: { stdout: string; stderr?: string } = { stdout: "", stderr: "unexpected duplicateOf read" },
+  duplicateRead: { stdout: string; stderr?: string; next?: Record<string, string> } = { stdout: "", stderr: "unexpected duplicateOf read" },
 ): Promise<string> {
   const dir = await tempDir("tidepool-fakebin-");
   const logPath = join(dir, "gh-invocations.log");
   writeFileSync(join(dir, "duplicate.out"), duplicateRead.stdout);
   writeFileSync(join(dir, "duplicate.err"), duplicateRead.stderr ?? "");
-  const duplicate = `cat "${dir}/duplicate.out"; cat "${dir}/duplicate.err" >&2; ${duplicateRead.stderr === undefined ? "" : "exit 1"}`;
+  const chained = Object.entries(duplicateRead.next ?? {}).map(([id, answer]) => `*" id=${id} "*) printf '%s' '${answer}'; exit 0 ;;`).join(" ");
+  const duplicate = `case " $* " in ${chained} *) ;; esac; cat "${dir}/duplicate.out"; cat "${dir}/duplicate.err" >&2; ${duplicateRead.stderr === undefined ? "" : "exit 1"}`;
   const permission = Object.entries(roles)
     .map(([login, role]) => `    "repos/acme/widget/collaborators/${login}/permission") sleep ${permissionDelay}; ${typeof role === "string" ? `echo 'permission finished' >> "${logPath}"; echo '${role}'` : `echo '${role.stderr}' >&2; exit 1`} ;;`)
     .join("\n");
@@ -761,7 +763,7 @@ it("viewIssue は closed の issue とコメントの node id を返し、信頼
 });
 
 const waitingOn = async (nodes: unknown[], blockedBy: number, target?: unknown) => {
-  const issue = { state: "OPEN", issueDependenciesSummary: { blockedBy }, blockedBy: { nodes } };
+  const issue = { id: "SELF", state: "OPEN", issueDependenciesSummary: { blockedBy }, blockedBy: { nodes } };
   await fakeGhIssueRead([{ data: { repository: { issue } } }], {}, 0, undefined, { stdout: JSON.stringify({ data: { node: { duplicateOf: target } } }) });
   return ghClient(await makeAuth()).waitingOn({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" });
 };
@@ -782,6 +784,27 @@ it("依存は重複の指す開いた相手を待ち、重複の輪は読めな�
   expect(await waitingOn([duplicate], 0, { state: "CLOSED", stateReason: "COMPLETED" })).toEqual([]);
 });
 
+// #5698: 残りの作業は待つ側が持つ。落とさずに閉じた時刻を返すのは、先に着地した分を始まった task へ運ぶため(ADR 0528 決定2・3)
+it("待つ issue 自身の duplicate として閉じた相手は、何段たどって自分に着いても、その相手が閉じた時に済んだ依存になり、ほかの開いた相手は待ち続ける", async () => {
+  const repository = { nameWithOwner: "acme/widget" };
+  const duplicate = (id: string, number: number, closedAt: string) => ({ id, number, repository, state: "CLOSED", stateReason: "DUPLICATE", closedAt });
+  const answer = (duplicateOf: unknown) => JSON.stringify({ data: { node: { duplicateOf } } });
+  const self = { id: "SELF", number: 49, repository, state: "OPEN" };
+  const issue = {
+    id: "SELF", state: "OPEN", issueDependenciesSummary: { blockedBy: 1 },
+    blockedBy: { nodes: [duplicate("B", 2, "2026-12-30T02:00:00Z"), duplicate("C", 3, "2026-12-30T03:00:00Z"), { id: "E", number: 5, repository, state: "OPEN" }] },
+  };
+  await fakeGhIssueRead([{ data: { repository: { issue } } }], {}, 0, undefined, {
+    stdout: "", next: { B: answer(self), C: answer(duplicate("D", 4, "2026-12-30T04:00:00Z")), D: answer(self) },
+  });
+
+  expect(await ghClient(await makeAuth()).waitingOn({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" })).toEqual([
+    { kind: "issue", repo: "acme/widget", number: 2, closedAt: "2026-12-30T02:00:00Z" },
+    { kind: "issue", repo: "acme/widget", number: 3, closedAt: "2026-12-30T03:00:00Z" },
+    { kind: "issue", repo: "acme/widget", number: 5 },
+  ]);
+});
+
 it("自分が閉じた issue の依存の読みは、本文の読みと同じ閉じた issue の失敗になる", async () => {
   const issue = { state: "CLOSED", issueDependenciesSummary: { blockedBy: 1 }, blockedBy: { nodes: [] } };
   await fakeGhIssueRead([{ data: { repository: { issue } } }]);
@@ -792,6 +815,7 @@ it("自分が閉じた issue の依存の読みは、本文の読みと同じ閉
 
 it("依存の重複の指す先だけが読めないときは待ち、GitHub の障害は投げる", async () => {
   const issue = {
+    id: "SELF",
     state: "OPEN",
     issueDependenciesSummary: { blockedBy: 0 },
     blockedBy: { nodes: [{ id: "A", state: "CLOSED", stateReason: "DUPLICATE" }] },
