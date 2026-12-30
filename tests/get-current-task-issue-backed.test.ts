@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
 import { registerTask } from "../src/tasks.js";
-import { bootTidepool, HOUR, HUMAN_WEBUI, makeIssueWorkspace, mcpClient, readFollowingNext, type Tidepool } from "./harness.js";
+import { bootTidepool, HOUR, HUMAN_WEBUI, logLine, makeIssueWorkspace, mcpClient, readFollowingNext, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -62,7 +62,7 @@ it("issue の本文で purpose が予算を超えると、get_current_task は t
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   try {
     const lines = ["first decision", "second decision"];
-    for (const line of lines) await client.callTool({ name: "log_decision", arguments: { line } });
+    for (const line of lines) logLine(t, task.id, line);
     const responses = await readFollowingNext(client, "get_current_task");
 
     const pieces = responses.filter((response) => response.payload.partial);

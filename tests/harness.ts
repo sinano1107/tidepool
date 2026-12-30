@@ -874,8 +874,11 @@ export async function mcpClient(baseUrl: string, taskId?: string): Promise<Clien
     const callTool = client.callTool.bind(client);
     client.callTool = (async (params: Parameters<Client["callTool"]>[0], ...rest: never[]) => {
       let result = await callTool(params, ...rest);
-      // 作業記録を持たせた完了は、1回目(ADR 0551 決定3)なら同じ引数で2回目まで撃つ —— 1回目そのものを測るテストは引数無しか `rawMcpClient` で呼ぶ
-      if (firstCallReply(result) && params.arguments?.completion !== undefined) result = await callTool(params, ...rest);
+      // 引数を持たせた終える verb(完了は作業記録を持たせたもの)は、1回目(ADR 0551 決定3)なら同じ引数で2回目まで撃つ —— 1回目そのものを測るテストは
+      // 引数無しか `rawMcpClient` で呼ぶ
+      const args = params.arguments ?? {};
+      const ends = params.name === "complete_task" ? args.completion !== undefined : Object.keys(args).length > 0;
+      if (firstCallReply(result) && ends) result = await callTool(params, ...rest);
       if (RELEASING_VERBS.has(params.name) && result.isError !== true && !firstCallReply(result)) {
         worker.exit(taskId);
         // 後始末は回収済み観測の後ろ = microtask の先にある。テストが続きを読む前に
@@ -1927,9 +1930,16 @@ export function queueWork(
   );
 }
 
+/** setup のみ: task の worker の名義で判断ログに1行を置き、その event id を返す —— work の worker は log_decision を持たず、作業記録は session の終わりにだけ
+ *  書く(ADR 0551 決定3・9)ので、走っている work の途中の行はここから置く。 */
+export function logLine(t: Tidepool, taskId: string, line: string): number {
+  const task = getTask(t.db, taskId)!;
+  return logDecision(t.db, task, line, task.assignee ?? t.worker.id, t.clock.now(), "worker");
+}
+
 /** Put one decision line in the log for the slot task and return its entry. */
 export async function loggedEntry(t: Tidepool, taskId: string, line: string): Promise<any> {
-  await callAsTask(t, taskId, "log_decision", { line });
+  logLine(t, taskId, line);
   const log = (await api(t.baseUrl, "GET", "/api/log")).json;
   return log.entries.find((e: any) => e.payload.line === line);
 }

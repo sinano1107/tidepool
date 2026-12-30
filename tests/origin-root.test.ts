@@ -356,7 +356,7 @@ it("計画の委譲の根の根の前提の破綻は直近の分解判断の書�
   const leaf = getTask(db, placed!.id)!;
   declarePremiseBreach(db, pickupTask(db, leaf, "fake-worker", at)!, "broken", "fake-worker", at, "worker");
   expect(nextSlotTask(db)?.id).toBe(root.id);
-  expect(joinHistory(taskHistoryRows(db, root.id))).toMatchObject([{ decision: "delegate", children: [expect.anything(), expect.objectContaining({ id: leaf.id, premise_breach: "broken" })] }]);
+  expect(joinHistory(taskHistoryRows(db, root.id))).toMatchObject([{ decision: expect.stringContaining("delegate"), children: [expect.anything(), expect.objectContaining({ id: leaf.id, premise_breach: "broken" })] }]);
   continueDecomposition(db, root, "keep", "fake-worker", at, "worker");
   expect(nextSlotTask(db)?.id).toBe(leaf.id);
   completeTask(db, pickupTask(db, leaf, "fake-worker", at)!, WORK_COMPLETION, "fake-worker", at, "worker");

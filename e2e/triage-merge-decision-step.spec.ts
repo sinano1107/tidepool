@@ -3,7 +3,7 @@ import { appendEvent } from "../src/events.js";
 import { listBoard, recordPrOpened, registerTask, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { fakeHead } from "../tests/fakes.js";
-import { completedWork, git, HOUR, mcpClient, registerQuestion, registerWork, settleReviews, type Tidepool } from "../tests/harness.js";
+import { completedWork, git, HOUR, logLine, registerQuestion, registerWork, settleReviews, type Tidepool } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
 /** 着地 question を盤面の DB へ直に立てる — `registerLocalMergeQuestion` と同じ形
@@ -61,9 +61,7 @@ test("流し読みで異議を打ったタスクの着地 question は、件数�
   const t = await boot();
   const work = await registerWork(t, "the objected branch");
   await t.clock.advance(HOUR);
-  const client = await mcpClient(t.mcpBaseUrl, work.id);
-  await client.callTool({ name: "log_decision", arguments: { line: "異議を打たれる判断" } });
-  await client.close();
+  logLine(t, work.id, "異議を打たれる判断");
   landQuestion(t, work.id, "land completed task: the objected branch");
 
   await page.goto(t.baseUrl);

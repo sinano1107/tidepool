@@ -114,10 +114,12 @@ const PREMISE_BREACH_SENTENCE =
   "When the premise of the decomposition decision your task rests on turns out to be false, " +
   `${withDefinitions("declare a premise breach rather than working around it or escalating it.", "premiseBreach")} `;
 
-/** 自タスク外の発見の1文(ADR 0121)。前提の破綻の1文と並べて置く。分解の禁止は decompose を持つ読み手にだけ言う(ADR 0438 決定1)。 */
-const outsideScopeSentence = (holdsDecompose: boolean) =>
-  "A finding outside your task's scope is not your task: record the decision not to act on it " +
-  `with \`log_decision\`${holdsDecompose ? ", and never decompose it into a child" : ""}.`;
+/** 自タスク外の発見の1文(ADR 0121)。前提の破綻の1文と並べて置く。作業記録を書く読み手は log_decision を持たず、指摘として書く(ADR 0551 決定1・6)。
+ *  分解の禁止は decompose を持つ読み手にだけ言う(ADR 0438 決定1)。 */
+const outsideScopeSentence = (holdsDecompose: boolean, writesLog: boolean) =>
+  "A finding outside your task's scope is not your task: " +
+  `${writesLog ? "write it as a finding of the task log, saying whether it is tracked or left" : "record the decision not to act on it with `log_decision`"}` +
+  `${holdsDecompose ? ", and never decompose it into a child" : ""}.`;
 
 /** ADR 0461 決定3: 盤面が purpose と完了基準を書かない review —— 帰り先のある系譜(`source` が reviewer)の、統合レビューでも RCA でもない
  *  review —— にだけ足す指摘の扱いの1行。役から引く Authority 節の文にはしない(引けば review の種類を分けられない)。
@@ -165,8 +167,8 @@ const NOTES_RULE =
   "write what is open and what would answer it. When it is answered, write a note with the answer and what gave it. When you go on without an answer, " +
   "write what you went on with. Write each at that moment, not afterwards. When a subagent's result matters here, write that note yourself.";
 
-/** ADR 0551 決定1〜3・8: 完了で作業記録を書く worker(`writesTaskLog`)に、2回の呼び出しと、作業記録に何を書くか。 */
-const TASK_LOG_RULE = `When you complete this task you leave a task log: the facts, decisions and findings of this session, one thing per record. The first call of \`complete_task\` does not end the session. It returns your notes in time order and the items to answer. Write the task log then, and call it again.
+/** ADR 0551 決定1〜3・8: 作業記録を書く worker(`writesTaskLog`)に、2回の呼び出しと、作業記録に何を書くか。 */
+const TASK_LOG_RULE = `When you end this session you leave a task log: the facts, decisions and findings of this session, one thing per record. The first call you make to any verb that ends the session, \`complete_task\` or another, does not end it. It returns your notes in time order and the items to answer. Write the task log then, and call the verb again.
 
 The task log is for the person who gave you this task and for later tasks, who may read nothing else. It has to hold two things:
 - every choice that person might have wanted made differently, and why you made it;
@@ -195,7 +197,7 @@ in an MCP verb, it did not happen.
 
 ${tellsToCommit ? `${commitBeforeSessionEnds(holdsDecompose)}\n\n` : ""}${writesNotes ? `${NOTES_RULE}\n\n` : ""}${writesLog ? `${TASK_LOG_RULE}\n\n` : ""}${authorityRules}
 
-${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findingsHandling}${outsideScopeSentence(holdsDecompose)}${earlierSession && `\n\n${earlierSession}`}`;
+${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findingsHandling}${outsideScopeSentence(holdsDecompose, writesLog)}${earlierSession && `\n\n${earlierSession}`}`;
 
 /** ADR 0468 決定8: 今の段階が始まった event(`instructed.since`、段階を言われない task は登録から)より後、この session の spawn より前に、
  *  走った session(`sessionRan`、ADR 0487 決定2)があるときだけ言う。 */

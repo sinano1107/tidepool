@@ -29,10 +29,13 @@ function toolText(tool: Listed): string {
   return [tool.description ?? "", ...descriptions].join("\n");
 }
 
-/** source の登録名 —— 描画と独立した分母(テスト3)。最終 verb の登録口が名前を SDK へ渡す1箇所を除き、名前は literal で書く。 */
+/** 最終 verb の登録口: 完了などの1つと、完了のほかに作業記録を書いて終える verb のもの(ADR 0551 決定3)。 */
+const finalVerbNames = () => [...registeredNames("mcp.ts", "registerFinalVerb"), ...registeredNames("mcp.ts", "registerEndingVerb")];
+
+/** source の登録名 —— 描画と独立した分母(テスト3)。最終 verb の登録口が受けた名前を次の口へ渡す箇所を除き、名前は literal で書く。 */
 function registeredNames(file: string, registrar = "registerTool"): string[] {
   let source = readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
-  if (file === "mcp.ts") source = source.replace(/\bregisterTool\(\s*name,/, "");
+  if (file === "mcp.ts") source = source.replace(/\b(registerTool|registerFinalVerb)\(\s*name,/g, "");
   const names = [...source.matchAll(new RegExp(`\\b${registrar}\\(\\s*"([a-z_]+)"`, "g"))].map((m) => m[1]!);
   expect(names).toHaveLength(source.match(new RegExp(`\\b${registrar}\\(`, "g"))?.length ?? 0);
   return names;
@@ -89,8 +92,8 @@ async function renderVerbResponses(slotTaskId: string) {
     const escalated: any = await worker.callTool({ name: "escalate", arguments: { context: "c", questions: [{ title: "which way?", options: ["a", "b"], recommendation: "a" }] } });
     const notice = JSON.parse(text(escalated)).session_over;
     if (typeof notice === "string") add("verb response: session over notice", "escalate: session_over", notice);
-    const refused: any = await worker.callTool({ name: "log_decision", arguments: { line: "one more thought" } });
-    if (refused.isError) add("verb response: session over refusal", "log_decision after the session is over", text(refused));
+    const refused: any = await worker.callTool({ name: "note", arguments: { body: "one more thought" } });
+    if (refused.isError) add("verb response: session over refusal", "note after the session is over", text(refused));
   } finally {
     await worker.close();
   }
@@ -107,7 +110,7 @@ afterAll(() => t?.stop());
 
 it("テスト3: 描画した tool の和は、worker MCP と management MCP に登録されたすべての tool を含む", async () => {
   await renderAll();
-  expect([...registeredNames("mcp.ts"), ...registeredNames("mcp.ts", "registerFinalVerb")].filter((name) => !worker.has(name))).toEqual([]);
+  expect([...registeredNames("mcp.ts"), ...finalVerbNames()].filter((name) => !worker.has(name))).toEqual([]);
   expect(registeredNames("management-mcp.ts").filter((name) => !management.has(name))).toEqual([]);
 });
 
@@ -131,7 +134,7 @@ it("worker の tool の説明は、Claude worker の spawn が CLI に渡す説�
 
 it("worker MCP の最終 verb だけが、拒まれなければこの session が終わると説明する(ADR 0505)", async () => {
   await renderAll();
-  const finalVerbs = new Set(registeredNames("mcp.ts", "registerFinalVerb"));
+  const finalVerbs = new Set(finalVerbNames());
   // 2回の呼び出しで終わる verb(ADR 0551 決定3)は、2回目が終えると言う
   const sentence = /Unless the board refuses (this call, it|it, the second call) ends this session\./;
   expect(finalVerbs.size).toBeGreaterThan(0);

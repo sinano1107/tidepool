@@ -1467,9 +1467,10 @@ it.each<[string, (db: Db, at: Date) => Task]>([
 
 /** 自タスク外の発見の1文(ADR 0121)の、分解に触れる後半(ADR 0438 決定1)。 */
 const OUTSIDE_SCOPE = "A finding outside your task's scope is not your task: record the decision not to act on it with `log_decision`";
+const OUTSIDE_SCOPE_FINDING = "A finding outside your task's scope is not your task: write it as a finding of the task log, saying whether it is tracked or left";
 const NEVER_DECOMPOSE = "never decompose it into a child";
 
-it("自タスク外の発見の1文は、decompose を持つ読み手にだけ分解を禁じ、decompose を伏せた読み手には log_decision の半分だけを言う(#2512 / ADR 0438 決定1)", async () => {
+it("自タスク外の発見の1文は、作業記録を書く読み手には指摘として、ほかの読み手には log_decision で書けと言い、decompose を持つ読み手にだけ分解を禁じる(#2512 / ADR 0438 決定1 / ADR 0551)", async () => {
   const db = openDb(":memory:");
   const at = new Date("2026-12-05T00:00:00.000Z");
   const dirs = await boardDirs();
@@ -1482,10 +1483,11 @@ it("自タスク外の発見の1文は、decompose を持つ読み手にだけ�
     registerTask(db, { type: "memory_repair", title: "repair", purpose: "p", completion_criteria: "c", parent_id: work.id }, at, ...HUMAN_WEBUI),
   ];
 
-  expect(proseOf(work)).toContain(`${OUTSIDE_SCOPE}, and ${NEVER_DECOMPOSE}.`);
+  expect(proseOf(work)).toContain(`${OUTSIDE_SCOPE_FINDING}, and ${NEVER_DECOMPOSE}.`);
   for (const task of withheld) {
     expect(taskVerbSwap(db, task.id).withheld).toContain("decompose");
-    expect(proseOf(task)).toContain(`${OUTSIDE_SCOPE}.`);
+    expect(proseOf(task)).toContain(`${task.type === "work" ? OUTSIDE_SCOPE_FINDING : OUTSIDE_SCOPE}.`);
+    expect(proseOf(task).includes("log_decision")).toBe(task.type !== "work");
     expect(proseOf(task)).not.toContain(NEVER_DECOMPOSE);
   }
 });
@@ -1507,7 +1509,7 @@ it("規則の節は、note を持つ読み手にだけ、未決の点とその�
   }
 });
 
-it("規則の節は、完了で作業記録を書く読み手にだけ、2回の呼び出しと何を書くかを言い、commit に理由を求めない(ADR 0551 決定2・3・9)", async () => {
+it("規則の節は、作業記録を書く読み手にだけ、2回の呼び出しと何を書くかを言い、commit に理由を求めない(ADR 0551 決定2・3・9)", async () => {
   const db = openDb(":memory:");
   const at = new Date("2026-12-30T00:00:00.000Z");
   const dirs = await boardDirs();
@@ -1517,7 +1519,7 @@ it("規則の節は、完了で作業記録を書く読み手にだけ、2回の
     expect([reader, prose.includes("changed and why")]).toEqual([reader, false]);
     if (!prose.includes("task log")) continue;
     told.push(reader);
-    expect(prose).toContain("The first call of `complete_task` does not end the session. It returns your notes in time order and the items to answer.");
+    expect(prose).toContain("The first call you make to any verb that ends the session, `complete_task` or another, does not end it. It returns your notes in time order and the items to answer.");
     expect(prose).toContain("Why you did something belongs in the task log, not in a commit message; if the repository itself asks for reasons in its commits, write them there as well.");
   }
   expect(told).toEqual(["work", "conflict resolver", "examinee"]);

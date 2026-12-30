@@ -45,7 +45,7 @@ it("self と auditor の RCA の verb の差し替えは complete_task を伏せ
   const { db, work, self, auditor } = objected(["capability"]);
   expect(taskVerbSwap(db, self.id)).toEqual({ withheld: ["complete_task", "note"], added: ["complete_rca"] });
   expect(taskVerbSwap(db, auditor.id)).toEqual({ withheld: ["complete_task", "note"], added: ["complete_rca"] });
-  expect(taskVerbSwap(db, listChildren(db, work.id).find((c) => c.type === "work")!.id)).toEqual({ withheld: ["propose_from_material"], added: [] });
+  expect(taskVerbSwap(db, listChildren(db, work.id).find((c) => c.type === "work")!.id)).toEqual({ withheld: ["propose_from_material", "log_decision"], added: [] });
 });
 
 it.each([

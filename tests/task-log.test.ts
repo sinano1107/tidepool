@@ -1,10 +1,13 @@
 import { expect, it } from "vitest";
-import { openDb } from "../src/db.js";
+import { z } from "zod";
+import { type Db, openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
-import { completeTask, getTask, logDecision, registerTask, writeNote } from "../src/tasks.js";
-import { HUMAN_WEBUI, WORK_COMPLETION } from "./harness.js";
+import { ITEMS_TO_ANSWER, logTextSchema } from "../src/task-log.js";
+import { assertEndingLog, completeTask, continueDecomposition, declarePremiseBreach, getTask, logDecision, redecompose, registerTask, type Task, writeNote } from "../src/tasks.js";
+import { boardReaders } from "./board-term-check.js";
+import { decomposeTaskViaWorker, HUMAN_WEBUI, humanDecomposeTaskViaWebui, WORK_COMPLETION } from "./harness.js";
 
-// 作業記録の検査と、書く event(ADR 0551 決定1・3・4 / spec #5662「記録」「答える項目」)。2回の呼び出しと盤面の応答は tests/task-log-boundary.test.ts。
+// 作業記録の検査と、書く event(ADR 0551 決定1・3・4・11 / spec #5662「記録」「答える項目」「分解と修理」)。2回の呼び出しと盤面の応答は tests/task-log-boundary.test.ts。
 
 const at = new Date("2026-12-30T00:00:00.000Z");
 const ALL_ITEMS = ["verification", "dead_ends", "assumptions", "constraints", "choices", "known_issues", "left_out"];
@@ -100,6 +103,64 @@ it("文字列でない pr_body は型の違いとして、作業記録の違反�
     const given = { ...WORK_COMPLETION, facts: [{ fact: " " }], pr_body: ["Summary."] as unknown as string };
     expect(refusal(() => completeTask(db, task, given, "deckhand", at, "worker", undefined, demand))).toEqual(["- facts[0].fact: must not be blank", "- pr_body must be a string"]);
   }
+});
+
+it("完了のほかの終わり方は、答えの無い項目があっても通り、完了の記録を拒み、verb の欄と記録の違反を一緒に返す", () => {
+  const { db, task } = board();
+  const shape = { reason: logTextSchema, children: z.array(z.object({ title: z.string() })) };
+  const ending = (input: object) => assertEndingLog(db, task, "decompose", shape, input, ITEMS_TO_ANSWER);
+  const valid = { reason: "r", children: [{ title: "north" }], facts: [{ fact: "f" }] };
+  expect(ending(valid)).toEqual(valid);
+  expect(refusal(() => ending({ ...valid, completion: COMPLETION }))).toEqual(['- Unrecognized key: "completion"']);
+  expect(refusal(() => ending({ reason: long, facts: [{ fact: " " }], findings: [{ finding: "a", handling: "left" }] }))).toEqual([
+    "- reason: 201 characters; at most 200 fit. Split it into records or shorten it.",
+    "- children: Invalid input: expected array, received undefined",
+    "- facts[0].fact: must not be blank",
+    "- findings[0].reason: required when handling is left",
+  ]);
+});
+
+const spec = (title: string) => ({ title, purpose: "p", completion_criteria: "c" });
+const decisionsOf = (db: Db, taskId: string) => listEvents(db, taskId).filter(({ kind }) => kind === "decision_logged");
+
+it("実装の分解は、子の題から組んだ決めたことと、理由を「なぜ」に持つ決定1件になり、子はその id を持つ。分解し直しは破綻した決定を改める", () => {
+  const { db, task } = board();
+  const before = decisionsOf(db, task.id).length;
+  const current = () => getTask(db, task.id)!;
+  const [north, south] = decomposeTaskViaWorker(db, current(), { reason: "the basins share nothing", children: [spec("north basin"), spec("south basin")] }, "deckhand", at);
+  declarePremiseBreach(db, north!, "a channel joins them", "deckhand", at, "worker");
+  const [whole] = redecompose(db, current(), { reason: "the channel joins them", children: [spec("harbor")] }, "deckhand", at, undefined, undefined, "worker", {});
+
+  const written = decisionsOf(db, task.id).slice(before);
+  expect(written.map(({ payload }) => payload)).toEqual([
+    {
+      kind: "decision_logged",
+      line: 'Split the remaining work into 2 tasks: "north basin", "south basin". Why: the basins share nothing.',
+      decision: { decision: 'Split the remaining work into 2 tasks: "north basin", "south basin"', why: "the basins share nothing" },
+    },
+    {
+      kind: "decision_logged",
+      line: 'Split the remaining work into 1 task: "harbor". Why: the channel joins them.',
+      decision: { decision: 'Split the remaining work into 1 task: "harbor"', why: "the channel joins them", amends: written[0]!.id },
+    },
+  ]);
+  expect([north, south, whole].map((child) => child!.based_on_decision)).toEqual([written[0]!.id, written[0]!.id, written[1]!.id]);
+});
+
+it("人間の分解・レビューの分解・続行の判断は、書いた文の1行のまま残る", () => {
+  const db = openDb(":memory:");
+  const work = (title: string) => registerTask(db, { type: "work", ...spec(title), assignee: "deckhand" }, at, ...HUMAN_WEBUI);
+  const byHuman = work("split by a human");
+  humanDecomposeTaskViaWebui(db, byHuman, { reason: "two basins", children: [spec("north basin")] }, at);
+  const review = new Map(boardReaders(db, at)).get("integration review")!;
+  decomposeTaskViaWorker(db, review, { reason: "repair the chart", children: [spec("repair")] }, "auditor", at);
+  const continued = work("continued");
+  const [child] = decomposeTaskViaWorker(db, continued, { reason: "r", children: [spec("north basin")] }, "deckhand", at);
+  declarePremiseBreach(db, child!, "a channel joins them", "deckhand", at, "worker");
+  continueDecomposition(db, getTask(db, continued.id)!, "the channel is dry", "deckhand", at, "worker");
+
+  const last = ({ id }: Task) => decisionsOf(db, id).at(-1)!.payload;
+  expect([byHuman, review, continued].map(last)).toEqual(["two basins", "repair the chart", "the channel is dry"].map((line) => ({ kind: "decision_logged", line })));
 });
 
 it("この session の記憶の書き込みは制約の問いに答えたものと数え、前の session のものは数えない", () => {
