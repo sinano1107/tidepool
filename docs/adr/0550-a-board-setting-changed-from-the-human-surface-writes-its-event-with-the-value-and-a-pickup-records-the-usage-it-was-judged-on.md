@@ -9,7 +9,7 @@
 ## 決定
 
 1. **人間面の API から変わる盤面の設定は、値と event を同じ transaction で書く。** 「人間が変える」とは限らない —— タイムゾーンはブラウザが
-   自動で報告する([ADR 0022](0022-board-timezone-is-reported-by-the-browser.md))。実効値が変わらなければ event は書かない。event は盤面スコープで、push 通知・決定ログ・judge の入力には載せない。
+   自動で報告する([ADR 0022](0022-board-timezone-auto-reported-by-browser.md))。実効値が変わらなければ event は書かない。event は盤面スコープで、push 通知・決定ログ・judge の入力には載せない。
 2. **Spend-down は、行を書き換える4つの出来事(有効化・窓への結び付け・解除・失効)をすべて残す。** event だけで状態の移り変わりをたどれる。
    失効の event の時刻は、盤面が窓の交代に気づいた時刻である。使用量は候補があるときしか読まないので、線が戻った時刻とは何時間もずれうる。
    線が戻った時刻は、event が運ぶ結んだ窓の reset から読む。
