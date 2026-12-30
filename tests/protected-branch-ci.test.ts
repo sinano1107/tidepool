@@ -1,10 +1,12 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { GhVersionError } from "../src/gh-cli-version.js";
 import { type PrCheck, RunRerunRefusedError } from "../src/github.js";
 import { createLanding } from "../src/landing.js";
 import { createProtectedBranchCiWatch } from "../src/protected-branch-ci.js";
 import { registerQuarantine } from "../src/quarantine.js";
+import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { cancelTaskDirectly, getTask, listBoard } from "../src/tasks.js";
-import { UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
+import { DeclaredRepoMismatchError, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError } from "../src/workspace.js";
 import { FakeGitHubClient } from "./fakes.js";
 import { completeOnTaskBranch, settleReviews } from "./harness.js";
 import { boardEvents, landingWork, openBoard, settle } from "./landing-fixture.js";
@@ -362,6 +364,44 @@ it("1つの workspace の読みの失敗は、その workspace の状態を変�
   await b.watch.tick();
 
   expect(ciQuestions(b).map(({ title }) => title)).toEqual(["CI on main of workspace cove is red"]);
+});
+
+const RAISED_STOPS = [
+  ["registry の停止", new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "the registry does not parse" })],
+  ["gh の版の不一致", new GhVersionError("gh version mismatch")],
+  ["覚えた repo との違い", new WorkspaceRepoMismatchError("remembered another repo")],
+  ["repo の食い違い", new DeclaredRepoMismatchError("recorded another repo")],
+] as const;
+
+// ADR 0549 決定3
+it.each([...RAISED_STOPS.map((stop) => [...stop, 0] as const), ["question の無い失敗", BAD_GATEWAY, 1] as const])("CI の読みが%sで落ちれば、question の無い失敗だけを log に出し、次の回が読み直す", async (_, failure, logs) => {
+  const b = await redBoard();
+  b.github.scriptCommitChecksFailure(failure);
+
+  await b.watch.tick();
+
+  expect(vi.mocked(console.error).mock.calls).toEqual(logs === 0 ? [] : [[expect.stringContaining("workspace reef's protected branch"), failure]]);
+  expect(ciQuestions(b)).toEqual([]);
+  b.github.scriptCommitChecksFailure(null);
+  await b.watch.tick();
+  expect(b.github.failedJobReruns).toEqual([RUN]);
+});
+
+// ADR 0549 決定3
+it.each(RAISED_STOPS)("失敗したジョブの再実行が%sに当たれば、attempt の読みでも再実行の呼び出しでも log に出さず、断られたと数えず、次の回が撃ち直す", async (_, failure) => {
+  const b = await redBoard();
+  b.github.scriptRunAttempts({ [RUN]: failure });
+  await b.watch.tick();
+  expect(b.github.failedJobReruns).toEqual([]);
+
+  b.github.scriptRunAttempts({ [RUN]: 1 });
+  b.github.scriptRerunFailures({ [RUN]: failure });
+  await b.watch.tick();
+  await b.watch.tick();
+
+  expect(b.github.failedJobReruns).toEqual([RUN, RUN]);
+  expect(console.error).not.toHaveBeenCalled();
+  expect(ciQuestions(b)).toEqual([]);
 });
 
 it("回答の検査は CI を読み直し、赤いままか結果待ちなら拒み、緑か、立てた時の宣言がもう無ければ通す", async () => {

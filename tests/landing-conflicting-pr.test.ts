@@ -2371,11 +2371,14 @@ it("根に盤面の印が付いている間に食い違いへ当たった読み�
   expect(promotionFailures(c.db, c.work.id)).toEqual([]);
 });
 
+const REGISTRY_STOP = () => new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "the registry does not parse" });
+const BUG = () => new TypeError("a board bug");
+
 /** The failures resolving the owner's workspace can meet, where the resolver's re-read judges its pair and again where it reads the PR. */
 const RESOLVE_FAILURES = [
   ["drift", () => new UnknownWorkspaceError("tidepool")],
-  ["registry の止まり", () => new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "the registry does not parse" })],
-  ["型の無い失敗", () => new TypeError("a board bug")],
+  ["registry の止まり", REGISTRY_STOP],
+  ["型の無い失敗", BUG],
 ] as const;
 
 /** The failures reading a PR's state can meet, besides the repo mismatch that stops the root. */
@@ -2472,7 +2475,10 @@ it.each(SCANNED)("%s の PR の workspace の宣言が覚えた repo と違う�
 });
 
 // ADR 0229 決定1. A name that does not resolve (drift) stops its workspace: landing-3.test.ts
-it.each(SCANNED.flatMap((merge) => RESOLVE_FAILURES.slice(1).map(([family, failure]) => [merge, family, failure] as const)))("%s の PR の workspace の解決が%sで落ちた回は、どちらの走査も log に出し、question を足さずに次の tick を待つ", async (merge, _family, failure) => {
+it.each(SCANNED.flatMap((merge) => ([
+  ["registry の止まり", REGISTRY_STOP, 0], // ADR 0549 決定3
+  ["型の無い失敗", BUG, 1],
+] as const).map((failure) => [merge, ...failure] as const)))("%s の PR の workspace の解決が%sで落ちた回は、どちらの走査も question を足さずに次の tick を待ち、log には question の無い失敗だけを出す", async (merge, _family, failure, logs) => {
   let failing: (() => Error) | undefined;
   const c = await prOnMovedProtected("scan-unresolved", merge, {
     resolveWorkspace: (workspace) => {
@@ -2488,7 +2494,7 @@ it.each(SCANNED.flatMap((merge) => RESOLVE_FAILURES.slice(1).map(([family, failu
 
   await c.landing.tick("outside_merge");
 
-  expect(logged.mock.calls).toEqual([
+  expect(logged.mock.calls).toEqual(logs === 0 ? [] : [
     [expect.stringContaining("outside-change scan of PR #1 "), expect.any(Error)],
     [expect.stringContaining(merge === "escalate" ? "outside-merge scan of PR #1 " : "conflict scan of external PR #1 "), expect.any(Error)],
   ]);
