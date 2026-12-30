@@ -1,5 +1,7 @@
 # 人間の停止は session を単位に帰責され、判事と RCA は判断ログと行動列に照らし、RCA の材料は停止そのものである —— 帰責の単位は観測の単位
 
+**Status 追記: 決定2 の判事と RCA が読む session の記録に、作業記録とメモと commit の一覧が並ぶ([ADR 0551](0551-a-worker-notes-open-points-while-working-and-ends-with-a-typed-task-log-and-the-why-is-written-there-alone.md) 決定5、2026-12-30、issue #5247)。**
+
 **Status 追記: 決定2 の判事の入力に task の文面(title / purpose / 完了基準)が並ぶ(ADR 0320 決定3)** —— 出所は記録した prompt の `user`、異議の判事も同じ(2026-10-28 の grilling、issue #2662)。
 
 **Status 追記: 決定1 の門(session が閉じている)は、起動時の復旧が書いた exit の記録でも開く(ADR 0315 決定2・6)** —— 停止の後に盤面が落ちた session の停止も帰責される。

@@ -1474,7 +1474,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       sendJson(res.status(400), { error: formatValidationError(parsed.error) });
       return;
     }
-    setQuietHours(db, parsed.data);
+    setQuietHours(db, parsed.data, "webui", clock.now());
     // ADR 0119 決定1: awake の窓の上限は Quiet hours で決まる(ADR 0532)ので、待っている候補が拾えるようになったかもしれない
     pollNow();
     sendJson(res, getQuietHours(db) satisfies WireContract["POST /api/settings/quiet-hours"]);
@@ -1490,7 +1490,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       sendJson(res.status(400), { error: formatValidationError(parsed.error) });
       return;
     }
-    setHumanShare(db, parsed.data);
+    setHumanShare(db, parsed.data, "webui", clock.now());
     // ADR 0119 決定1: 待っている候補が拾えるようになったかもしれない
     pollNow();
     sendJson(res, parsed.data satisfies WireContract["POST /api/settings/human-shares"]);
@@ -1508,7 +1508,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       sendJson(res.status(400), { error: formatValidationError(parsed.error) });
       return;
     }
-    setProviderPaceOffset(db, parsed.data);
+    setProviderPaceOffset(db, parsed.data, "webui", clock.now());
     // ADR 0119 決定1: どの組を変えたか・値が実際に変わったかによらず、待っている候補が拾えるようになったかもしれない(issue #296)
     pollNow();
     sendJson(res, parsed.data);
@@ -1669,7 +1669,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       sendJson(res.status(400), { error: `unknown timezone: ${parsed.data.tz}` });
       return;
     }
-    setBoardTimezone(db, parsed.data.tz);
+    setBoardTimezone(db, parsed.data.tz, "webui", clock.now());
     // ADR 0119 決定1: Quiet hours はこの時刻帯で読むので、待っている候補が拾えるようになったかもしれない
     pollNow();
     sendJson(res, { tz: getQuietHours(db).tz });
@@ -1692,7 +1692,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       sendJson(res.status(400), { error: formatValidationError(parsed.error) });
       return;
     }
-    setDisplayLanguage(db, parsed.data.language);
+    setDisplayLanguage(db, parsed.data.language, "webui", clock.now());
     sendJson(res, { language: getDisplayLanguage(db) } satisfies WireContract["POST /api/settings/display-language"]);
   });
 
@@ -1723,21 +1723,21 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
   router.post("/spend-down", (req, res) => {
     const parsed = spendDownSchema.safeParse(req.body);
     if (!parsed.success) {
-      sendJson(res.status(400), { error: formatValidationError(parsed.error) });
+      sendJson(res.status(400), { error: formatValidationError(parsed.error) } satisfies WireContract["POST /api/spend-down 400"]);
       return;
     }
     const { provider, window, active } = parsed.data;
     try {
-      if (active) setSpendDown(db, provider, window, clock.now());
-      else clearSpendDown(db, provider, window);
+      if (active) setSpendDown(db, provider, window, "webui", clock.now());
+      else clearSpendDown(db, provider, window, "webui", clock.now());
     } catch (err) {
       if (!(err instanceof DomainError)) throw err;
-      sendJson(res.status(400), { error: err.message });
+      sendJson(res.status(400), { error: err.message } satisfies WireContract["POST /api/spend-down 400"]);
       return;
     }
     // ADR 0119 決定1: 待っている候補が拾えるようになったかもしれない
     pollNow();
-    sendJson(res, { spendDown: spendDownJson() });
+    sendJson(res, { spendDown: spendDownJson() } satisfies WireContract["POST /api/spend-down"]);
   });
 
   router.post("/pause", (req, res) => {
@@ -1749,7 +1749,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     // resuming is the one explicit "run now" trigger pause carries
     // (GLOSSARY.md's Pause) — pausing itself fires nothing
     const resuming = isPaused(db) && !parsed.data.paused;
-    setPaused(db, parsed.data.paused);
+    setPaused(db, parsed.data.paused, "webui", clock.now());
     if (resuming) pollNow();
     sendJson(res, { paused: parsed.data.paused });
   });

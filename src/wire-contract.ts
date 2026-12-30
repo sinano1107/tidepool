@@ -532,6 +532,9 @@ export interface WireContract {
     humanShares: HumanShare[];
     providerUsage?: ProviderUsage[];
   };
+  "POST /api/spend-down": Pick<WireContract["GET /api/pause"], "spendDown">;
+  /** 形の不正と、リセット直後の拒否(ADR 0260 決定4)。 */
+  "POST /api/spend-down 400": { error: string };
   "GET /api/log": {
     entries: Array<{
       id: number;

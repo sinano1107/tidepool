@@ -81,7 +81,7 @@ it("queue の skipped と Board call の門は、起きる時刻の線の同じ�
   };
 
   expect(await answers()).toMatchObject({ row: "skipped", draft: 503, window: { limit: 0, limitUntil: null } });
-  setHumanShare(t.db, { provider: "anthropic", window: "session", kept: "awake" });
+  setHumanShare(t.db, { provider: "anthropic", window: "session", kept: "awake" }, "webui", new Date(0));
   expect(await answers()).toMatchObject({ row: "todo", draft: 200, window: { limit: 40, limitUntil: fromNow(2 * HOUR).toISOString() } });
 });
 

@@ -1,5 +1,7 @@
 # review が指摘をどう扱うかは、その review 自身の purpose と完了基準が言う —— Authority 節の共通の1文では言わない
 
+**Status 追記: 決定2・4・5 の統合レビューが指摘を修理にする手順は、扱いが「直す」の指摘から盤面が修理の task の本文を組む形になり、決定5 の `nothing_to_repair` は無くなる([ADR 0551](0551-a-worker-notes-open-points-while-working-and-ends-with-a-typed-task-log-and-the-why-is-written-there-alone.md) 決定6、2026-12-30、issue #5247)。**
+
 2026-12-05 の triage → grilling(issue #4263)で決定。盤面は reviewer の定数の `guidance` "Findings become repair tasks." を、
 帰り先のある系譜の review すべての Authority 節に注入していた。統合レビュー・RCA・独立監査・人間が親を名指した review 子が、同じ1文を受け取る。
 統合レビューの完了基準 "issues land as repair tasks for the original assignee" と purpose "…against its completion criteria" も同じ前提で書かれていて、

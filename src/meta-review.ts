@@ -8,6 +8,7 @@ import { appendEvent, type EventKind, type EventOrigin, type EventPayload, type 
 import { type ListAgents, readExecutionSettings, settleStaleProposals } from "./execution-setting.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { normalizeText, whyBlank } from "./required-text.js";
+import { changeSetting } from "./setting-change.js";
 import { unsettledSql } from "./task-status.js";
 import { finishTask, getTask, isRepairType, lineageSubjectOf, lineageSubjectSql, metaReviewSubjectOf, registerTask, type Task, workSideTypeSql } from "./tasks.js";
 
@@ -483,22 +484,13 @@ export function readMetaReviewStatus(db: Db) {
   return { memory: status("memory"), routing: status("routing") };
 }
 
-/** 周期を書き、盤面スコープの操作イベントとして経路つきで残す(changeMemorySettings と同じ形)。
- *  返り値は meta_review_settings_changed の event id。 */
-export function changeMetaReviewSettings(db: Db, change: z.infer<typeof metaReviewSettingsChangeSchema>, origin: EventOrigin, at: Date): number {
-  return db.transaction(() => {
-    db.prepare(
-      `INSERT INTO meta_review_defaults (id, period_days) VALUES (1, @period_days)
-       ON CONFLICT(id) DO UPDATE SET period_days = excluded.period_days`,
-    ).run(change);
-    return appendEvent(db, {
-      taskId: null,
-      actorId: HUMAN_ACTOR_ID,
-      origin,
-      payload: { kind: "meta_review_settings_changed", ...readMetaReviewSettings(db) },
-      at,
-    });
-  })();
+/** 周期を書き、盤面スコープの操作イベントとして経路つきで残す(`changeSetting`)。 */
+export function changeMetaReviewSettings(db: Db, change: z.infer<typeof metaReviewSettingsChangeSchema>, origin: EventOrigin, at: Date): void {
+  const write = db.prepare(
+    `INSERT INTO meta_review_defaults (id, period_days) VALUES (1, @period_days)
+     ON CONFLICT(id) DO UPDATE SET period_days = excluded.period_days`,
+  );
+  changeSetting(db, () => ({ kind: "meta_review_settings_changed", ...readMetaReviewSettings(db) }), () => write.run(change), origin, at);
 }
 
 /** scheduler の poll が毎回呼ぶ: due な主題の meta-review を登録する(`listAgents` は registry の agent 一覧、無ければ registry の無い盤面)。due = 前回登録から周期が経ち

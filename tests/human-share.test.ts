@@ -16,21 +16,21 @@ it("取り分の残し方は anthropic の session と openai の primary に1�
 
 it("変えた設定はその Provider の窓にだけ効く", () => {
   const db = openDb(":memory:");
-  setHumanShare(db, { provider: "anthropic", window: "session", kept: "awake" });
-  setHumanShare(db, { provider: "anthropic", window: "session", kept: "never" });
+  setHumanShare(db, { provider: "anthropic", window: "session", kept: "awake" }, "webui", new Date(0));
+  setHumanShare(db, { provider: "anthropic", window: "session", kept: "never" }, "webui", new Date(0));
   expect(getHumanShare(db, "anthropic", "session")).toBe("never");
   expect(getHumanShare(db, "openai", "primary")).toBe("always");
 });
 
 it("読めない値は always に倒す", () => {
   const db = openDb(":memory:");
-  setHumanShare(db, { provider: "anthropic", window: "session", kept: "sometimes" as HumanShare["kept"] });
+  setHumanShare(db, { provider: "anthropic", window: "session", kept: "sometimes" as HumanShare["kept"] }, "webui", new Date(0));
   expect(getHumanShare(db, "anthropic", "session")).toBe("always");
 });
 
 it("設定を持たない窓に行があっても、いつも always(ADR 0532 決定4)", () => {
   const db: Db = openDb(":memory:");
-  setHumanShare(db, { provider: "anthropic", window: "week", kept: "never" });
+  setHumanShare(db, { provider: "anthropic", window: "week", kept: "never" }, "webui", new Date(0));
   expect(getHumanShare(db, "anthropic", "week")).toBe("always");
 });
 
@@ -54,8 +54,8 @@ interface Case {
 /** 1つの窓だけを持つ盤面を `now` で読んだときの、その窓の状態。 */
 function evaluate(c: Case, db = openDb(":memory:")) {
   const { provider = "anthropic", window = "session", hours = 5 } = c;
-  setHumanShare(db, { provider: "anthropic", window: "session", kept: c.kept ?? "awake" });
-  setProviderPaceOffset(db, { provider, window, offset: c.offset ?? 0 });
+  setHumanShare(db, { provider: "anthropic", window: "session", kept: c.kept ?? "awake" }, "webui", new Date(0));
+  setProviderPaceOffset(db, { provider, window, offset: c.offset ?? 0 }, "webui", new Date(0));
   return evaluateProviderWindows(
     db,
     { provider, windows: [{ window, model: null, usedPercent: c.used, durationMs: hours * HOUR, resetsAt: c.resets }] },
@@ -110,7 +110,7 @@ it("閉じた窓は、自分の再開の時刻にちょうど開く —— 整�
 
 it("awake: 次の Quiet hours の始まりの上限も超えているなら、catch-up 時刻まで待つ", () => {
   const db = openDb(":memory:");
-  setQuietHours(db, { start: "23:00", end: "01:00" });
+  setQuietHours(db, { start: "23:00", end: "01:00" }, "webui", new Date(0));
   // 22:00〜03:00 の窓の 23:00 の上限は、起きる 01:00 の線の 60%
   const state = evaluate({ now: jst(26, "22:30"), used: 62, resets: jst(27, "03:00") }, db);
   expect(state).toMatchObject({ throttled: true, resumesAt: jst(27, "01:06") });
@@ -118,7 +118,7 @@ it("awake: 次の Quiet hours の始まりの上限も超えているなら、ca
 
 it("awake の窓に Spend-down が当たっていれば、Quiet hours の中で起きる時刻をまたぐ窓でも上限は 100%", () => {
   const db = openDb(":memory:");
-  setSpendDown(db, "anthropic", "session", jst(26, "05:30"));
+  setSpendDown(db, "anthropic", "session", "webui", jst(26, "05:30"));
   expect(evaluate({ now: jst(26, "05:30"), used: 99, resets: jst(26, "10:00") }, db)).toMatchObject({
     limit: 100,
     limitUntil: null,
@@ -133,7 +133,7 @@ it.each<[string, Case, boolean]>([
   ["Spend-down", { kept: "always", now: jst(26, "05:30"), used: 40, resets: jst(26, "10:00"), offset: 5 }, true],
 ])("上限がペース線から外れていても、今の時刻のペース線を返す: %s", (_, c, armed) => {
   const db = openDb(":memory:");
-  if (armed) setSpendDown(db, "anthropic", "session", c.now);
+  if (armed) setSpendDown(db, "anthropic", "session", "webui", c.now);
   const state = evaluate(c, db);
   // 経過 10% − 5
   expect(state.paceLine).toBeCloseTo(5, 10);
@@ -144,7 +144,7 @@ it("Quiet hours の開始と終了が同じなら、awake は always と同じ�
   const night = { now: jst(26, "02:00"), used: 72, resets: jst(26, "04:00") };
   const states = (["awake", "always"] as const).map((kept) => {
     const db = openDb(":memory:");
-    setQuietHours(db, { start: "23:00", end: "23:00" });
+    setQuietHours(db, { start: "23:00", end: "23:00" }, "webui", new Date(0));
     return evaluate({ ...night, kept }, db);
   });
   expect(states[0]).toMatchObject({ throttled: true, resumesAt: jst(26, "02:36") });
@@ -153,7 +153,7 @@ it("Quiet hours の開始と終了が同じなら、awake は always と同じ�
 
 it("起きる時刻は盤面のタイムゾーンの壁時計で決まる", () => {
   const db = openDb(":memory:");
-  setBoardTimezone(db, "America/New_York");
+  setBoardTimezone(db, "America/New_York", "webui", new Date(0));
   // 05:30 EST。窓は 05:00〜10:00 EST
   const state = evaluate({ now: new Date("2026-12-26T10:30:00.000Z"), used: 40, resets: new Date("2026-12-26T15:00:00.000Z") }, db);
   expect(state).toMatchObject({ limitUntil: new Date("2026-12-26T12:00:00.000Z"), throttled: false });
@@ -162,7 +162,7 @@ it("起きる時刻は盤面のタイムゾーンの壁時計で決まる", () =
 it("session が never でも、week の線が閉じていれば Provider は閉じる", () => {
   const db = openDb(":memory:");
   const now = jst(26, "12:00");
-  setHumanShare(db, { provider: "anthropic", window: "session", kept: "never" });
+  setHumanShare(db, { provider: "anthropic", window: "session", kept: "never" }, "webui", new Date(0));
   const observe = (week: number) =>
     reportProviderUsage(db, {
       provider: "anthropic",
@@ -192,7 +192,7 @@ it("week の Spend-down は、その線が一緒に外れる fable の窓にも�
     { window: "fable", model: "fable", usedPercent: 90, durationMs: 168 * HOUR, resetsAt: weekResets },
   ];
   reportProviderUsage(db, { provider: "anthropic", status: "observed", plan: null, cliVersion: null, observedAt: now, windows });
-  setSpendDown(db, "anthropic", "week", now);
+  setSpendDown(db, "anthropic", "week", "webui", now);
   expect(evaluateProviderWindows(db, { provider: "anthropic", windows }, now)).toMatchObject([
     { window: "session", spendDown: false },
     { window: "week", spendDown: true, limit: 100 },

@@ -1946,6 +1946,7 @@ async function rerunRuns(
   reruns.forEach((rerun, i) => {
     if (rerun.status === "fulfilled") return;
     settleFailure("ciRerun", rerun.reason, {
+      nextTick: () => {},
       logged: ({ error }) => {
         if (error instanceof RunRerunRefusedError) refused.push(runIds[i]!);
         console.error(`[landing] GitHub did not rerun run ${runIds[i]}'s failed jobs for ${subject}; the next tick retries:`, error);
@@ -1967,6 +1968,7 @@ export async function rerunFreshRuns(
     const runId = runIds[i]!;
     if (attempt.status === "fulfilled") return void (attempt.value === 1 ? fresh : spent).push(runId);
     settleFailure("ciRerun", attempt.reason, {
+      nextTick: () => {},
       logged: ({ error }) => {
         if (error instanceof RunRerunRefusedError) spent.push(runId);
         console.error(`[landing] could not read run ${runId}'s attempt for ${subject}; the next tick reads it again:`, error);
@@ -4137,7 +4139,6 @@ export function createLanding(deps: LandingDeps): Landing {
         } catch (error) {
           // 止めた workspace の question が信号を持つ
           if (error instanceof LandingRefsRefusedError) return waiting("question");
-          const log = () => console.error(`[landing] auto-merge of PR #${pr_number} (task ${task_id}) failed; it stays queued:`, error);
           return settleFailure<"autoMergeTick", QueuedPrResult>("autoMergeTick", error, {
             stopRoot: ({ cause }) => {
               if (!isQueuedForAutoMerge(deps.db, task_id)) return offQueue();
@@ -4146,12 +4147,8 @@ export function createLanding(deps: LandingDeps): Landing {
               return openPrPromotionQuestionIds(deps.db, task_id).length > 0 ? waiting("question") : failing("step_failed");
             },
             nextTick: () => waiting("question"),
-            loggedStop: () => {
-              log();
-              return waiting("question");
-            },
             logged: () => {
-              log();
+              console.error(`[landing] auto-merge of PR #${pr_number} (task ${task_id}) failed; it stays queued:`, error);
               return failing("step_failed");
             },
           });
