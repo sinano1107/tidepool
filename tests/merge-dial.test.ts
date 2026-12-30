@@ -303,7 +303,7 @@ it("the CI tick asks about a human merge path added by a repair after the PR was
   await t.clock.advance(HOUR);
   commitWork(checkoutOf(t.db, repair.id), "CODEOWNERS", "* @maintainer\n");
   await completeViaMcp(t, repair.id);
-  await api(t.baseUrl, "POST", `/api/tasks/${review.id}/complete`, {});
+  await api(t.baseUrl, "POST", `/api/tasks/${review.id}/complete`, { conclusion: "done" });
   expect(git(workspace.head_repo!, "show", `task/${root.id}:CODEOWNERS`)).toBe("* @maintainer");
   expect(await questions(t)).toEqual([]);
 

@@ -131,20 +131,20 @@ it("a human's completion may answer the items of the commit start_work recorded,
 
   expect((await taskOf(task.id)).items_to_answer).toEqual([PROOF, GOTCHAS]);
   const complete = (body: object) => api(t.baseUrl, "POST", `/api/tasks/${task.id}/complete`, body);
-  expect(await complete({ tree_context: { proof: "read it back" } })).toMatchObject({ status: 409, json: { error: "completion requires: completion_report" } });
-  expect(await complete({ completion_report: "charted", tree_context: { sources: "the old chart" } })).toMatchObject({ status: 409, json: { error: expect.stringContaining("no field sources") } });
+  const records = { conclusion: "charted", checked: ["read it back"] };
+  expect(await complete({ ...records, answers: { sources: "the old chart" } })).toMatchObject({ status: 409, json: { error: 'answers: "sources" is not an item of this task; the items are proof, gotchas' } });
 
-  expect(await complete({ completion_report: "charted", tree_context: { gotchas: "fog" } })).toMatchObject({ status: 200, json: { tree_context: [{ name: "gotchas", title: "gotchas", text: "fog" }] } });
+  expect((await complete({ ...records, answers: { gotchas: "fog" } })).status).toBe(200);
 });
 
-it("start_work refuses an invalid declaration, and a human task without a branch still closes in one tap", async () => {
+it("start_work refuses an invalid declaration, and a human task without a branch still closes with its conclusion alone", async () => {
   const { declare } = await bootDeclaring("invalid-at-start-work", []);
   const task = await registerWork(t, "chart it myself", undefined, "human");
 
   expect((await taskOf(task.id)).items_to_answer).toBeNull();
   expect(await api(t.baseUrl, "POST", `/api/tasks/${task.id}/start-work`, {})).toMatchObject({ status: 409, json: { error: expect.stringContaining("the list is empty") } });
   expect((await taskOf(task.id)).started).toBe(false);
-  expect((await api(t.baseUrl, "POST", `/api/tasks/${task.id}/complete`, {})).status).toBe(200);
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${task.id}/complete`, { conclusion: "done", answers: {} })).status).toBe(200);
 
   declare([PROOF]);
   const next = await registerWork(t, "chart the next one", undefined, "human");

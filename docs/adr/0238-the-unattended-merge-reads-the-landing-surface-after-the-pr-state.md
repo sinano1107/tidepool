@@ -1,5 +1,7 @@
 # 無人 merge の読み直しは着地の面を PR の状態の後に読む
 
+**Status 追記: 決定1 の「門が閉じている間は網を読まない」は、無人 merge の tick の規則である。門が閉じている間のキューの PR が閉じた・merge されたことは、10分ごとの走査が観測する([ADR 0265](0265-a-prs-outcome-is-recorded-on-the-root-that-opened-it-and-every-reader-goes-through-one-predicate.md) 決定6 の Status 追記、2026-12-31、issue #2163 / #2121)。**
+
 2026-10-11 の grilling(issue #1774、発端は #1720 / ADR 0232)で決定。無人 merge キューの tick は、CI を読む前の読み直しで
 profile → 門 → 面を一度に読み、その後で PR の状態と CI を読んでいた。そのため GitHub で閉じられた PR(盤面の外で merge
 された PR)でも、面が question 側へ変わっていれば推奨 `merge` の merge question が立った。ADR 0229 決定2・3(状態は

@@ -5,7 +5,7 @@ import { appendEvent } from "../src/events.js";
 import { declaredItemsToAnswer, loadRegistry, workspaceEntryAt } from "../src/registry.js";
 import { updateWorkspace } from "../src/workspace-create.js";
 import { FakeClock } from "./fakes.js";
-import { restedInterviewRoom, WORKER_SPAWNED } from "./harness.js";
+import { GIT_FIXTURE_TEST_TIMEOUT, restedInterviewRoom, WORKER_SPAWNED } from "./harness.js";
 import { makeRegistry, setWorkspaceEntry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -24,7 +24,6 @@ const REFUSED: Array<[string, unknown, string]> = [
   ["a duplicate name", [PROOF, { ...GOTCHAS, item: "proof" }], 'the name "proof" is used twice'],
   ["a name with an upper-case letter", [{ ...PROOF, item: "Proof" }], '"Proof" is not an item name'],
   ["a name that starts with a digit", [{ ...PROOF, item: "2nd" }], '"2nd" is not an item name'],
-  ["a name the completion report uses", [{ ...PROOF, item: "completion_report" }], '"completion_report" is reserved'],
   ["a name every object already has", [{ ...PROOF, item: "constructor" }], '"constructor" is reserved'],
   ["a blank question", [{ ...PROOF, question: "" }], 'the question of "proof" is blank'],
   ["something that is not a list", "verification", "expected array"],
@@ -54,7 +53,7 @@ it("an examinee takes the items its interview's workspace declared in the commit
   expect(items()).toEqual([PROOF]);
   spawn();
   expect(items()).toEqual([{ ...PROOF, item: "sources" }]);
-});
+}, GIT_FIXTURE_TEST_TIMEOUT);
 
 it("the workspace update writes a declaration, refuses an invalid one without a commit, and null goes back to the defaults", async () => {
   const dir = await makeRegistry();

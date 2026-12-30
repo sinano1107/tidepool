@@ -1272,7 +1272,7 @@ it("読む task を持たない役と、読む task がブランチを持たな�
 
   // タスクブランチを持たずに完了した人間担当の work
   const humanWork = registerTask(db, { type: "work", title: "by hand", purpose: "why", completion_criteria: "done", assignee: HUMAN_ACTOR_ID }, NOW, ...HUMAN_WEBUI);
-  completeTask(db, humanWork, {}, HUMAN_ACTOR_ID, NOW, "webui");
+  completeTask(db, humanWork, { conclusion: "done" }, HUMAN_ACTOR_ID, NOW, "webui");
   const branchless = registerReview(humanWork);
   const branchlessPlace = await prepareAtPickup(db, named, branchless);
   expect(diffStart(branchlessPlace.path)).toBeUndefined();

@@ -226,7 +226,7 @@ it("branchless human work refuses a completion review designation and completes 
   expect(getTask(b.db, root.id)).toEqual(before);
   expect(kinds(b.db, root.id)).toEqual(["task_registered"]);
 
-  expect((await completeThroughHumanDoor(deps(b), root.id, {}, () => b.clock.now(), "webui")).ok).toBe(true);
+  expect((await completeThroughHumanDoor(deps(b), root.id, { conclusion: "done" }, () => b.clock.now(), "webui")).ok).toBe(true);
   expect(listChildren(b.db, root.id)).toEqual([]);
 });
 
@@ -643,7 +643,7 @@ const untouched = (b: Board, h: Task) => [git(b.ws.path, "rev-parse", `task/${h.
 
 const takenIn = (db: Db) => listEventsOfKinds(db, ["workbench_taken_in"]).map((e) => e.payload);
 
-it("タスクブランチを持つ H の完了は作業台の tip を包む commit で task/<H> に取り込み、done にし、作業台を消す —— 完了報告が要る(pin C7・C11)", async () => {
+it("タスクブランチを持つ H の完了は作業台の tip を包む commit で task/<H> に取り込み、done にし、作業台を消す —— 結論と確かめたことが要る(pin C7・C11)", async () => {
   const b = await board("complete-intake");
   const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
   const path = await startedWithCommit(b, h);
@@ -651,7 +651,7 @@ it("タスクブランチを持つ H の完了は作業台の tip を包む comm
   const main = git(b.ws.path, "rev-parse", "main");
   const before = untouched(b, h);
 
-  expect(await complete(b, h, {})).toEqual(refused("completion requires: completion_report"));
+  expect(await complete(b, h, {})).toEqual(refused("completion requires: conclusion, checked"));
   expect(untouched(b, h)).toEqual(before);
   expect(existsSync(path)).toBe(true);
 

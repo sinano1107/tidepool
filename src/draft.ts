@@ -1,10 +1,10 @@
 import { type BoardCallAnswer, recordedAnswer } from "./board-call-usage.js";
 import { quarantineBoardCallRefusal } from "./cli-auth.js";
-import type { ReportInput } from "./completion-records.js";
+import type { HumanTaskLogInput } from "./completion-records.js";
 import type { Db } from "./db.js";
 import type { DeliveredIssue } from "./issue-trust.js";
 import type { ItemToAnswer } from "./task-log.js";
-import { checkCompletionRecords, type Task } from "./tasks.js";
+import { checkHumanCompletion, type Task } from "./tasks.js";
 
 /** Structured fields an LLM drafts from a free-text brain dump (issue #12).
  *  Every field here is a RegisterTaskInput field of the same name — the
@@ -56,10 +56,10 @@ export interface DraftClient {
    *  caller at each use — steers only the connective prose the model adds,
    *  never the fragments carried over from the dump. */
   draftTask(dump: string, language: string, context?: ChildDraftContext): Promise<BoardCallAnswer<TaskDraft>>;
-  /** The completion records a human's dump covers: the completion report and a text for each item to answer the task's workspace
-   *  declares (ADR 0551 決定4), every one optional — a field the dump does not cover is omitted, never invented. `prBodyForm`
-   *  is the instructions of the PR body, for a task that takes one (決定6). */
-  draftCompletion(dump: string, language: string, items: readonly ItemToAnswer[], prBodyForm?: string): Promise<BoardCallAnswer<ReportInput>>;
+  /** What a human's dump covers of the completion they would write (ADR 0551 帰結): the completion record and a text for each item to
+   *  answer the task's workspace declares (決定4), every one optional — a field the dump does not cover is omitted, never invented. `prBodyForm`
+   *  is the instructions of the PR body, for a task that takes one (ADR 0453 決定6). */
+  draftCompletion(dump: string, language: string, items: readonly ItemToAnswer[], prBodyForm?: string): Promise<BoardCallAnswer<HumanTaskLogInput>>;
   inspectIssue(issue: DeliveredIssue): Promise<BoardCallAnswer<IssueInspection>>;
 }
 
@@ -81,15 +81,15 @@ export async function draftTask(
   }
 }
 
-/** The completion draft Board call for a human task (issue #13 / ADR 0453 決定2): one `completion_draft` row, failures handled as
+/** The completion draft Board call for a human task (issue #13): one `completion_draft` row, failures handled as
  *  draftTask's. Nothing is saved; `missing` names what completion would refuse, from the check completion itself runs. */
 export async function draftCompletion(
   db: Db,
   client: DraftClient,
   { dump, language, task, items, prBodyForm }: { dump: string; language: string; task: Task; items: readonly ItemToAnswer[]; prBodyForm?: string },
   now: () => Date,
-): Promise<ReportInput & { missing: string[] }> {
-  let draft: ReportInput;
+): Promise<HumanTaskLogInput & { missing: string[] }> {
+  let draft: HumanTaskLogInput;
   try {
     draft = await recordedAnswer(db, "completion_draft", now, client.draftCompletion(dump, language, items, prBodyForm));
   } catch (err) {
@@ -97,5 +97,5 @@ export async function draftCompletion(
     throw err;
   }
   // 着地する中身があるかは完了が作業台を取り込むときに判じるので、起草は形を渡された根の空の PR 本文をいつも名指す
-  return { ...draft, missing: checkCompletionRecords(db, task, draft, items, prBodyForm === undefined ? undefined : "required").missing };
+  return { ...draft, missing: checkHumanCompletion(db, task, draft, items, prBodyForm === undefined ? undefined : "required").missing };
 }

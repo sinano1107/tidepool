@@ -39,7 +39,7 @@ async function settleFrom(
   verb: "cancel" | "complete",
 ) {
   if (surface === "webui") {
-    const result = await api(pool.baseUrl, "POST", `/api/tasks/${taskId}/${verb}`, {});
+    const result = await api(pool.baseUrl, "POST", `/api/tasks/${taskId}/${verb}`, verb === "complete" ? { conclusion: "done" } : {});
     return result.status === 200
       ? { ok: true as const, task: result.json }
       : { ok: false as const, error: result.json.error };
@@ -48,7 +48,7 @@ async function settleFrom(
   try {
     const result: any = await client.callTool({
       name: `${verb}_task`,
-      arguments: { task_id: taskId },
+      arguments: { task_id: taskId, ...(verb === "complete" && { conclusion: "done" }) },
     });
     return result.isError
       ? { ok: false as const, error: result.content[0].text }
@@ -217,7 +217,7 @@ async function exerciseEdit(surface: HumanSurface) {
   const unknownWorkspace = await editFrom(surface, pool, task.id, {
     workspace: "unknown-workspace",
   });
-  await api(pool.baseUrl, "POST", `/api/tasks/${task.id}/complete`, {});
+  await api(pool.baseUrl, "POST", `/api/tasks/${task.id}/complete`, { conclusion: "done" });
   const settled = await editFrom(surface, pool, task.id, { title: "too late" });
   const events = (await api(pool.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json;
 

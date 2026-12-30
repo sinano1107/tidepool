@@ -1,33 +1,33 @@
 import { api, registerWork } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
-// タスクブランチを持つ人間担当の work の完了(ADR 0374 決定1・10、#3293): 完了の dialog は 完了報告と検証を必須にし、作業台があれば
-// それを消すこと(spec #3273 text C4)を言う。タスクブランチの無い task は今どおり1タップで閉じる —— 2つの扉の分岐に錘を置く。
-test("書き始めた人間担当の work の Done は完了報告と検証が必須の dialog と text C4 を出し、タスクブランチの無い task は1タップで閉じる", async ({ boot, workspace, page }) => {
+// タスクブランチを持つ人間担当の work の完了(ADR 0374 決定1、ADR 0551 帰結): 完了の dialog は結論と確かめたことを必須にし、作業台があれば
+// それを消すこと(spec #3273 text C4)を言う。タスクブランチの無い task は your-tasks-completion.spec.ts が持つ。
+test("書き始めた人間担当の work の Done は、結論と確かめたことが必須の dialog と text C4 を出し、答える項目は空のまま完了できる", async ({ boot, workspace, page }) => {
   const t = await boot({ workspace: await workspace("e2e-human-work") });
   const started = await registerWork(t, "write it myself", undefined, "human");
-  const plain = await registerWork(t, "water the plants", undefined, "human");
   const path = (await api(t.baseUrl, "POST", `/api/tasks/${started.id}/start-work`, {})).json.path;
 
   await page.goto(t.baseUrl);
   await page.getByRole("button", { name: "Queue" }).click();
 
   // aria-label に task id が入っているので exact match で行を1つに絞れる(#861)
-  await page.getByRole("button", { name: `done ${plain.id}`, exact: true }).click();
-  await expect(page.getByText("water the plants")).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Complete task" })).toHaveCount(0);
-
   await page.getByRole("button", { name: `done ${started.id}`, exact: true }).click();
   await expect(page.getByRole("heading", { name: "Complete task" })).toBeVisible();
   await expect(page.getByText(`Completing deletes the workbench at ${path}, including ignored files.`)).toBeVisible();
   const done = page.getByRole("dialog").getByRole("button", { name: "Done" });
+  await page.getByLabel("Conclusion").fill("written");
   await expect(done).toBeDisabled();
-  for (const label of ["Completion report", "verification", "dead_ends"]) {
-    await page.getByLabel(label).fill("n/a");
-  }
+  await page.getByLabel(/^Checked/).fill("read it back\n\nran the build");
   await expect(done).toBeEnabled();
+  await expect(page.getByLabel("dead_ends")).toHaveValue("");
   await done.click();
   await expect.poll(async () => (await api(t.baseUrl, "GET", `/api/tasks/${started.id}`)).json.status).toBe("done");
+  // 1行が確かめたこと1件になる
+  const { json: events } = await api(t.baseUrl, "GET", `/api/tasks/${started.id}/events`);
+  expect(events.find(({ kind }: { kind: string }) => kind === "completion_reported").payload.completion).toEqual({
+    conclusion: "written", checked: [{ check: "read it back" }, { check: "ran the build" }], not_done: [],
+  });
 });
 
 // ADR 0374 決定2 / spec #3273 group C(Surfaces): 書き始めた人間担当の work の task の dialog は、作業台の在り処と、そこへ移るコマンドと

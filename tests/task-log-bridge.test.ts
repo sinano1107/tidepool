@@ -1,11 +1,12 @@
 import { expect, it } from "vitest";
+import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { passedCompletionView } from "../src/completion-records.js";
 import { openDb } from "../src/db.js";
 import { ITEMS_TO_ANSWER } from "../src/task-log.js";
 import { bridgedCompletion, decisionLine, withBridgedDecisions } from "../src/task-log-bridge.js";
-import { assertCompletable, completeTask, finishTask, getTask, recordTaskLog, reportCompletion, taskHistoryRows } from "../src/tasks.js";
+import { assertCompletable, completeTask, finishTask, getTask, recordTaskLog, registerTask, reportCompletion, taskHistoryRows } from "../src/tasks.js";
 import { boardReaders } from "./board-term-check.js";
-import { decomposeTaskViaWorker, markPickedUp, WORK_COMPLETION } from "./harness.js";
+import { decomposeTaskViaWorker, HUMAN_WEBUI, markPickedUp, WORK_COMPLETION } from "./harness.js";
 
 // BRIDGE(#5682): まだ移っていない読み手へ、作業記録から描く文。#5682 が file ごと消す。
 
@@ -32,6 +33,26 @@ it("完了は結論が完了報告に、ほかは種類ごとの欄になり、�
     { name: "findings", title: "Findings", text: "- leak (tracked: #12)\n- rust (left: cosmetic)" },
   ]);
   expect(bridgedCompletion({ completion: { ...completion, checked: [] } }).tree_context).toBeNull();
+});
+
+it("人間の完了は、確信度を言わず、答えを項目の名前の欄に1つずつ置く。work でなければ木の文脈は持たない", () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-30T00:00:00.000Z");
+  const input = { conclusion: "Charted.", checked: ["read it back"], answers: { dead_ends: "The lead line.\n\nIt snapped.", choices: "none" } };
+  const complete = (type: "work" | "review") => {
+    const task = registerTask(db, { type, title: "t", purpose: "p", completion_criteria: "c", assignee: HUMAN_ACTOR_ID }, at, ...HUMAN_WEBUI);
+    return completeTask(db, task, input, HUMAN_ACTOR_ID, at, "webui");
+  };
+
+  expect(complete("work")).toMatchObject({
+    completion_report: "Charted.",
+    tree_context: [
+      { name: "checked", title: "Checked", text: "- read it back" },
+      { name: "dead_ends", title: "dead_ends", text: "The lead line.\n\nIt snapped." },
+      { name: "choices", title: "choices", text: "none" },
+    ],
+  });
+  expect(complete("review")).toMatchObject({ status: "done", completion_report: "Charted.", tree_context: null });
 });
 
 it("親が読む子の成果には決定も載り、その task 自身の history では決定は1行として1度だけ載る", () => {
@@ -105,12 +126,17 @@ it("完了せずに終わった session の判明と指摘は、その task の 
   ]);
 });
 
-it("人間の完了は作業記録を持たないので、pickup を挟まずに続いても、前の session の判明はその完了のものと読まない", () => {
+it("人間の完了が pickup を挟まずに続いても、前の session の判明と決定はその完了のものと読まず、人間の答えは1度だけ項目の名前の欄に載る", () => {
   const db = openDb(":memory:");
   const at = new Date("2026-12-30T00:00:00.000Z");
   const task = new Map(boardReaders(db, at)).get("work")!;
-  recordTaskLog(db, task, { facts: [{ fact: "the pier moved" }] }, "deckhand", at, "worker");
-  reportCompletion(db, task, { completion_report: "Done by hand.", tree_context: null }, "human", at, "webui");
+  recordTaskLog(db, task, { facts: [{ fact: "the pier moved" }], decisions: [{ decision: "Asked first", why: "w" }] }, "deckhand", at, "worker");
+  db.prepare("UPDATE tasks SET assignee = ? WHERE id = ?").run(HUMAN_ACTOR_ID, task.id);
+  completeTask(db, getTask(db, task.id)!, { conclusion: "Done by hand.", checked: ["read it back"], answers: { dead_ends: "the hose kinked" } }, HUMAN_ACTOR_ID, at, "webui");
 
-  expect(taskHistoryRows(db, task.id).map(({ entry }) => entry)).toContainEqual({ id: expect.any(Number), fact: "the pier moved" });
+  expect(taskHistoryRows(db, task.id).map(({ entry }) => entry).filter((entry) => "fact" in entry)).toEqual([{ id: expect.any(Number), fact: "the pier moved" }]);
+  expect(passedCompletionView(withBridgedDecisions(db, getTask(db, task.id)!)).tree_context).toBe(
+    "## Checked\n\n- read it back\n\n## dead_ends\n\nthe hose kinked\n\n" +
+      "## Facts from sessions that did not complete the task\n\n- the pier moved\n\n## Decisions\n\n- Asked first. Why: w.",
+  );
 });

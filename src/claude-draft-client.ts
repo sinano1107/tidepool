@@ -3,7 +3,7 @@ import type { BoardCallAnswer } from "./board-call-usage.js";
 import { definitionsOf } from "./board-terms.js";
 import { runClaudeBoardCallJson } from "./claude-board-call-runner.js";
 import type { ExecFn } from "./claude-worker.js";
-import type { ReportInput } from "./completion-records.js";
+import type { HumanTaskLogInput } from "./completion-records.js";
 import type { Db } from "./db.js";
 import type { ChildDraftContext, DraftClient, IssueInspection, TaskDraft } from "./draft.js";
 import { boardDefaultTier } from "./execution-setting.js";
@@ -39,12 +39,14 @@ const issueInspectionSchema = z.discriminatedUnion("ok", [
   }),
 ]);
 
-// mirrors ReportInput (src/completion-records.ts): every field optional — a dump that covers only some drafts only those, and
+// mirrors HumanTaskLogInput (src/completion-records.ts): every field optional — a dump that covers only some drafts only those, and
 // what completion still needs comes back as `missing` from the caller
 const optionalText = z.string().min(1).optional();
-const completionDraftSchema = (items: readonly ItemToAnswer[]): z.ZodType<ReportInput> => z.object({
-  completion_report: optionalText,
-  tree_context: z.object(Object.fromEntries(items.map(({ item }) => [item, optionalText]))).optional(),
+const completionDraftSchema = (items: readonly ItemToAnswer[]): z.ZodType<HumanTaskLogInput> => z.object({
+  conclusion: optionalText,
+  checked: z.array(z.string()).optional(),
+  not_done: z.array(z.string()).optional(),
+  answers: z.object(Object.fromEntries(items.map(({ item }) => [item, optionalText]))).optional(),
   pr_body: optionalText,
 });
 
@@ -118,15 +120,18 @@ function buildPrompt(
     .join("\n\n");
 }
 
-/** Instructs the model to answer with partial completion records from a free-text/voice dump (issue #13 / ADR 0453 決定3): the
- *  completion report, a text for each item to answer, asked by its question, and the PR body when the task takes one. */
+/** Instructs the model to answer with a partial human completion from a free-text/voice dump (issue #13 / ADR 0551 帰結): the
+ *  completion record, a text for each item to answer, asked by its question, and the PR body when the task takes one. */
 function buildCompletionPrompt(dump: string, language: string, items: readonly ItemToAnswer[], prBodyForm: string | undefined): string {
   return (
-    "You are drafting the completion records of a task from a free-text or voice-transcribed dump for a work-tracking board. " +
+    "You are drafting the completion record of a task from a free-text or voice-transcribed dump for a work-tracking board. " +
     "Respond with ONLY a single JSON object (no markdown fences, no prose) with these OPTIONAL fields, filling in only what the " +
-    "dump actually covers: \"completion_report\" (string — what was achieved against the completion criteria, or the findings " +
-    "reached) and \"tree_context\" (an object with these optional string fields:\n" +
+    "dump actually covers: \"conclusion\" (string — the result against the completion criteria, or the findings " +
+    "reached), \"checked\" (array of strings — what was checked, how, and what came out, one check per entry), \"not_done\" (array of " +
+    "strings — what was not checked, and what the task asked for that is not met, one per entry) and \"answers\" (an object with " +
+    "these optional string fields, each the answer to its question:\n" +
     `${items.map(({ item, question }) => `- ${item}: ${question}`).join("\n")}\n). ` +
+    "What was checked always goes in \"checked\", even when an item of \"answers\" asks about it too. " +
     (prBodyForm === undefined ? "" : `Also "pr_body" (string — the description of the pull request that carries this work, in this form:\n${prBodyForm}\n). `) +
     "Never invent content for a field the dump doesn't cover — omit it instead.\n\n" +
     `${languageInstruction(language)}\n\n` +
@@ -198,7 +203,7 @@ export class ClaudeDraftClient implements DraftClient {
     return (await this.run(buildPrompt(dump, language, this.candidates?.(), context), taskDraftSchema)) as BoardCallAnswer<TaskDraft>;
   }
 
-  async draftCompletion(dump: string, language: string, items: readonly ItemToAnswer[], prBodyForm?: string): Promise<BoardCallAnswer<ReportInput>> {
+  async draftCompletion(dump: string, language: string, items: readonly ItemToAnswer[], prBodyForm?: string): Promise<BoardCallAnswer<HumanTaskLogInput>> {
     return this.run(buildCompletionPrompt(dump, language, items, prBodyForm), completionDraftSchema(items));
   }
 
