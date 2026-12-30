@@ -32,7 +32,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { FakeClock, FakeWorkerArea, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { abandonRepair, checkoutTaskBranch, commitWork, completeAtGate, completeThroughGate, completionTreePaths, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveOldRepo, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, placeUngatedTip, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, treeBytes, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
+import { abandonRepair, checkoutTaskBranch, commitWork, completeAtGate, completeThroughGate, completionTreePaths, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveOldRepo, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, placeUngatedTip, prepareAtPickup, quarantineQuestion, REVIEW_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, treeBytes, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
 import { failureQuestionOf, heldEvents, keptQuestions, leaveUntreeablePath, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -575,7 +575,7 @@ it("他の task のブランチの commit を持つ tip の cancelled の解放�
 it("他の task のブランチの commit を持つ tip の完了した review の解放は、その tip を受けずに read-only の残り物の committed として記録し、checkout を消す(ADR 0463 決定1・2)", async () => {
   const { named, task, place, branch, fork } = await mergedOtherTask("task-checkout-other-task-review", "review");
   const merged = git(place.path, "rev-parse", "HEAD");
-  completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
+  completeTask(db, task, REVIEW_COMPLETION, "worker", NOW, "worker");
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, true);
 
@@ -1191,6 +1191,34 @@ it("見届けの review は分解した修理子の tip を HEAD に、修理子
   expect(git(named.path, "rev-parse", `task/${inspecting.id}`)).toBe(reviewed);
 });
 
+it("2回目の見届けは、2回目の修理の tip を HEAD に、1回目の修理を取り込んだ所を始点に持つ(ADR 0551 決定6)", async () => {
+  const named = await makeWorkspace("task-diff-second-inspection");
+  db = openDb(":memory:");
+  const work = register();
+  const workPlace = await prepareAtPickup(db, named, work);
+  commitWork(workPlace.path, "work.txt", "work\n");
+  completeAndReturn(workPlace, work);
+  const review = registerReview(work);
+  releaseWorkspace(db, await prepareAtPickup(db, named, review), review, NOW);
+  const repairWith = async (file: string) => {
+    const repair = decomposedRepair(review);
+    const place = await prepareAtPickup(db, named, repair);
+    commitWork(place.path, file, "repair\n");
+    const tip = git(place.path, "rev-parse", "HEAD");
+    completeAndReturn(place, repair);
+    return { repair, tip };
+  };
+  await repairWith("first.txt");
+  const afterFirst = git(named.path, "rev-parse", `task/${work.id}`);
+  const second = await repairWith("second.txt");
+
+  const place = await prepareAtPickup(db, named, getTask(db, review.id)!);
+
+  expect(git(place.path, "rev-parse", "HEAD")).toBe(second.tip);
+  expect(openedDiff(review.id)).toEqual({ task: second.repair.id, repair_tip: second.tip, start: afterFirst });
+  expect(git(place.path, "diff", "--name-only", diffStart(place.path)!, "HEAD")).toBe("second.txt");
+});
+
 it("W に未決着の親 P がいて修理が P のブランチへ戻る系譜でも、見届けの HEAD は修理子の tip、始点は修理子の差分の始点で、解放は task/<review> を動かさない(ADR 0457 決定1・3)", async () => {
   const named = await makeWorkspace("task-diff-inspection-parent");
   db = openDb(":memory:");
@@ -1272,7 +1300,7 @@ it("読む task を持たない役と、読む task がブランチを持たな�
 
   // タスクブランチを持たずに完了した人間担当の work
   const humanWork = registerTask(db, { type: "work", title: "by hand", purpose: "why", completion_criteria: "done", assignee: HUMAN_ACTOR_ID }, NOW, ...HUMAN_WEBUI);
-  completeTask(db, humanWork, {}, HUMAN_ACTOR_ID, NOW, "webui");
+  completeTask(db, humanWork, { conclusion: "done" }, HUMAN_ACTOR_ID, NOW, "webui");
   const branchless = registerReview(humanWork);
   const branchlessPlace = await prepareAtPickup(db, named, branchless);
   expect(diffStart(branchlessPlace.path)).toBeUndefined();
@@ -1459,7 +1487,7 @@ it.each([
   const place = await prepareAtPickup(db, named, review);
   const tip = git(named.path, "rev-parse", `task/${review.id}`);
   writeFileSync(join(place.path, "leftover.txt"), "left by a review command\n");
-  if (completed) completeTask(db, review, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
+  if (completed) completeTask(db, review, REVIEW_COMPLETION, "worker", NOW, "worker");
 
   releaseWorkspace(db, place, getTask(db, review.id)!, NOW, false, undefined, undefined, completed);
 

@@ -4,6 +4,7 @@ import {
   HOUR,
   mcpClient,
   queueWork,
+  REVIEW_COMPLETION,
   registerQuestion,
   registerWork,
   type Tidepool,
@@ -22,7 +23,7 @@ async function completeAgentReview(t: Tidepool, title: string) {
   await t.clock.advance(HOUR);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   try {
-    const completed = await client.callTool({ name: "complete_task", arguments: { completion_report: "criteria met" } });
+    const completed = await client.callTool({ name: "complete_task", arguments: { ...REVIEW_COMPLETION, completion: { ...REVIEW_COMPLETION.completion, conclusion: "criteria met" } } });
     expect(completed.isError ?? false, JSON.stringify(completed.content)).toBe(false);
   } finally {
     await client.close();
@@ -221,7 +222,7 @@ test("agent の未読より新しい human エントリも既読 fold に残る(
     })
   ).json;
   await api(t.baseUrl, "POST", `/api/tasks/${humanTask.id}/complete`, {
-    completion_report: "human already knows this",
+    conclusion: "human already knows this",
   });
 
   await page.goto(t.baseUrl);

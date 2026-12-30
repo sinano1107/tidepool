@@ -1,4 +1,4 @@
-import { HOUR, mcpClient, registerWork } from "../tests/harness.js";
+import { HOUR, logLine, registerWork } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
 // issue #251: 同一ログエントリへの2件目の異議が、triage 画面のローカル state で
@@ -10,9 +10,7 @@ test("同一エントリに2件の異議を打つと、注釈バッジに両方�
   const t = await boot();
   const work = await registerWork(t, "二重の異議 e2e");
   await t.clock.advance(HOUR);
-  const client = await mcpClient(t.mcpBaseUrl, work.id);
-  await client.callTool({ name: "log_decision", arguments: { line: "一度きりの判断" } });
-  await client.close();
+  logLine(t, work.id, "一度きりの判断");
 
   await page.goto(t.baseUrl);
   await page.getByText("一度きりの判断").click();
@@ -36,9 +34,7 @@ test("1件だけの異議は箇条書きにならず、従来どおり素の文�
   const t = await boot();
   const work = await registerWork(t, "単発の異議 e2e");
   await t.clock.advance(HOUR);
-  const client = await mcpClient(t.mcpBaseUrl, work.id);
-  await client.callTool({ name: "log_decision", arguments: { line: "唯一の判断" } });
-  await client.close();
+  logLine(t, work.id, "唯一の判断");
 
   await page.goto(t.baseUrl);
   await page.getByText("唯一の判断").click();

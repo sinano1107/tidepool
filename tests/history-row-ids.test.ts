@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, taskDecisionLog } from "../src/events.js";
 import { completeTask, declarePremiseBreach, getTask, joinHistory, logDecision, registerTask, type Task, taskHistoryRows } from "../src/tasks.js";
-import { decomposeTaskViaWorker, HUMAN_WEBUI, WORK_COMPLETION } from "./harness.js";
+import { completionRow, decomposeTaskViaWorker, HUMAN_WEBUI, WORK_COMPLETION } from "./harness.js";
 
 // ADR 0322 決定2・3 / 追記: history の行は自分の event id を名乗り、子の context は全ての子が task id を持つ
 
@@ -24,11 +24,11 @@ it("2つの子を持つ判断の行は畳んでも decision_logged の id を名
 
   const rows = taskHistoryRows(db, parent.id);
   expect(rows.map((row) => row.entry)).toEqual([
-    expect.objectContaining({ id: decision!.id, decision: "split T" }),
-    expect.objectContaining({ id: decision!.id, decision: "split T" }),
+    expect.objectContaining({ id: decision!.id, why: "split T" }),
+    expect.objectContaining({ id: decision!.id, why: "split T" }),
   ]);
   expect(joinHistory(rows)).toEqual([
-    { id: decision!.id, decision: "split T", children: [expect.objectContaining({ id: a!.id, title: "A" }), expect.objectContaining({ id: b!.id, title: "B" })] },
+    { id: decision!.id, decision: expect.any(String), why: "split T", children: [expect.objectContaining({ id: a!.id, title: "A" }), expect.objectContaining({ id: b!.id, title: "B" })] },
   ]);
 });
 
@@ -56,6 +56,6 @@ it("判断ログの人間向けの4種はそれぞれ history の行になり、
     { id: decided, decision: "read the module", children: [] },
     { id: written, memory_written: "wrote knowledge #1 \"M\" at build (whole board)" },
     { id: breached, premise_breached: "module M is broken" },
-    { id: completed, completion: WORK_COMPLETION.completion.conclusion },
+    { id: completed, ...completionRow(WORK_COMPLETION) },
   ]);
 });

@@ -13,7 +13,7 @@ import {
   presentTask,
   registerTask,
 } from "../src/tasks.js";
-import { HUMAN_WEBUI, markPickedUp } from "./harness.js";
+import { HUMAN_WEBUI, markPickedUp, REVIEW_COMPLETION } from "./harness.js";
 
 describe("listBoard は進捗俯瞰に必要な形を一望できる(issue #16)", () => {
   it("全ステータス・type・親子関係が揃い、blocked は導出値、skipped は現れない", () => {
@@ -48,9 +48,7 @@ describe("listBoard は進捗俯瞰に必要な形を一望できる(issue #16)"
     completeTask(
       db,
       doneChild,
-      {
-        completion_report: "done",
-      },
+      REVIEW_COMPLETION,
       "reef-crab",
       new Date(3),
       "worker",

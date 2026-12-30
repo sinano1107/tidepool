@@ -1,5 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
-import { api, HOUR, mcpClient, registerQuestion, registerWork, type Tidepool } from "../tests/harness.js";
+import { api, HOUR, logLine, registerQuestion, registerWork, type Tidepool } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
 // #3204: 回答の拒否文は消える toast でなく、拒まれた question のカードの中に次の送信まで残る(方向は #3191)。
@@ -69,9 +69,7 @@ test("拒否を持つ着地 question が merge の段に入り直して回答不
   const t = await boot();
   const work = await registerWork(t, "the objected branch");
   await t.clock.advance(HOUR);
-  const client = await mcpClient(t.mcpBaseUrl, work.id);
-  await client.callTool({ name: "log_decision", arguments: { line: "異議を打たれる判断" } });
-  await client.close();
+  logLine(t, work.id, "異議を打たれる判断");
   const title = "land completed task: the objected branch";
   const question = landQuestion(t, work.id, title);
 

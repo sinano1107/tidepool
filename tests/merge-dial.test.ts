@@ -19,8 +19,8 @@ import {
   HOUR,
   makeLandingWorkspace,
   mcpClient,
-  NOTHING_TO_REPAIR,
   questions,
+  REVIEW_COMPLETION,
   registerWork,
   type Tidepool,
   WORK_COMPLETION,
@@ -303,7 +303,7 @@ it("the CI tick asks about a human merge path added by a repair after the PR was
   await t.clock.advance(HOUR);
   commitWork(checkoutOf(t.db, repair.id), "CODEOWNERS", "* @maintainer\n");
   await completeViaMcp(t, repair.id);
-  await api(t.baseUrl, "POST", `/api/tasks/${review.id}/complete`, {});
+  await api(t.baseUrl, "POST", `/api/tasks/${review.id}/complete`, { conclusion: "done" });
   expect(git(workspace.head_repo!, "show", `task/${root.id}:CODEOWNERS`)).toBe("* @maintainer");
   expect(await questions(t)).toEqual([]);
 
@@ -858,7 +858,7 @@ it("a risky decomposed child merges back, then its root integration PR asks for 
     await api(t.baseUrl, "POST", `/api/tasks/${review.id}/move`, { after: null });
     await t.clock.advance(HOUR); // the review is picked up
     const reviewClient = await mcpClient(t.mcpBaseUrl, review.id);
-    await reviewClient.callTool({ name: "complete_integration_review", arguments: NOTHING_TO_REPAIR });
+    await reviewClient.callTool({ name: "complete_task", arguments: REVIEW_COMPLETION });
     await reviewClient.close();
   }
 

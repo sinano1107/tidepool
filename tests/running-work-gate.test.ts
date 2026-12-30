@@ -15,15 +15,15 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   makeWorkspace,
   mcpClient,
-  NOTHING_TO_REPAIR,
   questions,
+  REVIEW_COMPLETION,
   runNow,
   sessionId,
   type Tidepool,
   WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
-import { type Arrange, answered, audit, breached, decomposedChild, integrationReview, interview, metaReview, POSE, rca, readyToComplete, spec, working } from "./releasing-verb-arrangements.js";
+import { type Arrange, answered, audit, breached, decomposedChild, interview, metaReview, POSE, rca, readyReview, readyToComplete, spec, working } from "./releasing-verb-arrangements.js";
 import { conflictedResolver, resolveConflict } from "./resolver-fixture.js";
 
 // ADR 0452 決定1・2・3: 成果を記録する verb は、容器の中で作業の process(Harness の sandbox の下)か走っている subagent が残る間は拒まれる。
@@ -93,7 +93,7 @@ it.each<[string, Arrange, Record<string, unknown>]>([
   ["complete_task", readyToComplete, WORK_COMPLETION],
   ["pose_probe", interview, POSE],
   ["complete_audit", audit, { verdict: "accepted", findings: "f" }],
-  ["complete_integration_review", integrationReview, NOTHING_TO_REPAIR],
+  ["complete_task", readyReview, REVIEW_COMPLETION],
   ["complete_memory_review", metaReview("memory"), { judgments: [] }],
   ["complete_routing_review", metaReview("routing"), { judgments: [] }],
   ["complete_rca", rca, { findings: [] }],

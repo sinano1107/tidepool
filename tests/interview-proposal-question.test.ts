@@ -16,6 +16,7 @@ import {
   git,
   HUMAN_WEBUI,
   interviewExaminee,
+  logLine,
   makeWorkspace,
   managementMcpClient,
   runNow,
@@ -230,7 +231,7 @@ it("shadow 行は session の task の workspace を運び、approve で登録�
   await runNow(t, work.id);
   // `WorkerSessions` が spawn に刻む記録(scripted worker は刻まない)
   const eventId = appendEvent(t.db, { taskId: work.id, actorId: "fake-worker", origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, ...OPUS, tier_id: tierIdOf(t.db, "standard") } });
-  await callAsTask(t, work.id, "log_decision", { line: "split the migration in two" });
+  logLine(t, work.id, "split the migration in two");
   // 読み手は work の pickup の後の routing meta-review(前のものは runNow が完了させた)
   registerMetaReview(t.db, "routing", t.clock.now());
   const reviewId = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((x: any) => x.meta_review_subject === "routing" && x.status !== "done").id;

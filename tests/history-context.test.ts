@@ -6,11 +6,11 @@ import {
   api,
   bootTidepool,
   completeIntegrationReviews,
+  completionRow,
   HOUR,
+  logLine,
   mcpClient,
   registerWork,
-  rewriteTreeContext,
-  STORED_TREE_CONTEXT_RENDERED,
   sessionId,
   type Tidepool,
   WORK_COMPLETION,
@@ -24,13 +24,9 @@ it("get_current_task exposes the current task's decisions as a chronological his
   const task = await registerWork(t, "chart the shoals");
   await t.clock.advance(HOUR);
 
+  logLine(t, task.id, "sound the western channel before plotting the route");
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   try {
-    await client.callTool({
-      name: "log_decision",
-      arguments: { line: "sound the western channel before plotting the route" },
-    });
-
     const result: any = await client.callTool({ name: "get_current_task", arguments: {} });
     const payload = JSON.parse(result.content[0].text);
     expect(payload.history).toEqual([
@@ -142,7 +138,8 @@ it("a child sees every sibling in registration-event order under its decision, i
     expect(payload.parent.history).toEqual([
       {
         id: expect.any(Number),
-        decision: "depth and current can be measured independently",
+        decision: expect.any(String),
+        why: "depth and current can be measured independently",
         children: [
           {
             id: expect.any(String),
@@ -172,11 +169,8 @@ it("history orders decisions, completion, and children outside decomposition by 
   const parent = await registerWork(t, "publish the harbor chart");
   await t.clock.advance(HOUR);
 
+  logLine(t, parent.id, "publish soundings in fathoms");
   const parentClient = await mcpClient(t.mcpBaseUrl, parent.id);
-  await parentClient.callTool({
-    name: "log_decision",
-    arguments: { line: "publish soundings in fathoms" },
-  });
   await parentClient.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await parentClient.close();
 
@@ -188,7 +182,7 @@ it("history orders decisions, completion, and children outside decomposition by 
     const payload = JSON.parse(result.content[0].text);
     expect(payload.parent.history).toEqual([
       { id: expect.any(Number), decision: "publish soundings in fathoms", children: [] },
-      { id: expect.any(Number), completion: WORK_COMPLETION.completion.conclusion },
+      { id: expect.any(Number), ...completionRow(WORK_COMPLETION) },
       {
         id: expect.any(Number),
         child_outside_the_decomposition: {
@@ -207,7 +201,7 @@ it("history orders decisions, completion, and children outside decomposition by 
   }
 });
 
-it("a work child of a done parent receives the parent's tree context rendered with the stored titles, and the parent's completion report in its history", async () => {
+it("a work child of a done parent receives the parent's task log in its history", async () => {
   t = await bootTidepool();
   const parent = await registerWork(t, "publish the pilot book");
   await t.clock.advance(HOUR);
@@ -215,7 +209,6 @@ it("a work child of a done parent receives the parent's tree context rendered wi
   await parentClient.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await parentClient.close();
   await completeIntegrationReviews(t, parent.id);
-  rewriteTreeContext(t.db, parent.id);
 
   const repair = registerTask(
     t.db,
@@ -236,14 +229,13 @@ it("a work child of a done parent receives the parent's tree context rendered wi
   try {
     const result: any = await client.callTool({ name: "get_current_task", arguments: {} });
     const payload = JSON.parse(result.content[0].text);
-    expect(payload.parent.tree_context).toBe(STORED_TREE_CONTEXT_RENDERED);
-    expect(payload.parent.history).toContainEqual({ id: expect.any(Number), completion: WORK_COMPLETION.completion.conclusion });
+    expect(payload.parent.history).toContainEqual({ id: expect.any(Number), ...completionRow(WORK_COMPLETION) });
   } finally {
     await client.close();
   }
 });
 
-it("get_current_task describes how to read history in English: its entries (a note only to a task that writes notes), its rows, then how to read the rest with next", async () => {
+it("get_current_task describes how to read history in English: its entries (a note only to a task that writes notes), what a missing record does not mean, its rows, then how to read the rest with next", async () => {
   t = await bootTidepool();
   const task = await registerWork(t, "read the briefing");
   await t.clock.advance(HOUR);
@@ -258,7 +250,13 @@ it("get_current_task describes how to read history in English: its entries (a no
         "failure question the board raised when a session failed. " +
         "An interrupted_by_limit is an earlier session of the task whose history lists it, cut off by a limit before it finished: limit is usage for a model usage limit, " +
         "and otherwise names a resource: the session reached the limit the board sets on it for one session, and amount_at_that_time is that limit as it was then, which may have changed since; session_records is the records the board keeps of a session, such as its transcript. " +
-        "A note is an open point this task wrote down with the note verb, or how one was answered. " +
+        "A note is an open point this task wrote down with the note verb, or how one was answered; notes on another row are the ids of the notes it comes from. " +
+        "Each fact, each decision with its why, each finding with its handling, and each completion with what was checked and what is not_done is a record " +
+        "a session wrote when it ended, whether it completed the task or not. repair_instruction is how to fix a finding to repair, on one that no repair task was given. based_on and amends are the ids of the rows a decision rests on or changes. " +
+        "commits is the titles of the commits one write to the task's branch put there, one per line, oldest first; one session can leave several such rows; null means the board could not read them. " +
+        "A row with child_id belongs to that child, which is done or cancelled; every other row belongs to the task whose history it is in. " +
+        "not_accepted marks a completion the board did not let through, and instruction_files_reverted_by_board names the files the board put back after that completion. " +
+        "These rows hold only what somebody wrote down: something they do not mention may still have happened, and a problem they do not mention may still be there. " +
         "The histories and github_writes are read in rows: each child of a decision is one row (a decision without children is one row), and every other entry is " +
         "one row; the parent's rows come first, then github_writes, then this task's history. " +
         "github_writes lists the gh_issue_create, gh_issue_comment and gh_issue_edit calls that wrote to an issue or tried a dependency edge: those of this task's earlier sessions; " +

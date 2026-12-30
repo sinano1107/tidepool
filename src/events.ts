@@ -18,7 +18,7 @@ import type { QuietHoursConfig } from "./quiet-hours.js";
 import type { RefusedWork } from "./refused-entries.js";
 import type { RoutingJudgmentItem, RoutingObject } from "./routing-review.js";
 import type { WithheldSkill } from "./skill-frontmatter.js";
-import type { CompletionRecord, DecisionRecord, FactRecord, FindingRecord } from "./task-log.js";
+import type { CompletionRecord, DecisionRecord, FactRecord, FindingRecord, TaskLogVerb } from "./task-log.js";
 import type { TaskStatus } from "./task-status.js";
 import type { MemoryProposal, ProposalAmendment, TaskType } from "./tasks.js";
 import type { ProviderUsageObservation } from "./throttle.js";
@@ -167,13 +167,16 @@ export type EventPayload =
   | { kind: "decision_logged"; line: string; interview_probe: InterviewProbe; head: string; judgment?: undefined; decision?: undefined }
   // 作業記録の決定(ADR 0551 決定1): `decision` が記録。BRIDGE(#5682): `line` は盤面がそこから描いた文で、新しい読み手は読まない
   | { kind: "decision_logged"; line: string; decision: DecisionRecord; interview_probe?: undefined; head?: undefined; judgment?: undefined }
-  // 作業記録の判明と指摘(ADR 0551 決定1): work を完了する呼び出しが、完了を出した記録の前に書く。まだ判断ログの行ではない
+  // 作業記録の判明と指摘(ADR 0551 決定1): session を終える呼び出しと、task を完了する人間の呼び出しが、終わる効果の記録の前に書く。人間の判明は、`answers` が名指す項目への答え。まだ判断ログの行ではない
   | ({ kind: "fact_recorded" } & FactRecord)
   | ({ kind: "finding_recorded" } & FindingRecord)
+  // レビューの worker が修理の task を立てた分解の判断(ADR 0551 決定11): 子の based_on_decision が指すだけで、判断ログの行ではない。findings は
+  // 修理に渡した指摘(finding_recorded)の id を渡した順に
+  | { kind: "repair_filed"; findings: number[] }
   // メモ(ADR 0551 決定1): 実装とレビューの worker が作業中に書いた1つ。判断ログの行ではない
   | { kind: "note_written"; body: string }
   // session を終える verb の1回目の呼び出し(ADR 0551 決定3): 盤面がメモと答える項目を返し、session は続く。同じ session の次の呼び出しが2回目
-  | { kind: "items_to_answer_returned"; verb: "complete_task" }
+  | { kind: "items_to_answer_returned"; verb: TaskLogVerb }
   // Interview の採点(ADR 0111 決定6 / ADR 0253 決定4 / ADR 0181 決定4): interview の root が統合復帰で、伏せた完了報告と木の文脈を rubric で採点した結果。task_id は
   // 採点された受験者、worker は root の agent。root が done なら、学習器は受理をその対象と root の段の種に読む(ADR 0273 決定7、loadSeeds)。
   | { kind: "interview_scored"; verdict: InterviewVerdict }
@@ -199,14 +202,15 @@ export type EventPayload =
   // ADR 0375 決定9: 書き戻しと一緒に書き、後の段で回答が拒まれても残る。その後に task_branch_created が無い間だけ効く
   | { kind: "task_branch_lost"; sha: string }
   // ADR 0374 決定2: 人間が自分の work を書き始めた(`start_work`)—— 作業台を開いた後に残す。「着手済み」はこれから導く
-  // registry_commit: 書き始めた時点の registry —— 完了の木の文脈をこの commit の宣言に照らす(ADR 0453 決定4)。registry の無い盤面では無い
+  // registry_commit: 書き始めた時点の registry —— 完了の答えをこの commit の宣言に照らす(ADR 0453 決定4)。registry の無い盤面では無い
   | { kind: "task_work_started"; registry_commit?: string }
   | { kind: "task_moved"; after: string | null }
   // ADR 0466 決定1: 完了を出した記録 —— 盤面が完了の呼び出しを受け取った(完了の門が止めた呼び出しも含む、拒んだ呼び出しは含まない)。
   // 完了報告と書いたときの木の文脈を持ち、session の読み手はここから読む。主体は event の actor と origin。盤面は書かない(決定2)
-  // 作業記録(ADR 0551)で完了を出した work では、`completion` が記録で、`nothing_to_report` は「該当なし」と答えた項目(worker は書かなかった、と読む)。
+  // 作業記録(ADR 0551)で完了を出した呼び出し(work とレビューを完了する worker と、人間)では、`completion` が記録で、`nothing_to_report` は worker が「該当なし」と答えた項目(worker は書かなかった、と読む)。
+  // `review_outcome` はレビューを完了した worker の分だけが持つ受理の値。
   // BRIDGE(#5682): そのとき `completion_report` と `tree_context` は盤面が記録から描いた文で、新しい読み手は読まない
-  | { kind: "completion_reported"; completion_report: string | null; tree_context: TreeContextField[] | null; completion?: CompletionRecord; nothing_to_report?: string[] }
+  | { kind: "completion_reported"; completion_report: string | null; tree_context: TreeContextField[] | null; completion?: CompletionRecord; nothing_to_report?: string[]; review_outcome?: ReviewOutcome }
   // ADR 0466 決定2: task が完了した状態の移り変わりだけ。fork_source は work の完了の門が判じた fork 元 —— 親のブランチへ戻す前に解いた値で、
   // task の差分の始点を凍らせる(ADR 0457 決定2)。完了後の task の差分の始点は、これとタスクブランチを切った commit(最新の task_branch_created)から取る(ADR 0479 決定3)。
   // recorded_tip は記録の tip —— タスクブランチを持つ work の完了だけが持ち、門のある完了の解放はこれを運ぶ(ADR 0478 決定5・6)
@@ -781,8 +785,8 @@ export type EventPayload =
       /** cause `memory` のとき名指された誤った entry の id(読んだ集合の内側、ADR 0166 決定3)。他の cause は null。 */
       wrong_memory_entries: number[] | null;
       round: "initial" | "after_rca";
-      /** 初回だけ: 判定が読んだ decision log の最後の entry の id(#1572)。判定の入力を組んだ後、commit までに異議された
-       *  task へ entry が書かれたときだけ持つ —— 無ければこの event の id より前が当時の decision log(#1572 より前の記録も同じ)。 */
+      /** 初回だけ: 判定が読んだ作業記録の最後の行の id(#1572)。判定の入力を組んだ後、commit までに異議された
+       *  task へ entry が書かれたときだけ持つ —— 無ければこの event の id より前が当時の作業記録(#1572 より前の記録も同じ)。 */
       decision_log_through?: number;
     }
   // ADR 0110 決定5 / issue #545: 人間が settings タブ / 管理MCP から実行設定(表の
@@ -956,18 +960,13 @@ export type WorkerStreamExitFields = Required<Pick<
 export const INTERVIEW_VERDICTS = ["accepted", "rejected"] as const;
 export type InterviewVerdict = (typeof INTERVIEW_VERDICTS)[number];
 
-/** 完了の verb が運ぶ判断の型つきの欄(ADR 0278 決定4)。統合レビューの対象は成果物(被レビュー task の id)、値は nothing_to_repair か、
- *  最後の修理子から導いた repaired / repair_not_completed(ADR 0278 Status 追記)。memory meta-review の対象はエントリ(id)か枝((path, scope)、ADR 0282 決定2)、値は left_as_is で、reason は任意。routing meta-review の
+/** レビューの受理の値(ADR 0551 決定6): 直すものが無い・直した・修理が完了しなかった。盤面が答えと修理子から導く。 */
+export type ReviewOutcome = "nothing_to_repair" | "repaired" | "repair_not_completed";
+
+/** 完了の verb が運ぶ判断の型つきの欄(ADR 0278 決定4)。memory meta-review の対象はエントリ(id)か枝((path, scope)、ADR 0282 決定2)、値は left_as_is で、reason は任意。routing meta-review の
  *  対象は行((provider, model, effort))・agent(名前)・段(id)・学習器で、値は no_change、reason は任意(ADR 0278 追記5)。RCA の対象は
  *  所見(material)で、行為(書いた記憶・子)を列挙し、行為が無いときだけ値 no_act を持つ(ADR 0280 決定3)。 */
 export type Judgment =
-  | {
-      kind: "integration_review";
-      deliverable: string;
-      value: "nothing_to_repair" | "repaired" | "repair_not_completed";
-      findings: string;
-      repairs: Array<{ id: string; status: TaskStatus }>;
-    }
   | ({ kind: "memory"; value: "left_as_is"; reason?: string } & MemoryJudgmentItem)
   | ({ kind: "routing"; value: "no_change"; reason?: string } & RoutingObject)
   | {
@@ -1225,6 +1224,32 @@ export type DecisionLogEntry = Omit<EventRow, "payload" | "task_id"> & {
 export const isDecisionLogEntry = (e: EventRow | undefined): e is DecisionLogEntry =>
   HUMAN_FACING_KINDS.some((k) => k === e?.kind);
 
+/** 異議を打てる行(ADR 0551 決定1): 判断ログの行と、作業記録の指摘1件。流し読みの一覧はまだ指摘を出さない(#5676)ので、判断ログの行とは別に置く。 */
+export type ObjectableEntry = Omit<DecisionLogEntry, "payload"> & {
+  payload: DecisionLogEntry["payload"] | Extract<EventRow["payload"], { kind: "finding_recorded" }>;
+};
+
+export const isObjectableEntry = (e: EventRow | undefined): e is ObjectableEntry => isDecisionLogEntry(e) || e?.kind === "finding_recorded";
+
+/** 作業記録の読み手に届く1件: 異議を打てる行と判明。 */
+export type TaskLogEntry = Omit<DecisionLogEntry, "payload"> & {
+  payload: ObjectableEntry["payload"] | Extract<EventRow["payload"], { kind: "fact_recorded" }>;
+};
+
+export const taskLogEntries = (events: readonly EventRow[]): TaskLogEntry[] =>
+  events.filter((e): e is TaskLogEntry => isObjectableEntry(e) || e.kind === "fact_recorded");
+
+/** `anchor` を決めた時点 —— session が読んだ記憶と skill は、これより前のものを数える(ADR 0551 帰結)。作業記録は session の終わりにまとめて
+ *  書かれるので、決定と指摘は、指すメモのうち一番遅いもので決まり、無ければ session 全体。ほかの行と停止はその event 自身。`inSession` の外の
+ *  (前の session の)メモは、この session の中の時点を言わないので数えない。 */
+export function decidedAt(anchor: Pick<EventRow, "id" | "payload">, events: readonly EventRow[], inSession: (e: EventRow) => boolean): number {
+  const { payload } = anchor;
+  const record = payload.kind === "finding_recorded" ? payload : payload.kind === "decision_logged" ? payload.decision : undefined;
+  if (!record) return anchor.id;
+  const notes = events.filter((e) => e.kind === "note_written" && record.notes?.includes(e.id) && inSession(e)).map((e) => e.id);
+  return notes.length > 0 ? Math.max(...notes) : Number.POSITIVE_INFINITY;
+}
+
 /** 帰責の回(異議群の帰責・停止の帰責に共通): 初回か、RCA の決着後の第2回か。 */
 export type AttributionRound = "initial" | "after_rca";
 
@@ -1367,6 +1392,11 @@ export function latestEventOfTask<K extends EventKind>(
     .prepare("SELECT * FROM events WHERE task_id = ? AND kind = ? AND id < ? ORDER BY id DESC LIMIT 1")
     .get(taskId, kind, before);
   return row === undefined ? undefined : (parseEventRow(row) as EventRowOf<K>);
+}
+
+/** task の行が持つ報告の完了を出した記録(ADR 0466 決定6): done の task の最新の completion_reported。完了していなければ無い。 */
+export function passedCompletionId(db: Db, task: { id: string; status: TaskStatus }): number | undefined {
+  return task.status === "done" ? latestEventOfTask(db, task.id, "completion_reported")?.id : undefined;
 }
 
 /** 最新の pickup が task の checkout に書いた ref の名前と値(ADR 0457 決定3 / ADR 0481 決定6)。記録が無ければ空。 */

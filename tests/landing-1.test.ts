@@ -1472,7 +1472,7 @@ it("収束は open PR を持つ根を更新し、ローカル着地の question 
     ...HUMAN_WEBUI,
   );
 
-  completeOnTaskBranch(db, settled, "worker", clock.now(), { completion_report: "no findings" });
+  completeOnTaskBranch(db, settled, "worker", clock.now());
 
   await expect(landing.converge()).resolves.toEqual([
     {
@@ -1648,7 +1648,7 @@ it("人間が担当して完了した work は根にならず、何も撃たれ�
     clock.now(),
     ...HUMAN_WEBUI,
   );
-  completeTask(db, task, undefined, "human", clock.now(), "webui");
+  completeTask(db, task, { conclusion: "done" }, "human", clock.now(), "webui");
 
   await expect(landing.converge()).resolves.toEqual([]);
   expect(promotionFailures(db, task.id)).toEqual([]);

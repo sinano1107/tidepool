@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { api, bootTidepool, HOUR, mcpClient, type Tidepool } from "./harness.js";
+import { api, bootTidepool, completeIntegrationReviewViaMcp, HOUR, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -16,11 +16,9 @@ it("review タスクの未設定 assignee での MCP 呼び出しは、既定 ag
   ).json;
   await t.clock.advance(HOUR); // picked up into the slot
 
-  const client = await mcpClient(t.mcpBaseUrl, review.id);
-  await client.callTool({ name: "log_decision", arguments: { line: "no repair needed" } });
-  await client.close();
+  await completeIntegrationReviewViaMcp(t, review.id);
 
   const log = (await api(t.baseUrl, "GET", "/api/log")).json;
-  const decision = log.entries.find((e: any) => e.kind === "decision_logged");
-  expect(decision.actor_id).toBe("keeper");
+  const completion = log.entries.find((e: any) => e.kind === "completion_reported");
+  expect(completion.actor_id).toBe("keeper");
 });

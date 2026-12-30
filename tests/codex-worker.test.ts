@@ -625,7 +625,7 @@ function rca(kind: "self" | "auditor", objectedTask: (db: ReturnType<typeof open
   };
 }
 
-/** 完了時に盤面が立てた統合レビュー(review_by で codex-agent が担う)—— complete_task の代わりに complete_integration_review を持つ(ADR 0278 決定1)。 */
+/** 完了時に盤面が立てた統合レビュー(review_by で codex-agent が担う)。 */
 function integrationReview(db: ReturnType<typeof openDb>) {
   const work = registerTask(db, { type: "work", assignee: "codex-agent", workspace: "work", title: "reviewed", purpose: "p", completion_criteria: "c", review_by: ["codex-agent"] }, new Date("2026-08-24T00:00:00.000Z"), ...HUMAN_WEBUI);
   completeOnTaskBranch(db, work, "codex-agent", new Date("2026-08-24T00:00:00.000Z"));
@@ -988,9 +988,8 @@ describe("CodexWorker (ADR 0098)", () => {
       "-C", f.workspace, "-m", "gpt-6.1-terra",
     ]));
     const config = call.args.filter((_, index) => call.args[index - 1] === "-c").join("\n");
-    // 前提の破綻と自タスク外の発見の2文(ADR 0121 / issue #631)
+    // 前提の破綻の1文(ADR 0121 / issue #631)
     expect(boardText(call.args)).toContain("When the premise of the decomposition decision your task rests on turns out to be false, declare a premise breach rather than working around it or escalating it.");
-    expect(boardText(call.args)).toContain("A finding outside your task's scope is not your task: record the decision not to act on it with `log_decision`, and never decompose it into a child.");
     expect(config).toContain('model_reasoning_effort="medium"');
     expect(config).toContain('default_permissions="tidepool-work"');
     expect(config).toContain('\":root\"=\"deny\"');
@@ -1981,7 +1980,8 @@ describe("CodexWorker (ADR 0098)", () => {
     await f.start(metaReviewTask(f.db));
 
     const base = ["get_current_task", "list_agents", "complete_task", "log_decision", "note", "decompose", "escalate", "declare_premise_breach", "continue_decomposition", "redecompose"];
-    expect(enabledTools(f.process.calls[0]!.args)).toEqual([...base, "record_knowledge", "define_memory_branch", "browse_memory", "search_memory", "read_memory", "read_task_log"]);
+    // work は決定を作業記録に書き、log_decision を持たない(ADR 0551 決定9)
+    expect(enabledTools(f.process.calls[0]!.args)).toEqual([...base.filter((verb) => verb !== "log_decision"), "record_knowledge", "define_memory_branch", "browse_memory", "search_memory", "read_memory", "read_task_log"]);
     expect(enabledTools(f.process.calls[1]!.args)).toEqual([
       // meta-review は帰り先の無い系譜で、分解の verb も伏せる(ADR 0301 決定3)
       ...base.filter((verb) => !["complete_task", "decompose", "redecompose", "note"].includes(verb)),

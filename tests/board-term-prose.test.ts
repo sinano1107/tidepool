@@ -193,12 +193,14 @@ function stagedReviews(db: ReturnType<typeof openDb>): Array<[string, Task]> {
   declarePremiseBreach(db, fileRepair(db, breached, AT), "the premise is false", "reef-crab", AT, "worker");
   const inspecting = review("ship 2");
   completeTask(db, fileRepair(db, inspecting, AT), WORK_COMPLETION, "reef-crab", AT, "worker");
+  const limited = review("ship 5");
+  for (let i = 0; i < 2; i++) completeTask(db, fileRepair(db, limited, AT), WORK_COMPLETION, "reef-crab", AT, "worker");
   const settled = review("ship 3");
   abandonRepair(db, fileRepair(db, settled, AT), AT);
   const lost = review("ship 4");
   abandonRepair(db, fileRepair(db, lost, AT), AT);
   endLandingByWorkspaceDeletion(db, lost.parent_id!, "reef", AT);
-  return ([["premise-breach judgment review", breached], ["inspecting review", inspecting], ["settled review", settled], ["lost-lineage settled review", lost]] as const).map(
+  return ([["premise-breach judgment review", breached], ["inspecting review", inspecting], ["repair-limited review", limited], ["settled review", settled], ["lost-lineage settled review", lost]] as const).map(
     ([reader, task]) => [reader, getTask(db, task.id)!],
   );
 }
@@ -236,24 +238,25 @@ async function renderBoardCalls() {
     { registry_commit: "c0ffee", builtin: false, body: "b", authority: { source: "repair", text: "a" }, roster: null },
     { registry_commit: "c0ffee", builtin: false, body: "b", authority: null, roster: null },
   ];
-  const base = { decision_log: rows, memory_read: [], board_text: [], task: null, skills: null, skills_followed: null };
+  const base = { notes: [], commits: null, task_log: rows, memory_read: [], board_text: [], task: null, skills: null, skills_followed: null };
   const full = { memory_read: [{ id: 3, kind: "knowledge", title: "t", text: "x" }], board_text: ["## Board doctrine"], task: "do it", ...skills, rca_findings: findings, workspace_instructions: "w" };
   const attribution = new ClaudeAttributionClient({ exec });
   const behavior = new ClaudeBehaviorDraftClient({ exec });
+  const forDrafter = <I extends AttributionInput | StopAttributionInput>({ notes: _, commits: __, ...input }: I) => input;
   for (const agent_definition of definitions) {
     const objection: AttributionInput = { ...base, entry_id: 7, entry: rows[0]!, actor: "deckhand", steering: ["plan A"], agent_definition };
     const stop: StopAttributionInput = { ...base, human_stop: { reason: "r" }, agent_definition, actions: null };
     for (const [suffix, extra] of [["", {}], [" (full)", full]] as const) {
       const label = `${agent_definition === null ? "no definition" : (agent_definition.authority?.source ?? "no authority")}${suffix}`;
-      const actions = { calls: [{ index: 0, tool: "Bash", args: null, failed: true }], decisions: [{ id: 7, position: null, line: "chose plan B" }] };
+      const actions = { calls: [{ index: 0, tool: "Bash", args: null, failed: true }], decisions: [{ id: 7, position: null }], notes: [] };
       await capture(`board call: attribution, ${label}`, () => attribution.judge({ ...objection, ...extra, ...(suffix && { human_stop: { reason: "r" }, written: [] }) }, setting));
       await capture(`board call: stop attribution, ${label}`, () => attribution.judgeStop({ ...stop, ...extra, ...(suffix && { actions }) }, setting));
-      await capture(`board call: behavior draft, ${label}`, () => behavior.draft({ ...objection, ...extra, index: suffix ? "## Memory" : null }, setting));
-      await capture(`board call: stop behavior draft, ${label}`, () => behavior.draftFromStop({ ...stop, ...extra, index: suffix ? "## Memory" : null }, setting));
+      await capture(`board call: behavior draft, ${label}`, () => behavior.draft({ ...forDrafter(objection), ...extra, index: suffix ? "## Memory" : null }, setting));
+      await capture(`board call: stop behavior draft, ${label}`, () => behavior.draftFromStop({ ...forDrafter(stop), ...extra, index: suffix ? "## Memory" : null }, setting));
     }
   }
   const allocation = new ClaudeAllocationClient({ exec });
-  const allocationInput = { verdict: "accepted", findings: "fine", setting: { provider: "anthropic" as const, model: "sonnet", effort: "high", source: { tier: "board" as const, provider: "only" as const } }, tier: "economy", usage: null };
+  const allocationInput = { verdict: "accepted", review_log: [{ id: 3, line: "fine" }], setting: { provider: "anthropic" as const, model: "sonnet", effort: "high", source: { tier: "board" as const, provider: "only" as const } }, tier: "economy", usage: null };
   await capture("board call: allocation review", () => allocation.judge({ ...allocationInput, output_observations: null, actions: null }, setting));
   await capture("board call: allocation review (full)", () =>
     allocation.judge({ ...allocationInput, output_observations: { model_swaps: [], refusals: [] }, actions: { compactions: 0, commits: 2 } } as never, setting),

@@ -78,7 +78,7 @@ it("human retry maps failure to a visible error, then lands while excluding the 
     (x: any) => x.question_pending_pr_promotion_task_id === task.id,
   );
   const repair = attachChild(t, task.id, "check the failed promotion", "human");
-  await api(t.baseUrl, "POST", `/api/tasks/${repair.id}/complete`, {});
+  await api(t.baseUrl, "POST", `/api/tasks/${repair.id}/complete`, { conclusion: "done" });
   const promotionFailures = async () =>
     (await api(t.baseUrl, "GET", "/api/tasks")).json.filter(
       (candidate: any) => candidate.question_pending_pr_promotion_task_id === task.id,

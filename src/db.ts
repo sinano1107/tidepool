@@ -809,12 +809,12 @@ function initializeDb(db: Db): void {
 
     -- 行動列の中に位置を持つ注釈。decision は軸ではなくマーカーで(ADR 0083 追記)、
     -- 構造マーカーは compaction / commit の2つ(追記 2 決定5 / ADR 0514 決定1)。memory は
-    -- pull event の id を完全一致で結ぶ記憶の機械記録(決定10 / spec #586 D)。
+    -- pull event の id を完全一致で結ぶ記憶の機械記録(決定10 / spec #586 D)。note はメモ(ADR 0551)。
     -- position が null = 結べなかった decision — 消さずに欠測理由を持って残る。
     CREATE TABLE IF NOT EXISTS episode_markers (
       episode_id      INTEGER NOT NULL REFERENCES episodes(id),
       seq             INTEGER NOT NULL,
-      kind            TEXT NOT NULL CHECK (kind IN ('decision', 'compaction', 'commit', 'memory', 'memory_write')),
+      kind            TEXT NOT NULL CHECK (kind IN ('decision', 'compaction', 'commit', 'memory', 'memory_write', 'note')),
       position        INTEGER,
       event_id        INTEGER,
       missing_reason  TEXT CHECK (missing_reason IN ('no_event_id', 'unmatched')),

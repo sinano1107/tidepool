@@ -20,7 +20,7 @@ import { type ClaudeWorkerOptions, type ExecFn, execThrough } from "../src/claud
 import type { Clock } from "../src/clock.js";
 import type { CodexAppServerProbeResult } from "../src/codex-app-server.js";
 import { CODEX_CLI_VERSION, CODEX_FEATURE_SNAPSHOT, CODEX_PROMPT_MARKER, createCodexCapabilityCheck } from "../src/codex-worker.js";
-import type { CompletionInput } from "../src/completion-records.js";
+import type { HumanTaskLogInput } from "../src/completion-records.js";
 import type { Db } from "../src/db.js";
 import type {
   ChildDraftContext,
@@ -1680,7 +1680,7 @@ export class FakeDraftClient implements DraftClient {
     purpose: "drafted purpose",
     completion_criteria: "drafted completion criteria",
   };
-  private completionResponse: CompletionInput = {};
+  private completionResponse: HumanTaskLogInput = {};
   private failure: Error | null = null;
   private completionFailure: Error | null = null;
   // default pass, so tests unrelated to the gate never need to script it
@@ -1699,7 +1699,7 @@ export class FakeDraftClient implements DraftClient {
     return { output: this.response, model_swaps: [], refusals: [], usage: BOARD_CALL_USAGE, setting: this.setting };
   }
 
-  async draftCompletion(dump: string, language: string, _fields: unknown, prBodyForm?: string): Promise<BoardCallAnswer<CompletionInput>> {
+  async draftCompletion(dump: string, language: string, _fields: unknown, prBodyForm?: string): Promise<BoardCallAnswer<HumanTaskLogInput>> {
     this.completionDumps.push(dump);
     this.completionLanguages.push(language);
     this.prBodyForms.push(prBodyForm);
@@ -1717,7 +1717,7 @@ export class FakeDraftClient implements DraftClient {
     this.response = draft;
   }
 
-  scriptCompletionDraft(draft: CompletionInput): void {
+  scriptCompletionDraft(draft: HumanTaskLogInput): void {
     this.completionResponse = draft;
   }
 

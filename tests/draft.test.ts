@@ -43,13 +43,13 @@ it.each(Object.keys(fire) as (keyof typeof fire)[])("usage を報告して失敗
   expect(listBoardCalls(db).map((row) => row.use)).toEqual([use]);
 });
 
-// ADR 0453 決定2・4: 起草の補助は完了報告と答える項目を下書きし、完了が拒む欠けた名前を返す —— 何も保存しない
-it("完了の下書きは完了報告と、宣言された答える項目ごとの本文を返し、タスクブランチを持つ人間の work では欠けた完了報告を missing に名指す", async () => {
+// 起草の補助は人間の完了の欄(ADR 0551 帰結)を下書きし、完了が拒む欠けた名前を返す —— 何も保存しない
+it("完了の下書きは書かれた欄だけを返し、完了が拒む欠けた欄を missing に名指す", async () => {
   const db = openDb(":memory:");
   const task = humanWork(db);
   recordTaskBranchCreated(db, task.id);
   const client = new FakeDraftClient();
-  client.scriptCompletionDraft({ tree_context: { gotchas: "the glue did not hold" } });
+  client.scriptCompletionDraft({ answers: { gotchas: "the glue did not hold" } });
   const items = [
     { item: "proof", question: "What did you run?" },
     { item: "gotchas", question: "What surprised you?" },
@@ -58,8 +58,8 @@ it("完了の下書きは完了報告と、宣言された答える項目ごと�
   const draft = await draftCompletion(db, client, { dump: "mounted it", language: "English", task, items }, () => now);
 
   expect(draft).toEqual({
-    tree_context: { gotchas: "the glue did not hold" },
-    missing: ["completion_report"],
+    answers: { gotchas: "the glue did not hold" },
+    missing: ["conclusion", "checked"],
   });
   expect(getTask(db, task.id)).toMatchObject({ status: "todo", completion_report: null, tree_context: null });
 });

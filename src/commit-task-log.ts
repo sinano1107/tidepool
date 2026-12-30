@@ -2,11 +2,11 @@
 import { passedCompletionView } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
-import { listEvents, type RefWriteReason } from "./events.js";
+import { listEvents, passedCompletionId, type RefWriteReason } from "./events.js";
 import { boardGit, GitToolError, isAncestor, requiredRef } from "./git.js";
 import { citedCommitObject } from "./github-auth.js";
 import { exactProtectedBranchRef } from "./pickup-predicates.js";
-import { type BoardTask, getTask, passedCompletionId, presentTask, type Task } from "./tasks.js";
+import { type BoardTask, getTask, presentTask, type Task } from "./tasks.js";
 import { resolverValuesOf, type WorkspaceConfig } from "./workspace.js";
 
 /** task 自身の書き込み —— worker の tip を `task/<id>` に書く理由。merge back・追いつき・取り込み・戻しは、ほかの手が書いた commit を運ぶ。 */

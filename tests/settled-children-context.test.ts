@@ -7,6 +7,7 @@ import {
   api,
   bootTidepool,
   checkoutOf,
+  completionRow,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
@@ -14,8 +15,6 @@ import {
   makeWorkspace,
   mcpClient,
   registerWork,
-  rewriteTreeContext,
-  STORED_TREE_CONTEXT_RENDERED,
   type Tidepool,
   WORK_COMPLETION,
 } from "./harness.js";
@@ -73,7 +72,7 @@ it("get_current_task の history に、回答済み question 子タスクの ite
   }
 });
 
-it("get_current_task の history に、完了済み work 子タスクの完了報告と、保存した欄名で描いた木の文脈が含まれる(統合復帰)", async () => {
+it("get_current_task の history に、完了済み work 子タスクの作業記録が、子の行の後に子の id つきで含まれる(統合復帰)", async () => {
   t = await bootTidepool();
   const parent = await registerWork(t, "toolchain");
   await t.clock.advance(HOUR); // parent picked up
@@ -93,7 +92,6 @@ it("get_current_task の history に、完了済み work 子タスクの完了�
   const completeClient = await mcpClient(t.mcpBaseUrl, child.id);
   await completeClient.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await completeClient.close();
-  rewriteTreeContext(t.db, child.id);
 
   // the sole child settled — the parent unblocks and resumes on the next tick
   await t.clock.advance(HOUR);
@@ -104,7 +102,8 @@ it("get_current_task の history に、完了済み work 子タスクの完了�
     expect(payload.history).toEqual([
       {
         id: expect.any(Number),
-        decision: "split into one child",
+        decision: expect.any(String),
+        why: "split into one child",
         children: [
           {
             id: child.id,
@@ -112,11 +111,10 @@ it("get_current_task の history に、完了済み work 子タスクの完了�
             purpose: "purpose",
             completion_criteria: "criteria",
             status: "done",
-            completion_report: WORK_COMPLETION.completion.conclusion,
-            tree_context: STORED_TREE_CONTEXT_RENDERED,
           },
         ],
       },
+      { id: expect.any(Number), child_id: child.id, ...completionRow(WORK_COMPLETION) },
     ]);
   } finally {
     await client.close();

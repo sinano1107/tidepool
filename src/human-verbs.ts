@@ -1873,10 +1873,13 @@ export async function takeInWorkThroughHumanDoor(deps: HumanWorkDeps, taskId: st
   }
 }
 
+// 欠けた欄は schema でなく完了の検査が拒む —— 2つの扉が同じ文で、欠けを1度に全部名指す
 export const humanCompletionInputSchema = z.strictObject({
-  completion_report: z.string().optional(),
+  conclusion: z.string().optional().describe("The result against the completion criteria. Always required."),
+  checked: z.array(z.string()).optional().describe("What the human checked, how, and what came out, one check per entry. At least one is required when the task has a task branch."),
+  not_done: z.array(z.string()).optional().describe("What the human did not check, and what the task asked for that is not met, one per entry."),
   // 項目は task ごとの宣言で決まる(ADR 0453 決定4)ので、宣言に無い名前は完了の検査が拒む
-  tree_context: z.record(z.string(), z.string()).optional().describe("What later tasks need to know, by item name; the task's items and their questions are in get_task's items_to_answer, and none of them is required."),
+  answers: z.record(z.string(), z.string()).optional().describe("The human's answers to the task's items, by item name; the items and their questions are in get_task's items_to_answer, and none of them is required."),
   pr_body: z.string().optional().describe("The description of the pull request the board opens from this root task's branch, in the form of get_task's pr_body_form. Required when get_task has that form and the branch has content to land."),
   review_flag: z.boolean().optional(),
   review_by: z.array(requiredTextSchema).optional(),
@@ -1891,7 +1894,7 @@ export type HumanCompletionInput = z.infer<typeof humanCompletionInputSchema>;
 export async function completeThroughHumanDoor(
   deps: HumanWorkDeps,
   taskId: string,
-  { completion_report, tree_context, pr_body, ...review }: HumanCompletionInput,
+  { review_flag, review_by, review_tier, ...input }: HumanCompletionInput,
   now: () => Date,
   origin: EventOrigin,
 ): Promise<HumanVerbResult<BoardTask & { notice?: string }>> {
@@ -1900,34 +1903,33 @@ export async function completeThroughHumanDoor(
   try {
     humanWorkGate(deps.db, taskId, "complete");
     const checkReview = (current: Task) => {
-      const designation = checkHumanCompletionReview(deps.db, current, review);
+      const designation = checkHumanCompletionReview(deps.db, current, { review_flag, review_by, review_tier });
       assertReviewersKnown(deps.agentRegistered, designation.review_by);
       return designation;
     };
     // ADR 0374 決定15: 準備の fetch や Quarantine より先に指名を検査し、準備を待った後にも現在の値で検査する。
     checkReview(task);
     let notice: string | undefined;
-    const input = { completion_report, tree_context, pr_body };
     if (!hasTaskBranch(deps.db, task.id)) {
-      // 木の文脈も PR 本文も書かない完了は registry を読まない —— 物理作業は workspace の宣言が壊れていても1タップで閉じる
-      const declared = tree_context || pr_body !== undefined ? completionDeclarationOf(deps, task) : undefined;
+      // 答えも PR 本文も書かない完了は registry を読まない —— 物理作業は workspace の宣言が壊れていても結論だけで閉じる
+      const declared = Object.keys(input.answers ?? {}).length > 0 || input.pr_body !== undefined ? completionDeclarationOf(deps, task) : undefined;
       completeTask(deps.db, task, input, HUMAN_ACTOR_ID, now(), origin, declared?.items, declared?.prBody && "optional");
     } else {
       notice = await throughHumanWorkPlace(deps, task, "complete", now, (fresh, named, base) => {
         const at = now();
         const { items, prBody } = completionDeclarationOf(deps, fresh);
-        const checked = assertCompletable(deps.db, fresh, input, items, prBody && "optional");
+        const records = assertCompletable(deps.db, fresh, input, items, prBody && "optional");
         const designation = checkReview(fresh);
         return completeHumanWork(deps.db, named, fresh, base, { actorId: HUMAN_ACTOR_ID, origin }, at, (forkSource, recordedTip) => {
           // ADR 0448 決定1: 人間名義の commit は信頼できる書き手。ADR 0405 決定1・4: 完了と記録は両方残るか両方残らないか —— 呼び手のここで1つの
           // transaction に包む。ref を読めずに落ちれば完了も書かず、扉が拒む(ADR 0427 決定3)
           deps.db.transaction(() => {
-            finishTask(deps.db, fresh, { ...checked, fork_source: forkSource, recorded_tip: recordedTip }, HUMAN_ACTOR_ID, at, origin, designation);
+            finishTask(deps.db, fresh, { ...records, fork_source: forkSource, recorded_tip: recordedTip }, HUMAN_ACTOR_ID, at, origin, designation);
             recordHumanTaskInstructions(deps.db, named, fresh.id, at);
           })();
         }, ({ tip, base: protectedTip, repo }) => {
           // ADR 0453 決定6: 着地する中身は、取り込む tip を読んで初めて判じられる
-          if (checked.pr_body_omitted && hasContentToLand(repo, tip, protectedTip)) throw new DomainError("completion requires: pr_body");
+          if (records.pr_body_omitted && hasContentToLand(repo, tip, protectedTip)) throw new DomainError("completion requires: pr_body");
         });
       });
     }

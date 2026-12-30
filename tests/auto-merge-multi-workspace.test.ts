@@ -78,7 +78,7 @@ it("PR open 後に付いた未決着の付帯子があれば CI を読まず行�
   expect(t.github.ciChecks).toEqual([]);
   expect(t.github.merged).toEqual([]);
 
-  await api(t.baseUrl, "POST", `/api/tasks/${attached.id}/complete`, {});
+  await api(t.baseUrl, "POST", `/api/tasks/${attached.id}/complete`, { conclusion: "done" });
   await runAutoMergeTick();
   expect(t.github.ciChecks).toEqual([{ path: workspace.path, number: 1 }]);
   expect(t.github.merged).toEqual([{ path: workspace.path, number: 1 }]);
@@ -111,7 +111,7 @@ it("CI を読んでいる間に付帯子が付いたら merge 直前の門で止
   expect(t.github.merged).toEqual([]);
 
   t.github.readPullRequest = readPullRequest;
-  await api(t.baseUrl, "POST", `/api/tasks/${attachedId!}/complete`, {});
+  await api(t.baseUrl, "POST", `/api/tasks/${attachedId!}/complete`, { conclusion: "done" });
   await runAutoMergeTick();
   expect(t.github.merged).toEqual([{ path: workspace.path, number: 1 }]);
 });

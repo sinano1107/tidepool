@@ -1,5 +1,9 @@
 # PR の決着は PR を開いた根に刻み、読み手は1本の述語を通る —— `external` の根は内容で終わり、読めなければ止まる
 
+**Status 追記: 決定6 の塞ぎは、閉じたことを盤面が観測して初めて効く。下の追記の走査は、閉じたと記録した PR だけでなく、着地が終わっておらず、下に未決着の task(question を除く)が残る根の PR を、ダイヤルと着地の面に依らず読む。それまでは2つの根で観測が抜けていた —— 着地の門が閉じている間の無人 merge のキューの PR と、merge question に `hold` と答えた PR で、GitHub で閉じても merge しても根に刻まれず、閉じた根の修理が拾われた(実測)。この条件で新しく読む PR について刻むのは決着(`MERGED` / `CLOSED`)だけで、CI も conflict も追わず、`OPEN` は何も刻まない。閉じてから走査が読むまでの最大10分は、修理が拾われうる。pickup の直前に読む形は、pickup ごとに網の読みが増えるので採らない(2026-12-31、issue #2163 / #2121)。**
+
+**Status 追記: 決定6 の出口「GitHub で reopen して人間が merge する」は、盤面がその merge を観測して開く —— 10分ごとの走査が、根の下に未決着の task(question を除く)が残る閉じた PR だけを読み、`MERGED` なら根に merge の観測を刻む。以後は merge を記録した根の規則([ADR 0500](0500-a-finished-landing-records-the-tip-that-landed-and-the-board-never-rereads-it-by-content-descendants-outside-that-tip-land-as-their-own-roots.md) 決定2〜5)で終わる。保護ブランチの写しとの内容比較だけでは出口が開かない —— 写しを進める pickup は塞ぎの後ろにあり、写しが新しくても、squash の後に同じ file が変わるか、閉じた後に完了した子の内容が根のブランチに入ると「まだ届いていない」と読む(実測)。`OPEN` と `CLOSED` の読みは何も刻まず、reopen を盤面の決裁に戻すかは #2074 に残す。未決着の task が無くなれば読むのをやめるので、人間は子の cancel で止められる。完了した内容だけが残る PR は読まない —— 読み続けていることも止め方も人間に見えない(2026-12-30、issue #2122)。**
+
 **Status 追記: 決定3 の「`external` の根は内容で終わる」は、観測より先に内容を確かめた場合の道になった —— `external` の PR の merge・close も観測として記録され、記録した根はほかのダイヤルと同じ規則で終わる([ADR 0502](0502-an-external-prs-merge-and-close-are-recorded-as-observations-and-only-the-merge-judgment-lives-on-github.md) 決定3、2026-12-15、issue #4681)。**
 
 **Status 追記: 決定3 の「内容で終わる」は、merge を記録した根には当たらない —— その根は内容を確かめずに記録の時点で終わる。内容で終えた `landing_finished` も、そのときの根の tip を着地した tip として持つ([ADR 0500](0500-a-finished-landing-records-the-tip-that-landed-and-the-board-never-rereads-it-by-content-descendants-outside-that-tip-land-as-their-own-roots.md) 決定1・4、2026-12-14、issue #4748)。**

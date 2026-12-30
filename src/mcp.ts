@@ -12,7 +12,7 @@ import { commitIdOf, taskLogOfCommit } from "./commit-task-log.js";
 import { type CompletionDeclaration, type CompletionDeclarationDeps, completionDeclarationOf } from "./completion-declaration.js";
 import { gateWorkerCompletion, type RecordCompletion } from "./completion-gate.js";
 import { prBodyInputSchema } from "./completion-input-schema.js";
-import { type CompletionInput, passedCompletionView } from "./completion-records.js";
+import type { CompletionInput } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
@@ -77,23 +77,27 @@ import {
 } from "./registry.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { nextDescription, packItems, readPosition } from "./response-budget.js";
-import { completeRca, materialStop, proposeFromMaterial, rcaMaterial, stopMaterialActions } from "./retrospective.js";
+import { completeRca, joinMaterialRows, materialStop, proposeFromMaterial, rcaMaterial, rcaMaterialRows, stopMaterialActions } from "./retrospective.js";
 import { type EffectiveAuthority, effectiveAuthority, roleOfTask } from "./role.js";
 import { completeRoutingReview, listAllocations, listRoutingCells, listRoutingShadow, proposeRoutingChange, readRoutingSettings, routingRepairVerbs } from "./routing-review.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
+import { COMMITS_NULL } from "./session-commits.js";
 import type { Slot } from "./slot.js";
 import { createStatelessMcpRouter, wrapEveryVerb } from "./stateless-mcp.js";
 import type { SubagentCount } from "./subagent-ledger.js";
-import { ITEMS_TO_ANSWER, type ItemToAnswer, taskLogShape } from "./task-log.js";
+import { type EndingLog, endingLogShape, ITEMS_TO_ANSWER, type ItemToAnswer, logTextSchema, TASK_LOG_VERBS, type TaskLogVerb, taskLogShape } from "./task-log.js";
+import { describeRows } from "./task-log-rows.js";
 import {
+  assertEndingLog,
   assertPosable,
   assertTargetsRunnable,
   assigneeNeedsApproval,
   auditedPosedEventId,
+  breachedRepairFindings,
   completeAudit,
-  completeIntegrationReview,
   completeInterview,
   completeTask,
+  completionOutsideHistory,
   continueDecomposition,
   declarePremiseBreach,
   decomposeTask,
@@ -119,9 +123,12 @@ import {
   posedProbe,
   poseProbe,
   REPAIR_NOTICES,
+  recordTaskLog,
+  repairDecomposition,
   reportBrokenProbe,
   resolverMarkOf,
   resolveTaskAgent,
+  reviewLogRules,
   sessionNotes,
   sessionReadCheckoutOf,
   sessionRealEnvironmentCheckout,
@@ -143,6 +150,7 @@ import { WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
 import {
   buildWorkspaceResolver,
   commitRoomCopy,
+  commitSubjects,
   completionTreeGateApplies,
   lineageTipForChildren,
   prepareConflictHandoff,
@@ -185,6 +193,13 @@ const SESSION_OVER_NOTICE =
 
 const FINAL_VERB_SENTENCE = "Unless the board refuses this call, it ends this session.";
 const SECOND_CALL_SENTENCE = "Unless the board refuses it, the second call ends this session.";
+
+/** 作業記録を書いて終える verb の説明が共有する、2回の呼び出しの文(ADR 0551 決定3)。1回目は verb を問わず session に1回。 */
+const FIRST_CALL_SENTENCES =
+  "The first call a session makes to any verb that ends it does not end the session and records nothing: make it with no arguments, and it returns your notes in time order and " +
+  "the items to answer. Then call this verb with the task log. ";
+const TEXT_LIMIT_SENTENCE = "Each text field of the task log holds one thing and takes at most 200 characters; the board refuses a longer one and names it. ";
+const NOTES_NEXT_DESCRIPTION = "The next string from a previous response of this verb; pass it alone. It reads the rest of your notes and does not count as the second call.";
 
 /** 後始末に入った session からの以降の呼び出しに返すもの(ADR 0109 決定6)。失敗として
  *  読ませると別の手を試されるので、`SESSION_OVER_NOTICE` と同じことを言わせる。 */
@@ -722,10 +737,11 @@ function finalVerbRegistrar(server: McpServer, deps: McpDeps, attributedTaskId: 
    *  完了の門が掛かる task が門なしに `done` へ決着すれば記録ごと拒む —— `done` ⇔ tip が記録にある(ADR 0359 決定1)。
    *
    *  `firstCall` が応答を返した呼び出しは session を終えず、門にも掛けない(ADR 0551 決定3)。 */
-  function runReleasingVerb(name: string, firstCall: ((task: Task) => object | undefined) | undefined, ...[recordsDeliverable, verb, gate]: ReleasingVerbCall) {
+  function runReleasingVerb(name: string, firstCall: ((task: Task) => object | undefined) | undefined, prepareRelease: (task: Task) => ReleasingVerbCall) {
     return runVerb(deps, attributedTaskId, name, async (first) => {
       const reply = firstCall?.(first);
       if (reply) return reply;
+      const [recordsDeliverable, verb, gate] = prepareRelease(first);
       let task = first;
       // ADR 0452 決定2: 走っている作業が見えたら短く待って判定し直す(exit の観測が届く前の偽の拒否を避ける)。待ちは event loop を
       // 塞がない。待ちは着地の前だけで、着地は final MCP call の中のまま worker の exit を待たない(ADR 0109 決定1)。何も見えなければ
@@ -773,9 +789,9 @@ function finalVerbRegistrar(server: McpServer, deps: McpDeps, attributedTaskId: 
       /** 2回の呼び出しで終わる verb の、終わらせない呼び出しへの応答(ADR 0551 決定3)。undefined なら2回目。 */
       firstCall?: (task: Task, input: object) => object | undefined;
     },
-    prepareRelease: (input: Parameters<ToolCallback<NoInfer<Input>>>[0]) => ReleasingVerbCall,
+    prepareRelease: (input: Parameters<ToolCallback<NoInfer<Input>>>[0], task: Task) => ReleasingVerbCall,
   ) => {
-    const handler = (...[input]: Parameters<ToolCallback<Input>>) => runReleasingVerb(name, firstCall && ((task) => firstCall(task, input as object)), ...prepareRelease(input));
+    const handler = (...[input]: Parameters<ToolCallback<Input>>) => runReleasingVerb(name, firstCall && ((task) => firstCall(task, input as object)), (task) => prepareRelease(input, task));
     server.registerTool(name, { description: withDefinitions(`${description} ${firstCall ? SECOND_CALL_SENTENCE : FINAL_VERB_SENTENCE}`, ...terms), inputSchema }, handler as ToolCallback<Input>);
   };
 }
@@ -819,23 +835,49 @@ const next = z.string().optional().describe("The next string from a previous res
 
 /** session を終える verb の、session を終えない呼び出しへの応答(ADR 0551 決定3): この session の1回目と、メモの続きを読む `next`。`next` を持つ
  *  呼び出しは2回目に数えない。undefined なら2回目で、呼び手が記録して終わらせる。1回目を済ませた印だけを書く —— 記録は何も書かない。 */
-function itemsToAnswerReply(deps: McpDeps, task: Task, verb: "complete_task", input: { next?: unknown }, items: readonly ItemToAnswer[]): object | undefined {
+function itemsToAnswerReply(deps: McpDeps, task: Task, verb: TaskLogVerb, input: { next?: unknown }, items: readonly ItemToAnswer[]): object | undefined {
   const continues = input.next !== undefined;
   if (!continues && firstCallMade(deps.db, task.id)) return undefined;
   const read = readPosition(verb, continues ? { ...input, next: String(input.next) } : {});
   if (!continues) appendEvent(deps.db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "items_to_answer_returned", verb }, at: deps.clock.now() });
+  const answerable = itemsToAnswerOf(deps.db, task, items);
+  const given = breachedRepairFindings(deps.db, task);
   return packItems(read, "notes", sessionNotes(deps.db, task.id), {
     session_ended: false,
-    items_to_answer: itemsToAnswerOf(deps.db, task, items),
+    items_to_answer: answerable,
+    ...(given && { findings_given_to_the_repair: given }),
     next_step:
       "This was the first call: nothing is recorded, any arguments you passed were not used, and the session goes on. Read your notes back and look for mistakes and gaps. " +
-      `Then call ${verb} again with the task log. Answer every item. A record answers an item by naming it in its answers field; put the names of items you have nothing to report for in nothing_to_report. ` +
+      `Then call ${verb} again, or another verb that ends the session, with the task log. ` +
+      (answerable.length === 0 ? "" : `${verb === "complete_task" ? "Answer every item." : "Answer the items you can; only complete_task refuses a log that leaves one without an answer."} ${howToAnswer(deps, task, verb, answerable)} `) +
       "Do not write the same thing in two records of this log; what is only in the result or in a commit message still has to be written here.",
   });
 }
 
+/** 項目への答え方。レビューの初回の項目は値で、渡した指摘は扱いを持つ記録で答え、直すものの行き先は分解の verb を持つかで変わる(spec #5662「答える項目」)。 */
+function howToAnswer(deps: McpDeps, task: Task, verb: TaskLogVerb, items: readonly ItemToAnswer[]): string {
+  const review = reviewLogRules(deps.db, task, verb);
+  const givenFindings = items.some(({ finding }) => finding !== undefined);
+  if (!review) {
+    return "A record answers an item by naming it in its answers field; put the names of items you have nothing to report for in nothing_to_report." +
+      (givenFindings ? " An item about a finding you were given takes a record, not nothing_to_report." : "");
+  }
+  if (givenFindings) {
+    const repair = review.repairVerb ? `If any of them is to repair, end the session with ${review.repairVerb}, not complete_task: it files the findings to repair as one repair task.`
+      : typeof review.repair === "object" ? `None of them can be handled as repair: ${review.repair.refused}` : "";
+    return `Answer each finding with a record in findings that names the item in answers and gives its handling, and record a defect the repair brought in as a finding of its own. ${repair}`;
+  }
+  const yes = review.repairVerb
+    ? `If the answer is yes, end the session with ${review.repairVerb}, not complete_task: it files the findings to repair as one repair task.`
+    : "This review can file no repair, so it completes with yes too, and each finding is tracked or left.";
+  return `Pass needs_repair as yes or no. ${yes}`;
+}
+
+/** 分解の子のうち、登録の前の検査が読む欄 —— レビューの修理(`repairInputSchema`)も同じ検査を通る。 */
+type ChildToCheck = Pick<z.infer<ReturnType<typeof decomposeChildSchema>>, "assignee" | "review_by" | "place_in_workspace">;
+
 /** decompose と redecompose が共有する。 */
-function assertChildrenKnown(deps: McpDeps, children: z.infer<ReturnType<typeof decomposeChildrenSchema>>): void {
+function assertChildrenKnown(deps: McpDeps, children: readonly ChildToCheck[]): void {
   // an explicitly named placement workspace must exist in the registry
   // (issue #26) — this is the registering agent's own mistake, not an
   // authority question, so it's rejected outright before anything
@@ -869,7 +911,7 @@ function assertChildrenKnown(deps: McpDeps, children: z.infer<ReturnType<typeof 
 
 /** ADR 0448 決定4 ④: 子が受け継ぐ系譜の信頼できない指示の file。decompose と redecompose が共有し、記録の transaction の前に呼ぶ(完了の門と同じ
  *  理由、ADR 0424 決定2)。registry から消えた workspace は後始末が観測する(ADR 0363 決定2)。 */
-function untrustedLineageOf(deps: McpDeps, task: Task, children: z.infer<ReturnType<typeof decomposeChildrenSchema>>): UntrustedLineage | undefined {
+function untrustedLineageOf(deps: McpDeps, task: Task, children: readonly ChildToCheck[]): UntrustedLineage | undefined {
   if (inInterviewRoomTree(deps.db, task)) return undefined;
   if (!children.some((child) => child.place_in_workspace === undefined && child.assignee !== HUMAN_ACTOR_ID)) return undefined;
   const read = tryRead("workspaceDeclaration", () => taskRunPlaceForBoard(deps.db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)));
@@ -908,44 +950,56 @@ export const JUDGED_AFTER_THE_EDIT =
   "effect (dropping a child's flags, or assigning human) is refused.";
 
 /** decompose と redecompose が共有する子の入力。段の説明は盤面の一覧から組む(ADR 0200 決定3)。Roster の節は持つ読み手にだけ指す(ADR 0438 決定1)。 */
-function decomposeChildrenSchema(db: Db, hasRoster = false) {
+function decomposeChildSchema(db: Db, hasRoster = false) {
   const tierDescriptions = tierFieldDescriptions(db);
-  return z.array(
-    z.strictObject({
-      title: requiredTextSchema,
-      purpose: requiredTextSchema,
-      completion_criteria: requiredTextSchema,
-      risk_flag: z.boolean().optional(),
-      assignee: z
-        .string()
-        .optional()
-        .describe(
-          `Who to delegate to. ${hasRoster ? "Your own system prompt's Roster section lists who you can assign directly; call" : "Call"} list_agents for the full board.`,
-        ),
-      place_in_workspace: requiredTextSchema.optional().describe(
-        "Place this work as a separate root in the named workspace. A human must approve it before the root is registered. " +
-          "A review other than an RCA cannot place roots: a repair in another workspace is filed by a human.",
+  return z.strictObject({
+    title: requiredTextSchema,
+    purpose: requiredTextSchema,
+    completion_criteria: requiredTextSchema,
+    risk_flag: z.boolean().optional(),
+    assignee: z
+      .string()
+      .optional()
+      .describe(
+        `Who to delegate to. ${hasRoster ? "Your own system prompt's Roster section lists who you can assign directly; call" : "Call"} list_agents for the full board.`,
       ),
-      review_flag: z
-        .boolean()
-        .optional()
-        .describe(
-          "Opt a child into an independent review of its deliverable on completion. " +
-            "Use for a child assigned to an agent. A piece with place_in_workspace already has its own completion review.",
-        ),
-      tier: z.string().optional().describe(tierDescriptions.tier),
-      review_by: z.array(requiredTextSchema).optional()
-        .describe(`${REVIEWER_NAMES} Omit to have the board's default reviewer agent review it. ${ONLY_WHERE_COMPLETION_REVIEW_FIRES}`),
-      review_tier: z.string().optional().describe(`${tierDescriptions.review_tier}\n${ONLY_WHERE_COMPLETION_REVIEW_FIRES}`),
-      priority: z.string().optional().describe(PRIORITY_FIELD_DESCRIPTION),
-    }, {
-      error: (issue) => {
-        if (issue.code === "unrecognized_keys" && issue.keys.includes("workspace")) {
-          return `Unrecognized keys: ${issue.keys.join(", ")} — use place_in_workspace to propose a root in another workspace (a review other than an RCA cannot place roots).`;
-        }
-      },
+    place_in_workspace: requiredTextSchema.optional().describe(
+      "Place this work as a separate root in the named workspace. A human must approve it before the root is registered.",
+    ),
+    review_flag: z
+      .boolean()
+      .optional()
+      .describe(
+        "Opt a child into an independent review of its deliverable on completion. " +
+          "Use for a child assigned to an agent. A piece with place_in_workspace already has its own completion review.",
+      ),
+    tier: z.string().optional().describe(tierDescriptions.tier),
+    review_by: z.array(requiredTextSchema).optional()
+      .describe(`${REVIEWER_NAMES} Omit to have the board's default reviewer agent review it. ${ONLY_WHERE_COMPLETION_REVIEW_FIRES}`),
+    review_tier: z.string().optional().describe(`${tierDescriptions.review_tier}\n${ONLY_WHERE_COMPLETION_REVIEW_FIRES}`),
+    priority: z.string().optional().describe(PRIORITY_FIELD_DESCRIPTION),
+  }, {
+    error: (issue) => {
+      if (issue.code === "unrecognized_keys" && issue.keys.includes("workspace")) {
+        return `Unrecognized keys: ${issue.keys.join(", ")} — use place_in_workspace to propose a root in another workspace.`;
+      }
+    },
+  });
+}
+
+/** レビューの分解の入力(ADR 0551 決定11): 修理の task 1つの題と走らせ方だけ。理由・本文・完了基準は盤面が直す指摘から組み、別の workspace には置けない
+ *  (ADR 0468 決定3)。 */
+function repairInputSchema(db: Db, hasRoster: boolean) {
+  const { purpose: _, completion_criteria: _criteria, place_in_workspace: _place, ...repair } = decomposeChildSchema(db, hasRoster).shape;
+  return z.strictObject({
+    repair: z.strictObject({
+      ...repair,
+      review_flag: repair.review_flag.describe("Opt the repair task into an independent review of its deliverable on completion. Use when it is assigned to an agent."),
     }),
-  );
+    shared_premise: requiredTextSchema.optional().describe(
+      "What is true for all the findings to repair, such as the commit the places in them refer to. Leave it out if there is nothing. No length limit.",
+    ),
+  });
 }
 
 /** Domain verbs only, no generic CRUD (ADR 0002). Attribution comes from the
@@ -963,9 +1017,9 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   // 登録せず、root には complete_task の代わりに出題前は出題の、出題済みは採点完了の verb を登録する(同じ task ごとの差し替え)。
   // 成果が捨てられた task にも分解の verb を登録しない(ADR 0271 決定2)。memory_repair は分解の verb と新規の記憶の書き込みの verb を
   // 登録せず(ADR 0272 決定3)、routing_repair は基本の面(get_current_task / log_decision / escalate / complete_task)の外の worker の
-  // verb を登録しない(ADR 0279 決定4 —— routing の判断の行を運べば routing の読み口と提案 verb は下で足す)。統合レビューは
-  // complete_task の代わりに complete_integration_review を、memory meta-review は
-  // complete_memory_review を、routing meta-review は complete_routing_review を、RCA は complete_rca を登録する(ADR 0278 決定1)
+  // verb を登録しない(ADR 0279 決定4 —— routing の判断の行を運べば routing の読み口と提案 verb は下で足す)。complete_task の
+  // 代わりに、memory meta-review は complete_memory_review を、routing meta-review は complete_routing_review を、RCA は complete_rca を
+  // 登録する(ADR 0278 決定1)
   const { withheld, added } = attributedTaskId === null ? { withheld: [], added: [] } : taskVerbSwap(deps.db, attributedTaskId);
   // ADR 0310 決定4: 材料が停止の RCA の verb の文は材料の停止を指す
   const stopRca = attributedTaskId !== null && materialStop(deps.db, attributedTaskId) !== undefined;
@@ -997,6 +1051,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       },
     ];
 
+  const readsMaterial = attributedTaskId !== null && isRca(deps.db, attributedTaskId);
   server.registerTool(
     "get_current_task",
     {
@@ -1007,9 +1062,22 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "failure question the board raised when a session failed. " +
         "An interrupted_by_limit is an earlier session of the task whose history lists it, cut off by a limit before it finished: limit is usage for a model usage limit, " +
         "and otherwise names a resource: the session reached the limit the board sets on it for one session, and amount_at_that_time is that limit as it was then, which may have changed since; session_records is the records the board keeps of a session, such as its transcript. " +
-        (withheld.includes("note") ? "" : "A note is an open point this task wrote down with the note verb, or how one was answered. ") +
+        (withheld.includes("note") ? "" : "A note is an open point this task wrote down with the note verb, or how one was answered; notes on another row are the ids of the notes it comes from. ") +
+        "Each fact, each decision with its why, each finding with its handling, and each completion with what was checked and what is not_done is a record " +
+        "a session wrote when it ended, whether it completed the task or not. repair_instruction is how to fix a finding to repair, on one that no repair task was given. based_on and amends are the ids of the rows a decision rests on or changes. " +
+        "commits is the titles of the commits one write to the task's branch put there, one per line, oldest first; one session can leave several such rows; null means the board could not read them. " +
+        "A row with child_id belongs to that child, which is done or cancelled; every other row belongs to the task whose history it is in. " +
+        "not_accepted marks a completion the board did not let through, and instruction_files_reverted_by_board names the files the board put back after that completion. " +
+        "These rows hold only what somebody wrote down: something they do not mention may still have happened, and a problem they do not mention may still be there. " +
+        (readsMaterial
+          ? "material_sessions holds the record of each session your material comes from: material is the ids of that material, task_log the log the session " +
+            `wrote, notes the open points the worker wrote down while it worked and how they were answered, and commits the subjects of its commits (${COMMITS_NULL}). ` +
+            "Each record, note and commit is one row. A session whose rows continue into the next response repeats its material there, a session's field is left out of a response " +
+            `that holds no row of it, and a response with no such row has no material_sessions. ${describeRows("any")} `
+          : "") +
+        (attributedTaskId !== null && listExaminees(deps.db, attributedTaskId).length > 0 ? `An answer's task_log is the log its worker wrote. ${describeRows("without_notes")} ` : "") +
         "The histories and github_writes are read in rows: each child of a decision is one row (a decision without children is one row), and every other entry is " +
-        "one row; the parent's rows come first, then github_writes, then this task's history. " +
+        `one row; the parent's rows come first, then ${readsMaterial ? "material_sessions, then " : ""}github_writes, then this task's history. ` +
         "github_writes lists the gh_issue_create, gh_issue_comment and gh_issue_edit calls that wrote to an issue or tried a dependency edge: those of this task's earlier sessions; " +
         "for a completion review, also the reviewed task's; for a repair task of a completion review, also that review's and the reviewed task's, and so on up a chain of repairs. " +
         "edits lists each field an issue edit wrote, or failed to write after another field landed, and dependencies each edge a call tried to add or remove (waiting_issue waits for blocking_issue); " +
@@ -1023,15 +1091,18 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     async (input) =>
       runVerb(deps, attributedTaskId, "get_current_task", async (task) => {
         const read = readPosition("get_current_task", input);
-        // ADR 0384 決定4・5: 分解元つきの根は分解元の木の文脈と history を親の欄で受ける
+        // ADR 0384 決定4・5: 分解元つきの根は分解元の文面と history を親の欄で受ける
         const parentId = parentOrOrigin(task).taskId;
         const parent = parentId ? (getTask(deps.db, parentId) ?? null) : null;
+        const subjects = commitSubjects(deps.db, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
         // 親の history の後に task の history を、decision の子ごとの行で1列に詰める(ADR 0195)。境目の鍵は行の event id。verb で書いたものの一覧
         // (ADR 0450 決定7)は session の間に増えないので、末尾に伸びる task の history の前に置く —— 鍵は event id と衝突しない文字列
-        const rows: Array<{ id: number | string; entry: object; decision?: number; list: "parent.history" | "github_writes" | "history" }> = [
-          ...(parent ? taskHistoryRows(deps.db, parent.id, task.id).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "parent.history" as const })) : []),
+        const rows: Array<{ id: number | string; entry: object; decision?: number; list: "parent.history" | "material_sessions" | "github_writes" | "history" }> = [
+          ...(parent ? taskHistoryRows(deps.db, parent.id, task.id, subjects).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "parent.history" as const })) : []),
+          // ADR 0551 決定5: RCA には、材料の session の作業記録・メモ・commit の題
+          ...(readsMaterial ? rcaMaterialRows(deps.db, deps, task.id).map((row) => ({ ...row, list: "material_sessions" as const })) : []),
           ...githubWritesShownTo(deps.db, task, deps.slot.currentSessionId!).map(({ id, ...entry }) => ({ id: `github_write:${id}`, entry, list: "github_writes" as const })),
-          ...taskHistoryRows(deps.db, task.id).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "history" as const })),
+          ...taskHistoryRows(deps.db, task.id, undefined, subjects).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "history" as const })),
         ];
         const rowOf = new Map(rows.map((row) => [row.entry, row]));
         // 対象の一覧は出題の前に読むためのもの。受験者が居れば採点の読み手から伏せる(伏せた完了報告と木の文脈、ADR 0111 決定6)
@@ -1048,21 +1119,23 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             // ADR 0310 決定4: 材料が停止の RCA には止められた session の行動列(無条件に読むので注入、ADR 0180)
             ...stopMaterialActions(deps.db, task.id),
             // ADR 0322 決定4: purpose の散文が名指す材料の id を、complete_rca の引数と同じ名前で
-            ...(isRca(deps.db, task.id) && { material: rcaMaterial(deps.db, task.id) }),
+            ...(readsMaterial && { material: rcaMaterial(deps.db, task.id) }),
             // ADR 0272 決定3 / ADR 0279 決定4: 修理子の射程(spawn の文面と同じ1行)。帰り先の無い task には何も足さない(ADR 0301 決定5)
             ...(isRepairType(task.type) && { [task.type]: REPAIR_NOTICES[task.type] }),
             // ADR 0321: 親の文面も pickup で凍結される。verb は issue も行の文面も読み直さない。
-            // ADR 0466 決定9: 親の行の成果(通した完了報告・木の文脈・報告の後に盤面が戻した指示の file)は1つの描画で
-            parent: parent && { id: parent.id, ...deps.slot.parentBriefing, ...passedCompletionView(parent) },
+            // ADR 0551 決定5: 作業記録で完了した親の成果は history の行が運ぶ
+            parent: parent && { id: parent.id, ...deps.slot.parentBriefing, ...completionOutsideHistory(deps.db, parent) },
           };
-        const packed = packItems(read, [...(parent ? ["parent.history"] : []), "github_writes", "history"], rows.map((row) => row.entry), envelope || {}, {
+        const packed = packItems(read, [...(parent ? ["parent.history"] : []), ...(readsMaterial ? ["material_sessions"] : []), "github_writes", "history"], rows.map((row) => row.entry), envelope || {}, {
           keyOf: (_, i) => rows[i]!.id,
           listOf: (_, i) => rows[i]!.list,
-        }) as { parent?: { history: HistoryRow["entry"][] }; github_writes?: object[]; history: HistoryRow["entry"][] };
+        }) as { parent?: { history: HistoryRow["entry"][] }; material_sessions?: Parameters<typeof joinMaterialRows>[0]; github_writes?: object[]; history: HistoryRow["entry"][] };
         // 同じ decision の子の行を1つの decision に戻す —— 応答は縮むだけ。切れた1件(partial)は複製なので戻す相手が無い
         const join = (entries: HistoryRow["entry"][]) => joinHistory(entries.map((entry) => ({ decision: rowOf.get(entry)?.decision, entry })));
         if (packed.parent) packed.parent.history = join(packed.parent.history);
         packed.history = join(packed.history);
+        if (packed.material_sessions) packed.material_sessions = joinMaterialRows(packed.material_sessions);
+        if (packed.material_sessions?.length === 0) delete packed.material_sessions;
         if (packed.github_writes?.length === 0) delete packed.github_writes;
         // 続きで親の history を読み終えたら親の欄ごと載せない(続きの最初の item は必ず載るので、空なら読み終えている)
         if (read.at !== undefined && packed.parent?.history.length === 0) delete packed.parent;
@@ -1097,19 +1170,63 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       }),
   );
 
+  const attributed = attributedTaskId === null ? undefined : getTask(deps.db, attributedTaskId);
+  const writesLog = attributed !== undefined && writesTaskLog(deps.db, attributed);
+  // ADR 0551 決定6・11: レビューの分解は、理由・本文・完了基準を持たず、直す指摘から盤面が修理の task を組む
+  const reviewLog = writesLog && attributed.type === "review" ? attributed : undefined;
+  const logRules = (verb: TaskLogVerb) => reviewLog && reviewLogRules(deps.db, reviewLog, verb);
+  // ADR 0453 決定4: 答える項目と PR 本文の形は spawn で記録した registry の commit の宣言。git を読むので、面を読む要求と作業記録を書く verb の要求でだけ
+  // 引く。レビューの項目は宣言によらないので引かない(`itemsToAnswerOf`)
+  const requested = [body].flat().map((message) => (message ?? {}) as { method?: unknown; params?: { name?: unknown } });
+  const called = requested.some(({ method, params }) => method === "tools/call" && TASK_LOG_VERBS.some((verb) => verb === params?.name));
+  const readsDeclaration = writesLog && !reviewLog && (called || requested.some(({ method }) => method === "tools/list"));
+  const read = tryRead("completionDeclaration", (): CompletionDeclaration => (readsDeclaration ? completionDeclarationOf(deps, attributed) : { items: ITEMS_TO_ANSWER }));
+  // ADR 0442 決定3: 読めなかった失敗は runner の中で投げ、session を回収させる
+  const declaration = () => {
+    if (!read.ok) throw read.reason;
+    return read.value;
+  };
+  /** 完了のほかの、session を終える verb。作業記録を書く task では2回の呼び出しになり(ADR 0551 決定3)、作業記録を verb の効果と同じ transaction で、
+   *  その前に書く。`limits` は、verb 自身の欄の字数を言う文。 */
+  const registerEndingVerb = <Shape extends z.ZodRawShape>(
+    name: Exclude<TaskLogVerb, "complete_task">,
+    { description, inputSchema, terms, limits = "The other fields have no limit. " }: { description: string; inputSchema: z.ZodObject<Shape>; terms?: BoardTerm[]; limits?: string },
+    prepareRelease: (input: z.output<z.ZodObject<Shape>>) => ReleasingVerbCall,
+  ) => {
+    if (!writesLog) {
+      registerFinalVerb(name, { description: `${description}${BOARD_WRITE_LANGUAGE_RULE}`, inputSchema: inputSchema as z.ZodObject, terms }, (input) => prepareRelease(input as z.output<z.ZodObject<Shape>>));
+      return;
+    }
+    const required = Object.entries(inputSchema.shape).flatMap(([field, schema]) => (z.safeParse(schema, undefined).success ? [] : [field]));
+    registerFinalVerb(
+      name,
+      {
+        description: `${description}${FIRST_CALL_SENTENCES}Answer the items you can; an item without an answer does not stop this call. The second call requires ${required.join(" and ")}. ${TEXT_LIMIT_SENTENCE}${limits}${BOARD_WRITE_LANGUAGE_RULE}`,
+        // ADR 0551 決定3: 形の違反も検査(`assertEndingLog`)が記録の違反と一緒に返すので、呼び出しの schema は何でも受ける。1回目は引数が無いので、
+        // `tools/list` の schema は verb の必須の欄も省けると言い、2回目に要ることは説明が言う
+        inputSchema: called ? z.looseObject({}) : (z.strictObject({ ...inputSchema.partial().shape, ...endingLogShape(logRules(name)), next: next.describe(NOTES_NEXT_DESCRIPTION) }) as z.ZodObject),
+        terms,
+        firstCall: (task, input) => itemsToAnswerReply(deps, task, name, input, declaration().items),
+      },
+      (given, task) => {
+        const input = assertEndingLog(deps.db, task, name, inputSchema.shape, given, declaration().items);
+        const [recordsDeliverable, verb, gate] = prepareRelease(input as z.output<z.ZodObject<Shape>>);
+        return [
+          recordsDeliverable,
+          (current) => {
+            const record = verb(current);
+            return (actorId, now) => {
+              recordTaskLog(deps.db, current, input as EndingLog, actorId, now, "worker");
+              return record(actorId, now);
+            };
+          },
+          gate,
+        ];
+      },
+    );
+  };
+
   if (!withheld.includes("complete_task")) {
-    const attributed = attributedTaskId === null ? undefined : getTask(deps.db, attributedTaskId);
-    const writesLog = attributed !== undefined && writesTaskLog(attributed);
-    // ADR 0453 決定4: 答える項目と PR 本文の形は spawn で記録した registry の commit の宣言。git を読むので、面を読む要求と complete_task の要求でだけ引く
-    const requested = [body].flat().map((message) => (message ?? {}) as { method?: unknown; params?: { name?: unknown } });
-    const called = requested.some(({ method, params }) => method === "tools/call" && params?.name === "complete_task");
-    const readsDeclaration = writesLog && (called || requested.some(({ method }) => method === "tools/list"));
-    const read = tryRead("completionDeclaration", (): CompletionDeclaration => (readsDeclaration ? completionDeclarationOf(deps, attributed) : { items: ITEMS_TO_ANSWER }));
-    // ADR 0442 決定3: 読めなかった失敗は runner の中で投げ、session を回収させる
-    const declaration = () => {
-      if (!read.ok) throw read.reason;
-      return read.value;
-    };
     const landing = "Do not describe landing state (push / PR / merge) in these records. The board lands the branch after you complete. ";
     // ADR 0551 決定3: 1回目は引数を見ず、2回目は形の違反も名指しの違反と一緒に全部返すので、呼び出しの schema は何でも受けて完了の検査(checkTaskLog)が見る
     const inputSchema: z.ZodObject = !writesLog
@@ -1117,17 +1234,24 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       : called
         ? z.looseObject({})
         : z.object({
-            ...taskLogShape,
+            ...taskLogShape(logRules("complete_task")),
             ...((!read.ok || read.value.prBody) && { pr_body: prBodyInputSchema }),
-            next: next.describe("The next string from a previous response of this verb; pass it alone. It reads the rest of your notes and does not count as the second call."),
+            next: next.describe(NOTES_NEXT_DESCRIPTION),
           });
+    const reviewRules = logRules("complete_task");
+    const repairVerb = reviewRules?.repairVerb;
+    const reviewAnswer = reviewRules?.stage === "inspection" || reviewRules?.stage === "settled_without_completing"
+      ? "a record in findings that names the item in answers and gives its handling"
+      : "pass the value you choose in the field with the item's name";
     registerFinalVerb(
       "complete_task",
       {
-        description: writesLog
-          ? "Complete the current task with its task log. The first call does not end the session and records nothing: call it with no arguments, and it returns your notes " +
-            "in time order and the items to answer. Then call complete_task again with the task log. Every item needs an answer: a record that names the item in answers, or the " +
-            "item's name in nothing_to_report; an item with answered_by_memory_writes is already answered by the memory writes it lists. Each text field holds one thing and takes at most 200 characters; the board refuses a longer one and names it. " +
+        description: reviewLog
+          ? `Complete the current task with its task log. ${FIRST_CALL_SENTENCES}Every item needs an answer: ${reviewAnswer}. ${TEXT_LIMIT_SENTENCE}` +
+            `${repairVerb ? `A finding to repair goes through ${repairVerb}, not here. ` : ""}${landing}${BOARD_WRITE_LANGUAGE_RULE}`
+          : writesLog
+          ? `Complete the current task with its task log. ${FIRST_CALL_SENTENCES}Every item needs an answer: a record that names the item in answers, or the ` +
+            `item's name in nothing_to_report; an item with answered_by_memory_writes is already answered by the memory writes it lists. ${TEXT_LIMIT_SENTENCE}` +
             `The second call also requires a committed work tree. ${landing}${BOARD_WRITE_LANGUAGE_RULE}`
           : `Complete the current task. Write the result against the completion criteria, or your findings or judgment, in completion_report. ${landing}${BOARD_WRITE_LANGUAGE_RULE}`,
         inputSchema,
@@ -1159,13 +1283,11 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
 
-  server.registerTool(
+  if (!withheld.includes("log_decision")) server.registerTool(
     "log_decision",
     {
       description: "Record an in-authority decision as one log line and keep working. " +
         "The line lands in the human-skimmed decision log. " +
-        // #5667 が実装の task から外すまで、同じ決定が2件にならないように
-        (listed && writesTaskLog(listed) ? "The decisions and the completion of the task log you write in complete_task land there too, so do not record one decision in both. " : "") +
         `${BOARD_WRITE_LANGUAGE_RULE} ${withheld.includes("escalate") ? authorityScope : BOARD_TERMS.authority.definition}.`,
       inputSchema: { line: requiredTextSchema },
     },
@@ -1200,34 +1322,52 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       })),
   );
 
+  // 作業記録を書く task の分解の理由は「決定」1件の「なぜ」になり(ADR 0551 決定11)、記録の1欄の上限が掛かる(spec #5662「記録」)
+  const decompositionInput = z.strictObject({ reason: writesLog ? logTextSchema : requiredTextSchema, children: z.array(decomposeChildSchema(deps.db, hasRoster)) });
+  const decompositionLimits =
+    "reason takes at most 200 characters too: the board records the split as one decision of the task log, with the children's titles as what you decided and reason as why, " +
+    "so do not write it again in decisions. The other fields have no limit. ";
+  const repairFromFindings =
+    "The board writes the repair task's purpose and completion criteria from each finding whose handling is repair and its repair_instruction, in the order you pass them, " +
+    "so do not write the findings a second time; shared_premise holds only what is true for all of them. At least one such finding is required. ";
+  /** 分解と分解し直しの本体。`compose` は、作業記録を書いた後に同じ transaction の中で走る —— レビューの修理は、書いたばかりの指摘から組む。 */
+  const splitting = (name: "decompose" | "redecompose", children: readonly ChildToCheck[], compose: (task: Task) => Parameters<typeof decomposeTask>[2]): ReleasingVerbCall => [
+    false,
+    (task) => {
+      assertChildrenKnown(deps, children);
+      const authority = attributedAuthorityOrQuarantine(deps, task);
+      const untrusted_lineage = untrustedLineageOf(deps, task, children);
+      return (actorId, now) => {
+        const input = { ...compose(task), untrusted_lineage };
+        const registered = name === "decompose"
+          ? decomposeTask(deps.db, task, input, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps)
+          : redecomposeStoppingResolver(deps.db, deps.stopSession, task, input, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
+        return { child_ids: registered.map((c) => c.id), parent_status: "blocked" };
+      };
+    },
+  ];
+  /** `split` は work と RCA の、`repair` は作業記録を書くレビューの説明。 */
+  const registerSplitVerb = (name: "decompose" | "redecompose", { split, repair, terms }: { split: string; repair: string; terms: BoardTerm[] }) => {
+    if (reviewLog) {
+      const limits = "repair_instruction, shared_premise and the fields of repair have no limit. ";
+      registerEndingVerb(name, { description: `${repair}${repairFromFindings}`, limits, terms, inputSchema: repairInputSchema(deps.db, hasRoster) }, (input) =>
+        splitting(name, [input.repair], (task) => repairDecomposition(deps.db, task, input)));
+      return;
+    }
+    registerEndingVerb(name, { description: split, limits: decompositionLimits, terms, inputSchema: decompositionInput }, (input) => splitting(name, input.children, () => input));
+  };
+
   if (!withheld.includes("decompose")) {
-    registerFinalVerb(
-      "decompose",
-      {
-        description: "Split the remaining work into child tasks in one decision: records the " +
-          "reason in the decision log, queues the children in order behind the current task and ahead of the next unrelated one, blocks the " +
-          "current task until they all finish. Set place_in_workspace on a piece " +
-          "that should run as a separate root in another workspace after human approval; a review other than an RCA cannot place roots. Once every child " +
-          "settles, the task becomes pickable again in normal queue order to " +
-          "integrate and complete for real. " +
-          BOARD_WRITE_LANGUAGE_RULE,
-        terms: ["tier", "settled", ...rosterTerm, "reviewFlag", "riskFlag"],
-        inputSchema: z.strictObject({
-          reason: requiredTextSchema,
-          children: decomposeChildrenSchema(deps.db, hasRoster),
-        }),
-      },
-      (input) =>
-        [false, (task) => {
-          assertChildrenKnown(deps, input.children);
-          const authority = attributedAuthorityOrQuarantine(deps, task);
-          const untrusted_lineage = untrustedLineageOf(deps, task, input.children);
-          return (actorId, now) => {
-            const children = decomposeTask(deps.db, task, { ...input, untrusted_lineage }, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
-            return { child_ids: children.map((c) => c.id), parent_status: "blocked" };
-          };
-        }],
-    );
+    registerSplitVerb("decompose", {
+      split: "Split the remaining work into child tasks in one decision: records " +
+        `${writesLog ? "it" : "the reason"} in the decision log, queues the children in order behind the current task and ahead of the next unrelated one, blocks the ` +
+        "current task until they all finish. Set place_in_workspace on a piece " +
+        "that should run as a separate root in another workspace after human approval. Once every child " +
+        "settles, the task becomes pickable again in normal queue order to " +
+        "integrate and complete for real. ",
+      repair: "File the findings to repair as one repair task and block this review until it settles; the review then becomes pickable again. ",
+      terms: ["tier", "settled", ...rosterTerm, "reviewFlag", "riskFlag"],
+    });
   }
 
   if (added.includes("pose_probe")) {
@@ -1341,24 +1481,6 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
 
-  if (added.includes("complete_integration_review")) {
-    registerFinalVerb(
-      "complete_integration_review",
-      {
-        description: "Complete this integration review of the parent task's deliverable, in one call. findings is your assessment and " +
-          "is always required. If you filed findings within the review's scope as one repair task with decompose, call this once " +
-          "it has settled. The board records repaired if your last repair task completed and repair_not_completed if it settled without completing. " +
-          "The judgment lists every repair task and its status. If you filed no repair task, pass " +
-          "nothing_to_repair: true to say nothing within the review's scope needs repair; a review whose findings all fall outside " +
-          "that scope writes them in findings and passes it too. Without it the call is refused and nothing is recorded. " +
-          BOARD_WRITE_LANGUAGE_RULE,
-        terms: ["settled"],
-        inputSchema: { findings: requiredTextSchema, nothing_to_repair: z.literal(true).optional() },
-      },
-      completing(completeIntegrationReview),
-    );
-  }
-
   if (added.includes("complete_memory_review")) {
     registerFinalVerb(
       "complete_memory_review",
@@ -1440,8 +1562,10 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         description: "Complete this RCA, in one call. " +
           (stopRca
             ? "Your review was opened on a human stop (its id is material in get_current_task; get_current_task's actions is " +
-              "that session's action sequence — calls are its tool calls in order with a failed mark, decisions place each logged decision among " +
-              "them, and null means the session left no readable sequence): findings is one finding {material: [the stop id], root_cause: one line}. A missing, repeated or " +
+              "that session's action sequence — calls are its tool calls in order with a failed mark; decisions and notes place, among those calls, the decisions and findings " +
+              "of task_log and the notes in material_sessions, each by its id there; position is the number of calls before it, where a decision or finding stands at the latest " +
+              "note it names, or, when it names no note of its session, after the last call, which does not mean that it was decided at the end; a null position means that the " +
+              "board could not place it; and actions null means the session left no readable sequence): findings is one finding {material: [the stop id], root_cause: one line}. A missing, repeated or " +
               "other id is refused, named by id, and nothing is recorded. "
             : "findings groups the objected entries your review was opened on (their ids are material in get_current_task) by root cause: " +
               "each finding is {material: [entry ids], root_cause: one line}, and every material entry goes in exactly one finding. A missing, " +
@@ -1472,7 +1596,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       {
         description: "Complete this Interview once every child has settled, in one call: score each done child against the rubric you " +
           "posed with its probe, as written — not against the best answer you saw, and not against each other — from its " +
-          "completion_report and tree_context alone. The board withholds which agent and model ran it; do not guess one. Write your findings in " +
+          "task_log alone, the log its worker wrote. How much a log holds is not a measure of the answer. The board withholds which agent and model ran it; do not guess one. Write your findings in " +
           "completion_report, naming for each answer what decided its score: the deliverable and its evidence, not the " +
           "confidence of the prose. scores lists every done child exactly once: child_id is the id the child carries in " +
           "get_current_task's history, and verdict is accepted when the deliverable meets the rubric, rejected when it does " +
@@ -1512,13 +1636,13 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   }
 
   if (added.includes("hand_conflict_to_human")) {
-    registerFinalVerb(
+    registerEndingVerb(
       "hand_conflict_to_human",
       {
         description: "Hand this conflict to a human. State which hunk needs human judgment and why, the options, and your recommendation in analysis. " +
           `Close the partial merge as a merge commit ${ON_TASK_BRANCH}, even if conflict markers remain. ` +
-          "The board opens a workbench at your commit and asks the human to finish the merge. " + BOARD_WRITE_LANGUAGE_RULE,
-        inputSchema: { analysis: requiredTextSchema },
+          "The board opens a workbench at your commit and asks the human to finish the merge. ",
+        inputSchema: z.object({ analysis: requiredTextSchema }),
       },
       ({ analysis }) => {
         let record: ReturnType<typeof prepareConflictHandoff>;
@@ -1545,19 +1669,18 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
 
-  if (!withheld.includes("escalate")) registerFinalVerb(
+  if (!withheld.includes("escalate")) registerEndingVerb(
     "escalate",
     {
       description: "Escalate a decision outside your authority (or an execution dead end): " +
         "registers a question task carrying 1-4 question items (each 2-4 options plus " +
         "a recommendation) sharing one context and blocks the current task on it. " +
-        "A human answers every item in one atomic submission. " +
-        BOARD_WRITE_LANGUAGE_RULE,
+        "A human answers every item in one atomic submission. ",
       terms: ["authority"],
       // the schema stays permissive: item-count, option-count, and
       // recommendation invariants are enforced inside the verb so callers get
       // a domain error
-      inputSchema: {
+      inputSchema: z.object({
         context: requiredTextSchema,
         questions: z.array(
           z.object({
@@ -1567,7 +1690,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             recommendation: requiredTextSchema,
           }),
         ),
-      },
+      }),
     },
     (input) =>
       [false, (task) => (actorId, now) => {
@@ -1716,7 +1839,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   }
 
   if (!withheld.includes("declare_premise_breach")) {
-    registerFinalVerb(
+    registerEndingVerb(
       "declare_premise_breach",
       {
         description: "Declare that the premise of the decomposition decision your task rests on is false " +
@@ -1726,10 +1849,9 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "human-authored decision, or a repeat breach of the same decision, becomes a " +
           "continue / abandon question for the human. " +
           "This task stays unsettled. A work root placed by plan work can declare a breach of the origin decision. " +
-          "Other roots and children outside a decomposition decision escalate instead. " +
-          BOARD_WRITE_LANGUAGE_RULE,
+          "Other roots and children outside a decomposition decision escalate instead. ",
         terms: ["settled"],
-        inputSchema: { reason: requiredTextSchema },
+        inputSchema: z.object({ reason: requiredTextSchema }),
       },
       ({ reason }) =>
         [false, (task) => (actorId, now) => {
@@ -1740,17 +1862,17 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   }
 
   if (!withheld.includes("continue_decomposition")) {
-    registerFinalVerb(
+    registerEndingVerb(
       "continue_decomposition",
       {
         description: "Answer a child's premise breach by keeping your decomposition decision: records your " +
           "judgment as one decision-log line (the child resumes with it in its history), releases " +
           "the held children and blocks this task again. Your continue is final " +
           "for this premise — a repeat breach goes to the human. Only while a child of this task " +
-          "has an open premise breach; then plain decompose and complete_task are refused. " +
-          BOARD_WRITE_LANGUAGE_RULE,
+          "has an open premise breach; then plain decompose and complete_task are refused. ",
+        limits: "line has no limit, and it is the record of this judgment, so do not write it again in decisions. ",
         terms: ["premiseBreach"],
-        inputSchema: { line: requiredTextSchema },
+        inputSchema: z.object({ line: requiredTextSchema }),
       },
       ({ line }) =>
         [false, (task) => (actorId, now) => {
@@ -1761,28 +1883,15 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   }
 
   if (!withheld.includes("redecompose")) {
-    registerFinalVerb(
-      "redecompose",
-      {
-        description: "Answer a child's premise breach by replacing your decomposition decision in one call: " +
-          "cancels every unsettled child of the breached decision (done children stay), then " +
-          "decomposes the remaining work exactly as decompose does. Only " +
-          "while a child of this task has an open premise breach. " +
-          BOARD_WRITE_LANGUAGE_RULE,
-        terms: ["tier", "settled", "premiseBreach", ...rosterTerm, "reviewFlag", "riskFlag"],
-        inputSchema: z.strictObject({ reason: requiredTextSchema, children: decomposeChildrenSchema(deps.db, hasRoster) }),
-      },
-      (input) =>
-        [false, (task) => {
-          assertChildrenKnown(deps, input.children);
-          const authority = attributedAuthorityOrQuarantine(deps, task);
-          const untrusted_lineage = untrustedLineageOf(deps, task, input.children);
-          return (actorId, now) => {
-            const children = redecomposeStoppingResolver(deps.db, deps.stopSession, task, { ...input, untrusted_lineage }, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
-            return { child_ids: children.map((c) => c.id), parent_status: "blocked" };
-          };
-        }],
-    );
+    registerSplitVerb("redecompose", {
+      split: "Answer a child's premise breach by replacing your decomposition decision in one step: " +
+        "cancels every unsettled child of the breached decision (done children stay), then " +
+        "decomposes the remaining work exactly as decompose does. Only " +
+        "while a child of this task has an open premise breach. ",
+      repair: "Answer your repair task's premise breach by replacing the repair task in one step: cancels it, then files the findings to repair as one new repair task. " +
+        "Pass every finding that still needs repair, including those the cancelled task held. Only while the repair task has an open premise breach. ",
+      terms: ["tier", "settled", "premiseBreach", ...rosterTerm, "reviewFlag", "riskFlag"],
+    });
   }
 
   // ADR 0449 決定3: worker の書き込み(record_knowledge / define_memory_branch)が承認前に届く範囲を、木の語を使わずに書き手ごとに言う ——
@@ -1799,7 +1908,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           `instead of rediscovering it. ${workerSight} You cannot edit or ` +
           "withdraw it. path is a \"/\"-separated hierarchy (e.g. build/tests). When you open a new branch, " +
           "define it first with define_memory_branch. source is exactly " +
-          `one of {event_id} (a board event id, such as one log_decision${withheld.includes("note") ? "" : " or note"} returned) or {commit} ` +
+          `one of {event_id} (a board event id, such as one ${(["log_decision", "note"] as const).filter((verb) => !withheld.includes(verb)).join(" or ")} returned) or {commit} ` +
           "(a commit hash from this workspace's repository or your task branch). " +
           BOARD_WRITE_LANGUAGE_RULE,
         // the schema stays permissive: the exactly-one-source invariant is
@@ -1907,11 +2016,12 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     server.registerTool(
       "read_evidence_history",
       {
-        description: withDefinitions("Read the history of one of this Interview's evidence tasks (get_current_task's interview.evidence_task_ids): its own decisions, " +
-          "memory writes and premise breaches, its completion report with its tree_context and any instruction files the board reverted after that report, " +
+        description: withDefinitions("Read the history of one of this Interview's evidence tasks (get_current_task's interview.evidence_task_ids): the log it wrote, its " +
+          "memory writes and premise breaches, any instruction files the board reverted after its completion, " +
           "and the allocation reviews of its sessions, in the order they happened. " +
+          `The rows of its log are the records themselves. ${describeRows("without_notes")} ` +
           "A task that is not an evidence task of this Interview is refused. " +
-          nextDescription("read_evidence_history", "history rows"), "premiseBreach", "interview"),
+          nextDescription("read_evidence_history", "history rows"), "objection", "premiseBreach", "interview"),
         inputSchema: { task_id: requiredTextSchema.optional(), next },
       },
       async (input) =>
@@ -2012,8 +2122,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     {
       description: withDefinitions(`Read memory entries by id: text, path, and source. source_kind says who vouches for it: ${SOURCE_KIND_MEANINGS} — weigh it. ` +
         "A behavior's case is the example it was drafted from: the decision, the steering objections " +
-        "raised against it, and that session's tree_context and completion_report — or, for a whole session, its decisions " +
-        "in order with the tree_context and completion_report; case is null when there is none. " +
+        "raised against it, and task_log, the records that session wrote, one text each — or, for a whole session, its task_log " +
+        "alone; case is null when there is none. " +
         "An id whose entry was moved or restored returns the entry it now lives as, with requested_id " +
         "set to the id you asked for. Any other invalidated id returns no entry but a dropped item with " +
         "the reason — superseded, capability (it was wrong), environment / requirement_change (it went " +
@@ -2144,8 +2254,8 @@ function registerMemoryEntriesRead(server: McpServer, deps: McpDeps, run: MetaRe
     "read_memory_entries",
     {
       description: withDefinitions("Read memory entries by id, across every scope, addressee and state: each entry's row (the one a memory meta-review's list_memory_entries returns), plus case for a Behavior " +
-        "or Exemplar — the example it was drafted from (the decision, the steering objections raised against it, and that session's tree_context " +
-        "and completion_report, or a whole session's decisions in order with the tree_context and completion_report); null when there is none. An id whose entry was " +
+        "or Exemplar — the example it was drafted from (the decision, the steering objections raised against it, and task_log, the records that session wrote, " +
+        "one text each, or a whole session's task_log alone); null when there is none. An id whose entry was " +
         "moved or restored returns the entry it now lives as, with requested_id set to the id you asked for. Any other invalidated entry comes " +
         "back as it is, text included, with its invalidation_reason and successor_id. Ids that do not exist are listed in missing. " +
         "Entries come in id order. " +
@@ -2161,9 +2271,11 @@ function registerPrecedentRead(server: McpServer, deps: McpDeps, run: MetaReview
   server.registerTool(
     "list_precedents",
     {
-      description: withDefinitions("List the objected log rows from past worker sessions — decisions, completion reports, premise breaches and memory writes — whose objections were attributed: " +
-        "the line, objections and their attributed cause, the session outcome, and the memory entry ids read (memory_entries_read) and seen (memory_entries_seen) " +
-        "before the row (null when the session has no projected transcript). " +
+      description: withDefinitions("List the objected log entries from past worker sessions — decisions, findings, completions, premise breaches and memory writes — whose objections were attributed: " +
+        "the entry, objections and their attributed cause, the log of its session (task_log), whether its pull request was merged, and the memory entry ids read (memory_entries_read) and seen (memory_entries_seen) " +
+        "before the entry was decided (null when the session has no projected transcript). For a decision or finding whose time of decision the board does not know, " +
+        "the two lists hold what the whole session read and saw, also after it was decided; the rows do not show which these are. " +
+        `${describeRows("without_notes")} ` +
         "When the cause is memory, wrong_memory_entries names the ids of the entries the worker read and followed that were wrong; otherwise it is null. " +
         "Rows are limited to your subject: a routing meta-review or routing repair sees the rows of routing meta-reviews and their children, a memory meta-review " +
         "or memory repair every other row, and an Interview all of them. " +

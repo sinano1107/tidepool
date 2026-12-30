@@ -1,5 +1,5 @@
 import { FakeAttributionClient } from "../tests/fakes.js";
-import { api, completeViaMcp, HOUR, loggedEntry, mcpClient, memoryAttributedObjection, registerWork, rememberedNote } from "../tests/harness.js";
+import { api, completeViaMcp, HOUR, loggedEntry, logLine, memoryAttributedObjection, registerWork, rememberedNote } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
 // issue #371: 異議バッジは triage 画面のローカル state だけで描かれており、
@@ -13,9 +13,7 @@ test("異議を打った後にリロードしても、同じエントリに注�
   const t = await boot();
   const work = await registerWork(t, "リロード後も残る異議 e2e");
   await t.clock.advance(HOUR);
-  const client = await mcpClient(t.mcpBaseUrl, work.id);
-  await client.callTool({ name: "log_decision", arguments: { line: "リロード対象の判断" } });
-  await client.close();
+  logLine(t, work.id, "リロード対象の判断");
 
   await page.goto(t.baseUrl);
   await page.getByText("リロード対象の判断").click();
@@ -42,14 +40,8 @@ test("異議を打ったセッションが commit で閉じた後にリロード
   const t = await boot();
   const work = await registerWork(t, "束ね済みになる異議 e2e");
   await t.clock.advance(HOUR);
-  const client = await mcpClient(t.mcpBaseUrl, work.id);
-  await client.callTool({ name: "log_decision", arguments: { line: "束ね済み対象の判断" } });
-  await client.close();
-
-  const log = (await api(t.baseUrl, "GET", "/api/log")).json;
-  const entry = log.entries.find((e: any) => e.payload.line === "束ね済み対象の判断");
   await api(t.baseUrl, "POST", "/api/triage/objection", {
-    entry_id: entry.id,
+    entry_id: logLine(t, work.id, "束ね済み対象の判断"),
     comment: "束ね済みになる方向コメント",
   });
   await api(t.baseUrl, "POST", "/api/triage/close"); // このセッションを commit で閉じる

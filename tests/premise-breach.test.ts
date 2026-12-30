@@ -190,13 +190,15 @@ it("再分解は破綻した判断の未決着の子を宣言の出自つきで 
   expect(joinHistory(taskHistoryRows(db, parent.id))).toEqual([
     {
       id: expect.any(Number),
-      decision: "split T",
+      decision: expect.any(String),
+      why: "split T",
       children: [
         expect.objectContaining({ title: "A", status: "held", premise_breach: "module M is broken" }),
         expect.objectContaining({ title: "B", status: "held" }),
         expect.objectContaining({ title: "C", status: "done" }),
       ],
     },
+    expect.objectContaining({ child_id: c!.id, completion: COMPLETION.completion.conclusion }),
   ]);
 
   redecomposeViaWorker(db, getTask(db, parent.id)!, { reason: "replan around M", children: [spec("X")] }, "tako", at);
@@ -205,14 +207,16 @@ it("再分解は破綻した判断の未決着の子を宣言の出自つきで 
   expect(joinHistory(taskHistoryRows(db, parent.id))).toEqual([
     {
       id: expect.any(Number),
-      decision: "split T",
+      decision: expect.any(String),
+      why: "split T",
       children: [
         expect.objectContaining({ title: "A", status: "cancelled", origin_breach: breach }),
         expect.objectContaining({ title: "B", status: "cancelled", origin_breach: breach }),
         expect.objectContaining({ title: "C", status: "done" }),
       ],
     },
-    { id: expect.any(Number), decision: "replan around M", children: [expect.objectContaining({ title: "X", status: "todo" })] },
+    expect.objectContaining({ child_id: c!.id, completion: COMPLETION.completion.conclusion }),
+    { id: expect.any(Number), decision: expect.any(String), why: "replan around M", amends: expect.any(Number), children: [expect.objectContaining({ title: "X", status: "todo" })] },
   ]);
   expect(nextSlotTask(db)?.title).toBe("X");
   db.close();
@@ -227,7 +231,7 @@ it("続行の後、親の時系列は宣言の欄を持たず、親の続行の1
   continueDecomposition(db, getTask(db, parent.id)!, "M is fine", "tako", at, "worker");
 
   expect(joinHistory(taskHistoryRows(db, parent.id, a!.id))).toEqual([
-    { id: expect.any(Number), decision: "split T", children: [expect.not.objectContaining({ premise_breach: expect.anything() })] },
+    { id: expect.any(Number), decision: expect.any(String), why: "split T", children: [expect.not.objectContaining({ premise_breach: expect.anything() })] },
     { id: expect.any(Number), decision: "M is fine", children: [] },
   ]);
   db.close();
@@ -254,7 +258,8 @@ it("破綻が開いたまま木が直接 cancel されると、cancel された�
   expect(joinHistory(taskHistoryRows(db, parent.id))).toEqual([
     {
       id: expect.any(Number),
-      decision: "split T",
+      decision: expect.any(String),
+      why: "split T",
       children: [
         expect.not.objectContaining({ premise_breach: expect.anything() }),
         expect.objectContaining({ title: "B", status: "cancelled" }),

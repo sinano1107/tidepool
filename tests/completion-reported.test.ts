@@ -8,7 +8,6 @@ import {
   boardAdvancesTaskBranch,
   bootTidepool,
   bridgedTreeContext,
-  bridgedTreeContextRendered,
   callAsTask,
   checkoutOf,
   commitWork,
@@ -36,7 +35,6 @@ afterEach(async () => {
 });
 
 const REPORTED = workCompletion("Tidied the docs and the house rules.", "Read the docs back.");
-const REPORTED_TREE_CONTEXT = bridgedTreeContextRendered("Read the docs back.");
 const SECOND = workCompletion("Tidied the docs without touching the house rules.", "Read the docs again.");
 
 const taskOf = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}`)).json;
@@ -46,6 +44,7 @@ const completions = async (id: string) =>
 const stopOf = async (id: string) => (await questions(t)).find((q: any) => q.parent_id === id && q.status === "todo");
 const answer = (questionId: string, answers: string[]) => api(t.baseUrl, "POST", `/api/tasks/${questionId}/answer`, { answers });
 const logEntryOf = async (taskId: string) => (await api(t.baseUrl, "GET", "/api/log")).json.entries.filter((e: any) => e.task_id === taskId && e.kind === "completion_reported");
+const caseText = ({ completion }: typeof REPORTED, check: string) => `Completion: ${completion.conclusion}\nChecked: ${check} (confidence: high)`;
 const caseOf = async (spawned: number) => (await api(t.baseUrl, "GET", `/api/settings/memory/cases/${spawned}`)).json;
 const reviewOf = async (id: string) => (await api(t.baseUrl, "GET", "/api/tasks")).json.find((x: any) => x.type === "review" && x.parent_id === id);
 const currentTask = async (id: string) => JSON.parse((await callAsTask(t, id, "get_current_task", {})).content[0].text);
@@ -102,7 +101,7 @@ it("approve は盤面の task_completed だけを書いて task の行に報告�
     completion_report: REPORTED.completion.conclusion,
     tree_context: bridgedTreeContext("Read the docs back."),
   });
-  expect(await caseOf(spawned)).toEqual({ decisions: [], tree_context: REPORTED_TREE_CONTEXT, completion_report: REPORTED.completion.conclusion });
+  expect(await caseOf(spawned)).toEqual({ task_log: [caseText(REPORTED, "Read the docs back.")] });
   expect(await reviewOf(task.id)).toBeDefined();
 
   const [entry] = await logEntryOf(task.id);
@@ -113,14 +112,14 @@ it("approve は盤面の task_completed だけを書いて task の行に報告�
   expect(attributionClient.calls.map(({ input }) => input)).toEqual([
     expect.objectContaining({
       entry_id: entry.id,
-      entry: { id: entry.id, line: `completion report: ${REPORTED.completion.conclusion}` },
+      entry: { id: entry.id, ...REPORTED.completion },
       actor: t.worker.id,
-      decision_log: [{ id: entry.id, line: `completion report: ${REPORTED.completion.conclusion}` }],
+      task_log: [{ id: entry.id, ...REPORTED.completion }],
     }),
   ]);
 });
 
-it("根が直接 revert and continue で通ると、戻した指示の file が task の行と完了時レビューの親の欄に付き、case と親の history の完了の行には付かない(ADR 0466 決定8・9)", async () => {
+it("根が直接 revert and continue で通ると、戻した指示の file が task の行と、完了時レビューが読む親の history の完了の行に付き、case には付かない(ADR 0466 決定8・9)", async () => {
   const { ws, task, checkout, spawned } = await pickedUp("completion-reported-revert-root");
   const stop = await stoppedCompletion(task.id, checkout);
 
@@ -132,18 +131,17 @@ it("根が直接 revert and continue で通ると、戻した指示の file が 
     { kind: "task_completed", actor_id: BOARD_ACTOR_ID, origin: "board" },
   ]);
   expect(await taskOf(task.id)).toMatchObject({ completion_report: REPORTED.completion.conclusion, instruction_files_reverted_by_board: reverted });
-  expect(await caseOf(spawned)).toEqual({ decisions: [], tree_context: REPORTED_TREE_CONTEXT, completion_report: REPORTED.completion.conclusion });
+  expect(await caseOf(spawned)).toEqual({ task_log: [caseText(REPORTED, "Read the docs back.")] });
 
   const review = await reviewOf(task.id);
   await t.clock.advance(HOUR);
   expect(t.worker.started.at(-1)!.id).toBe(review.id);
   const { parent } = await currentTask(review.id);
-  expect(parent).toMatchObject({ completion_report: REPORTED.completion.conclusion, tree_context: REPORTED_TREE_CONTEXT, instruction_files_reverted_by_board: reverted });
   const completionRows = parent.history.filter((row: any) => "completion" in row);
-  expect(completionRows).toEqual([{ id: expect.any(Number), completion: REPORTED.completion.conclusion }]);
+  expect(completionRows).toEqual([expect.objectContaining({ instruction_files_reverted_by_board: reverted })]);
 });
 
-it("分解した子が revert and continue で通ると、統合に戻った親の history の子の要約に戻した指示の file が付く(ADR 0466 決定9 / #4350)", async () => {
+it("分解した子が revert and continue で通ると、統合に戻った親の history に、子が残した commit の題と、戻した指示の file つきの子の完了が並ぶ(ADR 0466 決定9 / #4350)", async () => {
   const { ws, task: parent } = await pickedUp("completion-reported-revert-child");
   const decomposed = await callAsTask(t, parent.id, "decompose", {
     reason: "the docs slice is independent",
@@ -161,8 +159,10 @@ it("分解した子が revert and continue で通ると、統合に戻った親�
   const reverted = { commit: git(ws.path, "rev-parse", `task/${child.id}`), paths: ["CLAUDE.md"] };
   expect(t.worker.started.at(-1)!.id).toBe(parent.id);
   const { history } = await currentTask(parent.id);
-  const summary = history.flatMap((row: any) => row.children ?? []).find((c: any) => c.id === child.id);
-  expect(summary).toMatchObject({ completion_report: REPORTED.completion.conclusion, tree_context: REPORTED_TREE_CONTEXT, instruction_files_reverted_by_board: reverted });
+  expect(history.filter((row: any) => row.child_id === child.id)).toEqual([
+    { id: expect.any(Number), child_id: child.id, commits: "add CLAUDE.md\nadd docs.txt" },
+    expect.objectContaining({ child_id: child.id, instruction_files_reverted_by_board: reverted }),
+  ]);
 });
 
 it("rework では最初の session の完了報告と木の文脈が最初の session の case に残り、task の行は戻した後の session の報告で通る(ADR 0466 決定1・6)", async () => {
@@ -181,8 +181,8 @@ it("rework では最初の session の完了報告と木の文脈が最初の se
     { kind: "completion_reported", actor_id: t.worker.id, origin: "worker" },
     { kind: "task_completed", actor_id: t.worker.id, origin: "worker" },
   ]);
-  expect(await caseOf(spawned)).toEqual({ decisions: [], tree_context: REPORTED_TREE_CONTEXT, completion_report: REPORTED.completion.conclusion });
-  expect(await caseOf(second)).toEqual({ decisions: [], tree_context: bridgedTreeContextRendered("Read the docs again."), completion_report: SECOND.completion.conclusion });
+  expect(await caseOf(spawned)).toEqual({ task_log: [caseText(REPORTED, "Read the docs back.")] });
+  expect(await caseOf(second)).toEqual({ task_log: [caseText(SECOND, "Read the docs again.")] });
   // WebUI の完了の行の展開は、task の行が持つ報告の行にだけ出る
   expect((await logEntryOf(task.id)).map((e: any) => e.passed_completion)).toEqual([false, true]);
   expect(await taskOf(task.id)).toMatchObject({ completion_report: SECOND.completion.conclusion });
@@ -204,6 +204,6 @@ it("答えの時点で tip が動いていれば、completion_reported を書き
   expect(t.worker.started.at(-1)!.id).toBe(task.id);
   spawn(task.id);
   expect((await callAsTask(t, task.id, "complete_task", SECOND)).isError ?? false).toBe(false);
-  expect(await caseOf(spawned)).toEqual({ decisions: [], tree_context: REPORTED_TREE_CONTEXT, completion_report: REPORTED.completion.conclusion });
+  expect(await caseOf(spawned)).toEqual({ task_log: [caseText(REPORTED, "Read the docs back.")] });
   expect(await taskOf(task.id)).toMatchObject({ status: "done", completion_report: SECOND.completion.conclusion });
 });

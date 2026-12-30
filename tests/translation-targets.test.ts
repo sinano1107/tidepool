@@ -143,7 +143,7 @@ it("存在しない event id は TranslationTargetError を投げる", async () 
 
 function humanCompletion(db: Db) {
   const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", assignee: "human" }, NOW, ...HUMAN_WEBUI);
-  return completeTask(db, task, { completion_report: "センサーを付けた", tree_context: { verification: "目で確かめた" } }, "human", NOW, "webui");
+  return completeTask(db, task, { conclusion: "センサーを付けた", checked: ["目で確かめた"] }, "human", NOW, "webui");
 }
 
 // ADR 0453 決定4: 欄ごとに本文だけを訳し、保存した欄名はそのまま

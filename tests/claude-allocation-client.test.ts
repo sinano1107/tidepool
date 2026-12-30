@@ -6,7 +6,7 @@ import { answerExec, boardCallStream, boardCallSystemPrompt, CLI_ENVELOPE_USAGE 
 
 const input: AllocationReviewInput = {
   verdict: "repair_not_completed",
-  findings: "## Outcome\n\nfine",
+  review_log: [{ id: 3, line: "fine" }],
   setting: {
     provider: "anthropic",
     model: "sonnet",
@@ -90,7 +90,7 @@ it("配分評価の指示文は統合レビューの verdict の3値を一行ず
   expect(await promptFor(input)).toContain([
     "nothing_to_repair means the review found nothing within its scope that needed repair.",
     "repaired means the last repair task completed.",
-    "repair_not_completed means the last repair task was cancelled.",
+    "repair_not_completed means the last repair task was cancelled, or the review found something to repair but no repair could be filed because the result had nowhere to go.",
   ].join("\n"));
 });
 

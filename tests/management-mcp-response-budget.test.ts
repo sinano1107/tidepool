@@ -176,7 +176,7 @@ const reads: Array<{
   },
   {
     verb: "preview_case",
-    key: "decisions",
+    key: "task_log",
     pile: async (_, count) => {
       const task = queueWork(t, "a long session");
       const spawned = appendEvent(t.db, { taskId: task.id, actorId: "deckhand", origin: "board", at: t.clock.now(), payload: WORKER_SPAWNED });
@@ -184,7 +184,7 @@ const reads: Array<{
       return { event_id: spawned };
     },
     keyOf: (line) => line,
-    expected: async (args) => (await http(`/api/settings/memory/cases/${args.event_id}`)).decisions,
+    expected: async (args) => (await http(`/api/settings/memory/cases/${args.event_id}`)).task_log,
   },
 ];
 
@@ -309,7 +309,7 @@ it("register_task・cancel_task・complete_task の ack は task の識別と状
   try {
     const registered = (await call(client, { type: "work", title: "t", purpose: KB, completion_criteria: KB }, "register_task")).payload;
     const cancelled = (await call(client, { task_id: registered.id }, "cancel_task")).payload;
-    const done = (await call(client, { task_id: human.id, completion_report: KB }, "complete_task")).payload;
+    const done = (await call(client, { task_id: human.id, conclusion: KB }, "complete_task")).payload;
 
     expect(registered).toEqual({ id: expect.any(String), type: "work", status: "todo", assignee: "fake-worker", raw_assignee: null });
     expect(cancelled).toEqual({ ...registered, status: "cancelled", discarded: [] });

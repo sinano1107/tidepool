@@ -18,7 +18,7 @@ import { activeTriageSession, addScratchpadLine, closeStaleTriage, closeTriageSe
 import { resolveTaskBranchLineage } from "../src/workspace.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import { FakeAttributionClient, noRetrospectiveCalls, unusedLanding } from "./fakes.js";
-import { answerQuestionViaWebui, api, auditorRcaOn, bootTidepool, decomposeTaskViaWorker, examineeRootId, FIXTURE_SPAWNED_EVENT_ID, FIXTURE_TASK, failEventInsert, HOUR, HUMAN_WEBUI, injectMemoryMaterial, interviewExaminee, loggedEntry, makeWorkspace, markPickedUp, mcpClient, quarantineTestAgent, queueWork, rcaFindings, registerWork, rewriteTreeContext, seedFixtureBoard, settleReview, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
+import { answerQuestionViaWebui, api, auditorRcaOn, bootTidepool, decomposeTaskViaWorker, examineeRootId, FIXTURE_SPAWNED_EVENT_ID, FIXTURE_TASK, failEventInsert, HOUR, HUMAN_WEBUI, injectMemoryMaterial, interviewExaminee, loggedEntry, makeWorkspace, markPickedUp, mcpClient, quarantineTestAgent, queueWork, rcaFindings, registerWork, seedFixtureBoard, settleReview, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
 import { makeRegistry } from "./registry-fixture.js";
 
 let t: Tidepool;
@@ -226,7 +226,7 @@ it("Decision log は human のエントリを保持するが未読には数え�
       assignee: "human",
     })
   ).json;
-  await api(t.baseUrl, "POST", `/api/tasks/${humanTask.id}/complete`, {});
+  await api(t.baseUrl, "POST", `/api/tasks/${humanTask.id}/complete`, { conclusion: "done" });
 
   const log = (await api(t.baseUrl, "GET", "/api/log")).json;
   const humanEntry = log.entries.find(
@@ -661,8 +661,8 @@ it("同一ログエントリへの2件目の異議は1件目を上書きせず�
 it("完了報告が null の完了エントリへの異議には no outcome recorded を差し込む", async () => {
   t = await bootTidepool();
   const task = await registerWork(t, "完了報告なし", undefined, "human");
-  await api(t.baseUrl, "POST", `/api/tasks/${task.id}/complete`, {});
-  rewriteTreeContext(t.db, task.id, null);
+  // 完了報告を書かずに終われるのは RCA と meta-review の verb だけ —— その記録の形を直に作る
+  finishTask(t.db, getTask(t.db, task.id)!, { completion_report: null, tree_context: null }, "human", t.clock.now(), "webui");
   const completed = (await api(t.baseUrl, "GET", "/api/log")).json.entries.find(
     (entry: any) => entry.kind === "completion_reported" && entry.task_id === task.id,
   );
@@ -854,7 +854,7 @@ const NOT_A_LOG_ENTRY: Array<[string, number]> = [
   ["human-facing でない kind の id", FIXTURE_SPAWNED_EVENT_ID],
 ];
 
-const notALogEntry = (entryId: number) => new TriageError(`event ${entryId} is not a decision-log entry`);
+const notALogEntry = (entryId: number) => new TriageError(`event ${entryId} is not a log entry a human can object to`);
 
 it.each(NOT_A_LOG_ENTRY)("raiseObjection は%sを decision-log entry でないとして拒否し、event を書かない", (_, entryId) => {
   const db = seedFixtureBoard();

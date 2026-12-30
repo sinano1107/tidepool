@@ -1,5 +1,7 @@
 # work が立つのは帰り先のある系譜だけで、帰り先は1本の述語と1つの表で読み、床・cascade・verb・文・画面はすべてそれを読む
 
+**Status 追記: 帰結が候補に挙げた閉じた根と revert は、決定1 (b) に足さない。閉じた根は GitHub で reopen して merge すれば着地するので死んでおらず、登録で拒むと、その出口の後に走る修理まで失う —— 立てて pickup が飛ばす([ADR 0265](0265-a-prs-outcome-is-recorded-on-the-root-that-opened-it-and-every-reader-goes-through-one-predicate.md) 決定6)。revert された根は着地したと読み、子孫は自分で根になって運ぶ([ADR 0500](0500-a-finished-landing-records-the-tip-that-landed-and-the-board-never-rereads-it-by-content-descendants-outside-that-tip-land-as-their-own-roots.md) 決定6)ので、帰り先は失われない。人間が着地を終えた根(出口は cancel だけ)の下の登録を拒むかは #4007 が決める(2026-12-31、issue #2163)。**
+
 **Status 追記: 親が待つ子は親の生死に依る(決定4)の例外が1つ —— ブランチ外の作業の取り置きの question は親を塞ぐが、親の cancel を生き延びる([ADR 0481](0481-work-beyond-the-task-branch-is-named-at-the-gates-and-never-folded-silently-at-release.md) 決定5、2026-12-10、issue #3259)。**
 
 **Status 追記: 下の追記の3つ目の種類は、終わりの記録より前に、その task 自身が内容の保護ブランチへの到達の記録を持つものを数えない。子は根の記録を継がない([ADR 0421](0421-the-delete-door-ends-the-landing-of-every-completed-task-it-leaves-under-the-name-and-refuses-while-the-board-still-has-something-to-carry.md) の Status 追記、2026-11-27、issue #3895)。**

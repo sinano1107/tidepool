@@ -7,11 +7,11 @@ import { openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { applyExecutionSettingsChange } from "../src/execution-setting.js";
 import { refireRetrospectiveCalls } from "../src/retrospective.js";
-import { cancelTaskDirectly, completeIntegrationReview, completeTask, getTask, listChildren, registerTask } from "../src/tasks.js";
+import { cancelTaskDirectly, completeTask, getTask, listChildren, recordTaskLog, registerTask } from "../src/tasks.js";
 import { reportProviderUsage } from "../src/throttle.js";
 import { tierIdOf } from "../src/tier.js";
 import { BOARD_CALL_USAGE, FakeAllocationClient, noRetrospectiveCalls } from "./fakes.js";
-import { api, bootTidepool, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, mcpClient, nextPoll, QUIET_EXIT, questions, WORKER_SPAWNED as spawned, type Tidepool, WORK_COMPLETION } from "./harness.js";
+import { api, bootTidepool, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, mcpClient, nextPoll, QUIET_EXIT, questions, REVIEW_COMPLETION, reviewCompletion, WORKER_SPAWNED as spawned, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -39,11 +39,11 @@ const observations = {
   refusals: ["cyber", null],
 };
 
-it("配分評価の入力は verdict・findings・実行設定と出所・走った段・usage・行動列マーカーの計数から組まれる", () => {
+it("配分評価の入力は verdict・review の作業記録・実行設定と出所・走った段・usage・行動列マーカーの計数から組まれる", () => {
   expect(
     buildAllocationReviewInput({
       verdict: "accepted with one nit",
-      findings: "## Outcome\n\nfine",
+      review_log: [{ id: 3, line: "fine" }],
       tier: "standard",
       spawned,
       exited: {
@@ -55,7 +55,7 @@ it("配分評価の入力は verdict・findings・実行設定と出所・走っ
     }),
   ).toEqual({
     verdict: "accepted with one nit",
-    findings: "## Outcome\n\nfine",
+    review_log: [{ id: 3, line: "fine" }],
     setting: {
       provider: "anthropic",
       model: "opus",
@@ -73,20 +73,20 @@ it("usage と Precedent の episode が無い(投影前の)session は null で�
   expect(
     buildAllocationReviewInput({
       verdict: null,
-      findings: null,
+      review_log: [],
       tier: "economy",
       spawned,
       exited: undefined,
       markers: null,
     }),
-  ).toMatchObject({ verdict: null, findings: null, tier: "economy", usage: null, actions: null, output_observations: null });
+  ).toMatchObject({ verdict: null, review_log: [], tier: "economy", usage: null, actions: null, output_observations: null });
 });
 
 it("復旧が transcript を読めなかった Claude の session は、exit に値があっても出力の観測をまとめて null にする(ADR 0432 決定2)", () => {
   expect(
     buildAllocationReviewInput({
       verdict: null,
-      findings: null,
+      review_log: [],
       tier: "economy",
       spawned,
       exited: { ...recordedExit, usage: null, ...observations, exit_observed: false, stream_read: false },
@@ -99,7 +99,7 @@ it("Claude の session は exit に差し替えと拒否が無ければ空の観
   expect(
     buildAllocationReviewInput({
       verdict: null,
-      findings: null,
+      review_log: [],
       tier: "economy",
       spawned,
       exited: {
@@ -116,7 +116,7 @@ it("Claude の session は exit に差し替えと拒否が無ければ空の観
 it("Codex の session は Episode や exit に値があっても、出力の観測と行動列の欄を入力に持たない(ADR 0432 決定2・4)", () => {
   const input = buildAllocationReviewInput({
     verdict: null,
-    findings: null,
+    review_log: [],
     tier: "economy",
     spawned: { ...spawned, harness: "codex", provider: "openai", model: "gpt-6.2-sol" },
     exited: { ...recordedExit, usage, ...observations },
@@ -175,32 +175,32 @@ function pendingAllocationReview() {
   return { db, at, work, review };
 }
 
-it("verdict と findings は統合レビューの判断の行から読み、後の判断でない行には引きずられない(ADR 0278 決定5)", () => {
+it("verdict は統合レビューの受理の値、review_log は修理を立てた初回の指摘も含む作業記録の全部で、メモを指さない(ADR 0551 決定6)", () => {
   const { db, at, review } = pendingAllocationReview();
-  completeIntegrationReview(db, review, { findings: "the deliverable holds up", nothing_to_repair: true }, "fugu", at, "worker");
-  appendEvent(db, { taskId: review.id, actorId: "fugu", origin: "worker", at, payload: { kind: "decision_logged", line: "a later plain decision" } });
-
-  const [target] = allocationTargets(db);
-
-  expect(allocationInput(db, target!)).toMatchObject({ verdict: "nothing_to_repair", findings: "the deliverable holds up" });
-});
-
-it("唯一の修理子が cancelled なら、配分評価に repair_not_completed が届く(ADR 0278 Status 追記)", () => {
-  const { db, at, review } = pendingAllocationReview();
+  recordTaskLog(db, review, { findings: [{ finding: "the last line is lost", handling: "repair", repair_instruction: "read it", notes: [1] }] }, "fugu", at, "worker");
   const [repair] = humanDecomposeTaskViaWebui(db, review, { reason: "file the finding", children: [{ title: "fix it", purpose: "p", completion_criteria: "c" }] }, at);
   cancelTaskDirectly(db, repair!, null, at, {}, "webui");
+  markPickedUp(db, review.id, at, "fugu");
+  const current = getTask(db, review.id)!;
+  completeTask(db, current, { ...reviewCompletion(db, current), findings: [{ finding: "the docs lag", handling: "left", reason: "minor" }] }, "fugu", at, "worker");
 
-  const findings = "the repair task did not complete";
-  completeIntegrationReview(db, getTask(db, review.id)!, { findings }, "fugu", at, "worker");
-  const [target] = allocationTargets(db);
+  const input = allocationInput(db, allocationTargets(db)[0]!);
 
-  expect(allocationInput(db, target!)).toMatchObject({ verdict: "repair_not_completed", findings });
+  expect(input.verdict).toBe("repair_not_completed");
+  const id = expect.any(Number);
+  expect(input.review_log).toEqual([
+    { id, finding: "the last line is lost", handling: "repair", repair_instruction: "read it" },
+    // 修理の子を立てた分解の行
+    { id, line: expect.any(String) },
+    expect.objectContaining({ id, finding: "the docs lag", handling: "left", reason: "minor" }),
+    expect.objectContaining({ id, conclusion: REVIEW_COMPLETION.completion.conclusion }),
+  ]);
 });
 
 /** 統合点レビューが完了した work task を1つ持つ盤面で、配分評価の Board call を sweep から撃つ。 */
 async function reviewAllocationOnBoard(allocationClient: FakeAllocationClient) {
   const { db, at, work, review } = pendingAllocationReview();
-  completeIntegrationReview(db, review, { findings: "the deliverable holds up", nothing_to_repair: true }, "fugu", at, "worker");
+  completeTask(db, review, REVIEW_COMPLETION, "fugu", at, "worker");
   refireRetrospectiveCalls(db, { ...noRetrospectiveCalls, allocationClient }, () => at);
   await new Promise((resolve) => setImmediate(resolve));
   return { db, work, at };
@@ -273,13 +273,13 @@ async function reviewedWork(t: Tidepool, options: { session: boolean } = { sessi
   return { task, review, spawnedId };
 }
 
-/** worker が MCP の complete_integration_review で review を完了する —— 後始末が poll を促す。 */
+/** worker が MCP の complete_task で review を完了する —— 後始末が poll を促す。 */
 async function completeReview(t: Tidepool, reviewId: string) {
   await t.clock.advance(HOUR);
   const client = await mcpClient(t.mcpBaseUrl, reviewId);
   await client.callTool({
-    name: "complete_integration_review",
-    arguments: { findings: "accepted with one nit", nothing_to_repair: true },
+    name: "complete_task",
+    arguments: REVIEW_COMPLETION,
   });
   await client.close();
 }
@@ -287,7 +287,7 @@ async function completeReview(t: Tidepool, reviewId: string) {
 /** 人間が書き手の完了(actor_id human の task_completed)を置く —— poll は促さない。統合点レビューは盤面が agent 名義で
  *  登録し review_by も human を拒むので、人間の扉で完了できる公開の経路が今は無く、完了の verb を直に呼ぶ。 */
 function completeReviewByHand(t: Tidepool, reviewId: string) {
-  completeIntegrationReview(t.db, getTask(t.db, reviewId)!, { findings: "accepted by hand", nothing_to_repair: true }, HUMAN_ACTOR_ID, t.clock.now(), "webui");
+  completeTask(t.db, getTask(t.db, reviewId)!, REVIEW_COMPLETION, HUMAN_ACTOR_ID, t.clock.now(), "webui");
 }
 
 const events = async (t: Tidepool, taskId: string, kind: string) =>

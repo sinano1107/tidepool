@@ -1,11 +1,30 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { registerTask } from "../src/tasks.js";
-import { api, bootTidepool, HOUR, HUMAN_WEBUI, makeWorkspace, managementMcpClient, queueWork, type Tidepool } from "./harness.js";
+import { api, bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, managementMcpClient, queueWork, type Tidepool } from "./harness.js";
+
+vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-it.each(["HTTP", "management MCP"])("%s maps the human completion records and review fields", async (surface) => {
+/** Completes `id` through one of the two human doors, and gives the refusal text when it refuses. */
+async function completeFrom(surface: string, id: string, body: object): Promise<string | undefined> {
+  if (surface === "HTTP") {
+    const { status, json } = await api(t.baseUrl, "POST", `/api/tasks/${id}/complete`, body);
+    expect([200, 409]).toContain(status);
+    return status === 200 ? undefined : json.error;
+  }
+  const client = await managementMcpClient(t.baseUrl);
+  try {
+    const result: any = await client.callTool({ name: "complete_task", arguments: { task_id: id, ...body } });
+    return result.isError ? result.content[0].text : undefined;
+  } finally {
+    await client.close();
+  }
+}
+
+// What each field requires and records is said in tests/human-task-log.test.ts.
+it.each(["HTTP", "management MCP"])("%s maps the human completion records and review fields, and refuses missing ones by name", async (surface) => {
   t = await bootTidepool({ workspace: await makeWorkspace("complete-review-boundary") });
   const root = queueWork(t, "plan", undefined, "human");
   const child = registerTask(t.db, {
@@ -13,35 +32,25 @@ it.each(["HTTP", "management MCP"])("%s maps the human completion records and re
   }, t.clock.now(), ...HUMAN_WEBUI);
   expect((await api(t.baseUrl, "POST", `/api/tasks/${child.id}/start-work`, {})).status).toBe(200);
   const body = {
-    completion_report: "Finished the slice.",
-    tree_context: { verification: "Checked the workbench against the criteria." },
+    conclusion: "Finished the slice.",
+    checked: ["Checked the workbench against the criteria."],
+    not_done: ["The north basin."],
+    answers: { dead_ends: "The hose kinked." },
     review_flag: true,
     review_by: ["reef-crab"],
     review_tier: "standard",
   };
 
-  if (surface === "HTTP") {
-    const response = await api(t.baseUrl, "POST", `/api/tasks/${child.id}/complete`, body);
-    expect(response.status).toBe(200);
-  } else {
-    const client = await managementMcpClient(t.baseUrl);
-    try {
-      const result = await client.callTool({ name: "complete_task", arguments: { task_id: child.id, ...body } });
-      expect(result.isError).not.toBe(true);
-    } finally {
-      await client.close();
-    }
-  }
+  expect(await completeFrom(surface, child.id, {})).toBe("completion requires: conclusion, checked");
+  expect(await completeFrom(surface, child.id, body)).toBeUndefined();
 
-  const done = (await api(t.baseUrl, "GET", `/api/tasks/${child.id}`)).json;
-  expect(done).toMatchObject({
-    status: "done",
-    tree_context: [{ name: "verification", title: "verification", text: "Checked the workbench against the criteria." }],
-  });
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${child.id}`)).json.status).toBe("done");
   const { json: events } = await api(t.baseUrl, "GET", `/api/tasks/${child.id}/events`);
-  expect(events.find((event: any) => event.kind === "completion_reported").payload).toMatchObject({
-    completion_report: "Finished the slice.",
-    tree_context: [{ name: "verification", title: "verification", text: "Checked the workbench against the criteria." }],
+  expect(events.find((event: any) => event.kind === "fact_recorded").payload).toMatchObject({ fact: "The hose kinked.", answers: ["dead_ends"] });
+  expect(events.find((event: any) => event.kind === "completion_reported").payload.completion).toEqual({
+    conclusion: "Finished the slice.",
+    checked: [{ check: "Checked the workbench against the criteria." }],
+    not_done: ["The north basin."],
   });
   const { json: tasks } = await api(t.baseUrl, "GET", "/api/tasks");
   expect(tasks).toContainEqual(expect.objectContaining({ parent_id: child.id, type: "review", raw_assignee: "reef-crab", review_tier: "standard" }));
@@ -67,8 +76,7 @@ it("人間タスクが親のエージェントタスクを block し、完了で
   expect(t.worker.started).toEqual([]);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${parent.id}`)).json.status).toBe("blocked");
 
-  // ドキュメント完全任意で complete できる(AC4)
-  const completed = await api(t.baseUrl, "POST", `/api/tasks/${human.id}/complete`, {});
+  const completed = await api(t.baseUrl, "POST", `/api/tasks/${human.id}/complete`, { conclusion: "mounted" });
   expect(completed.status).toBe(200);
   expect(completed.json.status).toBe("done");
 
@@ -82,27 +90,8 @@ it("assignee が human 以外のタスクは /complete で完了できない —
   const agentTask = queueWork(t, "agent-executable todo", undefined, "reef-crab");
 
   const res = await api(t.baseUrl, "POST", `/api/tasks/${agentTask.id}/complete`, {
-    completion_report: "o",
-    tree_context: { verification: "checked the result" },
+    conclusion: "o",
   });
   expect(res.status).toBe(409);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${agentTask.id}`)).json.status).toBe("todo");
-});
-
-it("何も block していない孤立した人間タスクはワンタップで閉じられる(ドキュメント完全任意)", async () => {
-  t = await bootTidepool();
-  const orphan = (
-    await api(t.baseUrl, "POST", "/api/tasks", {
-      type: "work",
-      title: "approve the vendor invoice",
-      purpose: "p",
-      completion_criteria: "c",
-      assignee: "human",
-    })
-  ).json;
-
-  const completed = await api(t.baseUrl, "POST", `/api/tasks/${orphan.id}/complete`, {});
-  expect(completed.status).toBe(200);
-  expect(completed.json.status).toBe("done");
-  expect(completed.json).toMatchObject({ completion_report: null, tree_context: null });
 });

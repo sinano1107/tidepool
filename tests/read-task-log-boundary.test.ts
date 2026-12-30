@@ -1,6 +1,6 @@
 import { renameSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
-import { bootTidepool, callAsTask, checkoutOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, mcpClient, RESPONSE_BUDGET_BYTES, readFollowingNext, registerWork, runNow, type Tidepool, WORK_COMPLETION } from "./harness.js";
+import { bootTidepool, callAsTask, checkoutOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, logLine, makeWorkspace, mcpClient, RESPONSE_BUDGET_BYTES, readFollowingNext, registerWork, runNow, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 // read_task_log の応答(ADR 0551 決定10)。どの commit がどの task に引けるかは tests/commit-task-log.test.ts。
 
@@ -26,7 +26,7 @@ async function completedAndReader(name: string, log: Record<string, unknown>) {
   commitWork(checkout, "chart.txt", "shoals\n");
   const commit = git(checkout, "rev-parse", "HEAD");
   await callAsTask(t, writer.id, "note", { body: "Which datum?" });
-  await callAsTask(t, writer.id, "log_decision", { line: "Leave the harbor out." });
+  logLine(t, writer.id, "Leave the harbor out.");
   const done: any = await callAsTask(t, writer.id, "complete_task", { ...WORK_COMPLETION, ...log });
   expect(done.isError, JSON.stringify(done)).not.toBe(true);
   const reader = await registerWork(t, "chart the reef");

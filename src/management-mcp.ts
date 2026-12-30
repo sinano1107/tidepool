@@ -345,8 +345,8 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     "get_task",
     {
       description: withDefinitions(`Get a task and its event history, newest first (event id descending). ${nextDescription("get_task", "events", "The task itself comes", getTaskResumesByKey)} ` +
-        "A completion_reported event is a completion the actor reported, with its completion report and tree context, and the fact_recorded and finding_recorded events before it, and the decision_logged events that carry a decision field, are the facts, findings and decisions of a worker's task log; task_completed only records " +
-        `that the task became done — the board writes it alone when a human lets through a completion it stopped. \`items_to_answer\`, on an unsettled task assigned to the human that is not a question, lists the items complete_task's tree_context may answer, each with its question; it is null while the workspace's declaration in the registry is invalid or cannot be read. \`pr_body_form\`, on such a task when it is a root that lands through a pull request and its workspace declares one, is the form of complete_task's pr_body: \`text\`, or the \`skill\` in the workspace's repository to follow. ${WAITING_ON_DESCRIPTION} ` +
+        "A completion_reported event is a completion the actor reported, with its completion report and tree context. The fact_recorded and finding_recorded events, and the decision_logged events that carry a decision field, are the facts, findings and decisions of a task log, written by the call that ended a worker's session, whether or not it completed the task, or by the human's completion. When a worker completes a review, completion_reported also carries review_outcome (nothing_to_repair, repaired or repair_not_completed), and repair_filed names the finding_recorded events the review passed to its repair task. task_completed only records " +
+        `that the task became done — the board writes it alone when a human lets through a completion it stopped. \`items_to_answer\`, on an unsettled task assigned to the human that is not a question, lists the items that complete_task's answers can take, each with its question; it is null while the workspace's declaration in the registry is invalid or cannot be read. \`pr_body_form\`, on such a task when it is a root that lands through a pull request and its workspace declares one, is the form of complete_task's pr_body: \`text\`, or the \`skill\` in the workspace's repository to follow. ${WAITING_ON_DESCRIPTION} ` +
         QUESTION_ANNOTATIONS_DESCRIPTION, "tier", "settled", "objection", "premiseBreach", "quarantine", "interview", "attachedChild", "heldCheckout"),
       inputSchema: { task_id: z.string().optional(), next: z.string().optional() },
     },
@@ -833,21 +833,21 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     "preview_case",
     {
       description: withDefinitions("Render the case an exemplar can cite: event_id is a decision_logged event (its decision text, the steering of its objections, " +
-        "and its session's tree_context and completion_report) or a worker_spawned event (that session's decisions in order, tree_context and completion_report). An " +
+        "and task_log, the records its session wrote, one text each) or a worker_spawned event (that session's task_log alone). An " +
         "objection_attributed event (the source an exemplar candidate may carry) renders its decision with only that attribution's steering. " +
-        `steering and decisions come in event order. ${nextDescription("preview_case", "steering or decisions lines", "The rest of the case comes")}`, "objection", "exemplar", "attribution"),
+        `steering and task_log come in event order. ${nextDescription("preview_case", "steering lines, or a session's task_log records,", "The rest of the case comes")}`, "objection", "exemplar", "attribution"),
       inputSchema: { event_id: z.number().int().positive().optional(), next: z.string().optional() },
     },
     async (input) =>
       readBudgeted("preview_case", input, (read) => {
         if (read.args.event_id === undefined) throw new DomainError("pass event_id, or next from a previous preview_case");
-        // item は steering か decisions の文(文字列で id を持たない)。続きの鍵はその行の event id —— 列の位置だと先頭の範囲の
+        // item は steering か、session の case の task_log の文(文字列で id を持たない)。続きの鍵はその行の event id —— 列の位置だと先頭の範囲の
         // digest が変化を表さない(ADR 0195 追記 #1399)
         const { rendered, lineIds } = previewCaseWithLineIds(deps.db, read.args.event_id);
         const keyOf = (_: string, i: number) => lineIds[i]!;
-        if ("decisions" in rendered) {
-          const { decisions, ...envelope } = rendered;
-          return packItems(read, "decisions", decisions, envelope, { keyOf });
+        if (rendered.decision === undefined) {
+          const { task_log, ...envelope } = rendered;
+          return packItems(read, "task_log", task_log, envelope, { keyOf });
         }
         const { steering, ...envelope } = rendered;
         return packItems(read, "steering", steering, envelope, { keyOf });
@@ -1108,7 +1108,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     {
       description: withDefinitions("Place work in another workspace from a human task: registers a root in the named workspace that keeps task_id as its " +
         "origin, with the reason recorded as a decision on task_id. The root forks from its own workspace's protected branch " +
-        "and lands there; its worker reads task_id's text, tree context and history.", "tier"),
+        "and lands there; its worker reads task_id's text and history.", "tier"),
       inputSchema: {
         task_id: z.string(),
         reason: z.string(),
@@ -1132,8 +1132,9 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
   server.registerTool(
     "complete_task",
     {
-      description: withDefinitions("Complete a task assigned to the human. A task without a task branch can omit the completion report and tree context. A work task with a task branch " +
-        "requires completion_report, and pr_body when get_task has a pr_body_form and the branch has content to land; it takes its workbench in and deletes the workbench. " +
+      description: withDefinitions("Complete a task assigned to the human with its completion record. conclusion is always required. A task with a task branch also " +
+        "requires checked, and pr_body when get_task has a pr_body_form and the branch has content to land; it takes its workbench in and deletes the workbench. " +
+        "answers takes what the human has to say on the task's items to answer; leave out an item the human said nothing about. " +
         "A root or risk-flag child with a task branch raises a completion review. Set review_flag on another child with a task branch to review it individually. " +
         "When a review will be raised, review_by names one reviewer per review (omitted: the board's default reviewer agent) and review_tier requests its tier. " +
         `${TASK_ACK_DESCRIPTION} A completion that kept the workbench also returns its notice.`, "tier", "reviewFlag", "riskFlag"),

@@ -6,7 +6,7 @@
  *  import してよいのは leaf の語彙だけ(ADR 0133 決定3)。動的セグメントはテンプレート形(`:id`)を
  *  キーにする。 */
 import type { Cause } from "./cause.js";
-import type { InstructionFilesReverted, PrBodyDeclaration, ReportInput, TreeContextField } from "./completion-records.js";
+import type { HumanTaskLogInput, InstructionFilesReverted, PrBodyDeclaration, TreeContextField } from "./completion-records.js";
 import type { HaltKind } from "./halt-kind.js";
 import type { IssueTextVerdict } from "./issue-text-verdict.js";
 import type { ItemToAnswer } from "./task-log.js";
@@ -564,7 +564,7 @@ export interface WireContract {
       interview: { root_id: string; title: string; workspace: string | null } | null;
       /** 異議しても work の修理子が立たない判断の行か(src/triage.ts の LogEntry、ADR 0301 決定6)—— triage 画面の予告が読む。 */
       no_work_repair: boolean;
-      /** task の行が持つ報告の完了の行か(src/tasks.ts の passedCompletionId、ADR 0466 決定6)—— 完了の行の展開と木の文脈の訳はこの行にだけ出す。 */
+      /** task の行が持つ報告の完了の行か(src/events.ts の passedCompletionId、ADR 0466 決定6)—— 完了の行の展開と木の文脈の訳はこの行にだけ出す。 */
       passed_completion: boolean;
       /** 完了報告の行だけ: その task の全 session の許可リストの拒否のまとめ(src/allowlist-refusals.ts、ADR 0490 決定5)。拒否が無ければ・他の行は null。 */
       allowlist_refusals: AllowlistRefusalSummary | null;
@@ -635,8 +635,8 @@ export interface WireContract {
     risk_flag?: boolean;
     review_flag?: boolean;
   };
-  /** `tree_context` の欄名は task の `items_to_answer`。`missing` は完了が拒む欠けた名前 —— `pr_body` は、タスクブランチを持つ根なら着地する中身があるかを判じずに載せる(判じるのは完了)。 */
-  "POST /api/tasks/:id/complete/draft": ReportInput & { missing: string[] };
+  /** `answers` の欄名は task の `items_to_answer`。`missing` は完了が拒む欠けた名前 —— `pr_body` は、タスクブランチを持つ根なら着地する中身があるかを判じずに載せる(判じるのは完了)。 */
+  "POST /api/tasks/:id/complete/draft": HumanTaskLogInput & { missing: string[] };
   /** ADR 0485 決定3: 盤面が持つ checkout の file の一覧(lstat、`.git` の下は出さない)—— 上限で止まれば complete が偽。 */
   "GET /api/tasks/:id/held-checkout": { entries: Array<{ path: string; size: number; kind: "file" | "symlink" | "other" }>; complete: boolean };
   /** ADR 0485 決定3: 一覧が出した regular file の中身 —— binary は大きさだけ、上限を超えれば先頭だけ(truncated)。 */
@@ -797,7 +797,7 @@ export interface WireContract {
       source: { kind: "commit"; ref: string; declared_repo?: string | null; declared_commit?: string | null } | { kind: "event" | "decision"; ref: number };
       /** Exemplar のみ(src/memory.ts の ExemplarAnnotation)。 */
       annotations?: Array<{
-        anchor: "whole" | { field: "decision" | "steering" | "tree_context" | "completion_report"; quote: string };
+        anchor: "whole" | { field: "decision" | "steering" | "task_log"; quote: string };
         polarity: "imitate" | "avoid";
         text: string;
         original?: { text: string; language: string };
@@ -830,10 +830,9 @@ export interface WireContract {
   "GET /api/settings/response-floors": {
     floors: Array<{ surface: "management" | "worker"; verb: string; count: number; last_at: string; max_bytes: number; last_task_id: string | null }>;
   };
-  /** 事例の case 描画(src/memory.ts の MemoryCase、ADR 0153 決定3): decision entry なら本文と steering、session なら decision 列。 */
+  /** 事例の case 描画(src/memory.ts の MemoryCase、ADR 0153 決定3): log の行なら本文と steering と session の記録、session なら記録だけ。 */
   "GET /api/settings/memory/cases/:event_id":
-    | { decision: string; steering: string[]; tree_context: string | null; completion_report: string | null }
-    | { decisions: string[]; tree_context: string | null; completion_report: string | null };
+    { task_log: string[] } & ({ decision: string; steering: string[] } | { decision?: undefined });
   "POST /api/settings/display-language": { language: string };
   "GET /api/settings/github": { loggedIn: boolean };
   /** 翻訳の呼び出し1回 = 1行(src/board-call-usage.ts の listTranslationUsage、ADR 0296 決定5 / ADR 0299 決定2)。created_at の古い順、同時刻は記録順。 */

@@ -63,7 +63,7 @@ async function boardWithMetaReview(agentRegistered?: (name: string) => boolean) 
   return { review, client, call, material };
 }
 
-it("主題 memory の task の接続の tool 一覧は、普通の task の一覧から worker の memory verb と complete_task と分解の verb(ADR 0301 決定3)と note を除き専用 verb と complete_memory_review を足したもの(Codex の enabled_tools と同じ定数)", async () => {
+it("主題 memory の task の接続の tool 一覧は、普通の task の一覧から worker の memory verb と complete_task と分解の verb(ADR 0301 決定3)と note を除き専用 verb と complete_memory_review と log_decision(ADR 0551 決定9)を足したもの(Codex の enabled_tools と同じ定数)", async () => {
   const { client } = await boardWithMetaReview();
   const work = await registerWork(t, "index the tide charts");
   const workClient = await mcpClient(t.mcpBaseUrl, work.id);
@@ -71,9 +71,9 @@ it("主題 memory の task の接続の tool 一覧は、普通の task の一�
     const names = async (c: typeof client) => (await c.listTools()).tools.map((tool) => tool.name);
     const metaReview = await names(client);
     const worker = await names(workClient);
-    expect(worker).toEqual(expect.arrayContaining([...WORKER_MEMORY, "get_current_task", "log_decision", "complete_task"]));
+    expect(worker).toEqual(expect.arrayContaining([...WORKER_MEMORY, "get_current_task", "complete_task"]));
     expect(worker.filter((name) => META_REVIEW_MEMORY.includes(name))).toEqual([]);
-    expect(metaReview.sort()).toEqual([...worker.filter((name) => !WORKER_MEMORY.includes(name) && !["complete_task", "decompose", "redecompose", "note"].includes(name)), ...META_REVIEW_MEMORY, "complete_memory_review"].sort());
+    expect(metaReview.sort()).toEqual([...worker.filter((name) => !WORKER_MEMORY.includes(name) && !["complete_task", "decompose", "redecompose", "note"].includes(name)), ...META_REVIEW_MEMORY, "complete_memory_review", "log_decision"].sort());
   } finally {
     await client.close();
     await workClient.close();
@@ -173,8 +173,8 @@ it("read_memory_entries は主題 memory の接続に出て管理MCP には出�
     const { tools } = await client.listTools();
     expect(tools.find((tool) => tool.name === "read_memory_entries")?.description).toBe(
       "Read memory entries by id, across every scope, addressee and state: each entry's row (the one a memory meta-review's list_memory_entries returns), plus case for a Behavior " +
-        "or Exemplar — the example it was drafted from (the decision, the steering objections raised against it, and that session's tree_context " +
-        "and completion_report, or a whole session's decisions in order with the tree_context and completion_report); null when there is none. An id whose entry was " +
+        "or Exemplar — the example it was drafted from (the decision, the steering objections raised against it, and task_log, the records that session wrote, " +
+        "one text each, or a whole session's task_log alone); null when there is none. An id whose entry was " +
         "moved or restored returns the entry it now lives as, with requested_id set to the id you asked for. Any other invalidated entry comes " +
         "back as it is, text included, with its invalidation_reason and successor_id. Ids that do not exist are listed in missing. " +
         "Entries come in id order. " +

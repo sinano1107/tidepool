@@ -121,7 +121,7 @@ it("comment が空白だけの承認 question の reject は HTTP で 409 にな
   try {
     const result: any = await resumed.callTool({ name: "get_current_task", arguments: {} });
     expect(JSON.parse(result.content[0].text).history).toMatchObject([
-      { decision: "needs sign-off", children: [{ status: "done", answer: ["reject"], comment: "別の子にしなくていい" }] },
+      { why: "needs sign-off", children: [{ status: "done", answer: ["reject"], comment: "別の子にしなくていい" }] },
     ]);
   } finally {
     await resumed.close();

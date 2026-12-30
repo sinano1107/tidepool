@@ -107,7 +107,15 @@ it("ローカル着地の解き手の worker 面は託す動詞を持ち、他�
     git(checkout, "add", "feature.txt");
     git(checkout, "commit", "--quiet", "--no-edit");
 
-    const handed = await client.callTool({ name: "hand_conflict_to_human", arguments: { analysis: "Choose the default value for feature.txt." } });
+    // 作業記録の検査(ADR 0551 決定3)は引き渡しの門より先 —— 拒まれた呼び出しは task/<id> を書かない
+    const recorded = git(workspace.path, "rev-parse", `task/${id}`);
+    const analysis = "Choose the default value for feature.txt.";
+    const refused = await client.callTool({ name: "hand_conflict_to_human", arguments: { analysis, facts: [{ fact: "x".repeat(201) }] } });
+    expect([refused.isError, JSON.stringify(refused.content)]).toEqual([true, expect.stringContaining("facts[0].fact: 201 characters")]);
+    expect(git(workspace.path, "rev-parse", `task/${id}`)).toBe(recorded);
+
+    const handed = await client.callTool({ name: "hand_conflict_to_human", arguments: { analysis, facts: [{ fact: "both sides set the default" }] } });
+    expect((await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json).toContainEqual(expect.objectContaining({ kind: "fact_recorded" }));
 
     expect(handed.isError, JSON.stringify(handed)).not.toBe(true);
     const [result] = handed.content as [{ text: string }];

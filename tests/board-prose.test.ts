@@ -732,6 +732,8 @@ it("self RCA の従った skill の節は、同じ名前と届いた文の行を
   expect(history).toContain(`#### deploy\n\n- Skill: deploy\n- Skill: deploy\n\n${fenced("Run make deploy.")}\n\n#### deploy\n\n- Skill: deploy\n\n${fenced(notice)}`);
   expect(history.split(fenced("Run make deploy."))).toHaveLength(2);
   expect(history).toContain("the output of your own command — not necessarily the skill's own text");
+  // メモを指さない記録には、決めた後に使った skill も届く(ADR 0551 帰結)
+  expect(history).toContain("(every skill of the session where an entry is a completion, is a decision or finding that names no note of that session, or could not be placed in it)");
 });
 
 it("self RCA の従った skill の節は、改行を含む出所の command を1行に収めずに囲む(ADR 0340 決定7)", async () => {
@@ -978,17 +980,26 @@ it.each<[string, (db: Db, at: Date) => Task]>([
   expect(prose).not.toContain(REVIEW_SCOPE);
 });
 
-/** 段階の指示(ADR 0468 決定7)—— 段階ごとの名前と手順の1文。 */
+const INSPECTING =
+  "This review is at its inspection stage: check the diff your checkout reads for the findings its last repair task was given and for defects that repair brought in, " +
+  "and do not review the deliverable again from the start.";
+const REFILABLE = "Answer each finding that repair task was given with the handling repair, fixed, tracked, left or not_a_problem.";
+const NOT_REFILABLE = "Answer each finding that repair task was given with the handling fixed, tracked, left or not_a_problem.";
+const ONE_LEFT = "1 more repair task can complete before this review needs a human's answer to a question of its own to file another.";
+const TWO_LEFT = "2 more repair tasks can complete before this review needs a human's answer to a question of its own to file another.";
+const LIMIT_REACHED =
+  "This review can file no more repair now: 2 of its repair tasks have completed, and no human has answered a question of this review between them or since. " +
+  "If a defect that should stop the landing remains, ask a human with escalate; after the answer, this review can file repairs again. Otherwise complete the review.";
+
+/** 段階の指示(ADR 0468 決定7)—— 段階ごとの名前と手順。見届けと決着の後は、答え方と、あと何回修理が完了できるかも言う(ADR 0551 決定6)。 */
 const STAGE_INSTRUCTIONS = {
   first: "This review is at its first stage: file the findings within its scope as one repair task with decompose, or complete the review if nothing within its scope needs repair.",
-  inspection:
-    "This review is at its inspection stage: check the diff your checkout reads finding by finding (fixed, or declined with a reason) and for changes beyond the findings, " +
-    "then complete the review without filing a new repair task.",
+  inspection: `${INSPECTING} ${REFILABLE} File what is to repair as one repair task with decompose, or complete the review if nothing is. ${ONE_LEFT}`,
   premise_breach_judgment:
     "This review is at its premise-breach judgment stage: judge the premise breach its repair task declared with redecompose or continue_decomposition. " +
     definitionsOf("premiseBreach"),
   settled_without_completing:
-    `This review is at the stage where its repair task settled without completing: file the repair again with decompose, or complete the review without it. ${definitionsOf("settled")}`,
+    `This review is at the stage where its repair task settled without completing: file the repair again with decompose, or complete the review without it. ${REFILABLE} ${TWO_LEFT} ${definitionsOf("settled")}`,
 } as const;
 type Stage = keyof typeof STAGE_INSTRUCTIONS;
 /** review をその段階へ進める(setup)。 */
@@ -1040,8 +1051,8 @@ it.each<[Stage, (repair: string) => TaskDiffRecord]>([
 });
 
 it.each<[Stage, string]>([
-  ["settled_without_completing", `This review is at the stage where its repair task settled without completing: complete the review without it. ${definitionsOf("settled")}`],
-  ["inspection", STAGE_INSTRUCTIONS.inspection],
+  ["settled_without_completing", `This review is at the stage where its repair task settled without completing: complete the review without it. ${NOT_REFILABLE} ${definitionsOf("settled")}`],
+  ["inspection", `${INSPECTING} ${NOT_REFILABLE} Then complete the review.`],
 ])("帰り先を失った系譜の統合レビューも %s では段階の指示を受け、立て直しは言われない(ADR 0468 決定5・7)", async (stage, instruction) => {
   const db = openDb(":memory:");
   const at = new Date("2026-12-08T00:00:00.000Z");
@@ -1057,6 +1068,19 @@ it.each<[Stage, string]>([
 
   expect(parts.find((part) => part.part === "doctrine")!.text).toContain(instruction);
   expect(parts.map((part) => part.text).join("")).not.toContain("file the repair again");
+});
+
+it("修理が2回に達した見届けの指示は、修理を立てられないことと、止めるべき欠陥は質問することを言い、「直す」も分解も言わない(ADR 0551 決定6)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-08T00:00:00.000Z");
+  const review = integrationReview(db, at);
+  TO_STAGE.inspection(db, review, at);
+  TO_STAGE.inspection(db, review, at);
+  const task = getTask(db, review.id)!;
+
+  const parts = boardProse(reviewInput(db, await boardDirs(), task, spawn(db, task, at, "fugu")));
+
+  expect(parts.find((part) => part.part === "doctrine")!.text).toContain(`${INSPECTING} ${NOT_REFILABLE} ${LIMIT_REACHED}`);
 });
 
 it("Interview の root への self RCA の当時版は、root の当時の文面に Authority 節も Roster 節も無かったことを写し、「同じ文」と指さない(ADR 0301 決定5)", async () => {
@@ -1467,9 +1491,10 @@ it.each<[string, (db: Db, at: Date) => Task]>([
 
 /** 自タスク外の発見の1文(ADR 0121)の、分解に触れる後半(ADR 0438 決定1)。 */
 const OUTSIDE_SCOPE = "A finding outside your task's scope is not your task: record the decision not to act on it with `log_decision`";
+const OUTSIDE_SCOPE_FINDING = "A finding outside your task's scope is not your task: write it as a finding of the task log, saying whether it is tracked or left";
 const NEVER_DECOMPOSE = "never decompose it into a child";
 
-it("自タスク外の発見の1文は、decompose を持つ読み手にだけ分解を禁じ、decompose を伏せた読み手には log_decision の半分だけを言う(#2512 / ADR 0438 決定1)", async () => {
+it("自タスク外の発見の1文は、作業記録を書く読み手には指摘として、ほかの読み手には log_decision で書けと言い、decompose を持つ読み手にだけ分解を禁じる(#2512 / ADR 0438 決定1 / ADR 0551)", async () => {
   const db = openDb(":memory:");
   const at = new Date("2026-12-05T00:00:00.000Z");
   const dirs = await boardDirs();
@@ -1482,10 +1507,11 @@ it("自タスク外の発見の1文は、decompose を持つ読み手にだけ�
     registerTask(db, { type: "memory_repair", title: "repair", purpose: "p", completion_criteria: "c", parent_id: work.id }, at, ...HUMAN_WEBUI),
   ];
 
-  expect(proseOf(work)).toContain(`${OUTSIDE_SCOPE}, and ${NEVER_DECOMPOSE}.`);
+  expect(proseOf(work)).toContain(`${OUTSIDE_SCOPE_FINDING}, and ${NEVER_DECOMPOSE}.`);
   for (const task of withheld) {
     expect(taskVerbSwap(db, task.id).withheld).toContain("decompose");
-    expect(proseOf(task)).toContain(`${OUTSIDE_SCOPE}.`);
+    expect(proseOf(task)).toContain(`${task.type === "work" ? OUTSIDE_SCOPE_FINDING : OUTSIDE_SCOPE}.`);
+    expect(proseOf(task).includes("log_decision")).toBe(task.type !== "work");
     expect(proseOf(task)).not.toContain(NEVER_DECOMPOSE);
   }
 });
@@ -1507,7 +1533,7 @@ it("規則の節は、note を持つ読み手にだけ、未決の点とその�
   }
 });
 
-it("規則の節は、完了で作業記録を書く読み手にだけ、2回の呼び出しと何を書くかを言い、commit に理由を求めない(ADR 0551 決定2・3・9)", async () => {
+it("規則の節は、作業記録を書く読み手にだけ、2回の呼び出しと何を書くかを言い、commit に理由を求めない(ADR 0551 決定2・3・9)", async () => {
   const db = openDb(":memory:");
   const at = new Date("2026-12-30T00:00:00.000Z");
   const dirs = await boardDirs();
@@ -1517,10 +1543,10 @@ it("規則の節は、完了で作業記録を書く読み手にだけ、2回の
     expect([reader, prose.includes("changed and why")]).toEqual([reader, false]);
     if (!prose.includes("task log")) continue;
     told.push(reader);
-    expect(prose).toContain("The first call of `complete_task` does not end the session. It returns your notes in time order and the items to answer.");
+    expect(prose).toContain("The first call you make to any verb that ends the session, `complete_task` or another, does not end it. It returns your notes in time order and the items to answer.");
     expect(prose).toContain("Why you did something belongs in the task log, not in a commit message; if the repository itself asks for reasons in its commits, write them there as well.");
   }
-  expect(told).toEqual(["work", "conflict resolver", "examinee"]);
+  expect(told).toEqual(["work", "conflict resolver", "integration review", "examinee", "review child", "independent audit"]);
 });
 
 /** 宛先を持つ profile と持たない profile(rosterOf の読み手の profile)。 */

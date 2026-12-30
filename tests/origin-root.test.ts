@@ -47,9 +47,7 @@ import {
   makeWorkspace,
   managementMcpClient,
   mcpClient,
-  rewriteTreeContext,
   runNow,
-  STORED_TREE_CONTEXT_RENDERED,
   seedTaskBranch,
   type Tidepool,
   WORK_COMPLETION,
@@ -229,22 +227,22 @@ it("issue つきの計画の work から置いた根は、自分の pickup で�
 
   const { parent } = await context(root.id);
   expect(parent).toMatchObject({
-    id: originTask.id, title: "plan at pickup", purpose: "## body (written by maintainer)\n\nthe plan", issue: { number: 49, state: "open" }, tree_context: null,
+    id: originTask.id, title: "plan at pickup", purpose: "## body (written by maintainer)\n\nthe plan", issue: { number: 49, state: "open" },
     history: [{ decision: "the registry lives elsewhere", children: [{ id: root.id, you: true }] }],
   });
 });
 
-it("付帯子の work が完了しても、そこから置いた根には保存した欄名で分解元の木の文脈が届く", async () => {
+it("付帯子の work が完了しても、そこから置いた根には分解元の作業記録が親の history で届く", async () => {
   const t = await twoWorkspaces();
   const plan = registerTask(t.db, { type: "work", title: "plan", purpose: "p", completion_criteria: "c", workspace: "origin-a", assignee: HUMAN_ACTOR_ID }, t.clock.now(), ...HUMAN_WEBUI);
   const repair = registerTask(t.db, { type: "work", title: "repair", purpose: "p", completion_criteria: "c", parent_id: plan.id, assignee: HUMAN_ACTOR_ID }, t.clock.now(), ...HUMAN_WEBUI);
   const root = placeInAnotherWorkspace(t.db, repair, { reason: "the registry lives elsewhere", root: { ...ROOT, workspace: "root-b" } }, t.clock.now(), "webui");
   completeTask(t.db, getTask(t.db, repair.id)!, HUMAN_WORK_COMPLETION, HUMAN_ACTOR_ID, t.clock.now(), "webui");
-  rewriteTreeContext(t.db, repair.id);
   await runNow(t, root.id);
 
   const { parent } = await context(root.id);
-  expect(parent).toMatchObject({ id: repair.id, tree_context: STORED_TREE_CONTEXT_RENDERED });
+  expect(parent.id).toBe(repair.id);
+  expect(parent.history).toContainEqual({ id: expect.any(Number), completion: HUMAN_WORK_COMPLETION.conclusion, checked: HUMAN_WORK_COMPLETION.checked.map((check) => ({ check })), not_done: [] });
 });
 
 it("付帯子の review から置いた根も、分解元の文面・history を parent に受け、work でない分解元の木の文脈は null(ADR 0384 決定5 / ADR 0453 決定2)", async () => {
@@ -356,7 +354,7 @@ it("計画の委譲の根の根の前提の破綻は直近の分解判断の書�
   const leaf = getTask(db, placed!.id)!;
   declarePremiseBreach(db, pickupTask(db, leaf, "fake-worker", at)!, "broken", "fake-worker", at, "worker");
   expect(nextSlotTask(db)?.id).toBe(root.id);
-  expect(joinHistory(taskHistoryRows(db, root.id))).toMatchObject([{ decision: "delegate", children: [expect.anything(), expect.objectContaining({ id: leaf.id, premise_breach: "broken" })] }]);
+  expect(joinHistory(taskHistoryRows(db, root.id))).toMatchObject([{ why: "delegate", children: [expect.anything(), expect.objectContaining({ id: leaf.id, premise_breach: "broken" })] }]);
   continueDecomposition(db, root, "keep", "fake-worker", at, "worker");
   expect(nextSlotTask(db)?.id).toBe(leaf.id);
   completeTask(db, pickupTask(db, leaf, "fake-worker", at)!, WORK_COMPLETION, "fake-worker", at, "worker");

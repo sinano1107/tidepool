@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { GITHUB_BODY_MAX } from "../src/github-body.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
-import { api, attachChild, bootTidepool, bridgedTreeContextRendered, callAsTask, checkoutOf, commitWork, completeIntegrationReviews, completeViaMcp, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeLandingWorkspace, makeWorkspace, nextPoll, questions, registerWork, rewriteTreeContext, type Tidepool } from "./harness.js";
+import { api, attachChild, bootTidepool, bridgedTreeContextRendered, callAsTask, checkoutOf, commitWork, completeIntegrationReviews, completeIntegrationReviewViaMcp, completeViaMcp, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeLandingWorkspace, makeWorkspace, nextPoll, questions, registerWork, repairFiling, rewriteTreeContext, type Tidepool } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -42,10 +42,7 @@ const commentsOf = (from = 0) => t.github.issueComments.slice(from).map(({ ref, 
 
 /** 統合レビューが指摘を修理子1つに分解し、修理子が commit して完了する —— PR の作成の前に根のブランチへ入る。返すのは修理子の id。 */
 async function reviewSplitsRepair(reviewId: string): Promise<string> {
-  const decomposed = await callAsTask(t, reviewId, "decompose", {
-    reason: "the null check is missing",
-    children: [{ title: "add the null check", purpose: "fix the finding", completion_criteria: "the null check exists" }],
-  });
+  const decomposed = await callAsTask(t, reviewId, "decompose", repairFiling({ title: "add the null check" }));
   expect(decomposed.isError ?? false, JSON.stringify(decomposed.content)).toBe(false);
   await t.clock.advance(HOUR);
   const repair = t.worker.started.at(-1)!;
@@ -69,7 +66,12 @@ async function completeRepair(rootId: string): Promise<string> {
 
 const repairSection = (id: string, title = "repair the login fix") =>
   `# ${title} (task ${id})\n\n## Completion report\n\ndone as specified\n\n${bridgedTreeContextRendered("checked against the completion criteria")}`;
-const reviewSection = (id: string) => `# review: fix login (task ${id})\n\n## Completion report\n\nthe deliverable meets its completion criteria`;
+/** レビューが渡した指摘への答え —— 修理と見届けの両方が書く(ADR 0551 決定4・6)。 */
+const GIVEN_ANSWERED = "\n\n## Findings\n\n- the given findings (fixed: they are repaired)";
+/** `split` は修理を立てた review: 初回の指摘も載るが、修理への指示は載せない(spec #5662「人間の完了と PR」)。 */
+const reviewSection = (id: string, { split = false } = {}) =>
+  `# review: fix login (task ${id})\n\n## Completion report\n\nthe deliverable meets its completion criteria\n\n${bridgedTreeContextRendered("read the diff against the criteria")}` +
+  (split ? `${GIVEN_ANSWERED}\n\n## Findings from sessions that did not complete the task\n\n- a gap (repair)` : "");
 
 // #4152 / ADR 0453 決定7: PR が開いた後に根のブランチへ入った修理子の完了報告と木の文脈を、収束が PR の宣言の repo へ1つのコメントで足す
 it("PR が開いた後に merge back された修理子は、その完了報告と木の文脈と帰属の段落を載せたコメント1つになって PR に届く", async () => {
@@ -113,8 +115,8 @@ it("根の完了から PR の作成までに入った統合レビューの修理
     {
       ref: { path: workspace.path, number: prNumber },
       body:
-        `${repairSection(repairId, "add the null check")}\n\n🦀 fake-worker · task ${repairId} · tidepool\n\n` +
-        `${reviewSection(reviewId)}\n\n🐡 fugu · task ${reviewId} · tidepool`,
+        `${repairSection(repairId, "add the null check")}${GIVEN_ANSWERED}\n\n🦀 fake-worker · task ${repairId} · tidepool\n\n` +
+        `${reviewSection(reviewId, { split: true })}\n\n🐡 fugu · task ${reviewId} · tidepool`,
     },
   ]);
 });
@@ -136,7 +138,7 @@ it("まとめると上限を超えるなら task ごとのコメントに分け�
   expect(repairComment!.body.length).toBeLessThanOrEqual(GITHUB_BODY_MAX);
   expect(repairComment!.body).toContain(`The full text is in board task ${repairId}.`);
   expect(repairComment!.body.endsWith(`🦀 fake-worker · task ${repairId} · tidepool`)).toBe(true);
-  expect(reviewComment).toEqual({ ref: { path: workspace.path, number: prNumber }, body: `${reviewSection(reviewId)}\n\n🐡 fugu · task ${reviewId} · tidepool` });
+  expect(reviewComment).toEqual({ ref: { path: workspace.path, number: prNumber }, body: `${reviewSection(reviewId, { split: true })}\n\n🐡 fugu · task ${reviewId} · tidepool` });
   expect(await commentEvents(root.id)).toEqual([
     { kind: "pr_comment_posted", pr_number: prNumber, task_ids: [repairId], comment_id: expect.any(Number) },
     { kind: "pr_comment_posted", pr_number: prNumber, task_ids: [reviewId], comment_id: expect.any(Number) },
@@ -151,7 +153,7 @@ it("PR が開いた後に完了した統合レビューでない review は、�
   const review = attachChild(t, root.id, "look at the login fix again", undefined, "review");
   await api(t.baseUrl, "POST", `/api/tasks/${review.id}/move`, { after: null });
   await t.clock.advance(HOUR);
-  const reviewed = await completeViaMcp(t, review.id, false);
+  const reviewed = await completeIntegrationReviewViaMcp(t, review.id);
   expect(reviewed.isError ?? false, JSON.stringify(reviewed.content)).toBe(false);
   const before = t.github.issueComments.length;
 

@@ -1,4 +1,4 @@
-import { api, HOUR, mcpClient, registerQuestion, registerWork } from "../tests/harness.js";
+import { api, HOUR, logLine, registerQuestion, registerWork } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
 test("root question(親なし)のカードが盤面のマークとラベル tidepool を描く(issue #220 / #261)", async ({
@@ -28,13 +28,11 @@ test("human 名義の decision log エントリが🧍と\"you\"で描かれる�
   const t = await boot();
   const work = await registerWork(t, "issue-261 の human ログを作る", undefined, "human");
   await api(t.baseUrl, "POST", `/api/tasks/${work.id}/complete`, {
-    completion_report: "issue-261-human-log-outcome",
+    conclusion: "issue-261-human-log-outcome",
   });
   const agentWork = await registerWork(t, "human ログを既読 fold に残す");
   await t.clock.advance(HOUR);
-  const client = await mcpClient(t.mcpBaseUrl, agentWork.id);
-  await client.callTool({ name: "log_decision", arguments: { line: "agent unread seed" } });
-  await client.close();
+  logLine(t, agentWork.id, "agent unread seed");
 
   await page.goto(t.baseUrl);
   await page.getByRole("button", { name: "1 more read decision — show" }).click();
