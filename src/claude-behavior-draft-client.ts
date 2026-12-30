@@ -48,10 +48,10 @@ function buildPrompt(input: BehaviorDraftInput): string {
   });
   return (
     "You draft agent memory for a work-tracking board. A human objected to one entry of a worker's " +
-    "decision log and left steering comments; the objection's cause says an agent should behave " +
+    "log and left steering comments; the objection's cause says an agent should behave " +
     `${withDefinitions("differently from now on.", "objection")} Draft ONE behavior rule — a standing instruction a human will approve ` +
     `later — from ${f.entry}, ${f.steering}, ${f.memory_read}, ${spawnTextFields(input, f)}, and ` +
-    `decision_log. ${f.entry_id}${when.written} ${f.decision_log}${when.rca_findings} ${f.actor} ${responseFields(input, "the worker who wrote the entry", f.index)}` +
+    `task_log. ${f.entry_id}${when.written} ${f.task_log}${when.rca_findings} ${f.actor} ${responseFields(input, "the worker who wrote the entry", f.index)}` +
     `${when.human_stop}\n\n` +
     `Input:\n${JSON.stringify(input, null, 2)}`
   );
@@ -70,8 +70,8 @@ function buildStopPrompt(input: StopBehaviorDraftInput): string {
     `You draft agent memory for a work-tracking board. A human stopped a running worker session; ${f.human_stop}, ` +
     `and the stop's attribution says an agent should behave differently from now on. ${definitionsOf("attribution")} Draft ONE ` +
     "behavior rule — a standing instruction a human will approve later — from that testimony weighed against what the worker " +
-    `actually did: decision_log, ${f.memory_read}, ${spawnTextFields(input, f)}, and ${f.actions}${when.actions_null}.${when.rca_findings} ` +
-    `${f.decision_log}${rcaFindingsField} ${responseFields(input, "the worker who ran the session", f.index)}\n\n` +
+    `actually did: task_log, ${f.memory_read}, ${spawnTextFields(input, f)}, and ${f.actions}${when.actions_null}.${when.rca_findings} ` +
+    `${f.task_log}${rcaFindingsField} ${responseFields(input, "the worker who ran the session", f.index)}\n\n` +
     `Input:\n${JSON.stringify(input, null, 2)}`
   );
 }

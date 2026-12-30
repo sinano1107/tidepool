@@ -833,21 +833,21 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     "preview_case",
     {
       description: withDefinitions("Render the case an exemplar can cite: event_id is a decision_logged event (its decision text, the steering of its objections, " +
-        "and its session's tree_context and completion_report) or a worker_spawned event (that session's decisions in order, tree_context and completion_report). An " +
+        "and task_log, the records its session wrote, one text each) or a worker_spawned event (that session's task_log alone). An " +
         "objection_attributed event (the source an exemplar candidate may carry) renders its decision with only that attribution's steering. " +
-        `steering and decisions come in event order. ${nextDescription("preview_case", "steering or decisions lines", "The rest of the case comes")}`, "objection", "exemplar", "attribution"),
+        `steering and task_log come in event order. ${nextDescription("preview_case", "steering lines, or a session's task_log records,", "The rest of the case comes")}`, "objection", "exemplar", "attribution"),
       inputSchema: { event_id: z.number().int().positive().optional(), next: z.string().optional() },
     },
     async (input) =>
       readBudgeted("preview_case", input, (read) => {
         if (read.args.event_id === undefined) throw new DomainError("pass event_id, or next from a previous preview_case");
-        // item は steering か decisions の文(文字列で id を持たない)。続きの鍵はその行の event id —— 列の位置だと先頭の範囲の
+        // item は steering か、session の case の task_log の文(文字列で id を持たない)。続きの鍵はその行の event id —— 列の位置だと先頭の範囲の
         // digest が変化を表さない(ADR 0195 追記 #1399)
         const { rendered, lineIds } = previewCaseWithLineIds(deps.db, read.args.event_id);
         const keyOf = (_: string, i: number) => lineIds[i]!;
-        if ("decisions" in rendered) {
-          const { decisions, ...envelope } = rendered;
-          return packItems(read, "decisions", decisions, envelope, { keyOf });
+        if (rendered.decision === undefined) {
+          const { task_log, ...envelope } = rendered;
+          return packItems(read, "task_log", task_log, envelope, { keyOf });
         }
         const { steering, ...envelope } = rendered;
         return packItems(read, "steering", steering, envelope, { keyOf });

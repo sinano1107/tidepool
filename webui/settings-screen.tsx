@@ -1810,11 +1810,9 @@ function MemoryCasePicker({ workspace, value, onChange, onQuote }: {
   }, []);
 
   if (value !== null) {
-    // a session case's decisions quote as field `decision` (recordExemplar); array fields render one element per item
-    const fields: [string, (string | null)[]][] = rendered === null || typeof rendered === 'string' ? []
-      : 'decisions' in rendered
-        ? [['decision', rendered.decisions], ['tree_context', [rendered.tree_context]], ['completion_report', [rendered.completion_report]]]
-        : [['decision', [rendered.decision]], ['steering', rendered.steering], ['tree_context', [rendered.tree_context]], ['completion_report', [rendered.completion_report]]];
+    // array fields render one element per item
+    const fields: [string, string[]][] = rendered === null || typeof rendered === 'string' ? []
+      : [...(rendered.decision === undefined ? [] : [['decision', [rendered.decision]], ['steering', rendered.steering]] as [string, string[]][]), ['task_log', rendered.task_log]];
     return (
       <div ref={caseBox} data-testid="memory-case" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -1823,7 +1821,7 @@ function MemoryCasePicker({ workspace, value, onChange, onQuote }: {
         </div>
         {rendered === null && <p style={muted}>loading…</p>}
         {typeof rendered === 'string' && <p style={muted}>{rendered}</p>}
-        {fields.map(([name, texts]) => texts.filter((t) => t).map((text, i) => (
+        {fields.map(([name, texts]) => texts.map((text, i) => (
           <div key={`${name}-${i}`}>
             <span style={muted}>{name}</span>
             <pre data-field={name} style={{ margin: 0, whiteSpace: 'pre-wrap', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', lineHeight: 1.6 }}>{text}</pre>

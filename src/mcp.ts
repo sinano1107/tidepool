@@ -8,6 +8,7 @@ import { assertAssigneeCanTake } from "./assignee.js";
 import { ON_TASK_BRANCH, rosterOf } from "./board-prose.js";
 import { authorityScope, BOARD_TERMS, type BoardTerm, withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
+import { commitIdOf, taskLogOfCommit } from "./commit-task-log.js";
 import { type CompletionDeclaration, type CompletionDeclarationDeps, completionDeclarationOf } from "./completion-declaration.js";
 import { gateWorkerCompletion, type RecordCompletion } from "./completion-gate.js";
 import { prBodyInputSchema } from "./completion-input-schema.js";
@@ -76,14 +77,16 @@ import {
 } from "./registry.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { nextDescription, packItems, readPosition } from "./response-budget.js";
-import { completeRca, materialStop, proposeFromMaterial, rcaMaterial, stopMaterialActions } from "./retrospective.js";
+import { completeRca, joinMaterialRows, materialStop, proposeFromMaterial, rcaMaterial, rcaMaterialRows, stopMaterialActions } from "./retrospective.js";
 import { type EffectiveAuthority, effectiveAuthority, roleOfTask } from "./role.js";
 import { completeRoutingReview, listAllocations, listRoutingCells, listRoutingShadow, proposeRoutingChange, readRoutingSettings, routingRepairVerbs } from "./routing-review.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
+import { COMMITS_NULL } from "./session-commits.js";
 import type { Slot } from "./slot.js";
 import { createStatelessMcpRouter, wrapEveryVerb } from "./stateless-mcp.js";
 import type { SubagentCount } from "./subagent-ledger.js";
 import { type EndingLog, endingLogShape, ITEMS_TO_ANSWER, type ItemToAnswer, logTextSchema, TASK_LOG_VERBS, type TaskLogVerb, taskLogShape } from "./task-log.js";
+import { describeRows } from "./task-log-rows.js";
 import {
   assertEndingLog,
   assertPosable,
@@ -1048,6 +1051,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       },
     ];
 
+  const readsMaterial = attributedTaskId !== null && isRca(deps.db, attributedTaskId);
   server.registerTool(
     "get_current_task",
     {
@@ -1065,8 +1069,15 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "A row with child_id belongs to that child, which is done or cancelled; every other row belongs to the task whose history it is in. " +
         "not_accepted marks a completion the board did not let through, and instruction_files_reverted_by_board names the files the board put back after that completion. " +
         "These rows hold only what somebody wrote down: something they do not mention may still have happened, and a problem they do not mention may still be there. " +
+        (readsMaterial
+          ? "material_sessions holds the record of each session your material comes from: material is the ids of that material, task_log the log the session " +
+            `wrote, notes the open points the worker wrote down while it worked and how they were answered, and commits the subjects of its commits (${COMMITS_NULL}). ` +
+            "Each record, note and commit is one row. A session whose rows continue into the next response repeats its material there, a session's field is left out of a response " +
+            `that holds no row of it, and a response with no such row has no material_sessions. ${describeRows("any")} `
+          : "") +
+        (attributedTaskId !== null && listExaminees(deps.db, attributedTaskId).length > 0 ? `An answer's task_log is the log its worker wrote. ${describeRows("without_notes")} ` : "") +
         "The histories and github_writes are read in rows: each child of a decision is one row (a decision without children is one row), and every other entry is " +
-        "one row; the parent's rows come first, then github_writes, then this task's history. " +
+        `one row; the parent's rows come first, then ${readsMaterial ? "material_sessions, then " : ""}github_writes, then this task's history. ` +
         "github_writes lists the gh_issue_create, gh_issue_comment and gh_issue_edit calls that wrote to an issue or tried a dependency edge: those of this task's earlier sessions; " +
         "for a completion review, also the reviewed task's; for a repair task of a completion review, also that review's and the reviewed task's, and so on up a chain of repairs. " +
         "edits lists each field an issue edit wrote, or failed to write after another field landed, and dependencies each edge a call tried to add or remove (waiting_issue waits for blocking_issue); " +
@@ -1086,8 +1097,10 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         const subjects = commitSubjects(deps.db, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
         // 親の history の後に task の history を、decision の子ごとの行で1列に詰める(ADR 0195)。境目の鍵は行の event id。verb で書いたものの一覧
         // (ADR 0450 決定7)は session の間に増えないので、末尾に伸びる task の history の前に置く —— 鍵は event id と衝突しない文字列
-        const rows: Array<{ id: number | string; entry: object; decision?: number; list: "parent.history" | "github_writes" | "history" }> = [
+        const rows: Array<{ id: number | string; entry: object; decision?: number; list: "parent.history" | "material_sessions" | "github_writes" | "history" }> = [
           ...(parent ? taskHistoryRows(deps.db, parent.id, task.id, subjects).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "parent.history" as const })) : []),
+          // ADR 0551 決定5: RCA には、材料の session の作業記録・メモ・commit の題
+          ...(readsMaterial ? rcaMaterialRows(deps.db, deps, task.id).map((row) => ({ ...row, list: "material_sessions" as const })) : []),
           ...githubWritesShownTo(deps.db, task, deps.slot.currentSessionId!).map(({ id, ...entry }) => ({ id: `github_write:${id}`, entry, list: "github_writes" as const })),
           ...taskHistoryRows(deps.db, task.id, undefined, subjects).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "history" as const })),
         ];
@@ -1106,21 +1119,23 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             // ADR 0310 決定4: 材料が停止の RCA には止められた session の行動列(無条件に読むので注入、ADR 0180)
             ...stopMaterialActions(deps.db, task.id),
             // ADR 0322 決定4: purpose の散文が名指す材料の id を、complete_rca の引数と同じ名前で
-            ...(isRca(deps.db, task.id) && { material: rcaMaterial(deps.db, task.id) }),
+            ...(readsMaterial && { material: rcaMaterial(deps.db, task.id) }),
             // ADR 0272 決定3 / ADR 0279 決定4: 修理子の射程(spawn の文面と同じ1行)。帰り先の無い task には何も足さない(ADR 0301 決定5)
             ...(isRepairType(task.type) && { [task.type]: REPAIR_NOTICES[task.type] }),
             // ADR 0321: 親の文面も pickup で凍結される。verb は issue も行の文面も読み直さない。
             // ADR 0551 決定5: 作業記録で完了した親の成果は history の行が運ぶ
             parent: parent && { id: parent.id, ...deps.slot.parentBriefing, ...completionOutsideHistory(deps.db, parent) },
           };
-        const packed = packItems(read, [...(parent ? ["parent.history"] : []), "github_writes", "history"], rows.map((row) => row.entry), envelope || {}, {
+        const packed = packItems(read, [...(parent ? ["parent.history"] : []), ...(readsMaterial ? ["material_sessions"] : []), "github_writes", "history"], rows.map((row) => row.entry), envelope || {}, {
           keyOf: (_, i) => rows[i]!.id,
           listOf: (_, i) => rows[i]!.list,
-        }) as { parent?: { history: HistoryRow["entry"][] }; github_writes?: object[]; history: HistoryRow["entry"][] };
+        }) as { parent?: { history: HistoryRow["entry"][] }; material_sessions?: Parameters<typeof joinMaterialRows>[0]; github_writes?: object[]; history: HistoryRow["entry"][] };
         // 同じ decision の子の行を1つの decision に戻す —— 応答は縮むだけ。切れた1件(partial)は複製なので戻す相手が無い
         const join = (entries: HistoryRow["entry"][]) => joinHistory(entries.map((entry) => ({ decision: rowOf.get(entry)?.decision, entry })));
         if (packed.parent) packed.parent.history = join(packed.parent.history);
         packed.history = join(packed.history);
+        if (packed.material_sessions) packed.material_sessions = joinMaterialRows(packed.material_sessions);
+        if (packed.material_sessions?.length === 0) delete packed.material_sessions;
         if (packed.github_writes?.length === 0) delete packed.github_writes;
         // 続きで親の history を読み終えたら親の欄ごと載せない(続きの最初の item は必ず載るので、空なら読み終えている)
         if (read.at !== undefined && packed.parent?.history.length === 0) delete packed.parent;
@@ -1547,8 +1562,10 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         description: "Complete this RCA, in one call. " +
           (stopRca
             ? "Your review was opened on a human stop (its id is material in get_current_task; get_current_task's actions is " +
-              "that session's action sequence — calls are its tool calls in order with a failed mark, decisions place each logged decision among " +
-              "them, and null means the session left no readable sequence): findings is one finding {material: [the stop id], root_cause: one line}. A missing, repeated or " +
+              "that session's action sequence — calls are its tool calls in order with a failed mark; decisions and notes place, among those calls, the decisions and findings " +
+              "of task_log and the notes in material_sessions, each by its id there; position is the number of calls before it, where a decision or finding stands at the latest " +
+              "note it names, or, when it names no note of its session, after the last call, which does not mean that it was decided at the end; a null position means that the " +
+              "board could not place it; and actions null means the session left no readable sequence): findings is one finding {material: [the stop id], root_cause: one line}. A missing, repeated or " +
               "other id is refused, named by id, and nothing is recorded. "
             : "findings groups the objected entries your review was opened on (their ids are material in get_current_task) by root cause: " +
               "each finding is {material: [entry ids], root_cause: one line}, and every material entry goes in exactly one finding. A missing, " +
@@ -1579,7 +1596,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       {
         description: "Complete this Interview once every child has settled, in one call: score each done child against the rubric you " +
           "posed with its probe, as written — not against the best answer you saw, and not against each other — from its " +
-          "completion_report and tree_context alone. The board withholds which agent and model ran it; do not guess one. Write your findings in " +
+          "task_log alone, the log its worker wrote. How much a log holds is not a measure of the answer. The board withholds which agent and model ran it; do not guess one. Write your findings in " +
           "completion_report, naming for each answer what decided its score: the deliverable and its evidence, not the " +
           "confidence of the prose. scores lists every done child exactly once: child_id is the id the child carries in " +
           "get_current_task's history, and verdict is accepted when the deliverable meets the rubric, rejected when it does " +
@@ -1947,6 +1964,48 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       runVerb(deps, attributedTaskId, "propose_from_material", (task) => proposeFromMaterial(deps.db, task.id, input, deps, attributedActorId(deps, task), deps.clock.now(), memoryWriteDeps(currentDeclarations(deps)))),
   );
 
+  if (!withheld.includes("read_task_log")) server.registerTool(
+    "read_task_log",
+    {
+      description: "Read the task log of the task that wrote a commit of this workspace: what its worker found out, what it decided and why, the problems it saw, and its result. " +
+        "Use it when you need the reason behind a change, which the commit message may not say. Pass the commit's id as git shows it (git blame, git log), short or full. " +
+        "The records come in the order they were written: a fact, a decision, a finding or a completion each; based_on and amends point at other records by id. " +
+        "A completion with accepted: false did not complete the task, and the log of a task that is not done can be empty or partial. " +
+        "What the log does not say was not written down; that does not mean there was nothing. " +
+        "not_a_task_commit means that no task of this board wrote the commit; could_not_check means that the board could not find out. " +
+        nextDescription("read_task_log", "records", "The commit and the task come"),
+      inputSchema: { commit: requiredTextSchema.optional().describe("The commit's id, at least 4 characters."), next },
+    },
+    async (input) =>
+      runVerb(deps, attributedTaskId, "read_task_log", (task) => {
+        const position = readPosition<{ commit?: string }>("read_task_log", input);
+        const id = commitIdOf(position.args.commit ?? "");
+        // ADR 0551 決定10: 引けないことと、確かめられなかったことを分けて答える
+        const read = tryRead("commitTaskLog", () => {
+          const place = taskRunPlaceForBoard(deps.db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
+          return place ? taskLogOfCommit(deps.db, place.namedPlace, id) : ({ kind: "could_not_check" } as const);
+        });
+        if (!read.ok) console.error("read_task_log could not check a commit:", read.reason);
+        const found = read.ok ? read.value : ({ kind: "could_not_check" } as const);
+        if (found.kind === "could_not_check") {
+          return {
+            could_not_check: "The board does not know whether a task wrote this commit: it could not read the repository or its records, " +
+              "or its records name the commit but do not settle which task wrote it.",
+          };
+        }
+        if (found.kind === "ambiguous") {
+          throw new DomainError(`${id} does not name exactly one commit: it is too short, and more characters are needed, or it names something other than a commit, such as a tree or a file`);
+        }
+        if (found.kind === "not_a_task_commit") {
+          return {
+            not_a_task_commit: "No task of this board wrote this commit in this workspace. A squash or a rebase gives a commit a new id, " +
+              "so the work of a task that landed that way cannot be looked up by the id it has now.",
+          };
+        }
+        return packItems(position, "task_log", found.records, { commit: found.commit, task: found.task });
+      }),
+  );
+
   // ADR 0273 決定2・9: interview の root は routing の読み口と、根拠があれば根拠の history の読み口を持つ
   if (added.includes("list_routing_shadow")) {
     const run = slotRun(deps, attributedTaskId);
@@ -1957,11 +2016,12 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     server.registerTool(
       "read_evidence_history",
       {
-        description: withDefinitions("Read the history of one of this Interview's evidence tasks (get_current_task's interview.evidence_task_ids): its own decisions, " +
-          "memory writes and premise breaches, its completion report with its tree_context and any instruction files the board reverted after that report, " +
+        description: withDefinitions("Read the history of one of this Interview's evidence tasks (get_current_task's interview.evidence_task_ids): the log it wrote, its " +
+          "memory writes and premise breaches, any instruction files the board reverted after its completion, " +
           "and the allocation reviews of its sessions, in the order they happened. " +
+          `The rows of its log are the records themselves. ${describeRows("without_notes")} ` +
           "A task that is not an evidence task of this Interview is refused. " +
-          nextDescription("read_evidence_history", "history rows"), "premiseBreach", "interview"),
+          nextDescription("read_evidence_history", "history rows"), "objection", "premiseBreach", "interview"),
         inputSchema: { task_id: requiredTextSchema.optional(), next },
       },
       async (input) =>
@@ -2062,8 +2122,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     {
       description: withDefinitions(`Read memory entries by id: text, path, and source. source_kind says who vouches for it: ${SOURCE_KIND_MEANINGS} — weigh it. ` +
         "A behavior's case is the example it was drafted from: the decision, the steering objections " +
-        "raised against it, and that session's tree_context and completion_report — or, for a whole session, its decisions " +
-        "in order with the tree_context and completion_report; case is null when there is none. " +
+        "raised against it, and task_log, the records that session wrote, one text each — or, for a whole session, its task_log " +
+        "alone; case is null when there is none. " +
         "An id whose entry was moved or restored returns the entry it now lives as, with requested_id " +
         "set to the id you asked for. Any other invalidated id returns no entry but a dropped item with " +
         "the reason — superseded, capability (it was wrong), environment / requirement_change (it went " +
@@ -2194,8 +2254,8 @@ function registerMemoryEntriesRead(server: McpServer, deps: McpDeps, run: MetaRe
     "read_memory_entries",
     {
       description: withDefinitions("Read memory entries by id, across every scope, addressee and state: each entry's row (the one a memory meta-review's list_memory_entries returns), plus case for a Behavior " +
-        "or Exemplar — the example it was drafted from (the decision, the steering objections raised against it, and that session's tree_context " +
-        "and completion_report, or a whole session's decisions in order with the tree_context and completion_report); null when there is none. An id whose entry was " +
+        "or Exemplar — the example it was drafted from (the decision, the steering objections raised against it, and task_log, the records that session wrote, " +
+        "one text each, or a whole session's task_log alone); null when there is none. An id whose entry was " +
         "moved or restored returns the entry it now lives as, with requested_id set to the id you asked for. Any other invalidated entry comes " +
         "back as it is, text included, with its invalidation_reason and successor_id. Ids that do not exist are listed in missing. " +
         "Entries come in id order. " +
@@ -2211,9 +2271,11 @@ function registerPrecedentRead(server: McpServer, deps: McpDeps, run: MetaReview
   server.registerTool(
     "list_precedents",
     {
-      description: withDefinitions("List the objected log rows from past worker sessions — decisions, completion reports, premise breaches and memory writes — whose objections were attributed: " +
-        "the line, objections and their attributed cause, the session outcome, and the memory entry ids read (memory_entries_read) and seen (memory_entries_seen) " +
-        "before the row (null when the session has no projected transcript). " +
+      description: withDefinitions("List the objected log entries from past worker sessions — decisions, findings, completions, premise breaches and memory writes — whose objections were attributed: " +
+        "the entry, objections and their attributed cause, the log of its session (task_log), whether its pull request was merged, and the memory entry ids read (memory_entries_read) and seen (memory_entries_seen) " +
+        "before the entry was decided (null when the session has no projected transcript). For a decision or finding whose time of decision the board does not know, " +
+        "the two lists hold what the whole session read and saw, also after it was decided; the rows do not show which these are. " +
+        `${describeRows("without_notes")} ` +
         "When the cause is memory, wrong_memory_entries names the ids of the entries the worker read and followed that were wrong; otherwise it is null. " +
         "Rows are limited to your subject: a routing meta-review or routing repair sees the rows of routing meta-reviews and their children, a memory meta-review " +
         "or memory repair every other row, and an Interview all of them. " +

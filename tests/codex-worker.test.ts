@@ -1981,10 +1981,11 @@ describe("CodexWorker (ADR 0098)", () => {
 
     const base = ["get_current_task", "list_agents", "complete_task", "log_decision", "note", "decompose", "escalate", "declare_premise_breach", "continue_decomposition", "redecompose"];
     // work は決定を作業記録に書き、log_decision を持たない(ADR 0551 決定9)
-    expect(enabledTools(f.process.calls[0]!.args)).toEqual([...base.filter((verb) => verb !== "log_decision"), "record_knowledge", "define_memory_branch", "browse_memory", "search_memory", "read_memory"]);
+    expect(enabledTools(f.process.calls[0]!.args)).toEqual([...base.filter((verb) => verb !== "log_decision"), "record_knowledge", "define_memory_branch", "browse_memory", "search_memory", "read_memory", "read_task_log"]);
     expect(enabledTools(f.process.calls[1]!.args)).toEqual([
       // meta-review は帰り先の無い系譜で、分解の verb も伏せる(ADR 0301 決定3)
       ...base.filter((verb) => !["complete_task", "decompose", "redecompose", "note"].includes(verb)),
+      "read_task_log",
       "list_memory_candidates",
       "list_precedents",
       "list_memory_entries",

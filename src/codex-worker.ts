@@ -87,6 +87,7 @@ const BOARD_VERBS = [
   "browse_memory",
   "search_memory",
   "read_memory",
+  "read_task_log",
   "propose_from_material",
 ] as const;
 export const CODEX_CLI_VERSION = CODEX_APP_SERVER_VERSION;

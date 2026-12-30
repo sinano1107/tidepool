@@ -11,6 +11,7 @@ import { CAUSES } from "./cause.js";
 import { runClaudeBoardCallJson } from "./claude-board-call-runner.js";
 import type { ExecFn } from "./claude-worker.js";
 import type { ProviderSource, TierSource } from "./execution-setting.js";
+import { describeRows } from "./task-log-rows.js";
 
 // mirrors AllocationJudgment: the model's reply is untrusted input, and only a
 // value inside the shared vocabulary may land on the episode as a judgment
@@ -20,7 +21,7 @@ const judgmentSchema = z.object({
   evidence: z.string().min(1),
 });
 
-// memory / agent_definition / workspace_document は読んだ記憶・記録した当時版・decision log を入力に持つ帰責だけが判定できる
+// memory / agent_definition / workspace_document は読んだ記憶・記録した当時版・仕事をした session の作業記録を入力に持つ帰責だけが判定できる
 // (ADR 0166 決定1 / ADR 0291 決定5)ので、配分評価の prompt には載せない
 const ALLOCATION_CAUSES = CAUSES.filter((cause) => !["memory", "agent_definition", "workspace_document"].includes(cause));
 
@@ -97,8 +98,9 @@ function buildPrompt(input: AllocationReviewInput): string {
   return (
     "You are the allocation reviewer of a work-tracking board. A worker session ran a task under " +
     "a fixed execution setting (provider / model / effort), and a separate read-only " +
-    "review has already judged the deliverable — its verdict and findings are final and not yours " +
-    `to re-litigate.\n${verdictDefinitions}${BOARD_TERMS.tier.definition}; tier is the one this session ran at. ${SETTING_SOURCE} ` +
+    "review has already judged the deliverable — its verdict and the findings in review_log are final and not yours " +
+    `to re-litigate.\n${verdictDefinitions}review_log is the review's log, in the order it was written. ${describeRows(input.review_log)} ` +
+    `${BOARD_TERMS.tier.definition}; tier is the one this session ran at. ${SETTING_SOURCE} ` +
     "Judge only whether the execution setting was appropriate for this task's " +
     `outcome, and what caused any shortfall. ${notes.join(" ")} ` +
     "Respond with ONLY a single JSON object (no markdown " +

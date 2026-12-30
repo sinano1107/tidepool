@@ -16,7 +16,7 @@ import { completeThroughHumanDoor } from "../src/human-verbs.js";
 import { announceBlockingRoot } from "../src/landing.js";
 import { buildMemoryInjection, defineMemoryBranch, HUMAN_AUTHOR, humanEntryInput, listMemoryEntries, readMemory, readMemoryEntries, recordBehavior, recordKnowledge, recordMemoryInjection, searchMemory } from "../src/memory.js";
 import { attributeObjections, completeRca, type GatedJudgment, listHaltedRefires, markHaltedRefire, type RetrospectiveCallDeps, refireRetrospectiveCalls } from "../src/retrospective.js";
-import { cancelTaskDirectly, completeTask, getTask, listBoard, listChildren, logDecision, moveTask, pickupTask, recordPrOpened, registerTask, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, completeTask, getTask, listBoard, listChildren, logDecision, moveTask, pickupTask, recordPrOpened, recordTaskLog, registerTask, type Task } from "../src/tasks.js";
 import { reportProviderUsage } from "../src/throttle.js";
 import { closeTriageSessionOnly, commitTriage, listLog, raiseObjection, registerRcaReview, startTriage, TRIAGE_TIMEOUT } from "../src/triage.js";
 import { stampTaskRecord } from "../src/workspace.js";
@@ -49,6 +49,8 @@ const RCA_OUTCOME = `completion report: ${WORK_COMPLETION.completion.conclusion}
 const noAct = (entry: number, rootCause = RCA_ROOT_CAUSE) => `no_act: entries ${entry} — ${rootCause}`;
 /** 判事の入力の行(ADR 0322 決定5): 文を釘付けし、id は行の形だけを見る。 */
 const rows = (...lines: string[]) => lines.map((line) => ({ id: expect.any(Number), line }));
+/** 完了の記録の行 —— 欄の中身は tests/task-log-rows.test.ts。 */
+const completed = (conclusion: string) => expect.objectContaining({ id: expect.any(Number), conclusion, not_done: [] });
 /** 第2回の rca_findings の RCA 子1つ(self だけが assignee の actor を持つ)。 */
 const finding = (review: "self" | "auditor", ...lines: string[]) => ({ review, task_id: expect.any(String), ...(review === "self" && { actor: expect.any(String) }), entries: rows(...lines) });
 
@@ -320,7 +322,7 @@ it.each([
   ]);
 });
 
-it("Board call は異議されたエントリ本文・steering 列・当時の decision log(完了報告込み)を受け取り、model 名や価格は受け取らない", async () => {
+it("Board call は異議されたエントリ本文・steering 列・当時の作業記録(完了込み)を受け取り、model 名や価格は受け取らない", async () => {
   const attributionClient = new FakeAttributionClient();
   t = await bootTidepool({ attributionClient });
   const task = await registerWork(t, "context");
@@ -346,7 +348,7 @@ it("Board call は異議されたエントリ本文・steering 列・当時の d
         entry: { id: first.id, line: "chose plan B" },
         actor: t.worker.id,
         steering: ["plan A was the agreed plan", "and plan B breaks the fixtures"],
-        decision_log: rows("chose plan B", "dropped the cache layer", "completion report: shipped plan B"),
+        notes: [], commits: null, task_log: [...rows("chose plan B", "dropped the cache layer"), completed("shipped plan B")],
         memory_read: [],
         agent_definition: null,
         board_text: [],
@@ -504,7 +506,7 @@ it("uncertain の entry は RCA 子がすべて決着した後に1度だけ第2�
     entry: { id: s.entry.id, line: "skipped the fixtures" },
     actor: t.worker.id,
     steering: ["bring the fixtures back"],
-    decision_log: rows("skipped the fixtures", "completion report: done as specified"),
+    notes: [], commits: null, task_log: [...rows("skipped the fixtures"), completed("done as specified")],
     memory_read: [],
     agent_definition: null,
     board_text: [],
@@ -603,7 +605,7 @@ it.each([
           entry: { id: s.entry.id, line: "skipped the fixtures" },
           actor: t.worker.id,
           steering: ["always keep the fixtures"],
-          decision_log: rows("skipped the fixtures", "completion report: done as specified"),
+          task_log: [...rows("skipped the fixtures"), completed("done as specified")],
           memory_read: [],
           agent_definition: null,
           board_text: [],
@@ -1374,7 +1376,7 @@ it("初回の帰責が失敗した未帰責の entry は、RCA 子がすべて�
     entry: { id: s.entry, line: "skipped the fixtures" },
     actor: DRAFT_WORKER,
     steering: ["always keep the fixtures"],
-    decision_log: rows("skipped the fixtures", "completion report: done as specified"),
+    notes: [], commits: null, task_log: [...rows("skipped the fixtures"), completed("done as specified")],
     memory_read: [],
     agent_definition: null,
     board_text: [],
@@ -1947,6 +1949,33 @@ async function draftAfterPreference(
   return b;
 }
 
+it("異議の起草は、判事が読んだ作業記録を、メモも commit もメモの id も無しで受け取る(ADR 0551 決定5)", async () => {
+  const db = openDb(":memory:");
+  const task = pickupTask(db, registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "deckhand", at)!;
+  stampTaskRecord(db, task.id, declared("charts"));
+  appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
+  const note = appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "note_written", body: "Skip the fixtures? Yes." } });
+  const record = { decision: "Skipped the fixtures.", why: "They are slow." };
+  recordTaskLog(db, task, { decisions: [{ ...record, notes: [note] }] }, "deckhand", at, "worker");
+  const id = listEvents(db, task.id).at(-1)!.id;
+  const session = startTriage(db, at);
+  raiseObjection(db, id, "keep the fixtures", at);
+  const client = new FakeAttributionClient();
+  client.scriptJudgment(id, { cause: "preference", evidence: "taste" });
+  const drafter = new FakeBehaviorDraftClient();
+  const deps = { ...noRetrospectiveCalls, attributionClient: client, behaviorDraftClient: drafter, workspace: declared("charts") };
+  commitTriage(db, at, [], await attributeObjections(db, deps, session.id, () => at));
+  refireRetrospectiveCalls(db, deps, () => at);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  expect(client.calls[0]!.input).toMatchObject({ entry: { id, ...record, notes: [note] }, task_log: [{ id, ...record, notes: [note] }], notes: [{ id: note, note: "Skip the fixtures? Yes." }], commits: null });
+  const [{ input }] = drafter.calls as [(typeof drafter.calls)[number]];
+  expect(input).toMatchObject({ entry_id: id, steering: ["keep the fixtures"] });
+  expect([input.entry, input.task_log]).toEqual([{ id, ...record }, [{ id, ...record }]]);
+  expect(input).not.toHaveProperty("notes");
+  expect(input).not.toHaveProperty("commits");
+});
+
 it("Behavior candidate の起草は、撃った行の Provider / model / effort で behavior_draft の行を1つ残す(ADR 0299 決定1)", async () => {
   const b = await draftAfterPreference({ path: "review", title: "Squash", text: "Squash before merge.", addressee: "worker" });
 
@@ -2204,7 +2233,7 @@ it("2人の actor の行が同じ session で異議されると、第2回の rca
         ],
       ],
     ]);
-    expect(client.calls[0]!.input.rca_findings![0]!.entries.map((e) => e.line)).toEqual([noAct(deckhands, "finding from deckhand"), RCA_OUTCOME]);
+    expect(client.calls[0]!.input.rca_findings![0]!.entries).toEqual(rows(noAct(deckhands, "finding from deckhand"), RCA_OUTCOME));
     // toEqual は undefined の欄を無視するので、欄そのものが無いことを別に言う
     expect(client.calls[0]!.input.rca_findings![1]).not.toHaveProperty("actor");
   } finally {
@@ -2217,7 +2246,7 @@ it.each([
   ["未帰責", false, false],
   ["初回 uncertain の起草の撃ち直し", true, true],
   ["未帰責の起草の撃ち直し", false, true],
-] as const)("%s の異議群は、第2回の判定と起草の両方が commit 後の判断と完了報告を当時の decision log に含めない", async (_, initial, retry) => {
+] as const)("%s の異議群は、第2回の判定と起草の両方が commit 後の判断と完了報告を当時の作業記録 に含めない", async (_, initial, retry) => {
   const db = openDb(":memory:");
   try {
     const registered = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
@@ -2243,7 +2272,7 @@ it.each([
     await new Promise((resolve) => setImmediate(resolve));
 
     const material = {
-      decision_log: rows("skipped the fixtures"),
+      task_log: rows("skipped the fixtures"),
       steering: ["keep the fixtures"],
       rca_findings: [finding("self", noAct(entry, "finding from rca (self): t"), RCA_OUTCOME), finding("auditor", noAct(entry, "finding from rca (auditor): t"), RCA_OUTCOME)],
     };
@@ -2271,7 +2300,7 @@ it.each([
   ["初回 preference の起草の撃ち直し", "preference", true, "await"],
   ["初回 uncertain の第2回からの起草の撃ち直し", "uncertain", true, "await"],
   ["判定が返った後・commit の前に判断が書かれた初回 preference の起草", "preference", false, "after"],
-] as const)("%s は、初回の判定の後に書かれた判断を、初回の判定と同じく当時の decision log に含めない(#1572)", async (_, cause, retry, when) => {
+] as const)("%s は、初回の判定の後に書かれた判断を、初回の判定と同じく当時の作業記録 に含めない(#1572)", async (_, cause, retry, when) => {
   const db = openDb(":memory:");
   try {
     const registered = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
@@ -2306,15 +2335,15 @@ it.each([
     }
 
     const judged = cause === "uncertain" ? 2 : 1;
-    expect(client.calls.map((c) => c.input.decision_log)).toEqual(Array(judged).fill(rows("skipped the fixtures")));
-    expect(drafter.calls.map((c) => c.input.decision_log)).toEqual(Array(retry ? 2 : 1).fill(rows("skipped the fixtures")));
+    expect(client.calls.map((c) => c.input.task_log)).toEqual(Array(judged).fill(rows("skipped the fixtures")));
+    expect(drafter.calls.map((c) => c.input.task_log)).toEqual(Array(retry ? 2 : 1).fill(rows("skipped the fixtures")));
     expect(listMemoryEntries(db, {}).map((m) => m.title)).toEqual(["Keep fixtures"]);
   } finally {
     db.close();
   }
 });
 
-it("修理子の無い未帰責の異議群(cancelled の task への異議)も、第2回の当時の decision log を commit の登録で切る(ADR 0268 決定3)", async () => {
+it("修理子の無い未帰責の異議群(cancelled の task への異議)も、第2回の当時の作業記録 を commit の登録で切る(ADR 0268 決定3)", async () => {
   const db = openDb(":memory:");
   try {
     const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
@@ -2332,13 +2361,13 @@ it("修理子の無い未帰責の異議群(cancelled の task への異議)も�
     refireRetrospectiveCalls(db, { ...noRetrospectiveCalls, attributionClient: client }, () => at);
     await new Promise((resolve) => setImmediate(resolve));
 
-    expect(client.calls.map((c) => c.input.decision_log)).toEqual([rows("skipped the fixtures")]);
+    expect(client.calls.map((c) => c.input.task_log)).toEqual([rows("skipped the fixtures")]);
   } finally {
     db.close();
   }
 });
 
-it("判断の行と記憶の行が混在した task の未帰責の異議群は、commit が修理子を2本(work / memory_repair)立てても、どちらの第2回も当時の decision log を commit の登録で切る(ADR 0272 決定2 / #1572)", async () => {
+it("判断の行と記憶の行が混在した task の未帰責の異議群は、commit が修理子を2本(work / memory_repair)立てても、どちらの第2回も当時の作業記録 を commit の登録で切る(ADR 0272 決定2 / #1572)", async () => {
   const db = openDb(":memory:");
   try {
     const registered = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
@@ -2366,7 +2395,7 @@ it("判断の行と記憶の行が混在した task の未帰責の異議群は�
     await new Promise((resolve) => setImmediate(resolve));
 
     const atCommit = [{ id: decision, line: "skipped the fixtures" }, { id: wrote, line: expect.stringContaining('"Skip fixtures"') }];
-    expect(client.calls.map((c) => c.input.decision_log)).toEqual([atCommit, atCommit]);
+    expect(client.calls.map((c) => c.input.task_log)).toEqual([atCommit, atCommit]);
   } finally {
     db.close();
   }

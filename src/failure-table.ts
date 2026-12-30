@@ -1363,6 +1363,17 @@ const REF_BASELINE_READS = {
   /** The task branch of another stop that an `approve` lets through, read once that answer is committed. Unreadable, that stop's question stays open,
    *  and the answer stands. */
   approvedStopTip: counted({ kind: "decided", adr: "0427 決定1" }, "gitTool"),
+  /** Which task wrote a commit, for `read_task_log`: the workspace's place, its git and the board's records. Unreadable, the verb says that it could
+   *  not check, not that no task wrote the commit. */
+  commitTaskLog: {
+    ...counted({ kind: "decided", adr: "0551 決定10" }, "gitTool", "host", "stopRaised", "drift"),
+    ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "refsMoved", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
   /** The deletion door's commit for a name that left the registry. Unreadable, the exit says so, not that the board found none. */
   deletionCommit: {
     ...counted({ kind: "decided", adr: "0427 決定1" }, "gitTool", "host"),
@@ -1566,6 +1577,17 @@ const SESSION_RECORD_READS = {
   closedStderrTail: untypedOnly({ kind: "copied", issue: 5078 }),
   /** The directories a session may have left. Unreadable leaves them where they are. */
   sessionDirNames: untypedOnly({ kind: "copied", issue: 5078 }),
+  /** The subjects of the commits a session made, for the judge of an objection and an RCA. Unreadable is an answer of its own (null), so that a
+   *  registry that cannot be read or a repo that is gone does not stop the judgment. */
+  sessionCommits: {
+    // `stopRaised`: a registry that cannot be read
+    ...counted({ kind: "copied", issue: 5672 }, "gitTool", "host", "stopRaised", "unclassified"),
+    ...counted(
+      { kind: "unreached" },
+      "namedPlaceSide", "remoteSide", "copyOverLimit", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
+      "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark", "checkoutUnreadable",
+    ),
+  },
 } satisfies Record<string, ReadDeclaration>;
 
 /** The reads of a workbench, and the one before a fetch by sha. Human doors share all but `containmentWorkbench`. */

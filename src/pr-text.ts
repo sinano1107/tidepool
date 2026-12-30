@@ -1,9 +1,9 @@
 // spec #5662「人間の完了と PR」: 盤面が作業記録(ADR 0551)から組む、PR 本文とコメントの中身。
 import { revertedSection } from "./completion-records.js";
 import type { Db } from "./db.js";
-import { listEvents } from "./events.js";
+import { listEvents, passedCompletionId } from "./events.js";
 import type { CompletionRecord, DecisionRecord, FindingRecord } from "./task-log.js";
-import { passedCompletionId, type Task } from "./tasks.js";
+import type { Task } from "./tasks.js";
 
 /** 着地で開く PR の中身(ADR 0453 決定6): 根が書いた PR 本文と、報告の後に盤面が戻した指示の file の節(ADR 0466 決定9)。根が書いていなければ作業記録から組む。 */
 export function renderPrBody(db: Db, task: Task): string {

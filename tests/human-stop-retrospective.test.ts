@@ -36,7 +36,7 @@ it.each(["deleting unrelated files", undefined])("attribution receives the same 
 
   expect(b.client.calls[0]!.input).toMatchObject({
     human_stop: { reason: reason ?? "not yet answered" },
-    decision_log: [{ id: b.entry, line: "deleted the fixtures" }],
+    notes: [], commits: null, task_log: [{ id: b.entry, line: "deleted the fixtures" }],
   });
 });
 
@@ -71,7 +71,7 @@ it("stop-approved cancel supplies the human stop to attribution and initial draf
   expect([b.client.calls[0]!.input, drafter.calls[0]!.input].map((i) => i.human_stop)).toEqual([{ reason }, { reason }]);
 });
 
-it("second-round attribution and drafting resolve the later answer without changing the historical decision log", async () => {
+it("second-round attribution and drafting resolve the later answer without changing the historical task log", async () => {
   const b = fixture();
   recordHumanStop(b.db, b.task.id, undefined, at, "webui");
   commitTriage(b.db, at, [], await attributeObjections(b.db, b.deps, b.session.id, () => at));
@@ -87,7 +87,7 @@ it("second-round attribution and drafting resolve the later answer without chang
   await new Promise((resolve) => setImmediate(resolve));
 
   expect(b.client.calls[0]!.input.human_stop).toEqual({ reason: "not yet answered" });
-  expect([b.client.calls[1]!.input, drafter.calls[0]!.input].map((i) => ({ stop: i.human_stop, log: i.decision_log }))).toEqual([
+  expect([b.client.calls[1]!.input, drafter.calls[0]!.input].map((i) => ({ stop: i.human_stop, log: i.task_log }))).toEqual([
     { stop: { reason: "deleting unrelated files" }, log: [{ id: b.entry, line: "deleted the fixtures" }] },
     { stop: { reason: "deleting unrelated files" }, log: [{ id: b.entry, line: "deleted the fixtures" }] },
   ]);
@@ -112,7 +112,7 @@ it.each(["deleting unrelated files", undefined, null])("memory cases from attrib
   const cases = readMemory(b.db, declared, { taskId: b.task.id, scope: null, agent: "deckhand" }, { ids: [candidate, direct] }, at).entries.map((e) => e.case);
 
   expect(cases[0]).toEqual({
-    decision: "deleted the fixtures", steering: ["keep the fixtures"], tree_context: null, completion_report: null,
+    decision: "deleted the fixtures", steering: ["keep the fixtures"], task_log: ["deleted the fixtures"],
     ...(reason === null ? {} : { human_stop: { reason: reason ?? "not yet answered" } }),
   });
   expect(cases[1]).not.toHaveProperty("human_stop");

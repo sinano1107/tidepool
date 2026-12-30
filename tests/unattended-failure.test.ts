@@ -948,6 +948,7 @@ it.each<[Declared, string, Record<string, string[]>]>([
   ["codexUsageRecheck", "Codex の exit の後の使用量の読み", { "写し #5078": [UNCLASSIFIED] }],
   ["usageScreen", "使用量の画面の合成の読み", { "写し #5078": [UNCLASSIFIED] }],
   ["stalledCheckoutMove", "途中で止まった checkout の移動の目標の読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["commitTaskLog", "commit を書いた task の作業記録の読み", { "決定 0551 決定10": ["git の道具の失敗", "host の失敗", "止まりを立て済みの失敗", "drift"], "写し #5078": [UNCLASSIFIED] }],
   ["deletionCommit", "削除の扉の commit の読み", { "決定 0427 決定1": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["checkoutRemote", "checkout の remote の設定の読み", { "写し #5112": ["git の道具の失敗", "host の失敗", "読めない checkout"], "写し #5078": [UNCLASSIFIED] }],
   ["checkoutOriginValue", "網に出る呼び出しの名義を決める origin の読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
@@ -956,6 +957,7 @@ it.each<[Declared, string, Record<string, string[]>]>([
   ["registryDefaultBranch", "registry clone の origin/HEAD の読み", { "決定 0427 決定2": ["git の道具の失敗"], "写し #5112": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["historyCommits", "history に載せる commit の題の読み", { "決定 0551 決定10": ["git の道具の失敗", "host の失敗", "止まりを立て済みの失敗", "drift", UNCLASSIFIED] }],
   ["completionDeclaration", "task の完了が照らされる宣言(答える項目と PR 本文の形)の読み", { "写し #5112": ["git の道具の失敗", "host の失敗", "止まりを立て済みの失敗"], "写し #5078": [UNCLASSIFIED] }],
+  ["sessionCommits", "session の commit の題の読み", { "写し #5672": ["git の道具の失敗", "host の失敗", "止まりを立て済みの失敗", UNCLASSIFIED] }],
   ["githubOperationSurface", "task に開いた GitHub の操作の読み", {
     "写し #5034": ["止まりを立て済みの失敗"],
     "写し #5112": ["drift", "解決できない agent"],

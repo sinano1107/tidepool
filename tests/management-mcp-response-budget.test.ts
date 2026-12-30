@@ -176,7 +176,7 @@ const reads: Array<{
   },
   {
     verb: "preview_case",
-    key: "decisions",
+    key: "task_log",
     pile: async (_, count) => {
       const task = queueWork(t, "a long session");
       const spawned = appendEvent(t.db, { taskId: task.id, actorId: "deckhand", origin: "board", at: t.clock.now(), payload: WORKER_SPAWNED });
@@ -184,7 +184,7 @@ const reads: Array<{
       return { event_id: spawned };
     },
     keyOf: (line) => line,
-    expected: async (args) => (await http(`/api/settings/memory/cases/${args.event_id}`)).decisions,
+    expected: async (args) => (await http(`/api/settings/memory/cases/${args.event_id}`)).task_log,
   },
 ];
 

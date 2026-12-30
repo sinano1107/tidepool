@@ -74,7 +74,7 @@ export function passedCompletionView(task: PassedCompletion): PassedCompletionVi
   return { completion_report: task.completion_report, tree_context: renderTreeContext(task.tree_context), ...(reverted && { instruction_files_reverted_by_board: reverted }) };
 }
 
-/** 配分評価の入力と、WebUI の完了の行の展開の描画: 完了報告(`report: "include"` のとき)・戻した指示の file の節・木の文脈の順。 */
+/** WebUI の完了の行の展開の描画: 完了報告(`report: "include"` のとき)・戻した指示の file の節・木の文脈の順。 */
 export function renderPassedCompletionDoc(task: PassedCompletion, { report }: { report: "include" | "omit" }): string | null {
   const view = passedCompletionView(task);
   return [

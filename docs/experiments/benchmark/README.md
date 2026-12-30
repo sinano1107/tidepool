@@ -196,15 +196,16 @@ it starts.
   it waited on.
 - `record.json` holds the same rows with each exercise's `test_exit` (an object by name for named checks), each
   session's agent and board-verb sequence, and its `memory`: `injected` (each entry's id, kind, title and path, and how
-  many were `omitted`; null if not recorded) and `read` (the ids whose text the worker read). Then the run-level sections:
+  many were `omitted`; null if not recorded) and `read` (the ids whose text the worker read), its `task_log` (the records
+  the session wrote) and its `notes`. Then the run-level sections:
   `spend` (each section by use, subject or task type, with its total; the learning and unclassified sessions listed
   with their agent and board-verb sequence),
   `human_steps`, `decision_rows`, `proposals`, `shadow`, `memory_writes`, `interviews`. Each session row's `record`
   is the relative path of its session file.
 - `sessions/<task id>.<worker_spawned event id>.md` is one file per session the record counts (exercise trees,
   learning, unclassified): the prompt the worker received (the user prompt, then each system part under its own
-  heading, the definition with its builtin flag and version, the authority with its source and profile name) and
-  every board verb call in transcript order with its arguments and response in full as JSON. A response is the text
+  heading, the definition with its builtin flag and version, the authority with its source and profile name), the
+  worker's notes, its task log, and every board verb call in transcript order with its arguments and response in full as JSON. A response is the text
   the worker saw, so a response cut to the response budget ends with the board's `[tidepool: response cut to …]`
   marker. An error result is marked `(error)`. Other tools (Bash, Read, …) are not shown. A session whose prompt or
   transcript was not recorded says so in one line. The worker's stderr is never read.

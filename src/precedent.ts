@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import type { Cause } from "./cause.js";
 import { HOOK_LEDGER_TOOLS, type StreamShape } from "./codex-stream-reader.js";
 import type { Db } from "./db.js";
-import { currentAttributions, type EventPayload, type EventRow, getEvent, isWorkerEvent, listEvents, sessionOf, sessionWindow } from "./events.js";
+import { currentAttributions, decidedAt, type EventPayload, type EventRow, getEvent, isWorkerEvent, listEvents, sessionOf, sessionWindow } from "./events.js";
 import { rootPrOutcome } from "./landing.js";
 import { MEMORY_META_REVIEW_VERBS, MEMORY_REPAIR_VERBS, WORKER_MEMORY_VERBS } from "./meta-review.js";
 import { parseStreamLine, readInitField, readInitVersion } from "./stream-json.js";
@@ -122,17 +122,18 @@ export interface SkillCall {
 }
 
 /** 構造マーカーは `compaction` と `commit` の2つだけ(ADR 0083 追記 2 決定5 / ADR 0514 決定1)。subagent の lifecycle は
- *  行動行の `subagent` フラグで既に表現されるので重ねない。`decision` は構造ではなく判断のマーカー。`memory` は記憶の pull
+ *  行動行の `subagent` フラグで既に表現されるので重ねない。`decision` は構造ではなく判断のマーカーで、作業記録の決定と指摘にも付く。`note` は
+ *  メモ(`note_written`)で、作業記録の決定と指摘の位置はここから決まる(ADR 0551 帰結)。`memory` は記憶の pull
  *  (`memory_pulled`)、`memory_write` は記憶の書き込みの記録(`memory_written`、ADR 0252 決定5)で、decision と同じ event id の
  *  完全一致で結ぶ(spec #586 D)。 */
-export type MarkerKind = "decision" | "compaction" | "commit" | "memory" | "memory_write";
+export type MarkerKind = "decision" | "compaction" | "commit" | "memory" | "memory_write" | "note";
 
-/** transcript に結べなかった `decision_logged` / `memory_pulled` が持つ欠測理由。「空 = 何も
+/** transcript に結べなかったマーカーが持つ欠測理由(作業記録の決定と指摘では、指すメモのもの)。「空 = 何も
  *  しなかった」と区別するために理由コードで明示する(ADR 0083 追記 2)。
  *  ヒューリスティック結合は作らないので、結合は完全一致の1種類しかない。 */
 export type MarkerMissingReason =
-  /** transcript のその verb(`log_decision` / memory verb)の tool_result が event id を
-   *  1つも写していない = スライス A(#384)より前の盤面が書いた記録か、session を終える verb の作業記録が書いた決定(#5672 まで位置を持たない)。 */
+  /** transcript のその verb(`log_decision` / memory verb / `note`)の tool_result が event id を
+   *  1つも写していない = スライス A(#384)より前の盤面が書いた記録。 */
   | "no_event_id"
   /** event id は写っているが、このマーカーの event の id はその中に無い。 */
   | "unmatched";
@@ -143,7 +144,7 @@ export interface EpisodeMarker {
    *  `actions.slice(0, position)` が「ここまでにやったこと」。
    *  null は結べなかった decision / memory(位置を持たない)。 */
   position: number | null;
-  /** `decision` / `memory` / `memory_write` マーカーが指す `decision_logged` / `memory_pulled` / `memory_written` の event id。他の種別では null。 */
+  /** `decision` / `memory` / `memory_write` / `note` マーカーが指す event の id。他の種別では null。 */
   eventId: number | null;
   missingReason: MarkerMissingReason | null;
   /** 根拠になった transcript 行。decision では event id を写した tool_result の行。 */
@@ -240,10 +241,11 @@ interface LineReading {
   actions: EpisodeAction[];
   /** 構造マーカー(compaction / commit)。 */
   markers: EpisodeMarker[];
-  /** tool 結果に写った event id → その `log_decision` / memory verb 行動の位置。 */
+  /** tool 結果に写った event id → その `log_decision` / memory verb / `note` の行動の位置。 */
   loggedAt: Map<number, { position: number; transcriptRef: string }>;
   pulledAt: Map<number, { position: number; transcriptRef: string }>;
   wroteAt: Map<number, { position: number; transcriptRef: string }>;
+  notedAt: Map<number, { position: number; transcriptRef: string }>;
   lines: EpisodeLineStats;
   cliVersion: string | null;
   skillsSeen: string[];
@@ -258,6 +260,7 @@ const emptyReading = (): LineReading => ({
   loggedAt: new Map(),
   pulledAt: new Map(),
   wroteAt: new Map(),
+  notedAt: new Map(),
   lines: { total: 0, interpreted: 0, ignored: 0, unknown: 0, unknownKinds: {} },
   cliVersion: null,
   skillsSeen: [],
@@ -274,7 +277,9 @@ function bindEventId(reading: LineReading, action: EpisodeAction, content: unkno
       ? reading.pulledAt
       : WRITE_TOOL.test(action.tool)
         ? reading.wroteAt
-        : null;
+        : /__note$/.test(action.tool)
+          ? reading.notedAt
+          : null;
   const eventId = boundAt && readEventId(content);
   if (boundAt && eventId !== null) boundAt.set(eventId, { position: action.index, transcriptRef });
 }
@@ -540,7 +545,7 @@ export function projectEpisode(input: ProjectEpisodeInput): Episode {
   if (!spawned || spawned.payload.kind !== "worker_spawned" || spawned.task_id === null) {
     throw new Error(`no worker_spawned event ${input.workerSpawnedEventId}`);
   }
-  const { actions, markers, loggedAt, pulledAt, wroteAt, lines, cliVersion, skillsSeen, skillCalls, unrecognizedFormat } =
+  const { actions, markers, loggedAt, pulledAt, wroteAt, notedAt, lines, cliVersion, skillsSeen, skillCalls, unrecognizedFormat } =
     spawned.payload.harness === "codex"
       ? readCodexLines(input.transcriptLines, input.hookLedgerLines ?? [], spawned.payload)
       : readClaudeLines(input.transcriptLines);
@@ -548,8 +553,11 @@ export function projectEpisode(input: ProjectEpisodeInput): Episode {
   // anchor が spawn 自身なら sessionOf はその session を返す(窓の外になりえない)
   const { exited, inSession, completed } = sessionOf(input.events, spawned)!;
   const exitPayload = exited?.payload.kind === "worker_exited" ? exited.payload : null;
+  const notes = boundMarkers("note", input.events, inSession, notedAt, lines.cut);
   markers.push(
-    ...boundMarkers("decision", input.events, inSession, loggedAt, lines.cut),
+    ...boundMarkers("decision", input.events.filter((e) => !isTaskLogRecord(e)), inSession, loggedAt, lines.cut),
+    ...recordMarkers(input.events, inSession, notes, actions.length, lines.cut),
+    ...notes,
     ...boundMarkers("memory", input.events, inSession, pulledAt, lines.cut),
     ...boundMarkers("memory_write", input.events, inSession, wroteAt, lines.cut),
   );
@@ -578,19 +586,33 @@ export function projectEpisode(input: ProjectEpisodeInput): Episode {
   };
 }
 
-/** この session の `decision_logged`(decision)/ `memory_pulled`(memory)を、盤面が
+const isTaskLogRecord = ({ payload }: EventRow) => payload.kind === "finding_recorded" || (payload.kind === "decision_logged" && payload.decision !== undefined);
+
+/** 作業記録の決定と指摘の位置(ADR 0551 帰結): 指すこの session のメモのうち一番遅いものの位置、無ければ行動列の終わり(session 全体が「前」)。
+ *  記録は session を終える呼び出しがまとめて書くので、その呼び出しの位置は決めた時点を言わない。時点の規則は `decidedAt` の1つ。 */
+function recordMarkers(events: EventRow[], inSession: (e: EventRow) => boolean, notes: readonly EpisodeMarker[], end: number, cut: boolean | undefined): EpisodeMarker[] {
+  return events
+    .filter((e) => isTaskLogRecord(e) && isWorkerEvent(e) && inSession(e))
+    .map((e) => {
+      const at = notes.find((note) => note.eventId === decidedAt(e, events, inSession));
+      // 切れた記録では、行動列の終わりは session の終わりでない
+      return { kind: "decision", eventId: e.id, position: at ? at.position : cut ? null : end, missingReason: at?.missingReason ?? null, transcriptRef: at?.transcriptRef ?? null };
+    });
+}
+
+/** この session の `decision_logged`(decision)/ `memory_pulled`(memory)などを、盤面が
  *  発行した event id の**完全一致**で行動列に結ぶ(ADR 0083 追記 2 — ヒューリスティック
  *  結合は作らない)。出現順や文言では結ばない: フィクスチャの events 6 と 7 は文言が
  *  完全に同一である。 */
 function boundMarkers(
-  kind: "decision" | "memory" | "memory_write",
+  kind: "decision" | "memory" | "memory_write" | "note",
   events: EventRow[],
   inSession: (e: EventRow) => boolean,
   boundAt: Map<number, { position: number; transcriptRef: string }>,
   /** 切れた先に結ぶ行があったかもしれないので、欠けの理由を言わない(`lines.cut` が言う)。 */
   cut: boolean | undefined,
 ): EpisodeMarker[] {
-  const eventKind = ({ decision: "decision_logged", memory: "memory_pulled", memory_write: "memory_written" } as const)[kind];
+  const eventKind = ({ decision: "decision_logged", memory: "memory_pulled", memory_write: "memory_written", note: "note_written" } as const)[kind];
   return events
     .filter((e) => e.kind === eventKind && isWorkerEvent(e) && inSession(e))
     .map((e) => {
@@ -605,7 +627,7 @@ function boundMarkers(
     });
 }
 
-/** `log_decision` / memory verb の tool_result に写った盤面発行の event id(スライス A /
+/** `log_decision` / memory verb / `note` の tool_result に写った盤面発行の event id(スライス A /
  *  #384、spec #586 D)。応答は text ブロックの中の JSON 文字列という二重の包みで届くので、
  *  そこまで剥がす。 */
 function readEventId(content: unknown): number | null {
@@ -648,7 +670,7 @@ const WRITE_TOOL = new RegExp(
 
 /** 投影器の版(ADR 0083 追記 2 決定7)。読み方を変えたらここを上げる — 派生表は
  *  記録から何度でも作り直せるので、古い版の Episode を消す必要はない。 */
-export const EXTRACTOR_VERSION = "11";
+export const EXTRACTOR_VERSION = "12";
 
 /** 投影待ちの session(issue #2570): transcript を開いた時点から、その投影が決着する(行を書いた・書かなかった・throw した)まで立つ印。
  *  停止の帰責の門はこの間開かない。開いた書き込みストリームはこのプロセスにしか無いので in-memory —— 再起動で消えてよい。
@@ -819,7 +841,7 @@ export function projectSession(recordDir: string | undefined, events: EventRow[]
   return { episode: projectEpisode({ transcriptLines: lines, hookLedgerLines, events, workerSpawnedEventId: spawned.id, extractorVersion: EXTRACTOR_VERSION }), lines };
 }
 
-/** `anchor` の行より前に従った skill(ADR 0325 決定3、`memory_read` と同じ線): 判断の行は decision、記憶の書き込みの行は memory_write の
+/** `anchor` の行より前に従った skill(ADR 0325 決定3、`memory_read` と同じ線): 判断の行と指摘は decision、記憶の書き込みの行は memory_write の
  *  マーカーで切り、完了の行と停止は session の全部。マーカーの位置が置けない行は全部を position null で返す。届いた文は `lines` から読む。 */
 export function skillsFollowed(episode: Pick<Episode, "actions" | "skillCalls" | "markers">, lines: string[] | null, anchor: Pick<EventRow, "id" | "kind">): FollowedSkill[] {
   const all = anchor.kind === "completion_reported" || anchor.kind === "session_stopped_by_human";
