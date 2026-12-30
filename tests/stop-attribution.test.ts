@@ -12,7 +12,7 @@ import { META_REVIEW_SUBJECTS, materialEvents } from "../src/meta-review.js";
 import { markProjectionPending, projectAndPersist, projectWhenTranscriptCloses } from "../src/precedent.js";
 import { completeRca, listHaltedRefires, markHaltedRefire, proposeFromMaterial, type RetrospectiveCallDeps, refireRetrospectiveCalls } from "../src/retrospective.js";
 import { Slot } from "../src/slot.js";
-import { answerQuestion, cancelTaskDirectly, getTask, listBoard, listChildren, logDecision, pickupTask, registerTask, type Task, taskHistoryRows } from "../src/tasks.js";
+import { answerQuestion, cancelTaskDirectly, getTask, listBoard, listChildren, logDecision, pickupTask, recordTaskLog, registerTask, type Task, taskHistoryRows } from "../src/tasks.js";
 import { runTeardownSteps, sessionCloseSteps } from "../src/teardown.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { recordHumanStop } from "../src/watchdog.js";
@@ -299,7 +299,7 @@ it("a session whose transcript was cut at its limit is judged with actions and s
   expect(b.stopInputs().map(({ actions, skills, skills_followed }) => ({ actions, skills, skills_followed }))).toEqual([{ actions: null, skills: null, skills_followed: null }]);
 });
 
-it("the stop judge's decision_log rows and actions.decisions name the decision by its event id, a decision the transcript never bound included (ADR 0322 決定5)", async () => {
+it("the stop judge's task_log rows and actions.decisions name the decision by its event id, a decision the transcript never bound included (ADR 0322 決定5)", async () => {
   const b = fixture();
   const unbound = logDecision(b.db, getTask(b.db, b.task.id)!, "kept the parser", "deckhand", at, "worker");
   await stoppedWithTranscript(b, claudeLines(b.entry));
@@ -620,7 +620,7 @@ it.each([
   await b.sweep(at, deps);
 
   expect(drafter.stopCalls.map((c) => c.input)).toEqual([
-    { human_stop: { reason: "deleting unrelated files" }, notes: [], commits: null, task_log: [{ id: b.entry, line: "deleted the fixtures" }], memory_read: [], agent_definition: null, board_text: [], task: null, skills: null, skills_followed: null, actions: null, index: null },
+    { human_stop: { reason: "deleting unrelated files" }, task_log: [{ id: b.entry, line: "deleted the fixtures" }], memory_read: [], agent_definition: null, board_text: [], task: null, skills: null, skills_followed: null, actions: null, index: null },
   ]);
   expect(listMemoryEntries(b.db, {})).toEqual([
     expect.objectContaining({
@@ -628,6 +628,31 @@ it.each([
       scope: "charts", addressee: expected, source: { kind: "event", ref: b.judgments()[0]!.id }, cause: "preference",
     }),
   ]);
+});
+
+it("the stop judge gets the session's notes and their places among the calls, and the drafter the same log without either (ADR 0551 決定5)", async () => {
+  const b = fixture();
+  b.client.scriptStopJudgment({ cause: "preference", evidence: "the human wanted the fixtures kept" });
+  const { drafter, deps } = withDrafter(b);
+  const note = appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "note_written", body: "Delete the fixtures? Yes." } });
+  recordTaskLog(b.db, b.task, { decisions: [{ decision: "Dropped the fixtures.", why: "They are stale.", notes: [note] }, { decision: "Kept the parser.", why: "It works." }] }, "deckhand", at, "worker");
+  await stoppedWithTranscript(b, [...toolCall(1, "mcp__tidepool__note", note), ...toolCall(2, "mcp__tidepool__log_decision", b.entry)]);
+
+  await b.sweep(at, deps);
+
+  const [judged] = b.stopInputs();
+  const [, dropped, kept] = judged!.task_log.map((row) => row.id);
+  expect(judged).toMatchObject({ notes: [{ id: note, note: "Delete the fixtures? Yes." }], commits: null, actions: { notes: [{ id: note, position: 0 }] } });
+  expect(judged!.actions!.decisions).toEqual([{ id: dropped, position: 0 }, { id: b.entry, position: 1 }, { id: kept, position: 2 }]);
+  const [{ input }] = drafter.stopCalls as [(typeof drafter.stopCalls)[number]];
+  expect(input).not.toHaveProperty("notes");
+  expect(input).not.toHaveProperty("commits");
+  expect(input.task_log).toEqual([
+    { id: b.entry, line: "deleted the fixtures" },
+    { id: dropped, decision: "Dropped the fixtures.", why: "They are stale." },
+    { id: kept, decision: "Kept the parser.", why: "It works." },
+  ]);
+  expect(input.actions).toEqual({ calls: judged!.actions!.calls, decisions: judged!.actions!.decisions });
 });
 
 it.each([
@@ -688,6 +713,7 @@ it.each([
   await b.sweep(at, deps);
 
   const initialInput = { human_stop: { reason: "deleting unrelated files" }, notes: [], commits: null, task_log: [{ id: b.entry, line: "deleted the fixtures" }], memory_read: [], agent_definition: null, board_text: [], task: null, skills: null, skills_followed: null, actions: null };
+  const { notes: _, commits: __, ...draftInput } = initialInput;
   const entries = (rootCause: string) => [
     { id: expect.any(Number), line: `no_act: stop ${stop} — ${rootCause}` },
     { id: expect.any(Number), line: "completion report: (no outcome recorded)" },
@@ -701,7 +727,7 @@ it.each([
     { kind: "stop_attributed", stop_event_id: stop, cause: "uncertain", evidence: "cannot tell from the log", wrong_memory_entries: null, round: "initial" },
     { kind: "stop_attributed", stop_event_id: stop, cause, evidence: "the RCAs found the worker removed ../other", wrong_memory_entries: null, round: "after_rca" },
   ]);
-  expect(drafter.stopCalls.map((c) => c.input)).toEqual(Array(candidates).fill({ ...initialInput, rca_findings: findings, index: null }));
+  expect(drafter.stopCalls.map((c) => c.input)).toEqual(Array(candidates).fill({ ...draftInput, rca_findings: findings, index: null }));
   expect(listMemoryEntries(b.db, {}).map((m) => ({ source: m.source, addressee: m.addressee, cause: m.cause }))).toEqual(
     Array(candidates).fill({ source: { kind: "event", ref: b.judgments()[1]!.id }, addressee: "deckhand", cause }),
   );

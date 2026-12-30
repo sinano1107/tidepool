@@ -581,7 +581,7 @@ export function consumePendingDump(db: Db, id: number): void {
 /** An event id that must point at an entry a human can object to: a decision-log entry (a human-facing kind) or a finding of a task log. */
 export function requireLogEntry(db: Db, entryId: number): ObjectableEntry {
   const entry = getEvent(db, entryId);
-  if (!isObjectableEntry(entry)) throw new TriageError(`event ${entryId} is not a decision-log entry`);
+  if (!isObjectableEntry(entry)) throw new TriageError(`event ${entryId} is not a log entry a human can object to`);
   return entry;
 }
 

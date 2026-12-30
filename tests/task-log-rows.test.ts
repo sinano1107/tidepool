@@ -1,8 +1,8 @@
 import { expect, it } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
-import { describeRows, rowText, taskLogRows, withoutNotes } from "../src/task-log-rows.js";
-import { getTask, logDecision, recordTaskLog, reportCompletion } from "../src/tasks.js";
+import { describeRows, type LogRow, rowText, taskLogRows, withoutNotes } from "../src/task-log-rows.js";
+import { finishTask, getTask, logDecision, recordTaskLog, reportCompletion } from "../src/tasks.js";
 import { markPickedUp, writerTask } from "./harness.js";
 
 const AT = new Date("2026-12-31T00:00:00.000Z");
@@ -20,7 +20,7 @@ function writtenLog(db: Db) {
     completion: COMPLETION,
     nothing_to_report: ["dead_ends"],
   };
-  reportCompletion(db, task, { completion_report: "bridge", tree_context: null, task_log }, "deckhand", AT, "worker");
+  finishTask(db, task, { completion_report: "bridge", tree_context: null, task_log }, "deckhand", AT, "worker");
   return { task, note };
 }
 
@@ -64,4 +64,36 @@ it("the description of the rows explains only the kinds the input holds, and tha
   expect(finding).toContain("handling");
   expect(finding).not.toContain("A row's line");
   expect(finding).toContain("it was not written down, which does not mean that it did not happen");
+});
+
+it("an optional field of a record is explained only when a row holds it, and always before the rows are known", () => {
+  const decision = { id: 3, decision: "d", why: "w" };
+  const finding = { id: 4, finding: "f", handling: "left" as const };
+  const bare = describeRows([decision, finding]);
+  const OPTIONAL: Array<[meaning: string, row: LogRow]> = [
+    ["based_on names", { ...decision, based_on: [1] }],
+    ["rejected lists", { ...decision, rejected: REJECTED }],
+    ["caution is", { ...decision, caution: "c" }],
+    ["amends names", { ...decision, amends: 1 }],
+    ["where is", { ...finding, where: "TODO.md" }],
+    ["reason says", { ...finding, reason: "r" }],
+    ["repair_instruction tells", { ...finding, repair_instruction: "Fix x.ts." }],
+  ];
+  for (const [meaning, row] of OPTIONAL) {
+    expect(bare).not.toContain(meaning);
+    expect(describeRows([decision, finding, row])).toContain(meaning);
+    expect(describeRows("without_notes")).toContain(meaning);
+  }
+});
+
+it("a completion the board did not let through is marked, and the one that completed the task is not", () => {
+  const db = openDb(":memory:");
+  const task = getTask(db, writerTask(db))!;
+  markPickedUp(db, task.id, AT);
+  const records = { completion_report: null, tree_context: null, task_log: { completion: COMPLETION } };
+  const marks = () => taskLogRows(db, task.id).map((row) => "not_accepted" in row);
+  reportCompletion(db, task, records, "deckhand", AT, "worker");
+  expect(marks()).toEqual([true]);
+  finishTask(db, task, records, "deckhand", AT, "worker");
+  expect(marks()).toEqual([true, false]);
 });

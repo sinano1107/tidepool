@@ -89,11 +89,11 @@ it("tools/list は taskVerbSwap が伏せない読み手にだけ note を出し
     const client = await mcpClient(t.mcpBaseUrl, task.id);
     const { tools } = await client.listTools();
     await client.close();
-    // RCA は書かないが、材料の session のメモを読む(ADR 0551 決定5)
-    const readsNotes = isRca(t.db, task.id);
+    // RCA は書かないが、材料の session のメモを読む(ADR 0551 決定5)。停止の RCA は、行動列の中のメモの位置も読む
+    const readsNotes = !isRca(t.db, task.id) ? [] : reader === "stop rca" ? ["get_current_task", "complete_rca"] : ["get_current_task"];
     const holds = !taskVerbSwap(t.db, task.id).withheld.includes("note");
     expect([reader, tools.some(({ name }) => name === "note")]).toEqual([reader, holds]);
-    if (!holds) expect([reader, tools.filter(({ description }) => /\bnotes?\b/.test(description ?? "")).map(({ name }) => name)]).toEqual([reader, readsNotes ? ["get_current_task"] : []]);
+    if (!holds) expect([reader, tools.filter(({ description }) => /\bnotes?\b/.test(description ?? "")).map(({ name }) => name)]).toEqual([reader, readsNotes]);
   }
 });
 

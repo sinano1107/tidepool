@@ -1495,7 +1495,7 @@ it("盤面の行は root と受験者の実環境の名前(workspace)と root �
   expect((await api(t.baseUrl, "GET", `/api/tasks/${root.id}`)).json).toMatchObject({ interview_room: roomOf(root.id), posed_head: head });
 });
 
-it("出題で立った受験者は対象で spawn され、PR も完了時レビューも生まれず、統合復帰した root が伏せた完了報告と木の文脈を採点完了で採点して完了する", async () => {
+it("出題で立った受験者は対象で spawn され、PR も完了時レビューも生まれず、統合復帰した root が伏せた作業記録を採点完了で採点して完了する", async () => {
   t = await boot();
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
   // ADR 0362 決定2: 受験者の fork 元は出題の head —— そこに在る settings は受験者の delta ではない
@@ -1523,7 +1523,7 @@ it("出題で立った受験者は対象で spawn され、PR も完了時レビ
   expect((await questions(t)).filter(({ id }) => id !== kept!.id)).toEqual([]);
   expect(t.github.requests).toEqual([]);
 
-  // 統合復帰: 採点の読み口(get_current_task の応答の全体)は agent 名も model id も持たない(伏せた完了報告と木の文脈)
+  // 統合復帰: 採点の読み口(get_current_task の応答の全体)は agent 名も model id も持たない(伏せた作業記録)
   await t.clock.advance(HOUR);
   expect(t.worker.started.at(-1)!.id).toBe(root.id);
   const scoringInput = (await callAsTask(t, root.id, "get_current_task", {})).content[0].text;

@@ -785,8 +785,8 @@ export type EventPayload =
       /** cause `memory` のとき名指された誤った entry の id(読んだ集合の内側、ADR 0166 決定3)。他の cause は null。 */
       wrong_memory_entries: number[] | null;
       round: "initial" | "after_rca";
-      /** 初回だけ: 判定が読んだ decision log の最後の entry の id(#1572)。判定の入力を組んだ後、commit までに異議された
-       *  task へ entry が書かれたときだけ持つ —— 無ければこの event の id より前が当時の decision log(#1572 より前の記録も同じ)。 */
+      /** 初回だけ: 判定が読んだ作業記録の最後の行の id(#1572)。判定の入力を組んだ後、commit までに異議された
+       *  task へ entry が書かれたときだけ持つ —— 無ければこの event の id より前が当時の作業記録(#1572 より前の記録も同じ)。 */
       decision_log_through?: number;
     }
   // ADR 0110 決定5 / issue #545: 人間が settings タブ / 管理MCP から実行設定(表の
@@ -1392,6 +1392,11 @@ export function latestEventOfTask<K extends EventKind>(
     .prepare("SELECT * FROM events WHERE task_id = ? AND kind = ? AND id < ? ORDER BY id DESC LIMIT 1")
     .get(taskId, kind, before);
   return row === undefined ? undefined : (parseEventRow(row) as EventRowOf<K>);
+}
+
+/** task の行が持つ報告の完了を出した記録(ADR 0466 決定6): done の task の最新の completion_reported。完了していなければ無い。 */
+export function passedCompletionId(db: Db, task: { id: string; status: TaskStatus }): number | undefined {
+  return task.status === "done" ? latestEventOfTask(db, task.id, "completion_reported")?.id : undefined;
 }
 
 /** 最新の pickup が task の checkout に書いた ref の名前と値(ADR 0457 決定3 / ADR 0481 決定6)。記録が無ければ空。 */

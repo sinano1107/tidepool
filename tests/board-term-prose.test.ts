@@ -242,6 +242,7 @@ async function renderBoardCalls() {
   const full = { memory_read: [{ id: 3, kind: "knowledge", title: "t", text: "x" }], board_text: ["## Board doctrine"], task: "do it", ...skills, rca_findings: findings, workspace_instructions: "w" };
   const attribution = new ClaudeAttributionClient({ exec });
   const behavior = new ClaudeBehaviorDraftClient({ exec });
+  const forDrafter = <I extends AttributionInput | StopAttributionInput>({ notes: _, commits: __, ...input }: I) => input;
   for (const agent_definition of definitions) {
     const objection: AttributionInput = { ...base, entry_id: 7, entry: rows[0]!, actor: "deckhand", steering: ["plan A"], agent_definition };
     const stop: StopAttributionInput = { ...base, human_stop: { reason: "r" }, agent_definition, actions: null };
@@ -250,8 +251,8 @@ async function renderBoardCalls() {
       const actions = { calls: [{ index: 0, tool: "Bash", args: null, failed: true }], decisions: [{ id: 7, position: null }], notes: [] };
       await capture(`board call: attribution, ${label}`, () => attribution.judge({ ...objection, ...extra, ...(suffix && { human_stop: { reason: "r" }, written: [] }) }, setting));
       await capture(`board call: stop attribution, ${label}`, () => attribution.judgeStop({ ...stop, ...extra, ...(suffix && { actions }) }, setting));
-      await capture(`board call: behavior draft, ${label}`, () => behavior.draft({ ...objection, ...extra, index: suffix ? "## Memory" : null }, setting));
-      await capture(`board call: stop behavior draft, ${label}`, () => behavior.draftFromStop({ ...stop, ...extra, index: suffix ? "## Memory" : null }, setting));
+      await capture(`board call: behavior draft, ${label}`, () => behavior.draft({ ...forDrafter(objection), ...extra, index: suffix ? "## Memory" : null }, setting));
+      await capture(`board call: stop behavior draft, ${label}`, () => behavior.draftFromStop({ ...forDrafter(stop), ...extra, index: suffix ? "## Memory" : null }, setting));
     }
   }
   const allocation = new ClaudeAllocationClient({ exec });

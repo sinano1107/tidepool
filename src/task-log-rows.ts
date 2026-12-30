@@ -1,6 +1,7 @@
 import type { Db } from "./db.js";
-import { listEvents, type TaskLogEntry, taskLogEntries } from "./events.js";
+import { type EventRow, listEvents, passedCompletionId, type TaskLogEntry, taskLogEntries } from "./events.js";
 import type { CompletionRecord, DecisionRecord, FactRecord, FindingRecord } from "./task-log.js";
+import type { TaskStatus } from "./task-status.js";
 
 /** A record of the task log as its readers get it, named by its event id (ADR 0551 決定1), or a decision-log row that is still one line: the
  *  memory writes, the premise breaches and the rows of the kinds of task that have not moved to the task log (決定9). What a worker had nothing
@@ -28,11 +29,28 @@ export function logRow({ id, payload }: Pick<TaskLogEntry, "id" | "payload">): L
   }
 }
 
+/** The rows of `entries`, all of one task. A completion that is not the one that completed the task (an instruction approval answered rework, say)
+ *  is marked, by one rule for every reader. */
+export function logRows(db: Db, entries: readonly TaskLogEntry[]): LogRow[] {
+  if (entries.length === 0) return [];
+  const id = entries[0]!.task_id;
+  const passed = passedCompletionId(db, { id, status: db.prepare("SELECT status FROM tasks WHERE id = ?").pluck().get(id) as TaskStatus });
+  return entries.map(logRow).map((row) => ("conclusion" in row && row.id !== passed ? { ...row, not_accepted: true } : row));
+}
+
 /** The task's log in the order it was written, before the event `before` when given. */
 export const taskLogRows = (db: Db, taskId: string, before = Number.POSITIVE_INFINITY): LogRow[] =>
-  taskLogEntries(listEvents(db, taskId))
-    .filter(({ id }) => id < before)
-    .map(logRow);
+  logRows(db, taskLogEntries(listEvents(db, taskId)).filter(({ id }) => id < before));
+
+/** A part of a task's events: those of one worker session, usually. */
+type SessionWindow = { events: readonly EventRow[]; inSession: (e: EventRow) => boolean };
+
+/** The log one session wrote, in the order it was written. */
+export const sessionLogRows = (db: Db, { events, inSession }: SessionWindow): LogRow[] => logRows(db, taskLogEntries(events).filter(inSession));
+
+/** The notes one session wrote, in the order they were written. */
+export const sessionNoteRows = ({ events, inSession }: SessionWindow): Array<{ id: number; note: string }> =>
+  events.flatMap((e) => (e.payload.kind === "note_written" && inSession(e) ? [{ id: e.id, note: e.payload.body }] : []));
 
 /** ADR 0551 決定5: only the attribution judge, an RCA and the task's own next session get the notes, so every other reader's rows do not point at them. */
 export const withoutNotes = (rows: readonly LogRow[]): LogRow[] =>
@@ -71,16 +89,19 @@ const ROW_PARTS: Array<[holds: (row: LogRow) => boolean, meaning: string]> = [
   [holding("line"), "A row's line is one entry of the decision log as its author or the board wrote it."],
   [typed, "A row without a line is a record a worker wrote when its session ended, or a human wrote to complete a task."],
   [holding("fact"), "fact is something found out."],
-  [
-    holding("decision"),
-    "decision is something decided, and why the reason for it; based_on names by id the facts it rests on, rejected the options turned down, " +
-      "caution what a reader must watch out for, and amends by id the earlier decision it changes.",
-  ],
+  [holding("decision"), "decision is something decided, and why the reason for it."],
+  [holding("based_on"), "based_on names by id the facts a decision rests on."],
+  [holding("rejected"), "rejected lists the options turned down."],
+  [holding("caution"), "caution is what a reader must watch out for because of a decision."],
+  [holding("amends"), "amends names by id the earlier decision that a decision changes."],
   [
     holding("finding"),
-    "finding is a problem found, and handling what was done with it: repair (a repair task was to fix it, as repair_instruction says), fixed, " +
-      "tracked (written down at where), left (real, and left as it is) or not_a_problem; reason says why.",
+    "finding is a problem found, and handling what was done with it: repair (a repair task was to fix it), fixed, " +
+      "tracked (written down in a place where it will be found again), left (real, and left as it is) or not_a_problem.",
   ],
+  [holding("where"), "where is the place that keeps a finding."],
+  [holding("reason"), "reason says why a finding was handled that way."],
+  [holding("repair_instruction"), "repair_instruction tells the repair task what to fix."],
   [holding("conclusion"), "conclusion is the result a completion reported, with what was checked and what was not_done."],
   [holding("not_accepted"), "not_accepted marks a completion that the board did not let through, so that the task went on."],
   NOTES,

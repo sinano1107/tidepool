@@ -732,6 +732,8 @@ it("self RCA の従った skill の節は、同じ名前と届いた文の行を
   expect(history).toContain(`#### deploy\n\n- Skill: deploy\n- Skill: deploy\n\n${fenced("Run make deploy.")}\n\n#### deploy\n\n- Skill: deploy\n\n${fenced(notice)}`);
   expect(history.split(fenced("Run make deploy."))).toHaveLength(2);
   expect(history).toContain("the output of your own command — not necessarily the skill's own text");
+  // メモを指さない記録には、決めた後に使った skill も届く(ADR 0551 帰結)
+  expect(history).toContain("(every skill of the session where an entry is a completion, is a decision or finding that names no note of that session, or could not be placed in it)");
 });
 
 it("self RCA の従った skill の節は、改行を含む出所の command を1行に収めずに囲む(ADR 0340 決定7)", async () => {

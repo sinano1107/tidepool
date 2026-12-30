@@ -433,8 +433,10 @@ async function proses(variant: Variant): Promise<Record<PromptName, string>> {
   const setting = { provider: "anthropic", model: "fable", effort: "high" } as const;
   await judge.judge({ ...input, ...variant } as AttributionInput, setting);
   await judge.judgeStop({ ...stopInput, ...variant } as StopAttributionInput, setting);
-  await drafter.draft({ ...input, index: "- a/ — b", ...variant } as BehaviorDraftInput, setting);
-  await drafter.draftFromStop({ ...stopInput, index: "- a/ — b", ...variant } as StopBehaviorDraftInput, setting);
+  // 起草は判事の入力からメモと commit を除いて受ける(ADR 0551 決定5)
+  const forDrafter = <I extends AttributionInput | StopAttributionInput>({ notes: _, commits: __, ...rest }: I) => rest;
+  await drafter.draft({ ...forDrafter({ ...input, ...variant } as AttributionInput), index: "- a/ — b", ...("index" in variant && { index: variant.index }) } as BehaviorDraftInput, setting);
+  await drafter.draftFromStop({ ...forDrafter({ ...stopInput, ...variant } as StopAttributionInput), index: "- a/ — b", ...("index" in variant && { index: variant.index }) } as StopBehaviorDraftInput, setting);
   const [judgeProse, judgeStopProse, draftProse, draftFromStopProse] = prompts as [string, string, string, string];
   return { judge: judgeProse, judgeStop: judgeStopProse, draft: draftProse, draftFromStop: draftFromStopProse };
 }
@@ -454,6 +456,7 @@ const followed = (...rows: Array<Partial<NonNullable<AttributionInput["skills_fo
 });
 const skillRow = { tool: "Skill", args: "a" };
 const commandRow = { tool: "command_execution", args: "cat .agents/skills/a/SKILL.md" };
+const typedDecision = { id: 7, decision: "Kept the old tokenizer.", why: "The tests rely on it." };
 const actions = (position: number | null): Variant => ({ actions: { calls: [], decisions: [{ id: 7, position }], notes: [] } });
 
 // ADR 0432 決定4: 一部の入力にしか要らない説明は、入力がその値を持つときだけ出る —— 値を持つ入力と持たない入力の対で言う
@@ -539,6 +542,12 @@ it.each<[string, string, Variant, Variant, PromptName[]]>([
   ["actions の null", " actions is null when the session's action sequence could not be read: judge from the rest.", { actions: null }, actions(0), ["judgeStop"]],
   ["actions の null", "; actions is null when the sequence could not be read", { actions: null }, actions(0), ["draftFromStop"]],
   ["actions.decisions の position の null", "position (the number of calls before it; null = not placed)", actions(null), actions(0), STOP],
+  // メモを指さない記録には、決めた後に読んだものも届く(ADR 0551 帰結)。起草はメモを受け取らないので、メモの語で言わない
+  ["memory_read の範囲", "read before the decision, or in its whole session, also after the decision, when the objected entry names no note of its session (memory_read)", { entry: typedDecision }, {}, ["judge"]],
+  ["memory_read の範囲", "read before the decision, or in its whole session, also after the decision, when the objected entry has no recorded time of decision (memory_read)", { entry: typedDecision }, {}, ["draft"]],
+  ["actions.decisions の位置", "; a decision or finding that names no note of its session is placed after the last call, which does not mean that it was decided at the end", { ...actions(0), task_log: [typedDecision] }, actions(0), ["judgeStop"]],
+  ["actions.decisions の位置", "; a decision or finding that has no recorded time of decision is placed after the last call, which does not mean that it was decided at the end", { ...actions(0), task_log: [typedDecision] }, actions(0), ["draftFromStop"]],
+  ["commits の null", "; null when the board has not taken the session's work yet, left work of it off the task branch, or could not read the commits", { commits: null }, { commits: [] }, JUDGES],
   ["index", "; place it under an existing branch of the index when one fits", { index: "- a/ — b" }, { index: null }, DRAFTS],
   ["index の null", " (null when it could see none)", { index: null }, { index: "- a/ — b" }, DRAFTS],
 ])("%s の説明は、入力がその値を持つときだけ prompt に出る(ADR 0432 決定4、#3937)", async (_name, sentence, withValue, without, names) => {

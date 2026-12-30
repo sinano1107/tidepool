@@ -33,15 +33,14 @@ import {
   sessionOf,
   sessionSpawnOf,
   stopJudgments,
-  taskLogEntries,
 } from "./events.js";
 import { type ExecutionSettingRow, readExecutionSettings } from "./execution-setting.js";
 import { createBehaviorCandidate, currentDeclarations, listMemoryEntries, type MemoryWriteDeps, memoryIndex, memoryScope, memoryWriteDeps, recordKnowledge, requireDecision } from "./memory.js";
 import { type Episode, type FollowedSkill, listEpisodes, projectionPending, projectSession, readPulls, readsWholeSession, skillsFollowed } from "./precedent.js";
 import type { ProcessContainers } from "./process-container.js";
 import { normalizeText, whyBlank } from "./required-text.js";
-import { sessionCommits } from "./session-commits.js";
-import { describeRows, type LogRow, logRow, rowText, taskLogRows } from "./task-log-rows.js";
+import { COMMITS_NULL, sessionCommits } from "./session-commits.js";
+import { describeRows, type LogRow, logRow, logRows, rowText, sessionLogRows, sessionNoteRows, taskLogRows, withoutNotes } from "./task-log-rows.js";
 import { isSettled } from "./task-status.js";
 import { finishTask, getTask, getTextAuthor, humanStopReason, isRca, lineageSubjectOf, listChildren, repairChildren, resolvedStopReason, type Task } from "./tasks.js";
 import { boardCallRow } from "./throttle.js";
@@ -156,8 +155,11 @@ export interface StopAttributionInput {
   rca_findings?: RcaFinding[];
 }
 
-/** 4本の prompt が説明する入力(起草は INDEX を足す)。 */
-type ExplainedInput = (AttributionInput | StopAttributionInput) & { index?: string | null };
+/** 4本の prompt が説明する入力(起草は INDEX を足し、メモと commit を持たない)。 */
+type ExplainedInput = (AttributionInput | StopAttributionInput | BehaviorDraftInput | StopBehaviorDraftInput) & { index?: string | null };
+
+/** 作業記録の決定と指摘 —— 決めた時点を、指すメモが言う行(`decidedAt`)。1行のまま残る行は、書いた時点が決めた時点である。 */
+const datedByNotes = (row: LogRow) => "decision" in row || "finding" in row;
 
 /** ADR 0432 決定4: 一部の入力にしか要らない説明は、入力がその値を持つときだけ出す。どの値で出すかはこの表1か所に置き、欄の record も
  *  4本の prompt も `explain` で引く。 */
@@ -183,11 +185,13 @@ const HOLDS = {
   skill_tool: (i) => i.skills_followed?.some((s) => s.tool === "Skill") ?? false,
   command_tool: (i) => i.skills_followed?.some((s) => s.tool === "command_execution") ?? false,
   skill_text_null: (i) => i.skills_followed?.some((s) => s.text === null) ?? false,
-  notes: (i) => i.notes.length > 0,
-  commits_null: (i) => i.commits === null,
+  notes: (i) => "notes" in i && i.notes.length > 0,
+  commits_null: (i) => "commits" in i && i.commits === null,
+  entry_dated_by_notes: (i) => "entry" in i && datedByNotes(i.entry),
+  log_dated_by_notes: (i) => i.task_log.some(datedByNotes),
   actions_null: (i) => "actions" in i && i.actions === null,
   decision_position_null: (i) => "actions" in i && (i.actions?.decisions.some((d) => d.position === null) ?? false),
-  note_position_null: (i) => "actions" in i && (i.actions?.notes.some((n) => n.position === null) ?? false),
+  note_position_null: (i) => "actions" in i && i.actions !== null && "notes" in i.actions && i.actions.notes.some((n) => n.position === null),
   index: (i) => typeof i.index === "string",
   index_null: (i) => i.index === null,
 } satisfies Record<string, (input: ExplainedInput) => boolean>;
@@ -259,14 +263,23 @@ const ACTION_PLACE_FIELDS = {
   position: "the number of calls before it",
 } satisfies Record<keyof Actions["decisions"][number] & keyof Actions["notes"][number], string>;
 
-const actionsFields = (input: ExplainedInput) =>
-  ({
+/** 決めた時点を盤面が知らない記録の言い方。メモを受け取らない読み手(起草)には、メモの語を使わない。 */
+const undated = (input: ExplainedInput) => ("notes" in input ? "names no note of its session" : "has no recorded time of decision");
+
+const actionsFields = (input: ExplainedInput) => {
+  const when = explain(input, {
+    log_dated_by_notes: `; a decision or finding that ${undated(input)} is placed after the last call, which does not mean that it was decided at the end`,
+    decision_position_null: "; null = not placed",
+    note_position_null: " (position null = not placed)",
+  });
+  return {
     calls: `the session's tool calls in order: ${fieldList(ACTION_CALL_FIELDS)}`,
     decisions:
       "places the decisions and findings of task_log in that sequence, each where it was decided: " +
-      fieldList(ACTION_PLACE_FIELDS, "", { position: explain(input, { decision_position_null: "; null = not placed" }).decision_position_null }),
-    notes: `places the notes in it by the same fields${explain(input, { note_position_null: " (position null = not placed)" }).note_position_null}`,
-  }) satisfies Record<keyof Actions, string>;
+      fieldList(ACTION_PLACE_FIELDS, "", { position: when.log_dated_by_notes + when.decision_position_null }),
+    notes: `places the notes in it by the same fields${when.note_position_null}`,
+  } satisfies Record<keyof Actions, string>;
+};
 
 /** skill の欄の文(ADR 0325 決定2・3)。harness / transcript の語は読み手に定義が無いので、worker が走った CLI と session の記録で言う
  *  (ADR 0324 決定3)。`position` は異議と停止で読み方が違うので、読み手ごとの record が文を渡す。 */
@@ -312,11 +325,15 @@ const sharedFields = (input: ExplainedInput) => ({
   workspace_instructions: "the verbatim workspace-authored instruction section the worker received at spawn (workspace_instructions)",
   task: "the task text the worker was given at its spawn (title, purpose and completion criteria; excluding board-authored context)",
   skills: `the skills the worker could see and was permitted to invoke, by who owns them (skills: ${fieldList(SKILL_SCOPE_FIELDS, "skills.")})`,
-  notes:
-    `the notes the worker wrote while it worked, each an open point or how one was answered (notes${explain(input, { notes: ": each with id, and note, its text" }).notes})`,
-  commits: `the subjects of that session's commits, oldest first (commits${explain(input, { commits_null: "; null when the board could not read them" }).commits_null})`,
   rca_findings: `${RCA_FINDINGS_RULE(input)} In each, ${RCA_FINDING_FIELDS.task_id}.`,
 } satisfies Partial<Record<keyof AttributionInput & keyof StopAttributionInput, string>>);
+
+/** 帰責の判事だけが受け取る欄(ADR 0551 決定5)。 */
+const judgeFields = (input: AttributionInput | StopAttributionInput) => ({
+  notes:
+    `the notes the worker wrote while it worked, each an open point or how one was answered (notes${explain(input, { notes: ": each with id, and note, its text" }).notes})`,
+  commits: `the subjects of that session's commits, oldest first (commits${explain(input, { commits_null: `; ${COMMITS_NULL}` }).commits_null})`,
+} satisfies Record<JudgeOnly, string>);
 
 /** 入力が運ぶ行(RCA の所見の行も)が要る説明だけを出す(ADR 0432 決定4)。 */
 const rowsRule = (input: ExplainedInput) =>
@@ -324,18 +341,20 @@ const rowsRule = (input: ExplainedInput) =>
 
 const memoryRead = (before: string) => `the memory entries the worker read before ${before} (memory_read), each with ${fieldList(MEMORY_ENTRY_FIELDS)}`;
 
-export const attributionInputFields = (input: AttributionInput) => ({
+const objectionFields = (input: AttributionInput | BehaviorDraftInput) => ({
   ...sharedFields(input),
   entry_id: "entry_id is the objected entry's id, the same as entry.id.",
   entry: "the objected entry (entry)",
   actor: OBJECTION_ACTOR_RULE,
   steering: "the steering comments the human left on it (steering)",
   task_log: `task_log is the task's log as it stood at the time, in the order it was written. ${rowsRule(input)}`,
-  memory_read: memoryRead("the decision"),
+  memory_read: memoryRead(
+    `the decision${explain(input, { entry_dated_by_notes: `, or in its whole session, also after the decision, when the objected entry ${undated(input)}` }).entry_dated_by_notes}`,
+  ),
   human_stop: OBJECTION_HUMAN_STOP_RULE,
   written: OBJECTION_WRITTEN_RULE,
   skills_followed:
-    "the skills the worker used before the objected entry, or in the whole session when the entry is its completion or a record that names no note (skills_followed), " +
+    `the skills the worker used before the objected entry, or in the whole session when the entry is its completion or a record that ${undated(input)} (skills_followed), ` +
     followedSkill(
       input,
       "its index among the session's tool calls" +
@@ -343,19 +362,26 @@ export const attributionInputFields = (input: AttributionInput) => ({
           skill_position_null: "; null when the objected entry could not be placed among them, and the list then holds every skill the session used",
         }).skill_position_null,
     ),
-} satisfies Record<keyof AttributionInput, string>);
+} satisfies Record<Exclude<keyof AttributionInput, JudgeOnly>, string>);
 
-export const stopAttributionInputFields = (input: StopAttributionInput) => {
+export const attributionInputFields = (input: AttributionInput) =>
+  ({ ...objectionFields(input), ...judgeFields(input) }) satisfies Record<keyof AttributionInput, string>;
+
+const stopFields = (input: StopAttributionInput | StopBehaviorDraftInput) => {
   const actions = actionsFields(input);
   return {
     ...sharedFields(input),
     human_stop: "human_stop.reason is the human's testimony of why",
     task_log: `task_log is the session's whole log, in the order it was written. ${rowsRule(input)}`,
     memory_read: memoryRead("the stop"),
-    actions: `its action sequence (actions): actions.calls lists ${actions.calls}; actions.decisions ${actions.decisions}; actions.notes ${actions.notes}`,
+    actions:
+      `its action sequence (actions): actions.calls lists ${actions.calls}; actions.decisions ${actions.decisions}` + ("notes" in input ? `; actions.notes ${actions.notes}` : ""),
     skills_followed: `the skills the worker used in the session (skills_followed), ${followedSkill(input, "its index in actions.calls")}`,
-  } satisfies Record<keyof StopAttributionInput, string>;
+  } satisfies Record<Exclude<keyof StopAttributionInput, JudgeOnly>, string>;
 };
+
+export const stopAttributionInputFields = (input: StopAttributionInput) =>
+  ({ ...stopFields(input), ...judgeFields(input) }) satisfies Record<keyof StopAttributionInput, string>;
 
 /** 帰責の構造化出力 —— 保存する値は `cause` と、`memory` のときだけ誤った entry の id 列(ADR 0115 決定1 / ADR 0166 決定3)。
  *  evidence は散文。client の出力は門(`gate`)を通してから event に載る。 */
@@ -385,18 +411,22 @@ export interface AttributionClient {
   judgeStop(input: StopAttributionInput, setting: BoardCallSetting): Promise<BoardCallAnswer<AttributionJudgment>>;
 }
 
-/** Behavior candidate 起草の Board call に渡す入力(ADR 0120 決定1(b)(c)): 帰責と同じ材料に、
- *  workspace の定義つき INDEX(spawn 注入と同じ節。見える approved が無ければ null)を足す。 */
-export interface BehaviorDraftInput extends AttributionInput {
+/** 判事だけに届く欄: session のメモと commit(ADR 0551 決定5)。 */
+type JudgeOnly = "notes" | "commits";
+
+/** Behavior candidate 起草の Board call に渡す入力(ADR 0120 決定1(b)(c)): 帰責と同じ材料からメモと commit を除き、
+ *  workspace の定義つき INDEX(spawn 注入と同じ節。見える approved が無ければ null)を足す。行もメモを指さない。 */
+export interface BehaviorDraftInput extends Omit<AttributionInput, JudgeOnly> {
   index: string | null;
 }
 
-/** 停止の帰責からの起草に渡す入力(ADR 0310 決定4): 停止の判事と同じ欄(第2回なら rca_findings つき)に INDEX を足す。 */
-export interface StopBehaviorDraftInput extends StopAttributionInput {
+/** 停止の帰責からの起草に渡す入力(ADR 0310 決定4): 停止の判事と同じ欄(第2回なら rca_findings つき)からメモと commit を除き、INDEX を足す。 */
+export interface StopBehaviorDraftInput extends Omit<StopAttributionInput, JudgeOnly | "actions"> {
+  actions: Omit<NonNullable<StopAttributionInput["actions"]>, "notes"> | null;
   index: string | null;
 }
 
-/** 起草の入力は帰責の入力に INDEX を足すだけ —— record も親の record に `index` の1文を足す(ADR 0324 決定1)。branch / definition の
+/** 起草の入力は帰責の入力からメモと commit を除いて INDEX を足すだけ —— record も親の record に `index` の1文を足す(ADR 0324 決定1)。branch / definition の
  *  意味はここに書かない: `index` の値は spawn 注入と同じ節で、冒頭の `INJECTION_PREAMBLE`(memory.ts)が「各行は branch とその
  *  definition(そこに何が filed されるか)」と定義する —— 入力の中身が意味を語る語(ADR 0324 決定3、#2684)。null のとき preamble も
  *  来ないが、prompt が branch を使うのは「既存の branch の下に置け」の1か所で、index が無ければ乗る判断も無い。視界は spawn 注入と
@@ -405,9 +435,9 @@ export interface StopBehaviorDraftInput extends StopAttributionInput {
 const indexField = (input: ExplainedInput) =>
   `The index is the memory branches the worker could see, with their definitions${explain(input, { index_null: " (null when it could see none)" }).index_null}.`;
 export const behaviorDraftInputFields = (input: BehaviorDraftInput) =>
-  ({ ...attributionInputFields(input), index: indexField(input) }) satisfies Record<keyof BehaviorDraftInput, string>;
+  ({ ...objectionFields(input), index: indexField(input) }) satisfies Record<keyof BehaviorDraftInput, string>;
 export const stopBehaviorDraftInputFields = (input: StopBehaviorDraftInput) =>
-  ({ ...stopAttributionInputFields(input), index: indexField(input) }) satisfies Record<keyof StopBehaviorDraftInput, string>;
+  ({ ...stopFields(input), index: indexField(input) }) satisfies Record<keyof StopBehaviorDraftInput, string>;
 
 /** 起草の構造化出力。宛先 `worker` / `all` は `preference` のときだけ読まれる。 */
 export interface BehaviorDraft {
@@ -568,7 +598,7 @@ async function fireSpan<C, I, A, R>(
 /** commit の前半(spec #563「commit の流れ」): open session の異議されたエントリを
  *  1度だけ集め、Board call を並列に問う。transaction の外で待ち、結果の map を持って
  *  従来の transaction に入る。撃てなかった・撃って失敗した entry は map に載らず(判断ではない)、
- *  判定には入力を組んだときに読んだ 作業記録の切れ目を添える(#1572)。
+ *  判定には入力を組んだときに読んだ作業記録の切れ目を添える(#1572)。
  *  失敗だけが `objection_attribution_failed`(round = initial)に残る(行の拒否と認証失敗は Quarantine に回し失敗に数えない、ADR 0202・0205)。初回は撃ち直さない ——
  *  その entry は未帰責のまま RCA に倒れ、第2回が拾う(ADR 0168 決定1・2)。ここからは投げない ——
  *  帰責の障害は commit を止めない。 */
@@ -589,7 +619,7 @@ export async function attributeObjections(
         build: () => ({
           input: {
             entry_id: o.entry.id,
-            entry: logRow(o.entry),
+            entry: logRows(db, [o.entry])[0]!,
             actor: o.entry.actor_id,
             steering: o.comments,
             task_log: taskLogRows(db, o.entry.task_id),
@@ -679,8 +709,8 @@ async function attributeSecondRound(db: Db, deps: RetrospectiveCallDeps, objecte
   });
 }
 
-/** 第2回の入力: 当時の作業記録 は異議群の初回の判定が読んだ範囲(未帰責なら覆う子の登録より前)で切り、
- *  覆う RCA 子の記録 を足す。起草の撃ち直しも同じ出所から組む。 */
+/** 第2回の入力: 当時の作業記録は異議群の初回の判定が読んだ範囲(未帰責なら覆う子の登録より前)で切り、
+ *  覆う RCA 子の記録を足す。起草の撃ち直しも同じ出所から組む。 */
 function secondRoundInput(db: Db, deps: SessionRecordDeps, objectedId: string, attribution: SecondRoundSource): AttributionInput {
   const [initial] = listEvents(db, objectedId).flatMap((e) =>
     e.payload.kind === "objection_attributed" && e.payload.round === "initial" &&
@@ -762,7 +792,7 @@ function registerStopRcas(db: Db, taskId: string, stopId: number, worker: string
 function stopInput(db: Db, deps: SessionRecordDeps, { task_id, stop, session }: StopTarget, round: AttributionRound): StopAttributionInput {
   return {
     human_stop: { reason: humanStopReason(db, stop.payload) },
-    ...sessionRecord(deps, session),
+    ...sessionRecord(db, deps, session),
     ...readsIn(db, deps.recordDir, stop, session),
     ...stopSkills(db, deps.recordDir, session.spawned, stop),
     actions: sessionActions(db, session.spawned.id),
@@ -790,14 +820,17 @@ function sessionActions(db: Db, spawnedId: number): StopAttributionInput["action
 }
 
 /** session が残した記録の全部(ADR 0551 決定5): 作業記録・メモ・commit の題。 */
-function sessionRecord(deps: SessionRecordDeps, { events, spawned, inSession }: Session): Pick<StopAttributionInput, "task_log" | "notes" | "commits"> {
+function sessionRecord(db: Db, deps: SessionRecordDeps, session: Session): Pick<StopAttributionInput, "task_log" | "notes" | "commits"> {
   return {
-    task_log: taskLogEntries(events).filter(inSession).map(logRow),
-    notes: events.flatMap((e) => (e.payload.kind === "note_written" && inSession(e) ? [{ id: e.id, note: e.payload.body }] : [])),
+    task_log: sessionLogRows(db, session),
+    notes: sessionNoteRows(session),
     // 宣言は commit を読むときにだけ引く —— 読めない registry は commit の読みの失敗で、判定を止めない
-    commits: sessionCommits((name) => currentDeclarations(deps)(name), events, spawned),
+    commits: sessionCommits((name) => currentDeclarations(deps)(name), session.events, session.spawned),
   };
 }
+
+/** 起草に渡す判事の入力: メモと commit を除き、行もメモを指さない(ADR 0551 決定5)。 */
+const forDrafter = <I extends AttributionInput | StopAttributionInput>({ notes: _, commits: __, ...input }: I) => ({ ...input, task_log: withoutNotes(input.task_log) });
 
 /** 停止の判事の skill の欄(ADR 0325 決定3): 投影の決着を待った保存済みの Episode から、本文は transcript から読む。 */
 function stopSkills(db: Db, recordDir: string | undefined, spawned: EventRowOf<"worker_spawned">, stop: EventRow): Pick<StopAttributionInput, "skills" | "skills_followed"> {
@@ -964,7 +997,7 @@ function objectionInput(db: Db, deps: SessionRecordDeps, attribution: SecondRoun
   if (!isWorkerEvent(entry)) throw new DomainError(`entry ${entry.id} was not written by a worker session`);
   return {
     entry_id: entry.id,
-    entry: logRow(entry),
+    entry: logRows(db, [entry])[0]!,
     actor: entry.actor_id,
     steering: objectionsById(db, entry.id, attribution.objection_event_ids).map((o) => o.comment),
     task_log: taskLogRows(db, entry.task_id, before),
@@ -982,12 +1015,12 @@ function objectionSessionFields(db: Db, deps: SessionRecordDeps, entry: WorkerLo
   if (!session) return { notes: [], commits: null, memory_read: [], agent_definition: null, board_text: [], task: null, skills: null, skills_followed: null };
   const { stopped } = session;
   // 作業記録は、session の分だけでなく task の当時の全部を呼び手が渡す
-  const { notes, commits } = sessionRecord(deps, { events, ...session });
+  const { notes, commits } = sessionRecord(db, deps, { events, ...session });
   return {
     notes,
     commits,
     ...sessionReads(db, deps.recordDir, entry, { events, ...session }),
-    // 人間の証言は 作業記録の切れ目で切らず、生で読む(ADR 0308 決定1)。
+    // 人間の証言は作業記録の切れ目で切らず、生で読む(ADR 0308 決定1)。
     ...(stopped && { human_stop: { reason: humanStopReason(db, stopped.payload) } }),
   };
 }
@@ -1056,7 +1089,7 @@ function memoryBodies(db: Db, ids: number[]): AttributionInput["memory_read"] {
   });
 }
 
-/** 異議の帰責から起草する(issue #617): 学ぶのは異議されたエントリの書き手、入力は帰責と同じ材料(第2回なら RCA の findings つき)。 */
+/** 異議の帰責から起草する(issue #617): 学ぶのは異議されたエントリの書き手、入力は帰責と同じ材料からメモと commit を除いたもの(第2回なら RCA の findings つき)。 */
 async function draftBehaviorCandidate(db: Db, deps: RetrospectiveCallDeps, attribution: Attribution, now: () => Date): Promise<void> {
   const entry = requireLogEntry(db, attribution.entry_id);
   await draftCandidate(db, deps, {
@@ -1065,13 +1098,13 @@ async function draftBehaviorCandidate(db: Db, deps: RetrospectiveCallDeps, attri
     worker: entry.actor_id,
     material: { log_entry_id: entry.id },
     prepare: () => {
-      const input = attribution.round === "initial" ? objectionInput(db, deps, attribution, readCut(attribution)) : secondRoundInput(db, deps, entry.task_id, attribution);
-      return (client, index, setting) => client.draft({ ...input, index }, setting);
+      const input = forDrafter(attribution.round === "initial" ? objectionInput(db, deps, attribution, readCut(attribution)) : secondRoundInput(db, deps, entry.task_id, attribution));
+      return (client, index, setting) => client.draft({ ...input, entry: withoutNotes([input.entry])[0]!, index }, setting);
     },
   }, now);
 }
 
-/** 停止の帰責から起草する(ADR 0310 決定4): 学ぶのは止められた session の worker、入力は停止の判事と同じ欄(第2回なら RCA の所見つき)、失敗 event は停止を `stop_event_id` で指す。 */
+/** 停止の帰責から起草する(ADR 0310 決定4): 学ぶのは止められた session の worker、入力は停止の判事の欄からメモと commit を除いたもの(第2回なら RCA の所見つき)、失敗 event は停止を `stop_event_id` で指す。 */
 async function draftStopBehaviorCandidate(db: Db, deps: RetrospectiveCallDeps, target: StopTarget, judgment: EventRowOf<"stop_attributed">, now: () => Date): Promise<void> {
   const { cause, round } = judgment.payload;
   const worker = target.session.spawned.actor_id;
@@ -1082,8 +1115,8 @@ async function draftStopBehaviorCandidate(db: Db, deps: RetrospectiveCallDeps, t
     worker,
     material: { stop_event_id: target.stop.id },
     prepare: () => {
-      const input = stopInput(db, deps, target, round);
-      return (client, index, setting) => client.draftFromStop({ ...input, index }, setting);
+      const { actions, ...input } = forDrafter(stopInput(db, deps, target, round));
+      return (client, index, setting) => client.draftFromStop({ ...input, actions: actions && { calls: actions.calls, decisions: actions.decisions }, index }, setting);
     },
   }, now);
 }
@@ -1186,7 +1219,7 @@ function learnsInScope(db: Db, declarations: Declarations, taskId: string, scope
   return declaredSight(declarations).inSight(taskRecordOf(db, taskId, scope));
 }
 
-/** 初回の帰責の判定が読んだ 作業記録の切れ目(この event id より前、#1572)。 */
+/** 初回の帰責の判定が読んだ作業記録の切れ目(この event id より前、#1572)。 */
 const readCut = (initial: Attribution) => (initial.decision_log_through === undefined ? initial.id : initial.decision_log_through + 1);
 
 const LEARNING_CAUSES: readonly Cause[] = ["capability", "preference", "task_ambiguity", "missing_information"];
@@ -1310,9 +1343,12 @@ export function stopMaterialActions(db: Db, reviewId: string): { actions: StopAt
   return stop && { actions: sessionActions(db, stoppedSession(db, stop).spawned.id) };
 }
 
-/** RCA の get_current_task に注入する、材料の行か停止の session ごとの記録の全部(ADR 0551 決定5)。`material` はその session の材料の id。session の
- *  spawn が引けない材料は載らない。 */
-export function rcaMaterialSessions(db: Db, deps: SessionRecordDeps, reviewId: string) {
+/** 材料の session 1つの記録 —— 応答が続くときは、その応答に載る分の欄だけを持つ。`material` はその session の材料の id で、session を名指す。 */
+type MaterialSession = { material: number[] } & Partial<Pick<StopAttributionInput, "task_log" | "notes" | "commits">>;
+
+/** RCA の get_current_task に注入する、材料の行か停止の session ごとの記録の全部(ADR 0551 決定5)を、記録・メモ・commit の1件ずつに分けた行(ADR 0195:
+ *  1つの session が応答予算を超えても続きで読めるように)。空か null の欄は session の先頭の行が持つ —— 欄が無ければ、その行は別の応答にある。session の spawn が引けない材料は載らない。 */
+export function rcaMaterialRows(db: Db, deps: SessionRecordDeps, reviewId: string): Array<{ id: string; entry: MaterialSession }> {
   const sessions = new Map<number, { material: Set<number>; anchor: EventRow }>();
   for (const { anchor, spawned } of rcaMaterialAnchors(db, reviewId)) {
     if (!spawned) continue;
@@ -1320,10 +1356,35 @@ export function rcaMaterialSessions(db: Db, deps: SessionRecordDeps, reviewId: s
     sessions.set(spawned.id, found);
     found.material.add(anchor.id);
   }
-  return [...sessions.values()].map(({ material, anchor }) => {
+  return [...sessions].flatMap(([spawnedId, { material: ids, anchor }]) => {
+    const material = [...ids].sort((a, b) => a - b);
     const events = listEvents(db, anchor.task_id!);
-    return { material: [...material].sort((a, b) => a - b), ...sessionRecord(deps, { events, ...sessionOf(events, anchor)! }) };
+    const { task_log, notes, commits } = sessionRecord(db, deps, { events, ...sessionOf(events, anchor)! });
+    const row = (key: string | number, fields: Omit<MaterialSession, "material">) => ({ id: `material_session:${spawnedId}:${key}`, entry: { material, ...fields } });
+    return [
+      row("start", { ...(task_log.length === 0 && { task_log }), ...(notes.length === 0 && { notes }), ...(!commits?.length && { commits }) }),
+      ...task_log.map((record) => row(record.id, { task_log: [record] })),
+      ...notes.map((note) => row(note.id, { notes: [note] })),
+      ...(commits ?? []).map((subject, i) => row(`commit:${i}`, { commits: [subject] })),
+    ];
   });
+}
+
+/** 1つの応答に載った行を、session ごとの記録に戻す。 */
+export function joinMaterialRows(entries: readonly MaterialSession[]): MaterialSession[] {
+  const out: MaterialSession[] = [];
+  for (const { material, task_log, notes, commits } of entries) {
+    const last = out.at(-1);
+    // 1つの材料は1つの session にだけ属す
+    if (last?.material[0] !== material[0]) {
+      out.push({ material, ...(task_log && { task_log }), ...(notes && { notes }), ...(commits !== undefined && { commits }) });
+      continue;
+    }
+    if (task_log) last!.task_log = [...(last!.task_log ?? []), ...task_log];
+    if (notes) last!.notes = [...(last!.notes ?? []), ...notes];
+    if (commits) last!.commits = [...(last!.commits ?? []), ...commits];
+  }
+  return out;
 }
 
 /** 停止した session: 止められた task の event と、その停止を覆う spawn(停止は必ず spawn の後に書かれる)。 */

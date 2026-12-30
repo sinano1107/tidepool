@@ -8,7 +8,7 @@ import { type Db, MEMORY_FTS_DDL, MEMORY_FTS_TOKEN_CLASS, MEMORY_FTS_TOKENIZER, 
 import { type Declaration, type Declarations, type DeclaredSight, declaredSight, type Recorded, standingCommit } from "./declarations.js";
 import { getDisplayLanguage, SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
-import { appendEvent, currentAttributions, type EventOrigin, type EventPayload, type EventRow, type EventRowOf, getEvent, isObjectableEntry, latestEventOfTask, listEvents, listEventsOfKinds, sessionOf, sessionSpawnOf, stopJudgments, taskLogEntries } from "./events.js";
+import { appendEvent, currentAttributions, type EventOrigin, type EventPayload, type EventRow, type EventRowOf, getEvent, isObjectableEntry, latestEventOfTask, listEvents, listEventsOfKinds, sessionOf, sessionSpawnOf, stopJudgments } from "./events.js";
 import { protectedCommitSource, recordedForm } from "./github-auth.js";
 import {
   attributionParts,
@@ -41,7 +41,7 @@ import { requiredTextSchema } from "./required-text-schema.js";
 import { type Packed, packItems, readPosition } from "./response-budget.js";
 import { type RegistryAgent, routingMaterial } from "./routing-review.js";
 import { changeSetting } from "./setting-change.js";
-import { type LogRow, logRow, rowText, withoutNotes } from "./task-log-rows.js";
+import { type LogRow, logRow, logRows, rowText, sessionLogRows, withoutNotes } from "./task-log-rows.js";
 import { ancestorsSql, derivedWorkspace, getTask, humanStopReason, INTERVIEW_TREE_SQL, interviewTargets, lineageSubjectOf, listChildren, type MemoryProposal, metaReviewSubjectOf, type QuestionProposal, registerTask, settleQuestionAsObserved, subtreeSql, type Task, type TierRef } from "./tasks.js";
 import { entryObjections, objectionsById } from "./triage.js";
 import { copiedOriginalLanguage } from "./webui-rules.js";
@@ -2917,12 +2917,12 @@ function precedentRows(db: Db, window: MetaReviewWindow, readerSubject: MetaRevi
       agent: spawned?.actor_id ?? null,
       worker_spawned_event_id: spawned?.id ?? null,
       decision_event_id: id,
-      entry: withoutNotes([logRow(entry)])[0]!,
+      entry: withoutNotes(logRows(db, [entry]))[0]!,
       displayed: displayed.has(id),
       objections: entryObjections(db, [id]).map((o) => o.comment),
       cause: judged.get(id)?.cause ?? null,
       wrong_memory_entries: judged.get(id)?.wrong_memory_entries ?? null,
-      task_log: session ? sessionLog(events.filter(session.inSession)) : [],
+      task_log: session ? sessionLog(db, events, session.inSession) : [],
       pr_merged: mergedPr(db, entry.task_id),
       memory_entries_read: episode ? entriesReadBefore(episode, events, id) : null,
       memory_entries_seen: episode ? entriesSeenBefore(episode, events, id) : null,
@@ -2936,8 +2936,8 @@ function precedentRows(db: Db, window: MetaReviewWindow, readerSubject: MetaRevi
 type MemoryCase = { task_log: string[]; human_stop?: { reason: string } } & ({ decision: string; steering: string[] } | { decision?: undefined });
 
 /** session の記録(判断の行・作業記録・完了)。記憶の書き込みと前提の破綻の行は、session の仕事の経緯ではないので入れない。 */
-const sessionLog = (events: readonly EventRow[]): LogRow[] =>
-  withoutNotes(taskLogEntries(events).filter(({ kind }) => kind !== "memory_written" && kind !== "premise_breached").map(logRow));
+const sessionLog = (db: Db, events: readonly EventRow[], inSession: (e: EventRow) => boolean): LogRow[] =>
+  withoutNotes(sessionLogRows(db, { events: events.filter(({ kind }) => kind !== "memory_written" && kind !== "premise_breached"), inSession }));
 
 /** 出所から case を描く。帰責 event は異議された entry へ辿る。事例に辿れない出所(commit、自身の作成
  *  event など)は null。decision 種別の出所は書き手(meta-review)自身の推論で事例ではないので null —— RCA / Board call の
@@ -2992,7 +2992,7 @@ function caseSession(db: Db, anchor: EventRow): { log: LogRow[]; stopped?: Event
   if (anchor.task_id === null) return { log: [] };
   const events = listEvents(db, anchor.task_id);
   const session = sessionOf(events, anchor);
-  return session ? { log: sessionLog(events.filter(session.inSession)), stopped: session.stopped } : { log: [] };
+  return session ? { log: sessionLog(db, events, session.inSession), stopped: session.stopped } : { log: [] };
 }
 
 /** id で本文を読む(ADR 0167)。無効化済みの id は本文が同じ後継(`path_moved` の鎖・復元の複製)を見える行の内側でたどり、

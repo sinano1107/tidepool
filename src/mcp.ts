@@ -76,10 +76,11 @@ import {
 } from "./registry.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { nextDescription, packItems, readPosition } from "./response-budget.js";
-import { completeRca, materialStop, proposeFromMaterial, rcaMaterial, rcaMaterialSessions, stopMaterialActions } from "./retrospective.js";
+import { completeRca, joinMaterialRows, materialStop, proposeFromMaterial, rcaMaterial, rcaMaterialRows, stopMaterialActions } from "./retrospective.js";
 import { type EffectiveAuthority, effectiveAuthority, roleOfTask } from "./role.js";
 import { completeRoutingReview, listAllocations, listRoutingCells, listRoutingShadow, proposeRoutingChange, readRoutingSettings, routingRepairVerbs } from "./routing-review.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
+import { COMMITS_NULL } from "./session-commits.js";
 import type { Slot } from "./slot.js";
 import { createStatelessMcpRouter, wrapEveryVerb } from "./stateless-mcp.js";
 import type { SubagentCount } from "./subagent-ledger.js";
@@ -1047,6 +1048,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       },
     ];
 
+  const readsMaterial = attributedTaskId !== null && isRca(deps.db, attributedTaskId);
   server.registerTool(
     "get_current_task",
     {
@@ -1058,13 +1060,15 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "An interrupted_by_limit is an earlier session of the task whose history lists it, cut off by a limit before it finished: limit is usage for a model usage limit, " +
         "and otherwise names a resource: the session reached the limit the board sets on it for one session, and amount_at_that_time is that limit as it was then, which may have changed since; session_records is the records the board keeps of a session, such as its transcript. " +
         (withheld.includes("note") ? "" : "A note is an open point this task wrote down with the note verb, or how one was answered. ") +
-        (attributedTaskId !== null && isRca(deps.db, attributedTaskId)
+        (readsMaterial
           ? "material_sessions holds the record of each session your material comes from: material is the ids of that material, task_log the log the session " +
-            `wrote, notes the open points the worker wrote down while it worked and how they were answered, and commits the subjects of its commits (null when the board could not read them). ${describeRows("any")} `
+            `wrote, notes the open points the worker wrote down while it worked and how they were answered, and commits the subjects of its commits (${COMMITS_NULL}). ` +
+            "Each record, note and commit is one row. A session whose rows continue into the next response repeats its material there, a session's field is left out of a response " +
+            `that holds no row of it, and a response with no such row has no material_sessions. ${describeRows("any")} `
           : "") +
         (attributedTaskId !== null && listExaminees(deps.db, attributedTaskId).length > 0 ? `An answer's task_log is the log its worker wrote. ${describeRows("without_notes")} ` : "") +
         "The histories and github_writes are read in rows: each child of a decision is one row (a decision without children is one row), and every other entry is " +
-        "one row; the parent's rows come first, then github_writes, then this task's history. " +
+        `one row; the parent's rows come first, then ${readsMaterial ? "material_sessions, then " : ""}github_writes, then this task's history. ` +
         "github_writes lists the gh_issue_create, gh_issue_comment and gh_issue_edit calls that wrote to an issue or tried a dependency edge: those of this task's earlier sessions; " +
         "for a completion review, also the reviewed task's; for a repair task of a completion review, also that review's and the reviewed task's, and so on up a chain of repairs. " +
         "edits lists each field an issue edit wrote, or failed to write after another field landed, and dependencies each edge a call tried to add or remove (waiting_issue waits for blocking_issue); " +
@@ -1083,8 +1087,10 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         const parent = parentId ? (getTask(deps.db, parentId) ?? null) : null;
         // 親の history の後に task の history を、decision の子ごとの行で1列に詰める(ADR 0195)。境目の鍵は行の event id。verb で書いたものの一覧
         // (ADR 0450 決定7)は session の間に増えないので、末尾に伸びる task の history の前に置く —— 鍵は event id と衝突しない文字列
-        const rows: Array<{ id: number | string; entry: object; decision?: number; list: "parent.history" | "github_writes" | "history" }> = [
+        const rows: Array<{ id: number | string; entry: object; decision?: number; list: "parent.history" | "material_sessions" | "github_writes" | "history" }> = [
           ...(parent ? taskHistoryRows(deps.db, parent.id, task.id).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "parent.history" as const })) : []),
+          // ADR 0551 決定5: RCA には、材料の session の作業記録・メモ・commit の題
+          ...(readsMaterial ? rcaMaterialRows(deps.db, deps, task.id).map((row) => ({ ...row, list: "material_sessions" as const })) : []),
           ...githubWritesShownTo(deps.db, task, deps.slot.currentSessionId!).map(({ id, ...entry }) => ({ id: `github_write:${id}`, entry, list: "github_writes" as const })),
           ...taskHistoryRows(deps.db, task.id).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "history" as const })),
         ];
@@ -1103,22 +1109,23 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             // ADR 0310 決定4: 材料が停止の RCA には止められた session の行動列(無条件に読むので注入、ADR 0180)
             ...stopMaterialActions(deps.db, task.id),
             // ADR 0322 決定4: purpose の散文が名指す材料の id を、complete_rca の引数と同じ名前で
-            // ADR 0551 決定5: 材料の session の作業記録・メモ・commit の題
-            ...(isRca(deps.db, task.id) && { material: rcaMaterial(deps.db, task.id), material_sessions: rcaMaterialSessions(deps.db, deps, task.id) }),
+            ...(readsMaterial && { material: rcaMaterial(deps.db, task.id) }),
             // ADR 0272 決定3 / ADR 0279 決定4: 修理子の射程(spawn の文面と同じ1行)。帰り先の無い task には何も足さない(ADR 0301 決定5)
             ...(isRepairType(task.type) && { [task.type]: REPAIR_NOTICES[task.type] }),
             // ADR 0321: 親の文面も pickup で凍結される。verb は issue も行の文面も読み直さない。
             // ADR 0466 決定9: 親の行の成果(通した完了報告・木の文脈・報告の後に盤面が戻した指示の file)は1つの描画で
             parent: parent && { id: parent.id, ...deps.slot.parentBriefing, ...passedCompletionView(parent) },
           };
-        const packed = packItems(read, [...(parent ? ["parent.history"] : []), "github_writes", "history"], rows.map((row) => row.entry), envelope || {}, {
+        const packed = packItems(read, [...(parent ? ["parent.history"] : []), ...(readsMaterial ? ["material_sessions"] : []), "github_writes", "history"], rows.map((row) => row.entry), envelope || {}, {
           keyOf: (_, i) => rows[i]!.id,
           listOf: (_, i) => rows[i]!.list,
-        }) as { parent?: { history: HistoryRow["entry"][] }; github_writes?: object[]; history: HistoryRow["entry"][] };
+        }) as { parent?: { history: HistoryRow["entry"][] }; material_sessions?: Parameters<typeof joinMaterialRows>[0]; github_writes?: object[]; history: HistoryRow["entry"][] };
         // 同じ decision の子の行を1つの decision に戻す —— 応答は縮むだけ。切れた1件(partial)は複製なので戻す相手が無い
         const join = (entries: HistoryRow["entry"][]) => joinHistory(entries.map((entry) => ({ decision: rowOf.get(entry)?.decision, entry })));
         if (packed.parent) packed.parent.history = join(packed.parent.history);
         packed.history = join(packed.history);
+        if (packed.material_sessions) packed.material_sessions = joinMaterialRows(packed.material_sessions);
+        if (packed.material_sessions?.length === 0) delete packed.material_sessions;
         if (packed.github_writes?.length === 0) delete packed.github_writes;
         // 続きで親の history を読み終えたら親の欄ごと載せない(続きの最初の item は必ず載るので、空なら読み終えている)
         if (read.at !== undefined && packed.parent?.history.length === 0) delete packed.parent;
@@ -1545,8 +1552,10 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         description: "Complete this RCA, in one call. " +
           (stopRca
             ? "Your review was opened on a human stop (its id is material in get_current_task; get_current_task's actions is " +
-              "that session's action sequence — calls are its tool calls in order with a failed mark, decisions place each logged decision among " +
-              "them, and null means the session left no readable sequence): findings is one finding {material: [the stop id], root_cause: one line}. A missing, repeated or " +
+              "that session's action sequence — calls are its tool calls in order with a failed mark; decisions and notes place, among those calls, the decisions and findings " +
+              "of task_log and the notes in material_sessions, each by its id there; position is the number of calls before it, where a decision or finding stands at the latest " +
+              "note it names, or, when it names no note of its session, after the last call, which does not mean that it was decided at the end; a null position means that the " +
+              "board could not place it; and actions null means the session left no readable sequence): findings is one finding {material: [the stop id], root_cause: one line}. A missing, repeated or " +
               "other id is refused, named by id, and nothing is recorded. "
             : "findings groups the objected entries your review was opened on (their ids are material in get_current_task) by root cause: " +
               "each finding is {material: [entry ids], root_cause: one line}, and every material entry goes in exactly one finding. A missing, " +
@@ -1960,7 +1969,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "and the allocation reviews of its sessions, in the order they happened. " +
           `The rows of its log are the records themselves. ${describeRows("without_notes")} ` +
           "A task that is not an evidence task of this Interview is refused. " +
-          nextDescription("read_evidence_history", "history rows"), "premiseBreach", "interview"),
+          nextDescription("read_evidence_history", "history rows"), "objection", "premiseBreach", "interview"),
         inputSchema: { task_id: requiredTextSchema.optional(), next },
       },
       async (input) =>
@@ -2212,7 +2221,8 @@ function registerPrecedentRead(server: McpServer, deps: McpDeps, run: MetaReview
     {
       description: withDefinitions("List the objected log entries from past worker sessions — decisions, findings, completions, premise breaches and memory writes — whose objections were attributed: " +
         "the entry, objections and their attributed cause, the log of its session (task_log), whether its pull request was merged, and the memory entry ids read (memory_entries_read) and seen (memory_entries_seen) " +
-        "before the entry was decided (null when the session has no projected transcript). " +
+        "before the entry was decided (null when the session has no projected transcript). For a decision or finding whose time of decision the board does not know, " +
+        "the two lists hold what the whole session read and saw, also after it was decided; the rows do not show which these are. " +
         `${describeRows("without_notes")} ` +
         "When the cause is memory, wrong_memory_entries names the ids of the entries the worker read and followed that were wrong; otherwise it is null. " +
         "Rows are limited to your subject: a routing meta-review or routing repair sees the rows of routing meta-reviews and their children, a memory meta-review " +

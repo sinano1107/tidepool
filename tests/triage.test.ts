@@ -854,7 +854,7 @@ const NOT_A_LOG_ENTRY: Array<[string, number]> = [
   ["human-facing でない kind の id", FIXTURE_SPAWNED_EVENT_ID],
 ];
 
-const notALogEntry = (entryId: number) => new TriageError(`event ${entryId} is not a decision-log entry`);
+const notALogEntry = (entryId: number) => new TriageError(`event ${entryId} is not a log entry a human can object to`);
 
 it.each(NOT_A_LOG_ENTRY)("raiseObjection は%sを decision-log entry でないとして拒否し、event を書かない", (_, entryId) => {
   const db = seedFixtureBoard();

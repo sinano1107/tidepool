@@ -6,7 +6,7 @@ import { type BoardCallUse, listBoardCalls } from "../../../src/board-call-usage
 import { resolveBoardPlaces } from "../../../src/board-home.js";
 import type { Db } from "../../../src/db.js";
 import type { Declarations } from "../../../src/declarations.js";
-import { latestEventOfTask, listEvents, listEventsOfKinds, sessionOf, taskLogEntries } from "../../../src/events.js";
+import { latestEventOfTask, listEvents, listEventsOfKinds, sessionOf } from "../../../src/events.js";
 import { executionSettingsChangeSchema, interviewTargetSchema } from "../../../src/execution-setting.js";
 import { fenced } from "../../../src/fence.js";
 import { settledByObservation } from "../../../src/landing.js";
@@ -19,7 +19,7 @@ import { requiredTextSchema } from "../../../src/required-text-schema.js";
 import { listRoutingShadow } from "../../../src/routing-review.js";
 import { declaredRegistryMode } from "../../../src/server-options.js";
 import { parseStreamLine } from "../../../src/stream-json.js";
-import { type LogRow, logRow, rowText } from "../../../src/task-log-rows.js";
+import { type LogRow, rowText, sessionLogRows, sessionNoteRows } from "../../../src/task-log-rows.js";
 import { isSettled } from "../../../src/task-status.js";
 import { getTask, interviewRoomPath, isIntegrationReview, isRca, isRepairType, latestPosedProbe, listChildren, listExaminees, type Task } from "../../../src/tasks.js";
 import { type PromptRecord, TranscriptStore } from "../../../src/transcript-store.js";
@@ -259,8 +259,8 @@ function sessions(db: Db, logDir: string, task: Task, files: Map<string, string>
       cost_usd: exited?.kind === "worker_exited" ? (exited.usage?.estimated_cost_usd ?? null) : null,
       verbs: calls?.map((a) => a.tool.slice(VERB_PREFIX.length)) ?? null,
       memory: sessionMemory(db, events, spawned),
-      task_log: taskLogEntries(events).filter(inSession).map(logRow),
-      notes: events.flatMap((e) => (e.payload.kind === "note_written" && inSession(e) ? [{ id: e.id, note: e.payload.body }] : [])),
+      task_log: sessionLogRows(db, { events, inSession }),
+      notes: sessionNoteRows({ events, inSession }),
       record: `sessions/${task.id}.${spawned.id}.md`,
     };
     files.set(row.record, sessionFile(row, spawned.id, new TranscriptStore(logDir).readPrompt(task.id, spawned.id), lines && calls && verbCalls(row.harness, lines, calls)));

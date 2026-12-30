@@ -564,7 +564,7 @@ export interface WireContract {
       interview: { root_id: string; title: string; workspace: string | null } | null;
       /** 異議しても work の修理子が立たない判断の行か(src/triage.ts の LogEntry、ADR 0301 決定6)—— triage 画面の予告が読む。 */
       no_work_repair: boolean;
-      /** task の行が持つ報告の完了の行か(src/tasks.ts の passedCompletionId、ADR 0466 決定6)—— 完了の行の展開と木の文脈の訳はこの行にだけ出す。 */
+      /** task の行が持つ報告の完了の行か(src/events.ts の passedCompletionId、ADR 0466 決定6)—— 完了の行の展開と木の文脈の訳はこの行にだけ出す。 */
       passed_completion: boolean;
       /** 完了報告の行だけ: その task の全 session の許可リストの拒否のまとめ(src/allowlist-refusals.ts、ADR 0490 決定5)。拒否が無ければ・他の行は null。 */
       allowlist_refusals: AllowlistRefusalSummary | null;

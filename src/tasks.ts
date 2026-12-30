@@ -13,7 +13,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
-import { type AuditVerdict, appendEvent, type CiPursuitStop, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, type EventRow, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type PickupProviderUsage, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, type ReviewOutcome, sessionRan, sessionTurnObservationsBySpawn, stopJudgments, type TaskScopedPayload, taskDecisionLog, taskLogEntries } from "./events.js";
+import { type AuditVerdict, appendEvent, type CiPursuitStop, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, type EventRow, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type PickupProviderUsage, passedCompletionId, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, type ReviewOutcome, sessionRan, sessionTurnObservationsBySpawn, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
 import { fenced } from "./fence.js";
 import { shortRef } from "./git.js";
@@ -32,7 +32,7 @@ import { normalizeText, whyBlank } from "./required-text.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
 import { CONSTRAINTS_ITEM, checkEndingLog, checkTaskLog, type DecisionRecord, displayOrder, type EndingLog, ITEMS_TO_ANSWER, type ItemToAnswer, NEEDS_REPAIR_ITEM, type ReviewLogRules, type TaskLog, type TaskLogContext, type TaskLogInput, type TaskLogVerb, unknownItem } from "./task-log.js";
 import { bridgedCompletion, bridgedHumanCompletion, decisionLine, recordsOutsideCompletions, withBridgedDecisions } from "./task-log-bridge.js";
-import { type LogRow, logRow, withoutNotes } from "./task-log-rows.js";
+import { type LogRow, sessionNoteRows, taskLogRows, withoutNotes } from "./task-log-rows.js";
 import { isSettled, type TaskStatus, unsettledSql } from "./task-status.js";
 import { assertKnownTier, liveTierId, PRIORITIES, type Priority, proposalTierNames, type Tier, type TierId, tierNames } from "./tier.js";
 import {
@@ -2093,7 +2093,7 @@ export function itemsToAnswerOf(db: Db, task: Task, items: readonly ItemToAnswer
 /** この session のメモを書いた順に。 */
 export function sessionNotes(db: Db, taskId: string): Array<{ id: number; note: string }> {
   const start = sessionStart(db, taskId);
-  return listEvents(db, taskId).flatMap(({ id, payload }) => (id > start && payload.kind === "note_written" ? [{ id, note: payload.body }] : []));
+  return sessionNoteRows({ events: listEvents(db, taskId), inSession: ({ id }) => id > start });
 }
 
 /** session を終える verb の1回目を、この session が済ませたか(ADR 0551 決定3)—— 盤面の記録なので再起動をまたぐ。 */
@@ -4576,11 +4576,6 @@ export function reviewedTaskExecutor(db: Db, task: Task, spawnedEventId?: number
   return executionEvent(db, task.parent_id, cutoff)?.actor_id;
 }
 
-/** task の行が持つ報告の完了を出した記録(ADR 0466 決定6): done の task の最新の completion_reported。完了していなければ無い。 */
-export function passedCompletionId(db: Db, task: Pick<Task, "id" | "status">): number | undefined {
-  return task.status === "done" ? latestEventOfTask(db, task.id, "completion_reported")?.id : undefined;
-}
-
 /** 実行の事実(ADR 0054 / ADR 0466 決定5): `before` より前の最新の completion_reported、無ければ最新の task_picked_up。 */
 export function executionEvent(db: Db, taskId: string, before?: number) {
   return latestEventOfTask(db, taskId, "completion_reported", before) ?? latestEventOfTask(db, taskId, "task_picked_up", before);
@@ -6906,19 +6901,13 @@ export function joinHistory(rows: readonly Omit<HistoryRow, "id">[]): TaskHistor
   return out;
 }
 
-/** task の作業記録の全部を event の順に。採点役と根拠の読み手の分なので、メモは指さない(ADR 0551 決定5)。通らなかった完了(指示の承認が rework と
- *  答えた、など)には印を付ける。 */
-function acceptedLog(db: Db, task: Task): Map<number, LogRow> {
-  const passed = passedCompletionId(db, task);
-  return new Map(
-    withoutNotes(taskLogEntries(listEvents(db, task.id)).map(logRow)).map((row) => [row.id, "conclusion" in row && row.id !== passed ? { ...row, not_accepted: true } : row]),
-  );
-}
+/** task の作業記録の全部を event の順に。採点役と根拠の読み手の分なので、メモは指さない(ADR 0551 決定5)。 */
+const wholeLogWithoutNotes = (db: Db, taskId: string): LogRow[] => withoutNotes(taskLogRows(db, taskId));
 
 /** 採点される答案(ADR 0253 決定4): 完了した受験者の作業記録と、完了の後に盤面が戻した指示の file(ADR 0466 決定9)。 */
 function scoredLog(db: Db, examinee: Task): Pick<HistoryChildContext, "task_log" | "instruction_files_reverted_by_board"> {
   const reverted = examinee.instruction_files_reverted_by_board;
-  return examinee.status === "done" ? { task_log: [...acceptedLog(db, examinee).values()], ...(reverted && { instruction_files_reverted_by_board: reverted }) } : {};
+  return examinee.status === "done" ? { task_log: wholeLogWithoutNotes(db, examinee.id), ...(reverted && { instruction_files_reverted_by_board: reverted }) } : {};
 }
 
 /** 根拠の task の history(ADR 0273 決定9): その task 自身の判断ログの行と作業記録(1行の完了は描いた木の文脈つき)・配分評価の行を event の順に。子や
@@ -6932,7 +6921,7 @@ export function evidenceHistoryRows(db: Db, rootId: string, taskId: string) {
   const passed = passedCompletionId(db, task);
   const { completion_report: _, ...view } = passedCompletionView(task);
   const { tree_context: __, ...reverted } = view;
-  const log = acceptedLog(db, task);
+  const log = new Map(wholeLogWithoutNotes(db, taskId).map((row) => [row.id, row]));
   return listEvents(db, taskId).flatMap((event): Array<{ id: number; entry: object }> => {
     const { id, payload } = event;
     const record = log.get(id);

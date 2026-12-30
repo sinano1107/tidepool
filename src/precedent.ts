@@ -555,7 +555,7 @@ export function projectEpisode(input: ProjectEpisodeInput): Episode {
   const exitPayload = exited?.payload.kind === "worker_exited" ? exited.payload : null;
   const notes = boundMarkers("note", input.events, inSession, notedAt, lines.cut);
   markers.push(
-    ...boundMarkers("decision", input.events, inSession, loggedAt, lines.cut).filter((m) => !isTaskLogRecord(input.events.find((e) => e.id === m.eventId)!)),
+    ...boundMarkers("decision", input.events.filter((e) => !isTaskLogRecord(e)), inSession, loggedAt, lines.cut),
     ...recordMarkers(input.events, inSession, notes, actions.length, lines.cut),
     ...notes,
     ...boundMarkers("memory", input.events, inSession, pulledAt, lines.cut),

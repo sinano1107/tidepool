@@ -9,7 +9,7 @@ const input: BehaviorDraftInput = {
   entry: { id: 7, line: "named the flag --dry" },
   actor: "deckhand",
   steering: ["always spell it --dry-run"],
-  notes: [], commits: null, task_log: [{ id: 7, line: "named the flag --dry" }],
+  task_log: [{ id: 7, line: "named the flag --dry" }],
   memory_read: [],
   agent_definition: null,
   board_text: [],
@@ -19,7 +19,7 @@ const input: BehaviorDraftInput = {
   index: "- cli/ — how command-line flags are named",
 };
 
-const stopInput: StopBehaviorDraftInput = { human_stop: { reason: "r" }, notes: [], commits: null, task_log: [], memory_read: [], agent_definition: null, board_text: [], task: null, skills: null, skills_followed: null, actions: null, index: null };
+const stopInput: StopBehaviorDraftInput = { human_stop: { reason: "r" }, task_log: [], memory_read: [], agent_definition: null, board_text: [], task: null, skills: null, skills_followed: null, actions: null, index: null };
 
 /** 省略可能な欄まで値を持つ入力 —— 入力の型の欄ごとの record の文がすべて出る(ADR 0432 決定4)。 */
 const rcaFindings: NonNullable<BehaviorDraftInput["rca_findings"]> = [
@@ -137,14 +137,14 @@ it("停止からの起草の prompt は理由を人間の証言として描き�
   });
   const stop: StopBehaviorDraftInput = {
     human_stop: { reason: "deleting files outside the workspace" },
-    notes: [], commits: null, task_log: [{ id: 7, line: "chose plan B" }],
+    task_log: [{ id: 7, line: "chose plan B" }],
     memory_read: [],
     agent_definition: null,
     board_text: [],
     task: null,
     skills: null,
     skills_followed: null,
-    actions: { calls: [{ index: 0, tool: "Bash", args: "rm -rf ../other", failed: false }], decisions: [{ id: 7, position: 1 }], notes: [] },
+    actions: { calls: [{ index: 0, tool: "Bash", args: "rm -rf ../other", failed: false }], decisions: [{ id: 7, position: 1 }] },
     rca_findings: [{ review: "auditor", task_id: "r", entries: [{ id: 10, line: "stop 9 → no guard on rm" }] }],
     index: "- workspace/ — where agents may write",
   };

@@ -71,7 +71,7 @@ it("stop-approved cancel supplies the human stop to attribution and initial draf
   expect([b.client.calls[0]!.input, drafter.calls[0]!.input].map((i) => i.human_stop)).toEqual([{ reason }, { reason }]);
 });
 
-it("second-round attribution and drafting resolve the later answer without changing the historical decision log", async () => {
+it("second-round attribution and drafting resolve the later answer without changing the historical task log", async () => {
   const b = fixture();
   recordHumanStop(b.db, b.task.id, undefined, at, "webui");
   commitTriage(b.db, at, [], await attributeObjections(b.db, b.deps, b.session.id, () => at));
