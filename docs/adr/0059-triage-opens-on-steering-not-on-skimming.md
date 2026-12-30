@@ -1,5 +1,7 @@
 # トリアージセッションは操舵で開き、流し読みでは開かない
 
+**Status 追記: 決定1 の「異議」は、セッションを開く契機でなくなる —— 異議は会話ごとに書きためて渡す。開くのは回答だけになる([ADR 0552](0552-the-decision-log-is-read-as-one-conversation-per-root-whose-messages-are-written-when-a-session-ends-and-reading-advances-only-over-what-was-shown.md) 決定13、2026-12-30、issue #5247)。**
+
 issue #225 のグリリング(2026-08-09)で決定。ADR 0004 の**開く契機と activity の定義を改訂する** — ステージング、タイムアウト自動コミット、コミットが「run now」である線、未振り分け scratchpad の持ち越しは、いずれも無傷である。
 
 実機で観測されたのは、fugu の decision log エントリが着地した瞬間(同一秒)に triage セッションが開き、**人間が意識的にトリアージを始めていないのに盤面が止まった**という事象だった。WebUI の既定タブは triage で、未読の question かログが1件でもあれば描画した瞬間にサーバ側でセッションが開く。「WebUI を開いた」が「盤面を止めた」になっており、queue タブへ移動しても止まったままで、解除は30分の無活動タイムアウトまで来なかった。

@@ -1,5 +1,7 @@
 # コミットはトリアージの終端であって、セッションの動詞ではない
 
+**Status 追記: 決定2 のコミットは、異議を束ねなくなる。決定5 の「セッションを開くのは回答と異議の2つ」は、回答だけになる([ADR 0552](0552-the-decision-log-is-read-as-one-conversation-per-root-whose-messages-are-written-when-a-session-ends-and-reading-advances-only-over-what-was-shown.md) 決定13、2026-12-30、issue #5247)。**
+
 **Status 追記: 決定2 のコミットは既読を進めなくなる —— 既読は会話ごとに、画面に出た所まで進む。バナーが既読に触れないこと(決定8)は変わらない。決定7 の人間の回答は、読むだけの発言として会話に流れるが、未読にも異議の対象にも入らない([ADR 0552](0552-the-decision-log-is-read-as-one-conversation-per-root-whose-messages-are-written-when-a-session-ends-and-reading-advances-only-over-what-was-shown.md) 決定2・9・10、2026-12-30、issue #5247)。**
 
 **Status 追記: event の `worker_id` は `actor_id` に改名済み**(2026-10-26、issue #2581)。既読と未読の規則は変わらない。

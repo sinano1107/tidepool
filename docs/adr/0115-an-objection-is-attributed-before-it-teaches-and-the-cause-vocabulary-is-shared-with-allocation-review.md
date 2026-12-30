@@ -1,5 +1,7 @@
 # 異議は学習する前に帰責され、cause の語彙は配分評価と共有する
 
+**Status 追記: 決定2・3 の「commit 時」は、会話から異議を修理へ渡す時になる。判事に訊いてから束ねる順と、cause から立つものは変わらない([ADR 0552](0552-the-decision-log-is-read-as-one-conversation-per-root-whose-messages-are-written-when-a-session-ends-and-reading-advances-only-over-what-was-shown.md) 決定13、2026-12-30、issue #5247)。**
+
 **Status 追記: RCA が `log_decision` の event id を記憶の出所に渡す形は RCA が移るまで変わらず、work の worker が作業中に書く記憶は、出所にメモを指せるようになる([ADR 0551](0551-a-worker-notes-open-points-while-working-and-ends-with-a-typed-task-log-and-the-why-is-written-there-alone.md) 帰結、2026-12-30、issue #5247)。**
 
 **Status 追記: 決定2 の帰責は worker の MCP が書いた行への異議だけに付く(ADR 0437 決定2)** —— 人間・盤面が書いた行への異議は修理子だけを立てる。

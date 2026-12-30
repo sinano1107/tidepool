@@ -1,5 +1,7 @@
 # 初回の帰責は撃ち直さず、撃てなかった・失敗した entry は未帰責のまま RCA に倒し、記録は判断だけを持つ
 
+**Status 追記: 決定2 の「設計上撃たない close-only」と、時間切れは、異議には当たらなくなる —— 時間が来て渡す時も判事に訊く。判事に訊けなかった時の扱いは変わらない([ADR 0552](0552-the-decision-log-is-read-as-one-conversation-per-root-whose-messages-are-written-when-a-session-ends-and-reading-advances-only-over-what-was-shown.md) 決定13、2026-12-30、issue #5247)。**
+
 **Status 追記: worker 以外の行への異議群は未帰責ではなく帰責の対象外で、第2回を待たず RCA に倒れない(ADR 0437 決定2)。**
 
 **Status 追記: `memory_draft_failed` の `entry_id` は `log_entry_id` に改名(issue #2578 / ADR 0311 決定3・5)** —— 決定2 の「`memory_draft_failed` と同じ形」は、`objection_attribution_failed` の `entry_id` が `memory_draft_failed` では `log_entry_id` の名前で並ぶと読み替える。
