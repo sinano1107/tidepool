@@ -21,19 +21,28 @@ const boardSays = (db: Db, task: Task, payload: TaskScopedPayload) => says(db, t
 const decision = (what: string, more: { caution?: string } = {}) => ({ kind: "decision_logged" as const, line: what, decision: { decision: what, why: "because", ...more } });
 const listed = (db: Db) => listConversations({ db });
 
-/** 完了し、完了時レビューも済んだ work の根。 */
-function finished(db: Db, title = "x"): Task {
-  const root = completeOnTaskBranch(db, work(db, title), "deckhand", AT);
-  settleReview(db, listChildren(db, root.id)[0]!, "same", AT);
-  return root;
+/** `task` を完了し、完了時レビューも済ませる。 */
+function finish(db: Db, task: Task): Task {
+  const done = completeOnTaskBranch(db, task, "deckhand", AT);
+  for (const child of listChildren(db, done.id)) if (child.type === "review" && child.status === "todo") settleReview(db, child, "same", AT);
+  return done;
 }
+const finished = (db: Db, title = "x", parent?: Task): Task => finish(db, work(db, title, { parent_id: parent?.id }));
 
 /** 盤面が、終わった根 `root` を名指す question を立てる。 */
 const boardAsks = (db: Db, kind: QuestionKind) =>
   registerTask(db, { type: "question", title: "q", purpose: "p", completion_criteria: "c", question: [{ title: "q", options: ["a", "b"], recommendation: "a" }], question_kind: kind }, AT, BOARD_ACTOR_ID, "board");
 const asksToMerge = (db: Db, root: Task) => boardAsks(db, { kind: "pr_merge", task_id: root.id, pr: 1, tip: null, reason: "pr_opened", outside: null, missingBranches: null });
 
-const merged = (db: Db, root: Task) => boardSays(db, root, { kind: "pr_merged", pr_number: 1, head: "h" });
+const openedPr = (db: Db, root: Task) => recordPrOpened(db, root, 1, fakeHead(1), AT, { merge: "auto_if_ci_green" }, undefined);
+const merged = (db: Db, root: Task) => boardSays(db, root, { kind: "pr_merged", pr_number: 1, head: fakeHead(1) });
+/** 根の着地が `ending` で終わった後に、異議の修理がレビューまで終わった。修理の着地の記録はまだ無い。 */
+const repairedAfter = (ending: TaskScopedPayload) => (db: Db) => {
+  const root = finished(db);
+  boardSays(db, root, ending);
+  finished(db, "repair", root);
+  return root;
+};
 
 it.each<[state: string, situation: string, arrange: (db: Db) => { id: string }, waits?: true]>([
   ["landing_decision", "PR の merge question が開いている", (db) => {
@@ -79,7 +88,39 @@ it.each<[state: string, situation: string, arrange: (db: Db) => { id: string }, 
   ["in_progress", "着地をまだ始めていない", (db) => finished(db)],
   ["in_progress", "無人の merge を待つ", (db) => {
     const root = finished(db);
-    recordPrOpened(db, root, 1, fakeHead(1), AT, { merge: "auto_if_ci_green" }, undefined);
+    openedPr(db, root);
+    return root;
+  }],
+  ["in_progress", "根が merge された後に終わった修理が、自分の着地を待つ", repairedAfter({ kind: "pr_merged", pr_number: 1, head: fakeHead(1) })],
+  ["in_progress", "根の着地が merge のほかの形で終わった後に終わった修理が、自分の着地を待つ", repairedAfter({ kind: "nothing_to_land", base: "main", landed_tip: "t" })],
+  ["in_progress", "merge された head を push した後、merge の前に終わった修理が、自分の着地を待つ", (db) => {
+    const root = finished(db);
+    openedPr(db, root);
+    finished(db, "repair", root);
+    merged(db, root);
+    return root;
+  }],
+  ["ended", "下の work が、根と一緒に着地した", (db) => {
+    const root = work(db, "x");
+    finished(db, "child", root);
+    finish(db, root);
+    finished(db, "repair", root);
+    openedPr(db, root);
+    merged(db, root);
+    return root;
+  }],
+  ["ended", "根の後に終わった修理も、着地を終えた", (db) => {
+    const root = finished(db);
+    merged(db, root);
+    boardSays(db, finished(db, "repair", root), { kind: "nothing_to_land", base: "main", landed_tip: "t" });
+    return root;
+  }],
+  ["ended", "PR が閉じられた根の下で修理が終わった", repairedAfter({ kind: "pr_close_observed", pr_number: 1 })],
+  ["ended", "人間が着地を終えた根の下で修理が終わった", repairedAfter({ kind: "landing_ended_pr_left", question_ids: [] })],
+  ["ended", "取りやめた根の下に、完了した work がある", (db) => {
+    const root = work(db, "x");
+    finished(db, "child", root);
+    cancelTaskDirectly(db, root, null, AT, {}, "webui");
     return root;
   }],
   ["in_progress", "task の質問が答えを待つ", (db) => {
@@ -140,12 +181,47 @@ it("一覧の1件は、題・workspace・取りやめ・根の task 自身の完
   expect(doneOf({ db, workspace: { name: "home", path: "." } })).toMatchObject({ workspace: "home" });
 });
 
-it("一覧の題と結論に、task の checkout の在り処が出ない(ADR 0485 決定3)", () => {
+it("一覧の題と結論に、会話のどの task の checkout の在り処も出ない(ADR 0485 決定3)", () => {
   const db = openDb(":memory:");
   const root = work(db, "chart the shoals");
   boardSays(db, root, { kind: "task_checkout_opened", path: "/srv/checkouts/root" });
-  completeOnTaskBranch(db, root, "deckhand", AT, { completion: { conclusion: "see /srv/checkouts/root/chart.txt", checked: [{ check: "c", confidence: "high" }], not_done: [], answers: ["verification"] }, nothing_to_report: ["dead_ends", "assumptions", "constraints", "choices", "known_issues", "left_out"] });
-  expect(listed(db)[0]!.conclusion).toBe("see <task checkout>/chart.txt");
+  boardSays(db, finished(db, "sound the channel", root), { kind: "task_checkout_opened", path: "/srv/checkouts/child" });
+  completeOnTaskBranch(db, root, "deckhand", AT, { completion: { conclusion: "see /srv/checkouts/root/chart.txt and /srv/checkouts/child/depths.txt", checked: [{ check: "c", confidence: "high" }], not_done: [], answers: ["verification"] }, nothing_to_report: ["dead_ends", "assumptions", "constraints", "choices", "known_issues", "left_out"] });
+  expect(listed(db)[0]!.conclusion).toBe("see <task checkout>/chart.txt and <task checkout>/depths.txt");
+});
+
+it("並ぶのは中身が1件はある会話だけで、最後の記録の時刻は、中身の最後の1件の時刻", () => {
+  const db = openDb(":memory:");
+  const minute = (n: number) => new Date(AT.getTime() + n * 60_000);
+  const saysAt = (n: number, task: Task, payload: TaskScopedPayload) => appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", at: minute(n), payload });
+  const session = (n: number, task: Task, during: () => void = () => {}, exit: object = {}) => {
+    markPickedUp(db, task.id, AT);
+    const spawned = boardSays(db, task, WORKER_SPAWNED);
+    during();
+    saysAt(n, task, { kind: "worker_exited", ...QUIET_EXIT, model_swaps: [], refusals: [], usage: null, output_closed: true, worker_spawned_event_id: spawned, ...exit });
+  };
+  const lastOf = (task: Task) => listed(db).find(({ id }) => id === task.id)?.last_activity_at;
+
+  const refused = work(db, "refused before any turn");
+  session(1, refused, undefined, { turn_ran: false });
+  expect(readConversation({ db }, refused.id)!.entries).toEqual([]);
+  expect(lastOf(refused)).toBeUndefined();
+
+  const cut = work(db, "cut short");
+  session(2, cut);
+  expect(readConversation({ db }, cut.id)!.entries).toHaveLength(1);
+  expect(lastOf(cut)).toBe(minute(2).toISOString());
+
+  const root = work(db, "chart the shoals");
+  session(4, root, () => saysAt(3, root, { kind: "completion_reported", completion_report: "r", tree_context: null }));
+  expect(lastOf(root)).toBe(minute(3).toISOString());
+  saysAt(5, root, { kind: "pr_merged", pr_number: 1, head: "h" });
+  saysAt(6, root, { kind: "landing_finished", pr_number: 1, basis: "merge", landed_tip: "h" });
+  expect(lastOf(root)).toBe(minute(5).toISOString());
+  // 質問の取りやめは、質問の状態が言う
+  const asked = failureQuestion(db, root.id, minute(7));
+  saysAt(8, asked, { kind: "task_cancelled_directly", reason: null });
+  expect(lastOf(root)).toBe(minute(7).toISOString());
 });
 
 const unreadIds = (db: Db, task: Task) => readConversation({ db }, task.id)!.entries.filter((entry) => entry.unread).map(({ id }) => id);

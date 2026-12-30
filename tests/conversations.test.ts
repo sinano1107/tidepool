@@ -195,6 +195,26 @@ it("session を終える verb を受け取られずに終わった session が�
   expect(readConversation({ db }, getEvent(db, byHand.exited)!.task_id!)!.entries).toEqual([expect.objectContaining({ kind: "session_ended", by: "failure" })]);
 });
 
+it("持ち主の直接 cancel と一緒に盤面が止めた session は、失敗として入らず、取りやめだけが入る。人間が止めた cancel は、人間の停止として入る", () => {
+  const db = openDb(":memory:");
+  const cancelledWhileRunning = (stopped: (child: Task) => void = () => {}) => {
+    const root = work(db, "chart the shoals");
+    const child = work(db, "sound the channel", { parent_id: root.id });
+    markPickedUp(db, child.id, AT);
+    const spawned = says(db, child, WORKER_SPAWNED, "deckhand", "board");
+    cancelTaskDirectly(db, root, null, AT, {}, "webui");
+    stopped(child);
+    says(db, child, { kind: "worker_exited", ...QUIET_EXIT, model_swaps: [], refusals: [], usage: null, output_closed: true, worker_spawned_event_id: spawned }, "deckhand", "board");
+    return entriesOf(db, child).filter(({ task_id }) => task_id === child.id);
+  };
+
+  expect(cancelledWhileRunning()).toEqual([expect.objectContaining({ kind: "cancelled" })]);
+  expect(cancelledWhileRunning((child) => says(db, child, { kind: "session_stopped_by_human", reason: "wrong chart" }, HUMAN_ACTOR_ID, "webui"))).toEqual([
+    expect.objectContaining({ kind: "cancelled" }),
+    expect.objectContaining({ kind: "session_ended", by: "human", reason: "wrong chart" }),
+  ]);
+});
+
 it("完了に、門を通ったかと、許可リストの拒否と、その完了までに task のブランチに載った commit の題が付く。レビューの完了に commit は無い", { timeout: GIT_FIXTURE_TEST_TIMEOUT }, async () => {
   const db = openDb(":memory:");
   const workspace = await makeWorkspace("reef");

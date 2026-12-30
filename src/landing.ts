@@ -100,6 +100,7 @@ import {
   type TierRef,
   teardownUnfinishedUnder,
   unsettledCiRepairOf,
+  whyNoReturnDestination,
 } from "./tasks.js";
 import { stopRunningTaskByBoard } from "./teardown.js";
 import { activeTriageSession } from "./triage.js";
@@ -1046,6 +1047,36 @@ export function awaitedCarrier(db: Db, task: Task): Task | undefined {
   }
   if (rootPrOutcome(db, carrier.id) !== null || landingOver(db, carrier.id)) return undefined;
   return !isSettled(carrier.status) || yetToLand(db, carrier.id) || yetToLand(db, task.id) ? carrier : undefined;
+}
+
+/** 根 `rootId` が着地したなら、着地した内容が決まった event の id —— merge なら merge された head を盤面が知った時、ほかは着地の記録。着地していなければ undefined。
+ *  記録だけを読む。 */
+function contentLandedAt(db: Db, rootId: string): number | undefined {
+  const outcome = rootPrOutcome(db, rootId);
+  return (db
+    .prepare(
+      `SELECT COALESCE(
+         (SELECT MIN(id) FROM events WHERE task_id = @rootId AND kind IN ('pr_opened', 'pr_branch_pushed') AND json_extract(payload, '$.sha') = @head),
+         (SELECT MAX(id) FROM events WHERE task_id = @rootId AND kind IN ('pr_merged', 'pr_merge_observed', 'local_merge_executed', 'landing_finished', 'nothing_to_land')))`,
+    )
+    .pluck()
+    .get({ rootId, head: outcome?.state === "MERGED" ? outcome.head : null }) as number | null) ?? undefined;
+}
+
+/** ADR 0552 決定3: done の task の成果が、まだこれから着地するか —— 運ぶ根が着地を待つか(`awaitedCarrier`)、最も近い着地した祖先に間に合わず、自分で根に
+ *  なって運ぶ(ADR 0500 決定3)。根と一緒に着地したもの、帰り先の無いもの、閉じた PR の根か人間が着地を終えた根の下のものは、もう着地しない。
+ *  shortcut: 記録だけを読むので、閉じた根の内容が別の経路で保護ブランチに届いた後の子孫(ADR 0250 決定1)は、自分の PR を持つまで「着地しない」と読む。 */
+export function stillToLand(db: Db, task: Task): boolean {
+  if (awaitedCarrier(db, task)) return true;
+  if (task.parent_id === null || !yetToLand(db, task.id) || whyNoReturnDestination(db, task.parent_id) !== undefined) return false;
+  for (let up: string | null = task.parent_id; up !== null; ) {
+    const ancestor: Task = getTask(db, up)!;
+    const landed = contentLandedAt(db, up);
+    if (landed !== undefined) return latestEventOfTask(db, task.id, "task_completed")!.id > landed;
+    if (rootBlocking(db, ancestor)) return false;
+    up = ancestor.parent_id;
+  }
+  return true;
 }
 
 /** ADR 0546 決定4: 開いた question が無くても、着地の終わっていない根 `root` の次の一手が人間の merge か —— 人間が保留か断念を選んだまま下に未決着の

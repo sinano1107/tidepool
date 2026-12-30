@@ -2554,13 +2554,13 @@ function unfinishedEnding(db: Db, taskId: string): string {
 
 /** event `after` より後(`before` より前)に、session を終える verb のどれかが着地したか —— verb ごとの記録で見る。完了と、解き手の託し(task ごと取りやめ)、
  *  質問、前提の破綻の宣言、出題は task 自身に、分解と分解し直しは判断を持つ子(承認を待つ question も)の登録に、続行は宣言した子に残る。盤面と人間が書いた
- *  同じ種類の記録は origin で外れる。 */
+ *  同じ種類の記録は origin で外れる。取りやめはどの口のものも数える —— 盤面が task ごと止めた session は失敗ではない。 */
 function endedByVerb(db: Db, taskId: string, after: number, before = Number.MAX_SAFE_INTEGER): boolean {
   return db
     .prepare(
       `SELECT EXISTS (SELECT 1 FROM events e LEFT JOIN tasks c ON c.id = e.task_id AND ${delegatedChildSql("@taskId", "c")}
         WHERE e.id > @after AND e.id < @before AND (
-          (e.task_id = @taskId AND (e.kind IN ('completion_reported', 'task_cancelled') OR (e.kind IN ('task_escalated', 'premise_breached') AND e.origin = 'worker')
+          (e.task_id = @taskId AND (e.kind IN ('completion_reported', 'task_cancelled', 'task_cancelled_directly') OR (e.kind IN ('task_escalated', 'premise_breached') AND e.origin = 'worker')
             OR (e.kind = 'decision_logged' AND json_extract(e.payload, '$.interview_probe') IS NOT NULL)))
           OR (c.id IS NOT NULL AND e.origin = 'worker' AND (e.kind = 'premise_breach_resolved' OR (e.kind = 'task_registered' AND json_extract(e.payload, '$.based_on_decision') IS NOT NULL)))))`,
     )

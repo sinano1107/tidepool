@@ -1,8 +1,8 @@
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import { allowlistRefusalSummary } from "./allowlist-refusals.js";
 import type { Db } from "./db.js";
-import { type EventKind, type EventRow, type EventRowOf, hideCheckoutLocationsIn, isObjectableEntry, latestEventOfTask, listEvents, OBJECTABLE_KINDS, type ObjectableEntry, passedCompletionId, SKIM_TASK_SQL } from "./events.js";
-import { awaitedCarrier, settledByObservation } from "./landing.js";
+import { type EventKind, type EventOrigin, type EventRow, type EventRowOf, getEvent, hideCheckoutLocationsIn, isObjectableEntry, latestEventOfTask, listEvents, OBJECTABLE_KINDS, type ObjectableEntry, passedCompletionId, SESSION_WINDOW_KINDS, SKIM_TASK_SQL } from "./events.js";
+import { settledByObservation, stillToLand } from "./landing.js";
 import { questionKindOf } from "./question-kind.js";
 import type { CompletionRecord, DecisionRecord, FactRecord, FindingRecord } from "./task-log.js";
 import { logRow } from "./task-log-rows.js";
@@ -91,7 +91,7 @@ function conversationRoots(db: Db): Map<string, string> {
 }
 
 /** 未読の1件。`root` は会話の根。 */
-type UnreadEntry = { id: number; root: string; kind: string; origin: string; caution: 0 | 1 };
+type UnreadEntry = { id: number; root: string; kind: EventKind; origin: EventOrigin; caution: 0 | 1 };
 
 /** 未読の唯一の述語(ADR 0552 決定2・10): 異議を打てる行のうち、人間が書いたものと受験者のものを除き、会話の既読の位置より後のもの。既読の位置は、その会話で
  *  表示済みになった記録の一番遅いもので、そこまでに飛ばしたものも既読である。会話の一覧・中身・朝の通知が、これ1つで数える。id の順。 */
@@ -121,7 +121,7 @@ function unreadEntries(db: Db, roots: ReadonlyMap<string, string>): UnreadEntry[
 export const conversationsUnreadSince = (db: Db, after: number): number =>
   new Set(unreadEntries(db, conversationRoots(db)).flatMap(({ id, root }) => (id > after ? [root] : []))).size;
 
-/** 会話に出うる記録の kind。`task_registered` は question のものだけ、`worker_exited` は途中で終わった session のものだけが出る。 */
+/** 会話に出うる記録の kind。出るかは `readOnlyContent` が記録ごとに決める。 */
 const ENTRY_KINDS = [
   ...OBJECTABLE_KINDS, "fact_recorded", "task_registered", "question_answered", "task_cancelled", "task_cancelled_directly", "worker_exited", "pr_merged", "local_merge_executed", "pr_merge_observed",
   "pr_close_observed", "nothing_to_land", "landing_finished", "landing_ended_pr_left", "landing_ended_workspace_deleted", "task_branch_lost",
@@ -133,7 +133,7 @@ function pushTo<T>(map: Map<string, T[]>, key: string, value: T): void {
   else map.set(key, [value]);
 }
 
-/** 盤面の会話の全部を1回で読んだもの。 */
+/** 盤面の会話の全部を1回で読んだもの。`lastOf` は会話の最後の1件 —— 中身が1件も無い会話は載らない。 */
 function readBoardConversations(db: Db) {
   const roots = conversationRoots(db);
   const tasksOf = new Map<string, string[]>();
@@ -141,15 +141,17 @@ function readBoardConversations(db: Db) {
   const unreadOf = new Map<string, UnreadEntry[]>();
   for (const entry of unreadEntries(db, roots)) pushTo(unreadOf, entry.root, entry);
   const lastOf = new Map<string, { id: number; created_at: string }>();
-  const lasts = db
+  const newestFirst = db
     .prepare(
-      `SELECT events.task_id, MAX(events.id) AS id, events.created_at FROM events JOIN tasks ON tasks.id = events.task_id
-        WHERE events.kind IN (${ENTRY_KINDS.map(() => "?").join(", ")}) AND (events.kind <> 'task_registered' OR tasks.type = 'question') AND ${SKIM_TASK_SQL} GROUP BY events.task_id`,
+      `SELECT events.id, events.task_id, events.created_at FROM events JOIN tasks ON tasks.id = events.task_id
+        WHERE events.kind IN (${ENTRY_KINDS.map(() => "?").join(", ")}) AND (events.kind <> 'task_registered' OR tasks.type = 'question') AND ${SKIM_TASK_SQL} ORDER BY events.id DESC`,
     )
-    .all(...ENTRY_KINDS) as Array<{ task_id: string; id: number; created_at: string }>;
-  for (const { task_id, ...last } of lasts) {
+    .all(...ENTRY_KINDS) as Array<{ id: number; task_id: string; created_at: string }>;
+  for (const { id, task_id, created_at } of newestFirst) {
     const root = roots.get(task_id);
-    if (root !== undefined && last.id > (lastOf.get(root)?.id ?? 0)) lastOf.set(root, last);
+    if (root === undefined || lastOf.has(root)) continue;
+    const event = getEvent(db, id)!;
+    if (isObjectableEntry(event) || readOnlyContent(db, getTask(db, task_id)!, event, () => listEvents(db, task_id))) lastOf.set(root, { id, created_at });
   }
   return { roots, tasksOf, unreadOf, lastOf };
 }
@@ -161,7 +163,7 @@ function stateOf(db: Db, tasks: readonly Task[]): Pick<ConversationSummary, "sta
   const open = tasks.filter(({ type, status }) => type === "question" && !isSettled(status));
   const waiting_for_answer = open.some((question) => !isLandingQuestion(question));
   if (open.some(isLandingQuestion)) return { state: "landing_decision", waiting_for_answer };
-  const goesOn = tasks.some(({ status }) => !isSettled(status)) || tasks.some((task) => task.type === "work" && task.status === "done" && awaitedCarrier(db, task) !== undefined);
+  const goesOn = tasks.some(({ status }) => !isSettled(status)) || tasks.some((task) => task.type === "work" && task.status === "done" && stillToLand(db, task));
   return { state: goesOn ? "in_progress" : "ended", waiting_for_answer };
 }
 
@@ -193,7 +195,7 @@ function summaryOf({ db, workspace }: ConversationReadDeps, rootId: string, task
   };
 }
 
-/** 会話の一覧(ADR 0552 決定3): 着地の判断待ち・終了・進行中の順で、それぞれの中は最新の未読の降順、未読の無い会話は最後の記録の降順で後ろ。記録がまだ無い根は
+/** 会話の一覧(ADR 0552 決定3): 着地の判断待ち・終了・進行中の順で、それぞれの中は最新の未読の降順、未読の無い会話は最後の1件の降順で後ろ。中身がまだ無い根は
  *  並ばない。同期で、何も書かない。 */
 export function listConversations(deps: ConversationReadDeps): ConversationSummary[] {
   const { db } = deps;
@@ -201,7 +203,10 @@ export function listConversations(deps: ConversationReadDeps): ConversationSumma
   const { tasksOf, unreadOf, lastOf } = board;
   const newest = (id: string) => [unreadOf.get(id)?.at(-1)?.id ?? 0, lastOf.get(id)!.id] as const;
   return [...lastOf.keys()]
-    .map((id) => hideCheckoutLocationsIn(db, [id], summaryOf(deps, id, tasksOf.get(id)!.map((task) => getTask(db, task)!), board)))
+    .map((id) => {
+      const taskIds = tasksOf.get(id)!;
+      return hideCheckoutLocationsIn(db, taskIds, summaryOf(deps, id, taskIds.map((task) => getTask(db, task)!), board));
+    })
     .sort((a, b) => {
       const [[unreadA, lastA], [unreadB, lastB]] = [newest(a.id), newest(b.id)];
       return STATES.indexOf(a.state) - STATES.indexOf(b.state) || unreadB - unreadA || lastB - lastA;
@@ -240,12 +245,36 @@ function commitsUpTo(task: Task, events: readonly EventRow[], completed: EventRo
   return read.includes(null) ? null : read.flatMap((titles) => titles!.split("\n").filter(Boolean));
 }
 
-/** task 1つの記録のうち、会話に出るもの。 */
-function taskEntries(db: Db, task: Task, subjects: CommitSubjects, unread: ReadonlySet<number>): ConversationEntry[] {
-  // ADR 0268 決定1: 受験者の行は出さない
-  if (task.interview_target_id !== null) return [];
-  const events = listEvents(db, task.id);
-  const annotate = entryAnnotator(db, events, events.filter(isObjectableEntry).map(({ id }) => id));
+/** event が会話に出す、読むだけの1件。出ないものは undefined。`events` は同じ task の event。 */
+function readOnlyContent(db: Db, task: Task, event: EventRow, events: () => readonly EventRow[]): ReadOnlyContent | undefined {
+  const { payload } = event;
+  switch (payload.kind) {
+    case "fact_recorded": {
+      const { kind: _, name: __, ...fact } = payload;
+      return { kind: "fact", ...fact };
+    }
+    case "task_registered":
+      if (task.type !== "question") return undefined;
+      return { kind: "question", title: task.title, context: task.purpose, items: task.question_items ?? [], status: task.status, settled_by_observation: settledByObservation(db, task) };
+    case "question_answered":
+      return { kind: "answer", answers: payload.answers.map(({ answer }) => answer), ...(payload.comment !== undefined && { comment: payload.comment }) };
+    case "task_cancelled_directly":
+      return task.type === "question" ? undefined : { kind: "cancelled", reason: payload.reason };
+    case "task_cancelled":
+      return task.type === "question" ? undefined : { kind: "cancelled", reason: null, ...("origin_question_id" in payload && { question_id: payload.origin_question_id }) };
+    case "worker_exited": {
+      const cut = sessionCutShort(db, events(), event as EventRowOf<"worker_exited">);
+      return cut && { kind: "session_ended", ...cut, worker_spawned_event_id: payload.worker_spawned_event_id };
+    }
+    default: {
+      const result = landingResult(payload);
+      return result && { kind: "landing", result, ...("pr_number" in payload && { pr_number: payload.pr_number as number }) };
+    }
+  }
+}
+
+/** task 1つの記録 `events` のうち、会話に出るもの。 */
+function taskEntries(db: Db, task: Task, events: readonly EventRow[], annotate: ReturnType<typeof entryAnnotator>, subjects: CommitSubjects, unread: ReadonlySet<number>): ConversationEntry[] {
   const passed = passedCompletionId(db, task);
 
   const objectable = (entry: ObjectableEntry): ObjectableContent => {
@@ -270,35 +299,8 @@ function taskEntries(db: Db, task: Task, subjects: CommitSubjects, unread: Reado
     return { kind: payload.kind === "premise_breached" ? "premise_breach" : "line", line, ...annotations };
   };
 
-  const readOnly = (event: EventRow): ReadOnlyContent | undefined => {
-    const { payload } = event;
-    switch (payload.kind) {
-      case "fact_recorded": {
-        const { kind: _, name: __, ...fact } = payload;
-        return { kind: "fact", ...fact };
-      }
-      case "task_registered":
-        if (task.type !== "question") return undefined;
-        return { kind: "question", title: task.title, context: task.purpose, items: task.question_items ?? [], status: task.status, settled_by_observation: settledByObservation(db, task) };
-      case "question_answered":
-        return { kind: "answer", answers: payload.answers.map(({ answer }) => answer), ...(payload.comment !== undefined && { comment: payload.comment }) };
-      case "task_cancelled_directly":
-        return task.type === "question" ? undefined : { kind: "cancelled", reason: payload.reason };
-      case "task_cancelled":
-        return task.type === "question" ? undefined : { kind: "cancelled", reason: null, ...("origin_question_id" in payload && { question_id: payload.origin_question_id }) };
-      case "worker_exited": {
-        const cut = sessionCutShort(db, events, event as EventRowOf<"worker_exited">);
-        return cut && { kind: "session_ended", ...cut, worker_spawned_event_id: payload.worker_spawned_event_id };
-      }
-      default: {
-        const result = landingResult(payload);
-        return result && { kind: "landing", result, ...("pr_number" in payload && { pr_number: payload.pr_number as number }) };
-      }
-    }
-  };
-
   return events.flatMap((event): ConversationEntry[] => {
-    const content = isObjectableEntry(event) ? objectable(event) : readOnly(event);
+    const content = isObjectableEntry(event) ? objectable(event) : readOnlyContent(db, task, event, () => events);
     return content ? [{ id: event.id, created_at: event.created_at, task_id: task.id, actor_id: event.actor_id, unread: unread.has(event.id), ...content }] : [];
   });
 }
@@ -320,6 +322,10 @@ export function readConversation(deps: ConversationReadDeps, taskId: string) {
   const root = tasks.find(({ id }) => id === rootId)!;
   const unread = new Set(board.unreadOf.get(rootId)?.map(({ id }) => id));
   const subjects = commitSubjects(db, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
+  // ADR 0268 決定1: 受験者の行は出さない
+  const logs = tasks.filter(({ interview_target_id }) => interview_target_id === null).map((task) => ({ task, events: listEvents(db, task.id) }));
+  const all = logs.flatMap(({ events }) => events);
+  const annotate = entryAnnotator(db, all.filter(({ kind }) => SESSION_WINDOW_KINDS.includes(kind)), all.filter(isObjectableEntry).map(({ id }) => id));
   const placed = db.prepare("SELECT id, origin_task_id FROM tasks WHERE origin_task_id IS NOT NULL ORDER BY rowid").all() as Array<{ id: string; origin_task_id: string }>;
   const nameOf = (id: string) => titleOf(db, getTask(db, id)!);
   return hideCheckoutLocationsIn(db, tasks.map(({ id }) => id), {
@@ -329,6 +335,6 @@ export function readConversation(deps: ConversationReadDeps, taskId: string) {
     placed_roots: placed.flatMap(({ id, origin_task_id }) => (roots.get(origin_task_id) === rootId ? [{ id, title: nameOf(id), placed_by: origin_task_id }] : [])),
     /** 行の `task_id` が名指す task。質問は行が自分の題を持ち、受験者は行を持たない。 */
     tasks: tasks.flatMap((task) => (task.type === "question" || task.interview_target_id !== null ? [] : [{ id: task.id, title: prTitleOf(db, task), type: task.type, status: task.status }])),
-    entries: tasks.flatMap((task) => taskEntries(db, task, subjects, unread)).sort((a, b) => a.id - b.id),
+    entries: logs.flatMap(({ task, events }) => taskEntries(db, task, events, annotate, subjects, unread)).sort((a, b) => a.id - b.id),
   });
 }

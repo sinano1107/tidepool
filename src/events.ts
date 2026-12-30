@@ -1424,11 +1424,11 @@ export function listEvents(db: Db, taskId: string): EventRow[] {
 /** ADR 0485 決定3: 人間の面で伏せる、盤面が作った task の checkout の在り処 —— どの pickup の checkout も、読む checkout と実環境の checkout も。
  *  `taskId` が null なら盤面のどの task のものも。面接室と作業台の在り処は入らない。長い順 —— 短い在り処が長い在り処の前置きでも、長い方を先に伏せる。 */
 function taskCheckoutLocations(db: Db, taskId: string | null): string[] {
-  const opened = taskId === null ? listEventsOfKinds(db, ["task_checkout_opened"]) : listEvents(db, taskId);
+  const opened = taskId === null
+    ? listEventsOfKinds(db, ["task_checkout_opened"])
+    : db.prepare("SELECT * FROM events WHERE task_id = ? AND kind = 'task_checkout_opened'").all(taskId).map((row) => parseEventRow(row) as EventRowOf<"task_checkout_opened">);
   return opened
-    .flatMap(({ payload }) =>
-      payload.kind === "task_checkout_opened" ? [payload.path, ...(payload.reads ?? []).map(({ path }) => path), ...(payload.real_environment ? [payload.real_environment.path] : [])] : [],
-    )
+    .flatMap(({ payload }) => [payload.path, ...(payload.reads ?? []).map(({ path }) => path), ...(payload.real_environment ? [payload.real_environment.path] : [])])
     .sort((a, b) => b.length - a.length);
 }
 
