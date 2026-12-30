@@ -731,7 +731,7 @@ it("task ごとの verb の差し替えは、cancelled の work の祖先を挟�
 
   const underCancel = [...rcas, ...listChildren(db, cancelled.id)];
   expect(underCancel.map((task) => task.title)).toEqual(["rca (self): B", "rca (auditor): B", "rca (self): X", "rca (auditor): X"]);
-  for (const rca of underCancel) expect(taskVerbSwap(db, rca.id)).toEqual({ withheld: ["decompose", "redecompose", "complete_task"], added: ["complete_rca"] });
+  for (const rca of underCancel) expect(taskVerbSwap(db, rca.id)).toEqual({ withheld: ["decompose", "redecompose", "complete_task", "note"], added: ["complete_rca"] });
   const { parent, done, review } = doneSiblingOfFailed(db);
   // cancelled の task 自身も、その子に帰り先が無いので分解の verb を伏せる(ADR 0301 決定1)
   for (const task of [target, cancelled]) expect(taskVerbSwap(db, task.id)).toEqual({ withheld: ["decompose", "redecompose", "propose_from_material"], added: [] });
@@ -744,7 +744,7 @@ it("task ごとの verb の差し替えは、memory_repair で分解の verb と
   db = openDb(":memory:");
   const { target, child } = doneChildrenWithAttachments(db);
   const memoryRepair = registerTask(db, { type: "memory_repair", title: "memory repair", purpose: "p", completion_criteria: "c", parent_id: child.id }, NOW, ...HUMAN_WEBUI);
-  const withheld = ["decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "propose_from_material"];
+  const withheld = ["decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "propose_from_material", "note"];
   expect(taskVerbSwap(db, memoryRepair.id)).toEqual({ withheld, added: [] });
 
   cancelTaskDirectly(db, target, null, NOW, {}, "webui");
@@ -758,7 +758,7 @@ it("task ごとの verb の差し替えは、meta-review の下の memory_repair
   const memoryRepair = registerTask(db, { type: "memory_repair", title: "memory repair", purpose: "p", completion_criteria: "c", parent_id: review.id }, NOW, ...HUMAN_WEBUI);
 
   expect(taskVerbSwap(db, memoryRepair.id)).toEqual({
-    withheld: ["decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "browse_memory", "search_memory", "read_memory", "propose_from_material"],
+    withheld: ["decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "browse_memory", "search_memory", "read_memory", "propose_from_material", "note"],
     added: [],
   });
 });
@@ -773,7 +773,7 @@ it("task ごとの verb の差し替えは、meta-review の下の RCA(self / au
   expect(memoryRcas.map((rca) => rca.title)).toEqual([expect.stringMatching(/^rca \(self\)/), expect.stringMatching(/^rca \(auditor\)/)]);
   for (const rca of rcas) {
     expect(taskVerbSwap(db, rca.id)).toEqual({
-      withheld: ["decompose", "redecompose", "complete_task", "record_knowledge", "define_memory_branch", "browse_memory", "search_memory", "read_memory"],
+      withheld: ["decompose", "redecompose", "complete_task", "record_knowledge", "define_memory_branch", "browse_memory", "search_memory", "read_memory", "note"],
       added: ["complete_rca"],
     });
   }
@@ -783,7 +783,7 @@ it("task ごとの verb の差し替えは、routing_repair で基本の面(get_
   db = openDb(":memory:");
   const { target, child } = doneChildrenWithAttachments(db);
   const routingRepair = registerTask(db, { type: "routing_repair", title: "routing repair", purpose: "p", completion_criteria: "c", parent_id: child.id }, NOW, ...HUMAN_WEBUI);
-  const withheld = ["list_agents", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "browse_memory", "search_memory", "read_memory", "propose_from_material"];
+  const withheld = ["list_agents", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "browse_memory", "search_memory", "read_memory", "propose_from_material", "note"];
   expect(taskVerbSwap(db, routingRepair.id)).toEqual({ withheld, added: [] });
 
   cancelTaskDirectly(db, target, null, NOW, {}, "webui");

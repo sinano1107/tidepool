@@ -850,6 +850,7 @@ export interface TaskVerbSwap {
     | "declare_premise_breach"
     | "continue_decomposition"
     | "propose_from_material"
+    | "note"
     | "browse_memory"
     | "search_memory"
     | "read_memory"
@@ -889,9 +890,16 @@ const WORKER_PULL_VERBS = ["browse_memory", "search_memory", "read_memory"] as c
  *  主題ごとの complete_memory_review / complete_routing_review を足し、RCA は complete_rca を足す —— どれも帰り先の無い系譜で走りうるので、分解の verb の伏せと重ねる。
  *  行の主題を持つ RCA は worker の pull verb と新規の記憶の書き込みも伏せる(ADR 0283 追記1 —— 指針の節の id 読みは isSubjectReaderRca で別に登録する)。 */
 export function taskVerbSwap(db: Db, taskId: string): TaskVerbSwap {
-  const swap = verbSwapOf(db, taskId);
-  // ADR 0438 決定1: 起草 verb は RCA にだけ見せる —— 床(retrospective.ts の proposeFromMaterial)と同じ isRca を読む(#2201)
-  return isRca(db, taskId) ? swap : { ...swap, withheld: [...swap.withheld, "propose_from_material"] };
+  const { withheld, ...swap } = verbSwapOf(db, taskId);
+  const rca = isRca(db, taskId);
+  const task = getTask(db, taskId);
+  // ADR 0551 決定9: メモを書くのは実装とレビューだけ —— RCA・meta-review・出題の監査は review の type でも書かない
+  const writesNotes = task?.type === "work" || (task?.type === "review" && !rca && !task.meta_review_subject && auditedPosedEventId(db, taskId) === undefined);
+  return {
+    ...swap,
+    // ADR 0438 決定1: 起草 verb は RCA にだけ見せる —— 床(retrospective.ts の proposeFromMaterial)と同じ isRca を読む(#2201)
+    withheld: [...withheld, ...(rca ? [] : (["propose_from_material"] as const)), ...(writesNotes ? [] : (["note"] as const))],
+  };
 }
 
 function verbSwapOf(db: Db, taskId: string): TaskVerbSwap {
@@ -3665,6 +3673,11 @@ export function logDecision(
     payload: { kind: "decision_logged", line },
     at: now,
   });
+}
+
+/** メモ(ADR 0551 決定1)を1つ書き、その event id を返す。 */
+export function writeNote(db: Db, task: Task, body: string, actorId: string, now: Date, origin: EventOrigin): number {
+  return appendEvent(db, { taskId: task.id, actorId, origin, payload: { kind: "note_written", body }, at: now });
 }
 
 /** review の修理子(review が分解した work —— 完了が待つ子と同じ鍵、`awaitedChildSql`)の id と status。統合レビューと RCA の行が名指す。 */
@@ -6654,6 +6667,7 @@ type TaskHistoryEntry = Exclude<LogHistoryEntry, { decision: string }> | ({ id: 
   /** cause / evidence は停止の帰責があるときだけ(ADR 0310 決定5)。 */
   | { stopped_by_human: { reason: string; cause?: Cause; evidence?: string } }
   | { interrupted_by_limit: LimitReached }
+  | { note: string }
   /** retry が登録した Interview の root だけ(ADR 0248 決定3): 測り直す前の root と、その壊れた probe・rubric・破綻の理由・人間のコメント。 */
   | { retry_of: Omit<Extract<EventPayload, { kind: "interview_retried" }>, "kind"> }
   | { child_outside_the_decomposition: HistoryChildContext }
@@ -6751,6 +6765,8 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string)
       const interrupted_by_limit = limitReached(event.payload);
       if (interrupted_by_limit) timeline.push({ eventId: event.id, kind: "entry", value: { id: event.id, interrupted_by_limit } });
     }
+    // ADR 0551 決定5: 断片が多く要点が埋もれるので、メモは同じ task の次の session にだけ渡し、親の history を読む子には渡さない
+    if (event.payload.kind === "note_written" && readingChildId === undefined) timeline.push({ eventId: event.id, kind: "entry", value: { id: event.id, note: event.payload.body } });
     if (event.payload.kind === "session_stopped_by_human") {
       const judged = judgments.get(event.id)?.payload;
       const stopped_by_human = { reason: humanStopReason(db, event.payload), ...(judged && { cause: judged.cause, evidence: judged.evidence }) };

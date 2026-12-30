@@ -888,7 +888,7 @@ it("出題は監査 review を root の付帯子として盤面名義で立て(a
   expect(presentTask(db, getTask(db, root.id)!)).toMatchObject({ status: "blocked", interview_waiting: "audit" });
   expect(nextSlotTask(db)?.id).toBe(audit.id);
   expect(taskVerbSwap(db, audit.id)).toEqual({
-    withheld: ["complete_task", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "list_agents", "propose_from_material"],
+    withheld: ["complete_task", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "list_agents", "propose_from_material", "note"],
     added: ["complete_audit"],
   });
   audited(db, audit, "accepted");
@@ -1127,7 +1127,7 @@ it("root の retry は、監査の下の RCA と RCA が立てた escalate の q
 
 it("Interview の root の下の RCA は worker の decompose でも人間の decompose でも分けられず、何も登録されない —— 分解の verb も見えない(#2505 測定 D / ADR 0301 決定3)", () => {
   const { db, rootRca, auditRca } = interviewTree();
-  for (const rca of [rootRca, auditRca]) expect(taskVerbSwap(db, rca.id)).toEqual({ withheld: ["decompose", "redecompose", "complete_task"], added: ["complete_rca"] });
+  for (const rca of [rootRca, auditRca]) expect(taskVerbSwap(db, rca.id)).toEqual({ withheld: ["decompose", "redecompose", "complete_task", "note"], added: ["complete_rca"] });
   const split = { reason: "fix the rubric", children: [CHILD] };
   expect(() => decomposeTaskViaWorker(db, rootRca, split, "fugu", new Date(2))).toThrow(/root is an Interview/);
   expect(() => humanDecomposeTaskViaWebui(db, rootRca, split, new Date(2))).toThrow(/root is an Interview/);

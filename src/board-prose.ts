@@ -158,6 +158,12 @@ const commitBeforeSessionEnds = (holdsDecompose: boolean) =>
   `Before any call that ends this session, commit your work ${ON_TASK_BRANCH}: this task's later sessions${holdsDecompose ? " and its child tasks" : ""} start from that branch. ` +
   `\`complete_task\` refuses a dirty tree, and the commit body is where you say what changed and why. ${NO_REFERENCES_IN_COMMIT_MESSAGES}`;
 
+/** ADR 0551 決定1: 作業中のメモの指示。頼むのは仕事についてで、考えたことではない(考えの断片を求めると安全策が session を止める)。 */
+const NOTES_RULE =
+  "While you work, keep the open points of the work with `note`. When you meet something the task, the code or the documents leave open or contradict, " +
+  "write what is open and what would answer it. When it is answered, write a note with the answer and what gave it. When you go on without an answer, " +
+  "write what you went on with. Write each at that moment, not afterwards. A subagent cannot write notes: when its result matters here, write that note yourself.";
+
 // ADR 0017: the worker protocol (rules of the road for a board worker) is a
 // board-wide doctrine, so it lives here and is injected into every session —
 // not copied into each agent definition, where it would drift the same way
@@ -170,7 +176,7 @@ const commitBeforeSessionEnds = (holdsDecompose: boolean) =>
 // canonical default agent is therefore an empty-body definition (tako) — it
 // carries no specialty prose, and this section supplies the protocol every
 // worker shares.
-const workerProtocolText = (premiseBreach: boolean, tellsToCommit: boolean, holdsDecompose: boolean, authorityRules: string, findingsHandling: string, earlierSession: string) => `## Rules of the road
+const workerProtocolText = (premiseBreach: boolean, tellsToCommit: boolean, holdsDecompose: boolean, writesNotes: boolean, authorityRules: string, findingsHandling: string, earlierSession: string) => `## Rules of the road
 
 Do the work in the current working directory. It is the task's workspace.
 
@@ -178,7 +184,7 @@ The tidepool MCP verbs are your only channel back to the board. Invent no side
 channels: no direct edits to the board, no unrecorded decisions. If it is not
 in an MCP verb, it did not happen.
 
-${tellsToCommit ? `${commitBeforeSessionEnds(holdsDecompose)}\n\n` : ""}${authorityRules}
+${tellsToCommit ? `${commitBeforeSessionEnds(holdsDecompose)}\n\n` : ""}${writesNotes ? `${NOTES_RULE}\n\n` : ""}${authorityRules}
 
 ${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findingsHandling}${outsideScopeSentence(holdsDecompose)}${earlierSession && `\n\n${earlierSession}`}`;
 
@@ -241,6 +247,7 @@ function workerProtocol(
     !verbs.withheld.includes("declare_premise_breach"),
     !verbs.withheld.includes("complete_task") && completionTreeGateApplies(task),
     !verbs.withheld.includes("decompose"),
+    !verbs.withheld.includes("note"),
     `${exit}\n${authorityDefinition(verbs)}.`,
     findingsHandling,
     earlierSession,
