@@ -4,27 +4,32 @@ import type { TaskLog, TaskLogInput } from "./task-log.js";
 /** PR 本文の形の宣言(ADR 0453 決定5): 着地する根に本文を注入する skill の名指しか、直書きの text の、どちらか1つ。 */
 export type PrBodyDeclaration = { skill: string } | { text: string };
 
-/** 木の文脈の1欄。人間の完了(#5675 まで)では `name` と `title` は答える項目の名前で、BRIDGE(#5682)では盤面が作業記録から描いた種類の名前と見出し。 */
+/** 木の文脈の1欄。BRIDGE(#5682): 盤面が作業記録から描く —— `name` と `title` は記録の種類の名前と見出しで、人間の答えでは答える項目の名前。 */
 export interface TreeContextField {
   name: string;
   title: string;
   text: string;
 }
 
-/** 作業記録を書かない完了の入力。人間の work は #5675 まで、答える項目ごとの本文(`tree_context`)も書ける。 */
-export interface ReportInput {
-  completion_report?: string;
-  tree_context?: Partial<Record<string, string>>;
+/** 人間が書く作業記録の入力と PR 本文(ADR 0551 帰結): 「完了」の欄と、答える項目ごとの本文(`answers`)。worker の `TaskLogInput` に当たる。どれが要るかは
+ *  `checkHumanCompletion`。2つの扉が受ける `HumanCompletionInput`(src/human-verbs.ts)は、これに review の指名を足したもの。 */
+export interface HumanTaskLogInput {
+  conclusion?: string;
+  checked?: string[];
+  not_done?: string[];
+  answers?: Partial<Record<string, string>>;
   pr_body?: string;
 }
 
-/** 完了の入力。work を完了する worker は作業記録(ADR 0551)を書く。 */
-export interface CompletionInput extends ReportInput, TaskLogInput {}
+/** 完了の入力。work を完了する worker は作業記録(ADR 0551)を、人間は `HumanTaskLogInput` を、ほかの worker は完了報告を書く。 */
+export interface CompletionInput extends HumanTaskLogInput, TaskLogInput {
+  completion_report?: string;
+}
 
 export interface CompletionRecords {
   completion_report: string | null;
   tree_context: TreeContextField[] | null;
-  /** work を完了した worker の作業記録(ADR 0551 決定1)。event に1件ずつ書き、task の行と承認 question には写さない。 */
+  /** work を完了した worker と人間の作業記録(ADR 0551 決定1・帰結)。event に1件ずつ書き、task の行と承認 question には写さない。 */
   task_log?: TaskLog;
   /** 着地する根が宣言された形で書いた PR の説明(ADR 0453 決定6)。 */
   pr_body?: string;

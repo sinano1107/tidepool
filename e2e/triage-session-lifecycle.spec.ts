@@ -221,7 +221,7 @@ test("agent の未読より新しい human エントリも既読 fold に残る(
     })
   ).json;
   await api(t.baseUrl, "POST", `/api/tasks/${humanTask.id}/complete`, {
-    completion_report: "human already knows this",
+    conclusion: "human already knows this",
   });
 
   await page.goto(t.baseUrl);

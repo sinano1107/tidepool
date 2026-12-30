@@ -167,7 +167,7 @@ export type EventPayload =
   | { kind: "decision_logged"; line: string; interview_probe: InterviewProbe; head: string; judgment?: undefined; decision?: undefined }
   // 作業記録の決定(ADR 0551 決定1): `decision` が記録。BRIDGE(#5682): `line` は盤面がそこから描いた文で、新しい読み手は読まない
   | { kind: "decision_logged"; line: string; decision: DecisionRecord; interview_probe?: undefined; head?: undefined; judgment?: undefined }
-  // 作業記録の判明と指摘(ADR 0551 決定1): work の session を終える呼び出しが、終わる効果の記録の前に書く。まだ判断ログの行ではない
+  // 作業記録の判明と指摘(ADR 0551 決定1): work の session を終える呼び出しと、task を完了する人間の呼び出しが、終わる効果の記録の前に書く。人間の判明は、`answers` が名指す項目への答え。まだ判断ログの行ではない
   | ({ kind: "fact_recorded" } & FactRecord)
   | ({ kind: "finding_recorded" } & FindingRecord)
   // メモ(ADR 0551 決定1): 実装とレビューの worker が作業中に書いた1つ。判断ログの行ではない
@@ -199,12 +199,12 @@ export type EventPayload =
   // ADR 0375 決定9: 書き戻しと一緒に書き、後の段で回答が拒まれても残る。その後に task_branch_created が無い間だけ効く
   | { kind: "task_branch_lost"; sha: string }
   // ADR 0374 決定2: 人間が自分の work を書き始めた(`start_work`)—— 作業台を開いた後に残す。「着手済み」はこれから導く
-  // registry_commit: 書き始めた時点の registry —— 完了の木の文脈をこの commit の宣言に照らす(ADR 0453 決定4)。registry の無い盤面では無い
+  // registry_commit: 書き始めた時点の registry —— 完了の答えをこの commit の宣言に照らす(ADR 0453 決定4)。registry の無い盤面では無い
   | { kind: "task_work_started"; registry_commit?: string }
   | { kind: "task_moved"; after: string | null }
   // ADR 0466 決定1: 完了を出した記録 —— 盤面が完了の呼び出しを受け取った(完了の門が止めた呼び出しも含む、拒んだ呼び出しは含まない)。
   // 完了報告と書いたときの木の文脈を持ち、session の読み手はここから読む。主体は event の actor と origin。盤面は書かない(決定2)
-  // 作業記録(ADR 0551)で完了を出した work では、`completion` が記録で、`nothing_to_report` は「該当なし」と答えた項目(worker は書かなかった、と読む)。
+  // 作業記録(ADR 0551)で完了を出した呼び出し(work を完了する worker と人間)では、`completion` が記録で、`nothing_to_report` は worker が「該当なし」と答えた項目(worker は書かなかった、と読む)。
   // BRIDGE(#5682): そのとき `completion_report` と `tree_context` は盤面が記録から描いた文で、新しい読み手は読まない
   | { kind: "completion_reported"; completion_report: string | null; tree_context: TreeContextField[] | null; completion?: CompletionRecord; nothing_to_report?: string[] }
   // ADR 0466 決定2: task が完了した状態の移り変わりだけ。fork_source は work の完了の門が判じた fork 元 —— 親のブランチへ戻す前に解いた値で、

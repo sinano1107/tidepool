@@ -67,7 +67,7 @@ describe("Executor の引けない親への review 子の登録(ADR 0292 決定2
     const returned = pickupTask(db, register(db, { type: "work", assignee: "deckhand" }), "deckhand", at)!;
     returnToQueue(db, returned, { kind: "cap_interrupted" }, at);
     const human = register(db, { type: "work", assignee: HUMAN_ACTOR_ID });
-    completeTask(db, human, undefined, HUMAN_ACTOR_ID, at, "webui");
+    completeTask(db, human, { conclusion: "done" }, HUMAN_ACTOR_ID, at, "webui");
 
     for (const parent of [running, returned, human]) {
       expect(register(db, { type: "review", parent_id: parent.id }).parent_id).toBe(parent.id);

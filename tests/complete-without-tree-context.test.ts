@@ -1,5 +1,4 @@
 import { afterEach, expect, it } from "vitest";
-import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
 import { completeTask, getTask, registerTask } from "../src/tasks.js";
@@ -60,16 +59,3 @@ for (const type of ["review", "memory_repair", "routing_repair"] as const) {
     expect(listEvents(db, task.id).map((e) => e.payload.kind)).not.toContain("completion_reported");
   });
 }
-
-it.each([
-  [undefined, null],
-  [{ tree_context: { assumptions: "The vendor will call back." } }, [
-    { name: "assumptions", title: "assumptions", text: "The vendor will call back." },
-  ]],
-] as const)("a human-assignee review can omit its report and verification", (input, tree_context) => {
-  const db = openDb(":memory:");
-  const review = registerTask(db, { type: "review", title: "eyeball it", purpose: "p", completion_criteria: "c", assignee: HUMAN_ACTOR_ID }, NOW, ...HUMAN_WEBUI);
-  expect(completeTask(db, review, input, HUMAN_ACTOR_ID, NOW, "webui")).toMatchObject({
-    status: "done", completion_report: null, tree_context,
-  });
-});

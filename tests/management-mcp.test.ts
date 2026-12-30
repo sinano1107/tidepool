@@ -775,9 +775,8 @@ it("管理MCP の complete_task はタスクブランチに応じた完了記録
   try {
     const { tools } = await client.listTools();
     const tool = tools.find(({ name }) => name === "complete_task")!;
-    expect(tool.description).toContain("A work task with a task branch requires completion_report, and pr_body when");
-    expect(tool.inputSchema.properties).toHaveProperty("completion_report");
-    expect(tool.inputSchema.properties).toHaveProperty("tree_context");
+    expect(tool.description).toContain("conclusion is always required. A task with a task branch also requires checked, and pr_body when");
+    for (const field of ["conclusion", "checked", "not_done", "answers"]) expect(tool.inputSchema.properties).toHaveProperty(field);
   } finally {
     await client.close();
   }
@@ -801,7 +800,7 @@ it("complete_task は human assignee の task だけを mcp origin で完了す�
   );
   const client = await managementMcpClient(t.baseUrl);
   try {
-    const done: any = await client.callTool({ name: "complete_task", arguments: { task_id: humanTask.id } });
+    const done: any = await client.callTool({ name: "complete_task", arguments: { task_id: humanTask.id, conclusion: "confirmed" } });
     expect(done.isError ?? false).toBe(false);
     expect(readToolPayload(done)).toEqual(expect.objectContaining({ id: humanTask.id, status: "done" }));
 

@@ -1,6 +1,6 @@
 import { expect, it, onTestFinished } from "vitest";
 import { openDb } from "../src/db.js";
-import { declaredItemsToAnswer, loadRegistry, prBodyFormFor, whyInvalidPrBody } from "../src/registry.js";
+import { loadRegistry, prBodyFormFor, whyInvalidPrBody } from "../src/registry.js";
 import { updateWorkspace } from "../src/workspace-create.js";
 import { FakeClock } from "./fakes.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
@@ -41,10 +41,6 @@ it.each([
   ["a root of a workspace that declares no pr_body", LANDING_ROOT, { repo: DECLARES_FORM.repo }, undefined],
 ])("the PR body form given to %s", (_case, task, workspace, given) => {
   expect(prBodyFormFor(task, workspace)).toEqual(given);
-});
-
-it("an item to answer cannot take the PR body's name, which the list of missing records uses", () => {
-  expect(() => declaredItemsToAnswer({ items_to_answer: [{ item: "pr_body", question: "q" }] })).toThrow('"pr_body" is reserved');
 });
 
 it("the workspace update writes a declaration, refuses an invalid one without a commit, and null removes it", async () => {

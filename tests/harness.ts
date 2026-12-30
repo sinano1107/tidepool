@@ -2606,8 +2606,8 @@ export const bridgedTreeContext = (check: string): TreeContextField[] => [{ name
 export const bridgedTreeContextRendered = (check: string) => `## Checked\n\n- ${check} (confidence: high)`;
 /** 担当に合わせた、言うことの無い work の完了。 */
 const completionFor = (task: Pick<Task, "assignee">): CompletionInput => (task.assignee === HUMAN_ACTOR_ID ? HUMAN_WORK_COMPLETION : WORK_COMPLETION);
-/** 人間の work の完了(#5675 まで): 完了報告と、答える項目ごとの任意の本文。 */
-export const HUMAN_WORK_COMPLETION = { ...REPORT_ONLY_COMPLETION, tree_context: { verification: "checked against the completion criteria" } };
+/** 人間の work の完了(ADR 0551 帰結): 結論と、タスクブランチを持つなら要る確かめたこと。 */
+export const HUMAN_WORK_COMPLETION = { conclusion: REPORT_ONLY_COMPLETION.completion_report, checked: ["checked against the completion criteria"] };
 
 /** setup のみ: 盤面の書き込みを模す口の記録の文脈(ADR 0478 決定4)—— 理由・task・時刻は基準の扱いに効かない。 */
 export const SETUP_REF_WRITE: RefWriteCause = { reason: "merge_back", taskId: null, at: new Date(0) };

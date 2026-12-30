@@ -18,7 +18,7 @@ test("完了 dialog の拒否文は dialog の中に作業台の path ごと折�
   await page.getByRole("button", { name: "Queue" }).click();
   await page.getByRole("button", { name: `done ${started.id}`, exact: true }).click();
   const dialog = page.getByRole("dialog");
-  for (const label of ["Completion report", "verification", "dead_ends"]) {
+  for (const label of ["Conclusion", /^Checked/, "dead_ends"]) {
     await page.getByLabel(label).fill("n/a");
   }
   const refused = page.waitForResponse((r) => r.url().endsWith("/complete"));

@@ -125,7 +125,7 @@ it("決着した人間の task の下の work は系譜に飛ばされて保護�
   const db = openDb(":memory:");
   const human = work(db, "human", { assignee: HUMAN_ACTOR_ID });
   const child = pickupTask(db, work(db, "child", { parent_id: human.id }), "deckhand", NOW, { workspace: ws.name })!;
-  completeTask(db, human, undefined, HUMAN_ACTOR_ID, NOW, "webui");
+  completeTask(db, human, { conclusion: "done" }, HUMAN_ACTOR_ID, NOW, "webui");
 
   await prepareAtPickup(db, ws, child, { defaultWorkspaceName: ws.name });
 

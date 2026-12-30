@@ -16,7 +16,7 @@ afterEach(async () => {
 
 const FORM = { text: "Summary, then evidence." };
 const RECORDS = workCompletion("charted", "read it back");
-const BY_HAND = { completion_report: "charted", tree_context: { verification: "read it back" } };
+const BY_HAND = { conclusion: "charted", checked: ["read it back"] };
 const BODY = "## Summary\n\nCharts the reef. Closes #12\n\n## Evidence\n\nRead it back.";
 
 /** A board on a landing workspace whose registry entry, at every recorded commit, carries `declared`; `now` is what the registry says today. */

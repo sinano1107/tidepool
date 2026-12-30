@@ -309,7 +309,7 @@ it("register_task・cancel_task・complete_task の ack は task の識別と状
   try {
     const registered = (await call(client, { type: "work", title: "t", purpose: KB, completion_criteria: KB }, "register_task")).payload;
     const cancelled = (await call(client, { task_id: registered.id }, "cancel_task")).payload;
-    const done = (await call(client, { task_id: human.id, completion_report: KB }, "complete_task")).payload;
+    const done = (await call(client, { task_id: human.id, conclusion: KB }, "complete_task")).payload;
 
     expect(registered).toEqual({ id: expect.any(String), type: "work", status: "todo", assignee: "fake-worker", raw_assignee: null });
     expect(cancelled).toEqual({ ...registered, status: "cancelled", discarded: [] });

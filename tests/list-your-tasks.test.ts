@@ -46,8 +46,7 @@ describe("listYourTasks は human 宛ての未決着タスクを返す(issue #13
       db,
       doneHuman,
       {
-        completion_report: "watered",
-        tree_context: { verification: "checked the result" },
+        conclusion: "watered",
       },
       "human",
       new Date(3),

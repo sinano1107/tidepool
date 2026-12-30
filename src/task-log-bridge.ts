@@ -4,6 +4,7 @@ import type { CompletionRecords, PassedCompletion } from "./completion-records.j
 import type { Db } from "./db.js";
 import { type EventRow, latestEventOfTask, listEvents } from "./events.js";
 import type { DecisionRecord, FindingRecord, TaskLog } from "./task-log.js";
+import type { TaskType } from "./tasks.js";
 
 /** 判断ログの1行。 */
 export const decisionLine = ({ decision, why, rejected = [], caution }: Pick<DecisionRecord, "decision" | "why" | "rejected" | "caution">): string =>
@@ -16,7 +17,7 @@ const findingLine = ({ finding, handling, reason, where }: FindingRecord) => `${
 /** 完了報告と木の文脈。決定は入れない —— 判断ログの行を並べて読む読み手に2度届くので、木の文脈だけを読む口が `withBridgedDecisions` で足す。 */
 export function bridgedCompletion({ facts = [], findings = [], completion }: TaskLog): Pick<CompletionRecords, "completion_report" | "tree_context"> {
   const fields = [
-    { name: "checked", title: "Checked", lines: completion.checked.map(({ check, confidence }) => `${check} (confidence: ${confidence})`) },
+    { name: "checked", title: "Checked", lines: completion.checked.map(({ check, confidence }) => (confidence === undefined ? check : `${check} (confidence: ${confidence})`)) },
     { name: "not_done", title: "Not done", lines: completion.not_done },
     { name: "facts", title: "Facts", lines: facts.map(({ fact }) => fact) },
     { name: "findings", title: "Findings", lines: findings.map(findingLine) },
@@ -27,17 +28,26 @@ export function bridgedCompletion({ facts = [], findings = [], completion }: Tas
   };
 }
 
-/** event `id` の記録を持つ完了: 記録の後の最初の完了を出した記録(同じ transaction で最後に書く)。先に次の pickup か、作業記録の無い完了
- *  (人間のもの)が来れば、質問や分解で終わった session の記録で、どの完了のものでもない。 */
-function completionHolding(events: readonly EventRow[], id: number): EventRow | undefined {
-  const next = events.find((event) => event.id > id && (event.kind === "completion_reported" || event.kind === "task_picked_up"));
-  return next?.payload.kind === "completion_reported" && next.payload.completion ? next : undefined;
+/** 人間の完了の完了報告と木の文脈。答えは項目の名前が無いと意味が読めないことがあるので、判明にまとめず、項目の名前の欄に1つずつ置く。work でない
+ *  task は木の文脈を書かない(ADR 0453 決定2)。 */
+export function bridgedHumanCompletion(type: TaskType, { facts = [], completion }: TaskLog): Pick<CompletionRecords, "completion_report" | "tree_context"> {
+  const { completion_report, tree_context } = bridgedCompletion({ completion });
+  const fields = [...(tree_context ?? []), ...facts.flatMap(({ fact, answers = [] }) => answers.map((item) => ({ name: item, title: item, text: fact })))];
+  return { completion_report, tree_context: type === "work" && fields.length > 0 ? fields : null };
 }
 
-/** 完了せずに終わった session の判明と指摘。完了が持つものは `bridgedCompletion` が木の文脈に描く。 */
+/** 記録の event を持つ完了: 記録の後の最初の完了を出した記録(同じ transaction で最後に書く)。先に次の pickup か、作業記録の無い完了
+ *  が来るか、完了を出した者が記録を書いた者と違えば(worker の session の後の人間の完了)、質問や分解で終わった session の記録で、どの完了のものでもない。 */
+function completionHolding(events: readonly EventRow[], { id, actor_id }: EventRow): EventRow | undefined {
+  const next = events.find((event) => event.id > id && (event.kind === "completion_reported" || event.kind === "task_picked_up"));
+  return next?.payload.kind === "completion_reported" && next.payload.completion && next.actor_id === actor_id ? next : undefined;
+}
+
+/** 完了せずに終わった session の判明と指摘。完了が持つものは `bridgedCompletion` と `bridgedHumanCompletion` が木の文脈に描く。 */
 export function recordsOutsideCompletions(events: readonly EventRow[]): Array<{ id: number } & ({ fact: string } | { finding: string })> {
-  return events.flatMap(({ id, payload }) => {
-    if ((payload.kind !== "fact_recorded" && payload.kind !== "finding_recorded") || completionHolding(events, id)) return [];
+  return events.flatMap((event) => {
+    const { id, payload } = event;
+    if ((payload.kind !== "fact_recorded" && payload.kind !== "finding_recorded") || completionHolding(events, event)) return [];
     return [payload.kind === "fact_recorded" ? { id, fact: payload.fact } : { id, finding: findingLine(payload) }];
   });
 }
@@ -48,9 +58,10 @@ export function recordsOutsideCompletions(events: readonly EventRow[]): Array<{ 
 export function withBridgedDecisions<T extends PassedCompletion & { id: string }>(db: Db, task: T): T {
   const events = listEvents(db, task.id);
   const passed = latestEventOfTask(db, task.id, "completion_reported")?.id;
-  const decisions = events.flatMap(({ id, payload }) => {
+  const decisions = events.flatMap((event) => {
+    const { payload } = event;
     if (payload.kind !== "decision_logged" || !payload.decision) return [];
-    const holder = completionHolding(events, id);
+    const holder = completionHolding(events, event);
     return [holder === undefined || holder.id === passed ? payload.line : `${payload.line} (From a completion that was not accepted.)`];
   });
   const records = recordsOutsideCompletions(events);
