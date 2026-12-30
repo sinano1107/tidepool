@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { ZodRawShape } from "zod";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID, NON_AGENT_ACTOR_IDS } from "./actor-id.js";
 import { allotmentInHistory, parseAllotmentStopValue } from "./allotments.js";
 import { type AssigneeDeps, assertAssigneeCanTake, whyAssigneeRefused } from "./assignee.js";
@@ -29,8 +30,8 @@ import type { MergeDial, RegistryCandidates, RosterAgent } from "./registry.js";
 import { RegistryUnreadableError } from "./registry-unreadable-error.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
-import { CONSTRAINTS_ITEM, checkTaskLog, type DecisionRecord, displayOrder, ITEMS_TO_ANSWER, type ItemToAnswer, type TaskLog, unknownItem } from "./task-log.js";
-import { bridgedCompletion, bridgedHumanCompletion, decisionLine, withBridgedDecisions } from "./task-log-bridge.js";
+import { CONSTRAINTS_ITEM, checkEndingLog, checkTaskLog, type DecisionRecord, displayOrder, type EndingLog, ITEMS_TO_ANSWER, type ItemToAnswer, type TaskLog, type TaskLogContext, type TaskLogVerb, unknownItem } from "./task-log.js";
+import { bridgedCompletion, bridgedHumanCompletion, decisionLine, recordsOutsideCompletions, withBridgedDecisions } from "./task-log-bridge.js";
 import { isSettled, type TaskStatus, unsettledSql } from "./task-status.js";
 import { assertKnownTier, liveTierId, PRIORITIES, type Priority, proposalTierNames, type Tier, type TierId, tierNames } from "./tier.js";
 import {
@@ -853,6 +854,7 @@ export interface TaskVerbSwap {
     | "continue_decomposition"
     | "propose_from_material"
     | "note"
+    | "log_decision"
     | "browse_memory"
     | "search_memory"
     | "read_memory"
@@ -891,7 +893,8 @@ const WORKER_PULL_VERBS = ["browse_memory", "search_memory", "read_memory"] as c
  *  統合レビューは complete_task を伏せ、判断を値で運ぶ complete_integration_review を足す(ADR 0278 決定1)。meta-review も同じ形で
  *  主題ごとの complete_memory_review / complete_routing_review を足し、RCA は complete_rca を足す —— どれも帰り先の無い系譜で走りうるので、分解の verb の伏せと重ねる。
  *  行の主題を持つ RCA は worker の pull verb と新規の記憶の書き込みも伏せる(ADR 0283 追記1 —— 指針の節の id 読みは isSubjectReaderRca で別に登録する)。
- *  メモの verb は実装とレビューの外(RCA・meta-review・出題の監査・修理子の type・interview の root)で伏せる(ADR 0551 決定9)。 */
+ *  メモの verb は実装とレビューの外(RCA・meta-review・出題の監査・修理子の type・interview の root)で伏せ、log_decision は決定を
+ *  作業記録に書く task で伏せる(ADR 0551 決定9)。 */
 export function taskVerbSwap(db: Db, taskId: string): TaskVerbSwap {
   const { withheld, ...swap } = verbSwapOf(db, taskId);
   const rca = isRca(db, taskId);
@@ -901,7 +904,7 @@ export function taskVerbSwap(db: Db, taskId: string): TaskVerbSwap {
   return {
     ...swap,
     // ADR 0438 決定1: 起草 verb は RCA にだけ見せる —— 床(retrospective.ts の proposeFromMaterial)と同じ isRca を読む(#2201)
-    withheld: [...withheld, ...(rca ? [] : (["propose_from_material"] as const)), ...(writesNotes ? [] : (["note"] as const))],
+    withheld: [...withheld, ...(rca ? [] : (["propose_from_material"] as const)), ...(writesNotes ? [] : (["note"] as const)), ...(task && writesTaskLog(task) ? (["log_decision"] as const) : [])],
   };
 }
 
@@ -2071,7 +2074,7 @@ function prBodyRecord(given: unknown, demand: PrBodyDemand | undefined): { recor
   };
 }
 
-/** 完了で作業記録を書く task か(ADR 0551 決定9): worker が担当する work —— 修理・解き手・受験者を含む。 */
+/** 作業記録を書く task か(ADR 0551 決定9): worker が担当する work —— 修理・解き手・受験者を含む。 */
 export const writesTaskLog = (task: Pick<Task, "type" | "assignee">): boolean => task.type === "work" && task.assignee !== HUMAN_ACTOR_ID;
 
 /** 今の session の始まり(最新の pickup)—— session の中の記録はこれより後の event。 */
@@ -2093,9 +2096,9 @@ export function sessionNotes(db: Db, taskId: string): Array<{ id: number; note: 
 /** session を終える verb の1回目を、この session が済ませたか(ADR 0551 決定3)—— 盤面の記録なので再起動をまたぐ。 */
 export const firstCallMade = (db: Db, taskId: string): boolean => (latestEventOfTask(db, taskId, "items_to_answer_returned")?.id ?? 0) > sessionStart(db, taskId);
 
-/** 作業記録の完了の記録。違反は PR 本文の分も含めて全部を1度に拒む(ADR 0551 決定3)。 */
-function taskLogRecords(db: Db, task: Task, { pr_body: given, ...input }: CompletionInput, items: readonly ItemToAnswer[], prBody: PrBodyDemand | undefined): CompletionRecords {
-  const { log, violations } = checkTaskLog(input, {
+/** 作業記録の検査が照らす、この task の記録。 */
+function taskLogContext(db: Db, task: Task, items: readonly ItemToAnswer[]): TaskLogContext {
+  return {
     items,
     answeredByActs: new Set(itemsToAnswerOf(db, task, items).filter(({ answered_by_memory_writes }) => answered_by_memory_writes).map(({ item }) => item)),
     isOwnNote: (id) => {
@@ -2106,10 +2109,25 @@ function taskLogRecords(db: Db, task: Task, { pr_body: given, ...input }: Comple
       const event = getEvent(db, id);
       return event?.kind === "decision_logged" && event.task_id !== null && treeRootId(db, event.task_id) === treeRootId(db, task.id);
     },
-  });
+  };
+}
+
+const taskLogRefusal = (verb: TaskLogVerb, violations: readonly string[]) =>
+  new DomainError(`the task log was not recorded, and the session goes on. Fix these and call ${verb} again:\n${violations.map((line) => `- ${line}`).join("\n")}`);
+
+/** 完了のほかの verb の2回目の入力を、その verb の欄 `shape` と作業記録として検査して返す。違反は全部を1度に拒む(ADR 0551 決定3)。 */
+export function assertEndingLog<Shape extends ZodRawShape>(db: Db, task: Task, verb: TaskLogVerb, shape: Shape, input: unknown, items: readonly ItemToAnswer[]) {
+  const { log, violations } = checkEndingLog(shape, input, taskLogContext(db, task, items));
+  if (log === undefined) throw taskLogRefusal(verb, violations);
+  return log;
+}
+
+/** 作業記録の完了の記録。違反は PR 本文の分も含めて全部を1度に拒む(ADR 0551 決定3)。 */
+function taskLogRecords(db: Db, task: Task, { pr_body: given, ...input }: CompletionInput, items: readonly ItemToAnswer[], prBody: PrBodyDemand | undefined): CompletionRecords {
+  const { log, violations } = checkTaskLog(input, taskLogContext(db, task, items));
   const body = prBodyRecord(given, prBody);
   const refused = [...violations, ...(body.refused === undefined ? [] : [body.refused]), ...(body.missing ? ["completion requires: pr_body"] : [])];
-  if (log === undefined || refused.length > 0) throw new DomainError(`the task log was not recorded, and the session goes on. Fix these and call complete_task again:\n${refused.map((line) => `- ${line}`).join("\n")}`);
+  if (log === undefined || refused.length > 0) throw taskLogRefusal("complete_task", refused);
   return {
     // BRIDGE(#5682): まだ移っていない読み手が読む完了報告と木の文脈
     ...bridgedCompletion(log),
@@ -2187,25 +2205,34 @@ export function finishTask(
   return getTask(db, task.id)!;
 }
 
+/** 作業記録の「決定」1件の event。 */
+const decisionLogged = (decision: DecisionRecord) => ({ kind: "decision_logged" as const, line: decisionLine(decision) /* BRIDGE(#5682) */, decision });
+
+/** 作業記録の判明・決定・指摘を、記録1件を event 1つにして表示する順に書く(ADR 0551 決定1)。呼び手は、session を終える効果と同じ transaction で、
+ *  その前に呼ぶ。「該当なし」は書かない —— 残すのは完了を出した記録だけで、ほかの終わり方では答えの無い項目と同じ「worker は書かなかった」になる(決定4)。 */
+export function recordTaskLog(db: Db, task: Task, log: EndingLog, actorId: string, now: Date, origin: EventOrigin): void {
+  const append = (payload: TaskScopedPayload) => appendEvent(db, { taskId: task.id, actorId, origin, payload, at: now });
+  const factIds = new Map<string, number>();
+  for (const record of displayOrder(log)) {
+    if ("fact" in record) {
+      const id = append({ kind: "fact_recorded", ...record.fact });
+      if (record.fact.name !== undefined) factIds.set(record.fact.name, id);
+      continue;
+    }
+    const { based_on, ...rest } = record.decision;
+    append(decisionLogged({ ...rest, ...(based_on && { based_on: based_on.map((name) => factIds.get(name)!) }) }));
+  }
+  for (const finding of log.findings ?? []) append({ kind: "finding_recorded", ...finding });
+}
+
 /** ADR 0466 決定1: 完了を出した記録 —— 出した主体の名義で、完了報告と書いたときの木の文脈を持つ。完了の門が止めた呼び出しはこれだけを書く。
- *  作業記録(ADR 0551)で出した完了は、記録1件を event 1つにして表示する順に書き、完了を出した記録が最後に作業記録の「完了」を持つ。 */
+ *  作業記録(ADR 0551)で出した完了は、完了を出した記録が最後に作業記録の「完了」を持つ。 */
 export function reportCompletion(db: Db, task: Task, { completion_report, tree_context, task_log }: CompletionRecords, actorId: string, now: Date, origin: EventOrigin): void {
   const append = (payload: TaskScopedPayload) => appendEvent(db, { taskId: task.id, actorId, origin, payload, at: now });
   db.transaction(() => {
     if (!task_log) return append({ kind: "completion_reported", completion_report, tree_context });
-    const { findings = [], completion, nothing_to_report } = task_log;
-    const factIds = new Map<string, number>();
-    for (const record of displayOrder(task_log)) {
-      if ("fact" in record) {
-        const id = append({ kind: "fact_recorded", ...record.fact });
-        if (record.fact.name !== undefined) factIds.set(record.fact.name, id);
-        continue;
-      }
-      const { based_on, ...rest } = record.decision;
-      const decision: DecisionRecord = { ...rest, ...(based_on && { based_on: based_on.map((name) => factIds.get(name)!) }) };
-      append({ kind: "decision_logged", line: decisionLine(decision) /* BRIDGE(#5682) */, decision });
-    }
-    for (const finding of findings) append({ kind: "finding_recorded", ...finding });
+    const { completion, nothing_to_report } = task_log;
+    recordTaskLog(db, task, task_log, actorId, now, origin);
     append({ kind: "completion_reported", completion_report, tree_context, completion, ...(nothing_to_report && { nothing_to_report }) });
   })();
 }
@@ -2494,11 +2521,12 @@ function hasOpenIssueVersionQuestion(db: Db, taskId: string): boolean {
 /** What "retry" does on a failure question unless the caller says otherwise. */
 export const TASK_BRANCH_RETRY = `"retry" picks this task up again at the queue head: a new worker session continues on its existing task branch, with the work in progress kept. `;
 
-/** spec #5662「session を終える verb」: 完了の1回目を済ませた session が、2回目を受け取られずに終わったこと。session を終えた verb の記録があれば何も言わない。 */
-function unfinishedCompletion(db: Db, taskId: string): string {
-  if (!firstCallMade(db, taskId) || endedByVerb(db, taskId, latestEventOfTask(db, taskId, "items_to_answer_returned")!.id)) return "";
+/** spec #5662「session を終える verb」: 終える verb の1回目を済ませた session が、2回目を受け取られずに終わったこと。session を終えた verb の記録があれば何も言わない。 */
+function unfinishedEnding(db: Db, taskId: string): string {
+  const first = latestEventOfTask(db, taskId, "items_to_answer_returned");
+  if (!first || !firstCallMade(db, taskId) || endedByVerb(db, taskId, first.id)) return "";
   const notes = sessionNotes(db, taskId).length;
-  return "The session had made the first call of complete_task, which returns its notes and the items to answer, but no second call was accepted, so no task log was recorded. " +
+  return `The session had made the first call of ${first.payload.verb}, which returns its notes and the items to answer, but no second call was accepted, so no task log was recorded. ` +
     `${notes === 0 ? "It wrote no notes." : `It left ${notes === 1 ? "1 note" : `${notes} notes`}, which the task's next session reads.`}\n\n`;
 }
 
@@ -2539,7 +2567,7 @@ export function registerFailureQuestion(
       // declared via the system-internal failure kind below, never exposed
       // to agents.
       // ADR 0485 決定3: 題と理由(worker に届いた失敗の文や git の本文を含む)から task の checkout の在り処を伏せる
-      context: `${hideTaskCheckoutLocations(db, task.id, reason)}\n\n${unfinishedCompletion(db, task.id)}${retry ?? ""}${abandonConsequence(db, task)}`,
+      context: `${hideTaskCheckoutLocations(db, task.id, reason)}\n\n${unfinishedEnding(db, task.id)}${retry ?? ""}${abandonConsequence(db, task)}`,
       questions: [{ title: hideTaskCheckoutLocations(db, task.id, title), ...(retry === null ? { options: ["abandon"], recommendation: "abandon" } : { options: ["retry", "abandon"], recommendation }) }],
       question_kind: { kind: "failure", cancel_option: "abandon" },
     },
@@ -3723,7 +3751,8 @@ export function redecompose(
   return withTargetQuestionSweep(db, now, () => {
     cancelUnsettledSubtree(db, redecomposeCancelRoots(db, parent), actorId, now, { kind: "task_cancelled", origin_breach_task_id: declarerId }, origin, stoppedResolver);
     resolvePremiseBreach(db, declarerId, "redecompose", actorId, now, origin);
-    return decomposeTask(db, parent, input, actorId, now, authority, isProtectedWorkspace, origin, assigneeDeps);
+    const amends = parentOrOrigin(getTask(db, declarerId)!).decision!;
+    return decomposeTask(db, parent, { ...input, amends }, actorId, now, authority, isProtectedWorkspace, origin, assigneeDeps);
   });
 }
 
@@ -4722,6 +4751,20 @@ interface DecomposeInput {
   children: (ChildSpec & { place_in_workspace?: string; assignee_from_lineage?: LineageCopy })[];
   /** ADR 0448 決定4 ④: board-internal —— the worker's verbs judge the lineage before the transaction. */
   untrusted_lineage?: UntrustedLineage;
+  /** board-internal: the breached decision a redecomposition replaces. */
+  amends?: number;
+}
+
+/** 分解の判断を親の判断ログに書き、子が持つその id を返す。作業記録を書く task の agent の分解は「決定」1件で、決めたことの文は盤面が子の題から組み、理由が
+ *  「なぜ」になる(ADR 0551 決定11)。人間の分解とレビューの分解の理由は、書いた1行のまま。 */
+function logDecomposition(db: Db, parent: Task, { reason, children, amends }: DecomposeInput, actorId: string, now: Date, origin: EventOrigin): number {
+  if (actorId === HUMAN_ACTOR_ID || !writesTaskLog(parent)) return logDecision(db, parent, reason, actorId, now, origin);
+  const payload = decisionLogged({
+    decision: `Split the remaining work into ${children.length === 1 ? "1 task" : `${children.length} tasks`}: ${children.map(({ title }) => `"${title}"`).join(", ")}`,
+    why: normalizeText(reason),
+    ...(amends !== undefined && { amends }),
+  });
+  return appendEvent(db, { taskId: parent.id, actorId, origin, payload, at: now });
 }
 
 /** Decomposition: one decision splits the remaining work into child tasks.
@@ -4795,7 +4838,7 @@ export function decomposeTask(
   }
   const children: Task[] = [];
   db.transaction(() => {
-    const decisionId = logDecision(db, parent, input.reason, actorId, now, origin);
+    const decisionId = logDecomposition(db, parent, input, actorId, now, origin);
     for (const [i, { place_in_workspace, ...child }] of input.children.entries()) {
       const reasons: string[] = [];
       if (place_in_workspace !== undefined) {
@@ -6779,13 +6822,16 @@ function limitReached(payload: QueueReturnPayload): LimitReached | null {
   }
 }
 
-/** 行の `id` はその行の event id(ADR 0322 決定2): 判断は decision_logged、停止と上限による中断とメモはその event、retry は interview_retried、分解外の子は登録 event。 */
+/** 行の `id` はその行の event id(ADR 0322 決定2): 判断は decision_logged、停止と上限による中断とメモと判明と指摘はその event、retry は interview_retried、分解外の子は登録 event。 */
 type TaskHistoryEntry = Exclude<LogHistoryEntry, { decision: string }> | ({ id: number } & (
   | { decision: string; children: HistoryChildContext[] }
   /** cause / evidence は停止の帰責があるときだけ(ADR 0310 決定5)。 */
   | { stopped_by_human: { reason: string; cause?: Cause; evidence?: string } }
   | { interrupted_by_limit: LimitReached }
   | { note: string }
+  /** BRIDGE(#5682): 完了せずに終わった session の作業記録の判明と指摘。 */
+  | { fact: string }
+  | { finding: string }
   /** retry が登録した Interview の root だけ(ADR 0248 決定3): 測り直す前の root と、その壊れた probe・rubric・破綻の理由・人間のコメント。 */
   | { retry_of: Omit<Extract<EventPayload, { kind: "interview_retried" }>, "kind"> }
   | { child_outside_the_decomposition: HistoryChildContext }
@@ -6840,7 +6886,7 @@ export function evidenceHistoryRows(db: Db, rootId: string, taskId: string) {
 
 /** 1つの task の worker が読む history(event の順)を、decision の子ごとに分けた行の列(ADR 0195: 兄弟の木の文脈の群が応答予算を超えても続きで読めるように)。
  *  子を持つ decision は子1件ごとに `{ decision, children: [子] }` の行になり、`id` はその子の登録 event。子の無い decision・完了・
- *  分解外の子・人間の停止・上限による中断・メモ(`readingChildId` の無い読みだけ)・retry が登録した Interview の root の `retry_of`(ADR 0248 決定3)は1行で、`id` はそれぞれの event。`readingChildId` は親の
+ *  分解外の子・人間の停止・上限による中断・メモ(`readingChildId` の無い読みだけ)・完了せずに終わった session の判明と指摘・retry が登録した Interview の root の `retry_of`(ADR 0248 決定3)は1行で、`id` はそれぞれの event。`readingChildId` は親の
  *  history を読む子: その子に `you` を付ける。受験者自身の history の failure と escalation の question は、盤面が人間に足した
  *  「この対象にだけ届く」と failure の Interview の帰結の一文だけを外す(issue #1932 / ADR 0263 決定9)。 */
 export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string): HistoryRow[] {
@@ -6873,6 +6919,8 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string)
     timeline.push({ eventId: retried.id, kind: "entry", value: { id: retried.id, retry_of } });
   }
   const events = listEvents(db, taskId);
+  // BRIDGE(#5682)
+  for (const record of recordsOutsideCompletions(events)) timeline.push({ eventId: record.id, kind: "entry", value: record });
   const judgments = stopJudgments(events);
   const turnsBySpawn = sessionTurnObservationsBySpawn(events);
   let opened: EventRow | undefined;

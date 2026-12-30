@@ -18,7 +18,7 @@ import type { QuietHoursConfig } from "./quiet-hours.js";
 import type { RefusedWork } from "./refused-entries.js";
 import type { RoutingJudgmentItem, RoutingObject } from "./routing-review.js";
 import type { WithheldSkill } from "./skill-frontmatter.js";
-import type { CompletionRecord, DecisionRecord, FactRecord, FindingRecord } from "./task-log.js";
+import type { CompletionRecord, DecisionRecord, FactRecord, FindingRecord, TaskLogVerb } from "./task-log.js";
 import type { TaskStatus } from "./task-status.js";
 import type { MemoryProposal, ProposalAmendment, TaskType } from "./tasks.js";
 import type { ProviderUsageObservation } from "./throttle.js";
@@ -167,13 +167,13 @@ export type EventPayload =
   | { kind: "decision_logged"; line: string; interview_probe: InterviewProbe; head: string; judgment?: undefined; decision?: undefined }
   // 作業記録の決定(ADR 0551 決定1): `decision` が記録。BRIDGE(#5682): `line` は盤面がそこから描いた文で、新しい読み手は読まない
   | { kind: "decision_logged"; line: string; decision: DecisionRecord; interview_probe?: undefined; head?: undefined; judgment?: undefined }
-  // 作業記録の判明と指摘(ADR 0551 決定1): work を完了する worker と、task を完了する人間の呼び出しが、完了を出した記録の前に書く。人間の判明は、`answers` が名指す項目への答え。まだ判断ログの行ではない
+  // 作業記録の判明と指摘(ADR 0551 決定1): work の session を終える呼び出しと、task を完了する人間の呼び出しが、終わる効果の記録の前に書く。人間の判明は、`answers` が名指す項目への答え。まだ判断ログの行ではない
   | ({ kind: "fact_recorded" } & FactRecord)
   | ({ kind: "finding_recorded" } & FindingRecord)
   // メモ(ADR 0551 決定1): 実装とレビューの worker が作業中に書いた1つ。判断ログの行ではない
   | { kind: "note_written"; body: string }
   // session を終える verb の1回目の呼び出し(ADR 0551 決定3): 盤面がメモと答える項目を返し、session は続く。同じ session の次の呼び出しが2回目
-  | { kind: "items_to_answer_returned"; verb: "complete_task" }
+  | { kind: "items_to_answer_returned"; verb: TaskLogVerb }
   // Interview の採点(ADR 0111 決定6 / ADR 0253 決定4 / ADR 0181 決定4): interview の root が統合復帰で、伏せた完了報告と木の文脈を rubric で採点した結果。task_id は
   // 採点された受験者、worker は root の agent。root が done なら、学習器は受理をその対象と root の段の種に読む(ADR 0273 決定7、loadSeeds)。
   | { kind: "interview_scored"; verdict: InterviewVerdict }

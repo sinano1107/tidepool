@@ -57,3 +57,9 @@ ADR 0083 は Knowledge に承認を課さない理由を、出所の種別(事�
 - meta-review を有効にした最初の周期に、初回の運用で溜まった AI の Knowledge / Definition の candidate がまとめて提案に載る。有効にするときは
   量を見てから始める。
 - 初回の運用で、部分木の外へ届いてほしかった Knowledge を観測したら、決定1 の範囲と決定4 の口を見直す。
+
+## 追記(2026-12-30 の triage、issue #2101)
+
+決定7 の「worker の Knowledge / Definition の `supersedes`」は、worker の verb の引数のことではない。worker の記憶の verb は `supersedes` を
+受けないまま(ADR 0264 決定5)。Definition は、同じ path・scope に並ぶ approved の定義を盤面が置き換えの対象として記録する。Knowledge には
+worker が置き換える経路が無く、AI による置き換えは記憶の修理子と meta-review が行う。

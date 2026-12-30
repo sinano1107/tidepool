@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { TASK_LOG_VERBS } from "../src/task-log.js";
 import { api, bootTidepool, callAsTask, failTeardownMark, GIT_FIXTURE_TEST_TIMEOUT, makeWorkspace, type Tidepool, WORK_COMPLETION } from "./harness.js";
-import { type Arrange, answered, breached, decomposedChild, interview, POSE, readyToComplete, spec, working } from "./releasing-verb-arrangements.js";
+import { type Arrange, answered, breached, decomposedChild, interview, POSE, spec, working } from "./releasing-verb-arrangements.js";
 
 // issue #2025: 最終 verb の記録と後始末の印は同じ transaction —— 印が落ちれば記録も巻き戻り、印の無い決着済み session は残らない。
 
@@ -20,7 +21,7 @@ async function boardRecord() {
 }
 
 it.each<[string, Arrange, Record<string, unknown>]>([
-  ["complete_task", readyToComplete, WORK_COMPLETION],
+  ["complete_task", working, WORK_COMPLETION],
   ["escalate", working, { context: "c", questions: [{ title: "which way?", options: ["a", "b"], recommendation: "a" }] }],
   ["decompose", working, { reason: "split T", children: [spec("X")] }],
   ["declare_premise_breach", decomposedChild, { reason: "module M is broken" }],
@@ -32,6 +33,8 @@ it.each<[string, Arrange, Record<string, unknown>]>([
 ])("%s: 後始末の印の書き込みが落ちると verb の記録も残らず、タスクは in_progress のまま印も無い", async (verb, arrange, args) => {
   t = await bootTidepool({ workspace: await makeWorkspace("teardown-mark") });
   const arranged = await arrange(t);
+  // 作業記録を書く verb は1回目(ADR 0551 決定3)を済ませておく —— 「何も残らない」を2回目だけで測る
+  if ((TASK_LOG_VERBS as readonly string[]).includes(verb)) await callAsTask(t, arranged.id, verb, {});
   const before = await boardRecord();
   failTeardownMark(t.db); // setup(ADR 0107 決定4)
 

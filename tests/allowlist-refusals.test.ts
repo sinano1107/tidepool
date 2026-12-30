@@ -6,7 +6,7 @@ import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
 import { type AllowlistRefusals, appendEvent } from "../src/events.js";
 import type { QuestionKind } from "../src/question-kind.js";
 import { registerTask } from "../src/tasks.js";
-import { api, bootTidepool, HOUR, HUMAN_WEBUI, mcpClient, QUIET_EXIT, quarantineTestAgent, registerWork, type Tidepool, WORK_COMPLETION } from "./harness.js";
+import { api, bootTidepool, HOUR, HUMAN_WEBUI, logLine, mcpClient, QUIET_EXIT, quarantineTestAgent, registerWork, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 // ADR 0490 決定5: 許可リストの拒否は task の全 session を床ごとにまとめ、完了報告の行と worker の session を持つ task についての question に載る。
 // まとめ方は domain の継ぎ目(allowlistRefusalSummary)で、どの行と question に載るかは server の境界で言う(ADR 0107)。
@@ -74,9 +74,7 @@ it("完了報告の行はその task のまとめを載せ、拒否の無い tas
   await complete(t, refused.id);
   exited(t.db, refused.id, ONE_REFUSAL);
   await t.clock.advance(HOUR);
-  const client = await mcpClient(t.mcpBaseUrl, clean.id);
-  await client.callTool({ name: "log_decision", arguments: { line: "kept the printer pure" } });
-  await client.close();
+  logLine(t, clean.id, "kept the printer pure");
   await complete(t, clean.id);
   exited(t.db, clean.id, { command: [], domain: null });
 

@@ -23,10 +23,11 @@ export const ITEMS_TO_ANSWER: readonly ItemToAnswer[] = [
 
 /** 記録の1欄(箇条書きの欄では1項目)の字数の上限(spec #5662「記録」)。 */
 const TEXT_LIMIT = 200;
-const text = requiredTextSchema.superRefine((value, ctx) => {
+export const logTextSchema = requiredTextSchema.superRefine((value, ctx) => {
   const size = [...value].length;
   if (size > TEXT_LIMIT) ctx.addIssue({ code: "custom", message: `${size} characters; at most ${TEXT_LIMIT} fit. Split it into records or shorten it.` });
 });
+const text = logTextSchema;
 const links = {
   answers: z.array(z.string()).optional().describe("The items this record answers, by the names the first call returned. One record may answer several."),
   notes: z.array(z.int()).optional().describe("The event ids of the notes this record comes from, as note returned them."),
@@ -82,6 +83,14 @@ export const taskLogShape = {
 };
 const taskLogSchema = z.strictObject(taskLogShape);
 
+const { completion: _, ...withoutCompletion } = taskLogShape;
+/** 完了のほかの verb で session を終えるときの作業記録の入力(ADR 0551 決定3): 完了の記録だけを持たない。 */
+export const endingLogShape = withoutCompletion;
+
+/** 作業記録を書いて session を終える verb(spec #5662「session を終える verb」)。 */
+export const TASK_LOG_VERBS = ["complete_task", "decompose", "redecompose", "escalate", "declare_premise_breach", "continue_decomposition", "hand_conflict_to_human"] as const;
+export type TaskLogVerb = (typeof TASK_LOG_VERBS)[number];
+
 export type TaskLogInput = z.input<typeof taskLogSchema>;
 type Parsed = z.output<typeof taskLogSchema>;
 type RecordOf<K extends "facts" | "decisions" | "findings"> = NonNullable<Parsed[K]>[number];
@@ -94,8 +103,10 @@ type WorkerCompletion = NonNullable<Parsed["completion"]>;
 /** 確信度は worker だけが書く。人間には訊かないので、人間の確かめたことには無い(spec #5662「人間の完了と PR」)。 */
 export type CompletionRecord = Omit<WorkerCompletion, "checked"> & { checked: Array<{ check: string; confidence?: WorkerCompletion["checked"][number]["confidence"] }> };
 
-/** 検査を通った作業記録。 */
-export type TaskLog = Omit<Parsed, "completion"> & { completion: CompletionRecord };
+/** 検査を通った、完了のほかの verb で終わる session の作業記録。 */
+export type EndingLog = Omit<Parsed, "completion">;
+/** 検査を通った、完了の作業記録。 */
+export type TaskLog = EndingLog & { completion: CompletionRecord };
 
 /** 作業記録の検査が照らすもの。 */
 export interface TaskLogContext {
@@ -106,9 +117,18 @@ export interface TaskLogContext {
   isAmendableDecision: (eventId: number) => boolean;
 }
 
-/** 完了の作業記録の検査。違反は欄の名前つきで全部返す(ADR 0551 決定3)—— 形の違反があっても、名指しと項目の漏れは読める分だけ見る。 */
-export function checkTaskLog(input: unknown, { items, answeredByActs, isOwnNote, isAmendableDecision }: TaskLogContext): { log: TaskLog; violations: [] } | { log?: undefined; violations: [string, ...string[]] } {
-  const parsed = taskLogSchema.safeParse(input);
+type Checked<T> = { log: T; violations: [] } | { log?: undefined; violations: [string, ...string[]] };
+
+/** 完了の作業記録の検査。 */
+export const checkTaskLog = (input: unknown, context: TaskLogContext): Checked<TaskLog> => check(taskLogSchema, input, context, true);
+
+/** 完了のほかの verb の、自身の欄 `shape` と作業記録の検査。答える項目の漏れは違反にしない(ADR 0551 決定3)。 */
+export const checkEndingLog = <Shape extends z.ZodRawShape>(shape: Shape, input: unknown, context: TaskLogContext): Checked<z.output<z.ZodObject<Shape>> & EndingLog> =>
+  check(z.strictObject({ ...shape, ...endingLogShape }), input, context, false);
+
+/** 違反は欄の名前つきで全部返す(ADR 0551 決定3)—— 形の違反があっても、名指しと項目の漏れは読める分だけ見る。 */
+function check<T>(schema: z.ZodType, input: unknown, { items, answeredByActs, isOwnNote, isAmendableDecision }: TaskLogContext, completes: boolean): Checked<T> {
+  const parsed = schema.safeParse(input);
   const out = parsed.error?.issues.map(({ path, message }) => (path.length === 0 ? message : `${fieldName(path)}: ${message}`)) ?? [];
 
   const raw = object(input);
@@ -148,15 +168,15 @@ export function checkTaskLog(input: unknown, { items, answeredByActs, isOwnNote,
     if (!known.has(name)) out.push(`nothing_to_report: ${unknownItem(name, items)}`);
     else if (answered.has(name)) out.push(`nothing_to_report: ${name} is also answered by a record; keep one`);
   }
-  if (raw.completion === undefined) out.push("completion: required to complete the task");
+  if (completes && raw.completion === undefined) out.push("completion: required to complete the task");
   const open = items.filter(({ item }) => !answered.has(item) && !nothing.includes(item) && !answeredByActs.has(item));
-  if (open.length > 0) {
+  if (completes && open.length > 0) {
     out.push(`these items have no answer; name each in the answers of a record or in nothing_to_report:${open.map(({ item, question }) => `\n  - ${item}: ${question}`).join("")}`);
   }
 
   const [first, ...rest] = out;
   if (first !== undefined) return { violations: [first, ...rest] };
-  return { log: parsed.data as TaskLog, violations: [] };
+  return { log: parsed.data as T, violations: [] };
 }
 
 /** 宣言に無い項目の名前を拒む文。worker と人間の完了が同じ文で拒む。 */
@@ -168,7 +188,7 @@ const object = (value: unknown): Record<string, unknown> => (typeof value === "o
 const strings = (values: unknown[]) => values.filter((value): value is string => typeof value === "string");
 
 /** 判明と決定を event に書く順(spec #5662「記録」: 表示する順)—— 決定の直前に、それが基づく判明でまだ出ていないもの。どの決定も指さない判明は先頭。 */
-export function displayOrder({ facts = [], decisions = [] }: Pick<TaskLog, "facts" | "decisions">): Array<{ fact: FactRecord } | { decision: RecordOf<"decisions"> }> {
+export function displayOrder({ facts = [], decisions = [] }: EndingLog): Array<{ fact: FactRecord } | { decision: RecordOf<"decisions"> }> {
   const pointedAt = new Set(decisions.flatMap(({ based_on = [] }) => based_on));
   const written = new Set<string>();
   return [

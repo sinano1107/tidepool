@@ -3,6 +3,7 @@ import {
   api,
   bootTidepool,
   HOUR,
+  logLine,
   mcpClient,
   queueWork,
   rewriteTreeContext,
@@ -25,8 +26,8 @@ it("review タスクの get_current_task に、親(レビュー対象)の histor
     })
   ).json;
   await t.clock.advance(HOUR); // reviewed task picked up
+  logLine(t, reviewed.id, "kept the API surface small");
   const client = await mcpClient(t.mcpBaseUrl, reviewed.id);
-  await client.callTool({ name: "log_decision", arguments: { line: "kept the API surface small" } });
   await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   rewriteTreeContext(t.db, reviewed.id);

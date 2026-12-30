@@ -2,22 +2,23 @@ import { expect, it } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
+import type { TaskLogVerb } from "../src/task-log.js";
 import { completeTask, continueDecomposition, declarePremiseBreach, escalateTask, getTask, listChildren, logDecision, recordResolverHandoff, redecompose, registerFailureQuestion, registerTask, reportCompletion, returnToQueue, type Task, writeNote } from "../src/tasks.js";
 import { boardReaders } from "./board-term-check.js";
 import { decomposeTaskViaWorker, HUMAN_WEBUI, markPickedUp, WORK_COMPLETION } from "./harness.js";
 
-// 失敗の質問が、完了の1回目だけで終わった session をどう言うか(spec #5662「session を終える verb」)。盤面の再起動をまたぐことは tests/task-log-boundary.test.ts。
+// 失敗の質問が、終える verb の1回目だけで終わった session をどう言うか(spec #5662「session を終える verb」)。盤面の再起動をまたぐことは tests/task-log-boundary.test.ts。
 
 const at = new Date("2026-12-30T00:00:00.000Z");
 const SAID = "The session had made the first call of complete_task, which returns its notes and the items to answer, but no second call was accepted, so no task log was recorded.";
 const spec = (title: string) => ({ title, purpose: "p", completion_criteria: "c" });
 const work = (db: Db, title: string) => registerTask(db, { type: "work", ...spec(title), assignee: "deckhand" }, at, ...HUMAN_WEBUI);
-const firstCall = (db: Db, task: Pick<Task, "id">) =>
-  appendEvent(db, { taskId: task.id, actorId: "tidepool", origin: "board", payload: { kind: "items_to_answer_returned", verb: "complete_task" }, at });
-/** 拾われて、完了の1回目を済ませた work。 */
-function afterFirstCall(db = openDb(":memory:"), task = work(db, "chart the shoals")) {
+const firstCall = (db: Db, task: Pick<Task, "id">, verb: TaskLogVerb = "complete_task") =>
+  appendEvent(db, { taskId: task.id, actorId: "tidepool", origin: "board", payload: { kind: "items_to_answer_returned", verb }, at });
+/** 拾われて、終える verb の1回目を済ませた work。 */
+function afterFirstCall(db = openDb(":memory:"), task = work(db, "chart the shoals"), verb?: TaskLogVerb) {
   markPickedUp(db, task.id, at);
-  firstCall(db, task);
+  firstCall(db, task, verb);
   return { db, task: getTask(db, task.id)! };
 }
 /** 今ここで立てた失敗の質問の本文。 */
@@ -37,6 +38,11 @@ it.each([[0, "It wrote no notes."], [1, "It left 1 note, which the task's next s
     expect(failed(db, task)).toContain(`The reason.\n\n${SAID} ${notes}\n\n`);
   },
 );
+
+it("1回目を呼んだ verb を名指す", () => {
+  const { db, task } = afterFirstCall(undefined, undefined, "escalate");
+  expect(failed(db, task)).toContain(SAID.replace("complete_task", "escalate"));
+});
 
 it("1回目を済ませていない session と、前の session の1回目は言わない", () => {
   const { db, task } = afterFirstCall();

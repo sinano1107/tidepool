@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { api, bootTidepool, HOUR, mcpClient, RESPONSE_BUDGET_BYTES, readFollowingNext, registerWork, type Tidepool } from "./harness.js";
+import { api, bootTidepool, HOUR, logLine, mcpClient, RESPONSE_BUDGET_BYTES, readFollowingNext, registerWork, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -53,12 +53,12 @@ it("親の兄弟の木の文脈の群が予算を超えると、get_current_task
   const client = await mcpClient(t.mcpBaseUrl, current.id);
   try {
     const lines = Array.from({ length: 15 }, (_, i) => `${i} ${"x".repeat(3_000)}`);
-    for (const line of lines) await client.callTool({ name: "log_decision", arguments: { line } });
+    for (const line of lines) logLine(t, current.id, line);
     const responses = await readFollowingNext(client, "get_current_task");
 
     for (const response of responses) expect(response.bytes).toBeLessThanOrEqual(RESPONSE_BUDGET_BYTES);
     const decisions = responses.flatMap((response) => response.payload.parent?.history ?? []);
-    expect(new Set(decisions.map((entry: any) => entry.decision))).toEqual(new Set(["split into parts"]));
+    expect([...new Set(decisions.map((entry: any) => entry.decision))]).toEqual([expect.stringContaining("split into parts")]);
     expect(decisions.flatMap((entry: any) => entry.children.map((child: any) => child.title))).toEqual(titles);
     expect(responses.flatMap((response) => response.payload.history.map((entry: any) => entry.decision))).toEqual(lines);
     expect(responses[0]!.payload).toMatchObject({ id: current.id, title: current.title, parent: { id: parent.id, title: "toolchain" } });
