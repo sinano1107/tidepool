@@ -1,6 +1,6 @@
 # 着地が名前の場所を止めるのは ref の確認だけで、根の着地のほかの失敗はその根の question になる
 
-**Status 追記: 無人 merge の tick の分が変わる —— 決定1 の merge の直前の履歴の検査と、決定4 の gh を撃つ前の失敗は、即時でなく10分続いたときに昇格失敗 question になる。決定2 の ref の確認の host の失敗と盤面のバグは、ログに出すだけでなく、10分続けば同じ question になる(収束が先に立てていれば足さない)。どれも直れば盤面が閉じる([ADR 0549](0549-the-unattended-merge-always-says-why-a-pr-stays-queued-and-a-failure-that-lasts-ten-minutes-asks-on-what-broke.md) 決定3・4、2026-12-30、issue #1866)。**
+**Status 追記: 無人 merge の tick の分が変わる —— 決定1 の merge の直前の履歴の検査と、決定4 の gh を撃つ前の失敗は、即時でなく10分続いたときに昇格失敗 question になる。決定2 の ref の確認の host の失敗と盤面のバグは、ログに出すだけでなく、10分続けば同じ question になる(収束が先に立てていれば足さない)。決定4 の `merge_failed` に残るのは gh の merge そのものの失敗だけで、token が取れない失敗は PR をキューに残し、10分続けば repo ごとの確認 question になる。どれも直れば盤面が閉じる([ADR 0549](0549-the-unattended-merge-always-says-why-a-pr-stays-queued-and-a-failure-that-lasts-ten-minutes-asks-on-what-broke.md) 決定3・4、2026-12-30、issue #1866)。**
 
 2026-12-28 に issue #3946 の未決の点を決めた。失敗の行き先の表(ADR 0522)を今の挙動から写したとき、着地の欄のいくつかには決定が
 見つからなかった。ADR 0403 決定2 は根の失敗の出口を1つにし、後の ADR 0433 決定3〜5・0370 決定1・0378 決定3 は同じ族を名前の場所の

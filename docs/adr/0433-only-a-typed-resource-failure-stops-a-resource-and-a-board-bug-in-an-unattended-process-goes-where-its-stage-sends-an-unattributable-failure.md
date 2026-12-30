@@ -1,6 +1,6 @@
 # 資源を止めるのは型で名指された資源の故障だけ —— 無人の過程の盤面のバグは、その段が帰属の分からない失敗を送る先へ行く
 
-**Status 追記: 決定8 の区間の盤面のバグは、即時でなく10分続いたときに昇格失敗 question になり、直れば盤面が閉じる。`merge_failed` にしないことは変わらない([ADR 0549](0549-the-unattended-merge-always-says-why-a-pr-stays-queued-and-a-failure-that-lasts-ten-minutes-asks-on-what-broke.md) 決定3・4、2026-12-30、issue #1866)。**
+**Status 追記: 決定8 の区間の盤面のバグは、即時でなく10分続いたときに昇格失敗 question になり、直れば盤面が閉じる。`merge_failed` にしないことは変わらない。下の追記の「その token が取れない失敗」は `merge_failed` から外れ、PR をキューに残して GitHub の側の失敗として数える([ADR 0549](0549-the-unattended-merge-always-says-why-a-pr-stays-queued-and-a-failure-that-lasts-ten-minutes-asks-on-what-broke.md) 決定3・4、2026-12-30、issue #1866)。**
 
 **Status 追記: 決定5 の「段ごとの host の線」と決定2・3 は、着地でこう当たる —— 着地の host の失敗と盤面のバグは名前の場所を止めず、git の道具の失敗が名前の場所を止めるのは ref の確認だけである。書く先の pass と、どの根の話かが決まる前の ref の確認は変えない。決定8 の区間で `merge_failed` に残るのは、gh の merge そのものの失敗と、その token が取れない失敗である([ADR 0545](0545-a-landing-stops-a-named-place-only-at-its-ref-check-and-any-other-failure-of-a-roots-landing-asks-on-that-root.md) 決定1・2・4・5、2026-12-28、issue #3946)。**
 
