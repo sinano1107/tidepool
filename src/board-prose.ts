@@ -32,7 +32,6 @@ import {
   type Task,
   type TaskVerbSwap,
   whyNoReturnDestination,
-  writesTaskLog,
 } from "./tasks.js";
 import { type PromptRecord, TranscriptStore } from "./transcript-store.js";
 import { completionTreeGateApplies, EXCLUDED_FROM_WORKTREE, KEPT_WORKTREE_IGNORE_RULE, RECORDED_PARENT_WORKTREE_HOLDS, taskBranch } from "./workspace.js";
@@ -167,7 +166,7 @@ const NOTES_RULE =
   "write what is open and what would answer it. When it is answered, write a note with the answer and what gave it. When you go on without an answer, " +
   "write what you went on with. Write each at that moment, not afterwards. When a subagent's result matters here, write that note yourself.";
 
-/** ADR 0551 決定1〜3・8: 作業記録を書く worker(`writesTaskLog` —— work とレビュー)に、2回の呼び出しと、作業記録に何を書くか。 */
+/** ADR 0551 決定1〜3・8: 作業記録を書く worker(work とレビュー)に、2回の呼び出しと、作業記録に何を書くか。 */
 const TASK_LOG_RULE = `When you end this session you leave a task log: the facts, decisions and findings of this session, one thing per record. The first call you make to any verb that ends the session, \`complete_task\` or another, does not end it. It returns your notes in time order and the items to answer. Write the task log then, and call the verb again.
 
 The task log is for the person who gave you this task and for later tasks, who may read nothing else. It has to hold two things:
@@ -187,7 +186,7 @@ Write them there even when the result, a text that goes with it or a commit mess
 // canonical default agent is therefore an empty-body definition (tako) — it
 // carries no specialty prose, and this section supplies the protocol every
 // worker shares.
-const workerProtocolText = (premiseBreach: boolean, tellsToCommit: boolean, holdsDecompose: boolean, writesNotes: boolean, writesLog: boolean, authorityRules: string, findingsHandling: string, earlierSession: string) => `## Rules of the road
+const workerProtocolText = (premiseBreach: boolean, tellsToCommit: boolean, holdsDecompose: boolean, writesLog: boolean, authorityRules: string, findingsHandling: string, earlierSession: string) => `## Rules of the road
 
 Do the work in the current working directory. It is the task's workspace.
 
@@ -195,7 +194,7 @@ The tidepool MCP verbs are your only channel back to the board. Invent no side
 channels: no direct edits to the board, no unrecorded decisions. If it is not
 in an MCP verb, it did not happen.
 
-${tellsToCommit ? `${commitBeforeSessionEnds(holdsDecompose)}\n\n` : ""}${writesNotes ? `${NOTES_RULE}\n\n` : ""}${writesLog ? `${TASK_LOG_RULE}\n\n` : ""}${authorityRules}
+${tellsToCommit ? `${commitBeforeSessionEnds(holdsDecompose)}\n\n` : ""}${writesLog ? `${NOTES_RULE}\n\n${TASK_LOG_RULE}\n\n` : ""}${authorityRules}
 
 ${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findingsHandling}${outsideScopeSentence(holdsDecompose, writesLog)}${earlierSession && `\n\n${earlierSession}`}`;
 
@@ -241,7 +240,6 @@ function mcpServersLine(proxied: readonly ProxiedGrant[], holdsEscalate: boolean
 }
 
 function workerProtocol(
-  db: Db,
   task: Task,
   allowedDomains: string[] | undefined,
   reviewAllowedCommands: readonly string[] | undefined,
@@ -259,8 +257,8 @@ function workerProtocol(
     !verbs.withheld.includes("declare_premise_breach"),
     !verbs.withheld.includes("complete_task") && completionTreeGateApplies(task),
     !verbs.withheld.includes("decompose"),
+    // `note` を持つのは、作業記録を書く読み手だけ(`taskVerbSwap`)
     !verbs.withheld.includes("note"),
-    !verbs.withheld.includes("complete_task") && writesTaskLog(db, task),
     `${exit}\n${authorityDefinition(verbs)}.`,
     findingsHandling,
     earlierSession,
@@ -609,7 +607,7 @@ export function boardProse(input: {
     ["roster", rosterSection(roster)],
     ["doctrine", `\n\n${input.doctrine}${stage ? `\n\n${stageInstruction(stage, input.verbs)}` : ""}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
-    ["protocol", `\n\n${workerProtocol(db, task, input.allowedDomains, input.reviewAllowedCommands, input.verbs, input.githubVerbs, input.proxied, findingsHandlingLine(db, task, source), earlierSessionSentence(task, instructed, pastEvents, turnsBySpawn))}`],
+    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.reviewAllowedCommands, input.verbs, input.githubVerbs, input.proxied, findingsHandlingLine(db, task, source), earlierSessionSentence(task, instructed, pastEvents, turnsBySpawn))}`],
     ["task_diff", opened?.task_diff ? `\n\n${taskDiffSentence(opened.task_diff, task.id)}` : ""],
     ["kept_work", keptWorkSection(task.id, opened?.board_refs ?? [], pastEvents)],
     ["instruction_rework", instructionReworkSection(undelivered, input.verbs.added.includes("hand_conflict_to_human"))],

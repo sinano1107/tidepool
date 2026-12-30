@@ -151,8 +151,12 @@ it("成果が捨てられて分解の verb を持たないレビューは「は�
   expect(taskVerbSwap(db, review.id).withheld).toEqual(expect.arrayContaining(["decompose", "redecompose"]));
 
   const nowhere = "this review can file no repair, because its result has nowhere to go. Choose tracked and say where, or left.";
-  expect(violations(() => complete(db, review, { needs_repair: "yes", findings: [{ finding: "a", handling: "repair" }] }))).toEqual([`- findings[0].handling: ${nowhere}`]);
+  expect(violations(() => complete(db, review, { needs_repair: "yes", findings: [{ finding: "a", handling: "repair" }, { finding: "b", handling: "left", reason: "r" }] }))).toEqual([`- findings[0].handling: ${nowhere}`]);
 
+  const unsaid = '- needs_repair: "yes" requires at least one finding with handling tracked or left, so that what needs repair is recorded';
+  for (const findings of [[], [{ finding: "a", handling: "not_a_problem", reason: "r" }]]) {
+    expect(violations(() => complete(db, review, { needs_repair: "yes", findings }))).toEqual([unsaid]);
+  }
   expect(complete(db, review, { needs_repair: "yes", findings: [{ finding: "a", handling: "tracked", where: "#12" }] }).status).toBe("done");
   expect(outcomeOf(db, review)).toBe("repair_not_completed");
 });
@@ -160,6 +164,9 @@ it("成果が捨てられて分解の verb を持たないレビューは「は�
 it.each<[string, TaskLogVerb, object, string[]]>([
   ["分解は、直す指摘に指示を求め、「はい」と答えなくてもよい", "decompose", { findings: [REPAIR, { finding: "b", handling: "repair" }] }, ["- findings[1].repair_instruction: required when handling is repair"]],
   ["分解は、字数の上限を指示に掛けない", "decompose", { findings: [{ ...REPAIR, repair_instruction: "x".repeat(201) }], needs_repair: "yes" }, []],
+  ["直す指摘でない指摘の指示は拒む", "decompose", { findings: [REPAIR, { finding: "b", handling: "left", reason: "r", repair_instruction: "src/b.ts: fix it" }] }, [
+    "- findings[1].repair_instruction: only for handling repair",
+  ]],
   ["直す指摘の無い分解は拒む", "decompose", { findings: [{ finding: "a", handling: "left", reason: "r" }] }, [
     "- findings: at least one finding with handling repair is required, because the board writes the repair task from those findings",
   ]],
@@ -208,6 +215,8 @@ it("修理が基づく決定は人間の判断ログに出ず、レビューの 
   const repair = fileRepair(db, review, [TABS, ELSEWHERE]);
 
   expect(repair.based_on_decision).toEqual(expect.any(Number));
+  const tabs = listEvents(db, review.id).find(({ payload }) => payload.kind === "finding_recorded" && payload.finding === TABS.finding)!;
+  expect(listEvents(db, review.id).find(({ id }) => id === repair.based_on_decision)!.payload).toEqual({ kind: "repair_filed", findings: [tabs.id] });
   expect(taskDecisionLog(db, review.id)).toEqual([]);
   expect(taskHistoryRows(db, review.id).map(({ entry }) => entry)).toEqual([
     { id: expect.any(Number), finding: "the parser drops tabs (repair)" },

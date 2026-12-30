@@ -3,7 +3,7 @@ import { boardReaders } from "./board-term-check.js";
 import { api, bootTidepool, callAsTask, GIT_FIXTURE_TEST_TIMEOUT, questions, REVIEW_COMPLETION, rawMcpClient, runNow, type Tidepool, WORK_COMPLETION } from "./harness.js";
 import { integrationReview } from "./releasing-verb-arrangements.js";
 
-// レビューの session を終える verb の2回の呼び出し(ADR 0551 決定3・6・11): 1回目が返すもの、修理の task が立つこと、面。検査の1つ1つと受理の値は
+// レビューの session を終える verb の2回の呼び出し(ADR 0551 決定3・6・11): 1回目が返すもの、修理の task が立つこと、面。検査の1つ1つ・修理の task の本文・受理の値は
 // tests/review-task-log.test.ts。
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -31,7 +31,7 @@ const TABS = { finding: "the parser drops tabs", handling: "repair", repair_inst
 const FLAG = { finding: "the docs name the old flag", handling: "tracked", where: "#12" };
 const QUESTION = { context: "c", questions: [{ title: "keep tabs?", options: ["keep", "drop"], recommendation: "keep" }] };
 
-it("レビューの1回目は「直すものがあるか」の1つだけを値つきで返す。質問で終わっても記録が残り、「はい」の完了は拒まれて分解を指す", async () => {
+it("レビューの1回目は「直すものがあるか」の1つだけを値つきで返す。質問で終わっても記録が残り、「はい」の完了は error になって何も残さず session は続く", async () => {
   t = await bootTidepool();
   const { id } = await integrationReview(t);
 
@@ -44,7 +44,7 @@ it("レビューの1回目は「直すものがあるか」の1つだけを値�
   expect(await questions(t)).toEqual([]);
 
   const refused = await callOnce(id, "complete_task", { ...REVIEW_COMPLETION, needs_repair: "yes" });
-  expect([refused.isError, refused.content[0].text]).toEqual([true, expect.stringContaining("call decompose instead")]);
+  expect(refused.isError).toBe(true);
   expect(await recordsOf(id)).toEqual([]);
 
   expect(payload(await callOnce(id, "escalate", { ...QUESTION, facts: [{ fact: "tabs reach the parser" }], findings: [TABS] }))).toMatchObject({ parent_status: "blocked", session_over: expect.any(String) });
@@ -64,19 +64,19 @@ it("レビューの分解は直す指摘から修理の task を1つ立て、分
 
   const repair = await file("decompose", "fix the parser", [FLAG, TABS]);
   expect(repair).toMatchObject({ type: "work", parent_id: id, title: "fix the parser" });
-  expect(repair.purpose).toMatch(/True for all of them: Lines refer to 0a46a46\.\n\n1\. the parser drops tabs\nRepair: src\/parse\.ts: keep a tab inside a quoted field$/);
-  const filed = await recordsOf(id);
-  expect(filed.find(({ kind }) => kind === "repair_filed").payload).toEqual({ kind: "repair_filed", findings: [filed.find(({ payload }) => payload.finding === TABS.finding).id] });
 
   await runNow(t, repair.id);
   await callAsTask(t, repair.id, "declare_premise_breach", { reason: "the parser is generated" });
   await runNow(t, id);
+  const client = await rawMcpClient(t.mcpBaseUrl, id);
+  const { tools } = await client.listTools();
+  await client.close();
+  expect(tools.find(({ name }) => name === "complete_task")!.description).toContain("A finding to repair goes through redecompose, not here.");
   expect(payload(await callOnce(id, "redecompose"))).toMatchObject({
     items_to_answer: [],
     findings_given_to_the_repair: [{ id: expect.any(Number), finding: TABS.finding, repair_instruction: TABS.repair_instruction }],
   });
   const replacement = await file("redecompose", "fix the grammar", [{ ...TABS, repair_instruction: "grammar.pg: accept a tab" }]);
-  expect(replacement.purpose).toContain("Repair: grammar.pg: accept a tab");
   expect((await taskOf(repair.id)).status).toBe("cancelled");
 
   await runNow(t, replacement.id);
@@ -84,7 +84,6 @@ it("レビューの分解は直す指摘から修理の task を1つ立て、分
   await runNow(t, id);
   expect(payload(await callOnce(id, "complete_task")).items_to_answer).toEqual([]);
   expect(payload(await callOnce(id, "complete_task", { completion: REVIEW_COMPLETION.completion, findings: [{ finding: TABS.finding, handling: "fixed", reason: "a test covers it" }] })).status).toBe("done");
-  expect((await recordsOf(id)).at(-1).payload).toMatchObject({ kind: "completion_reported", review_outcome: "repaired" });
 });
 
 it("tools/list は、レビューの読み手に、分解の理由・本文・完了基準の欄を出さず、完了の説明で修理が分解を通ることを言う(ADR 0551 決定11)", async () => {

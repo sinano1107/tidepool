@@ -194,16 +194,23 @@ export const checkEndingLog = <Shape extends z.ZodRawShape>(shape: Shape, input:
   check(z.strictObject({ ...shape, ...endingLogShape(context.review) }), input, context, false);
 
 /** レビューの指摘と「直すものがあるか」の答えの食い違い(spec #5662「答える項目」「分解と修理」)。 */
-function reviewViolations({ repair, repairVerb }: ReviewLogRules, needsRepair: unknown, findings: ReadonlyArray<Record<string, unknown>>, completes: boolean): string[] {
+function reviewViolations({ stage, repair, repairVerb }: ReviewLogRules, needsRepair: unknown, findings: ReadonlyArray<Record<string, unknown>>, completes: boolean): string[] {
   const out: string[] = [];
   const toRepair = findings.flatMap(({ handling }, i) => (handling === "repair" ? [i] : []));
   if (typeof repair === "string") {
     for (const i of toRepair) if (findings[i]!.repair_instruction === undefined) out.push(`findings[${i}].repair_instruction: required when handling is repair`);
+    findings.forEach(({ handling, repair_instruction }, i) => {
+      if (handling !== "repair" && repair_instruction !== undefined) out.push(`findings[${i}].repair_instruction: only for handling repair`);
+    });
   }
   if (repair === "filed" && toRepair.length === 0) out.push("findings: at least one finding with handling repair is required, because the board writes the repair task from those findings");
   if (needsRepair === "no" && toRepair.length > 0) out.push(`needs_repair: "no" contradicts ${toRepair.map((i) => `findings[${i}]`).join(", ")}, whose handling is repair`);
   if (completes && needsRepair === "yes" && repairVerb !== undefined) {
     out.push(`needs_repair: "yes" does not complete the review; call ${repairVerb} instead, with handling repair on each finding to repair, and the board files one repair task from them`);
+  }
+  // spec #5662: 修理を立てられないレビューは、残る指摘に別で追うか残すかを付ける —— 無ければ、何を直すべきかがどこにも残らない
+  if (completes && needsRepair === "yes" && stage === "first" && repairVerb === undefined && !findings.some(({ handling }) => handling === "tracked" || handling === "left")) {
+    out.push('needs_repair: "yes" requires at least one finding with handling tracked or left, so that what needs repair is recorded');
   }
   return out;
 }

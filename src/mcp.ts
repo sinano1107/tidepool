@@ -938,7 +938,7 @@ export const JUDGED_AFTER_THE_EDIT =
 /** decompose と redecompose が共有する子の入力。段の説明は盤面の一覧から組む(ADR 0200 決定3)。Roster の節は持つ読み手にだけ指す(ADR 0438 決定1)。 */
 function decomposeChildSchema(db: Db, hasRoster = false) {
   const tierDescriptions = tierFieldDescriptions(db);
-return z.strictObject({
+  return z.strictObject({
     title: requiredTextSchema,
     purpose: requiredTextSchema,
     completion_criteria: requiredTextSchema,
@@ -950,8 +950,7 @@ return z.strictObject({
         `Who to delegate to. ${hasRoster ? "Your own system prompt's Roster section lists who you can assign directly; call" : "Call"} list_agents for the full board.`,
       ),
     place_in_workspace: requiredTextSchema.optional().describe(
-      "Place this work as a separate root in the named workspace. A human must approve it before the root is registered. " +
-        "A review other than an RCA cannot place roots: a repair in another workspace is filed by a human.",
+      "Place this work as a separate root in the named workspace. A human must approve it before the root is registered.",
     ),
     review_flag: z
       .boolean()
@@ -968,7 +967,7 @@ return z.strictObject({
   }, {
     error: (issue) => {
       if (issue.code === "unrecognized_keys" && issue.keys.includes("workspace")) {
-        return `Unrecognized keys: ${issue.keys.join(", ")} — use place_in_workspace to propose a root in another workspace (a review other than an RCA cannot place roots).`;
+        return `Unrecognized keys: ${issue.keys.join(", ")} — use place_in_workspace to propose a root in another workspace.`;
       }
     },
   });
@@ -1206,12 +1205,13 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             ...((!read.ok || read.value.prBody) && { pr_body: prBodyInputSchema }),
             next: next.describe(NOTES_NEXT_DESCRIPTION),
           });
+    const repairVerb = logRules("complete_task")?.repairVerb;
     registerFinalVerb(
       "complete_task",
       {
         description: reviewLog
           ? `Complete the current task with its task log. ${FIRST_CALL_SENTENCES}Every item needs an answer: pass the value you choose in the field with the item's name. ${TEXT_LIMIT_SENTENCE}` +
-            `${logRules("complete_task")?.repairVerb ? "A finding to repair goes through decompose, not here. " : ""}${landing}${BOARD_WRITE_LANGUAGE_RULE}`
+            `${repairVerb ? `A finding to repair goes through ${repairVerb}, not here. ` : ""}${landing}${BOARD_WRITE_LANGUAGE_RULE}`
           : writesLog
           ? `Complete the current task with its task log. ${FIRST_CALL_SENTENCES}Every item needs an answer: a record that names the item in answers, or the ` +
             `item's name in nothing_to_report; an item with answered_by_memory_writes is already answered by the memory writes it lists. ${TEXT_LIMIT_SENTENCE}` +
@@ -1325,7 +1325,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       split: "Split the remaining work into child tasks in one decision: records " +
         `${writesLog ? "it" : "the reason"} in the decision log, queues the children in order behind the current task and ahead of the next unrelated one, blocks the ` +
         "current task until they all finish. Set place_in_workspace on a piece " +
-        "that should run as a separate root in another workspace after human approval; a review other than an RCA cannot place roots. Once every child " +
+        "that should run as a separate root in another workspace after human approval. Once every child " +
         "settles, the task becomes pickable again in normal queue order to " +
         "integrate and complete for real. ",
       repair: "File the findings to repair as one repair task and block this review until it settles; the review then becomes pickable again. ",

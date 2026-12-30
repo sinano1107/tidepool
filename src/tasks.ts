@@ -2189,7 +2189,7 @@ export const REVIEW_SCOPE =
   "when there is one, otherwise your parent's: its issue if it references one, otherwise its purpose and completion criteria. " +
   "Findings outside that scope are not repaired.";
 
-/** 完了の処理の本体: completeTask と種別ごとの完了の verb(採点完了・統合レビュー・memory meta-review)が通る。ADR 0466 決定2: 完了を出した記録と
+/** 完了の処理の本体: completeTask と種別ごとの完了の verb(採点完了・memory meta-review)が通る。ADR 0466 決定2: 完了を出した記録と
  *  task が完了した記録を同じ transaction で書く。 */
 export function finishTask(
   db: Db,
@@ -3830,7 +3830,7 @@ export function writeNote(db: Db, task: Task, body: string, actorId: string, now
   return appendEvent(db, { taskId: task.id, actorId, origin, payload: { kind: "note_written", body }, at: now });
 }
 
-/** review の修理子(review が分解した work —— 完了が待つ子と同じ鍵、`awaitedChildSql`)の id と status。統合レビューと RCA の行が名指す。 */
+/** review の修理子(review が分解した work —— 完了が待つ子と同じ鍵、`awaitedChildSql`)の id と status。段階の読みと RCA の行が読む。 */
 export function repairChildren(db: Db, reviewId: string): Array<{ id: string; status: TaskStatus }> {
   return listChildren(db, reviewId)
     .filter((child) => child.type === "work" && child.based_on_decision !== null)
@@ -3861,7 +3861,7 @@ export function reviewRepairHistory(db: Db, reviewId: string) {
     : lastRepair.status === "done" ? "inspection"
     : lastRepair.status === "cancelled" ? "settled_without_completing"
     : "repair_unsettled";
-  return { repairs, lastRepair, stage };
+  return { lastRepair, stage };
 }
 
 /** 段階を持つ review か(ADR 0468 決定1): 完了時レビュー・人間が親を名指した review 子・独立監査で、帰り先のある系譜のもの。RCA・出題の監査・
