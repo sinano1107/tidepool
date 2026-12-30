@@ -66,10 +66,12 @@ async function completeRepair(rootId: string): Promise<string> {
 
 const repairSection = (id: string, title = "repair the login fix") =>
   `# ${title} (task ${id})\n\n## Completion report\n\ndone as specified\n\n${bridgedTreeContextRendered("checked against the completion criteria")}`;
+/** レビューが渡した指摘への答え —— 修理と見届けの両方が書く(ADR 0551 決定4・6)。 */
+const GIVEN_ANSWERED = "\n\n## Findings\n\n- the given findings (fixed: they are repaired)";
 /** `split` は修理を立てた review: 初回の指摘も載るが、修理への指示は載せない(spec #5662「人間の完了と PR」)。 */
 const reviewSection = (id: string, { split = false } = {}) =>
   `# review: fix login (task ${id})\n\n## Completion report\n\nthe deliverable meets its completion criteria\n\n${bridgedTreeContextRendered("read the diff against the criteria")}` +
-  (split ? "\n\n## Findings from sessions that did not complete the task\n\n- a gap (repair)" : "");
+  (split ? `${GIVEN_ANSWERED}\n\n## Findings from sessions that did not complete the task\n\n- a gap (repair)` : "");
 
 // #4152 / ADR 0453 決定7: PR が開いた後に根のブランチへ入った修理子の完了報告と木の文脈を、収束が PR の宣言の repo へ1つのコメントで足す
 it("PR が開いた後に merge back された修理子は、その完了報告と木の文脈と帰属の段落を載せたコメント1つになって PR に届く", async () => {
@@ -113,7 +115,7 @@ it("根の完了から PR の作成までに入った統合レビューの修理
     {
       ref: { path: workspace.path, number: prNumber },
       body:
-        `${repairSection(repairId, "add the null check")}\n\n🦀 fake-worker · task ${repairId} · tidepool\n\n` +
+        `${repairSection(repairId, "add the null check")}${GIVEN_ANSWERED}\n\n🦀 fake-worker · task ${repairId} · tidepool\n\n` +
         `${reviewSection(reviewId, { split: true })}\n\n🐡 fugu · task ${reviewId} · tidepool`,
     },
   ]);

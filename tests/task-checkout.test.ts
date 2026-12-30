@@ -1191,6 +1191,34 @@ it("見届けの review は分解した修理子の tip を HEAD に、修理子
   expect(git(named.path, "rev-parse", `task/${inspecting.id}`)).toBe(reviewed);
 });
 
+it("2回目の見届けは、2回目の修理の tip を HEAD に、1回目の修理を取り込んだ所を始点に持つ(ADR 0551 決定6)", async () => {
+  const named = await makeWorkspace("task-diff-second-inspection");
+  db = openDb(":memory:");
+  const work = register();
+  const workPlace = await prepareAtPickup(db, named, work);
+  commitWork(workPlace.path, "work.txt", "work\n");
+  completeAndReturn(workPlace, work);
+  const review = registerReview(work);
+  releaseWorkspace(db, await prepareAtPickup(db, named, review), review, NOW);
+  const repairWith = async (file: string) => {
+    const repair = decomposedRepair(review);
+    const place = await prepareAtPickup(db, named, repair);
+    commitWork(place.path, file, "repair\n");
+    const tip = git(place.path, "rev-parse", "HEAD");
+    completeAndReturn(place, repair);
+    return { repair, tip };
+  };
+  await repairWith("first.txt");
+  const afterFirst = git(named.path, "rev-parse", `task/${work.id}`);
+  const second = await repairWith("second.txt");
+
+  const place = await prepareAtPickup(db, named, getTask(db, review.id)!);
+
+  expect(git(place.path, "rev-parse", "HEAD")).toBe(second.tip);
+  expect(openedDiff(review.id)).toEqual({ task: second.repair.id, repair_tip: second.tip, start: afterFirst });
+  expect(git(place.path, "diff", "--name-only", diffStart(place.path)!, "HEAD")).toBe("second.txt");
+});
+
 it("W に未決着の親 P がいて修理が P のブランチへ戻る系譜でも、見届けの HEAD は修理子の tip、始点は修理子の差分の始点で、解放は task/<review> を動かさない(ADR 0457 決定1・3)", async () => {
   const named = await makeWorkspace("task-diff-inspection-parent");
   db = openDb(":memory:");

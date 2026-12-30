@@ -978,17 +978,26 @@ it.each<[string, (db: Db, at: Date) => Task]>([
   expect(prose).not.toContain(REVIEW_SCOPE);
 });
 
-/** 段階の指示(ADR 0468 決定7)—— 段階ごとの名前と手順の1文。 */
+const INSPECTING =
+  "This review is at its inspection stage: check the diff your checkout reads for the findings its last repair task was given and for defects that repair brought in, " +
+  "and do not review the deliverable again from the start.";
+const REFILABLE = "Answer each finding that repair task was given with the handling repair, fixed, tracked, left or not_a_problem.";
+const NOT_REFILABLE = "Answer each finding that repair task was given with the handling fixed, tracked, left or not_a_problem.";
+const ONE_LEFT = "1 more repair task can complete before this review needs a human's answer to a question of its own to file another.";
+const TWO_LEFT = "2 more repair tasks can complete before this review needs a human's answer to a question of its own to file another.";
+const LIMIT_REACHED =
+  "This review can file no more repair now: 2 of its repair tasks have completed, and no human has answered a question of this review between them or since. " +
+  "If a defect that should stop the landing remains, ask a human with escalate; after the answer, this review can file repairs again. Otherwise complete the review.";
+
+/** 段階の指示(ADR 0468 決定7)—— 段階ごとの名前と手順。見届けと決着の後は、答え方と、あと何回修理が完了できるかも言う(ADR 0551 決定6)。 */
 const STAGE_INSTRUCTIONS = {
   first: "This review is at its first stage: file the findings within its scope as one repair task with decompose, or complete the review if nothing within its scope needs repair.",
-  inspection:
-    "This review is at its inspection stage: check the diff your checkout reads finding by finding (fixed, or declined with a reason) and for changes beyond the findings, " +
-    "then complete the review without filing a new repair task.",
+  inspection: `${INSPECTING} ${REFILABLE} File what is to repair as one repair task with decompose, or complete the review if nothing is. ${ONE_LEFT}`,
   premise_breach_judgment:
     "This review is at its premise-breach judgment stage: judge the premise breach its repair task declared with redecompose or continue_decomposition. " +
     definitionsOf("premiseBreach"),
   settled_without_completing:
-    `This review is at the stage where its repair task settled without completing: file the repair again with decompose, or complete the review without it. ${definitionsOf("settled")}`,
+    `This review is at the stage where its repair task settled without completing: file the repair again with decompose, or complete the review without it. ${REFILABLE} ${TWO_LEFT} ${definitionsOf("settled")}`,
 } as const;
 type Stage = keyof typeof STAGE_INSTRUCTIONS;
 /** review をその段階へ進める(setup)。 */
@@ -1040,8 +1049,8 @@ it.each<[Stage, (repair: string) => TaskDiffRecord]>([
 });
 
 it.each<[Stage, string]>([
-  ["settled_without_completing", `This review is at the stage where its repair task settled without completing: complete the review without it. ${definitionsOf("settled")}`],
-  ["inspection", STAGE_INSTRUCTIONS.inspection],
+  ["settled_without_completing", `This review is at the stage where its repair task settled without completing: complete the review without it. ${NOT_REFILABLE} ${definitionsOf("settled")}`],
+  ["inspection", `${INSPECTING} ${NOT_REFILABLE} Then complete the review.`],
 ])("帰り先を失った系譜の統合レビューも %s では段階の指示を受け、立て直しは言われない(ADR 0468 決定5・7)", async (stage, instruction) => {
   const db = openDb(":memory:");
   const at = new Date("2026-12-08T00:00:00.000Z");
@@ -1057,6 +1066,19 @@ it.each<[Stage, string]>([
 
   expect(parts.find((part) => part.part === "doctrine")!.text).toContain(instruction);
   expect(parts.map((part) => part.text).join("")).not.toContain("file the repair again");
+});
+
+it("修理が2回に達した見届けの指示は、修理を立てられないことと、止めるべき欠陥は質問することを言い、「直す」も分解も言わない(ADR 0551 決定6)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-08T00:00:00.000Z");
+  const review = integrationReview(db, at);
+  TO_STAGE.inspection(db, review, at);
+  TO_STAGE.inspection(db, review, at);
+  const task = getTask(db, review.id)!;
+
+  const parts = boardProse(reviewInput(db, await boardDirs(), task, spawn(db, task, at, "fugu")));
+
+  expect(parts.find((part) => part.part === "doctrine")!.text).toContain(`${INSPECTING} ${NOT_REFILABLE} ${LIMIT_REACHED}`);
 });
 
 it("Interview の root への self RCA の当時版は、root の当時の文面に Authority 節も Roster 節も無かったことを写し、「同じ文」と指さない(ADR 0301 決定5)", async () => {

@@ -13,6 +13,7 @@ import {
   commitWork,
   completeIntegrationReviewViaMcp,
   completeOnTaskBranch,
+  completeViaMcp,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -26,7 +27,6 @@ import {
   servedQuarantineQuestion,
   squashTaskIntoOrigin,
   type Tidepool,
-  WORK_COMPLETION,
 } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -43,9 +43,7 @@ afterEach(async () => {
 });
 
 async function complete(taskId: string): Promise<void> {
-  const client = await mcpClient(t.mcpBaseUrl, taskId);
-  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
-  await client.close();
+  await completeViaMcp(t, taskId);
 }
 
 async function decompose(taskId: string, title: string): Promise<void> {

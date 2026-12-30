@@ -941,9 +941,9 @@ function verbSwapOf(db: Db, taskId: string): TaskVerbSwap {
     };
   }
   // 帰り先の無い task(その task を親として問う)は分解の verb を伏せる —— 床が拒む分解を見せない(ADR 0301 決定3)。
-  // ADR 0468 決定4: 見届けの review は continue_decomposition も伏せる(段階を持つ review は帰り先を持つので、上の伏せとは重ならない)
+  // ADR 0551 決定6: 修理が2回に達した review は continue_decomposition も伏せる(段階を持つ review は帰り先を持つので、上の伏せとは重ならない)
   const splitVerbs =
-    task && reviewStage(db, task) === "inspection" ? (["decompose", "redecompose", "continue_decomposition"] as const)
+    task && holdsReviewStage(db, task) && repairsLeft(db, task.id) === 0 ? (["decompose", "redecompose", "continue_decomposition"] as const)
     : whyNoReturnDestination(db, taskId) === undefined ? []
     : (["decompose", "redecompose"] as const);
   if (isRca(db, taskId)) {
@@ -2076,9 +2076,14 @@ export const writesTaskLog = (db: Db, task: Task): boolean =>
 const sessionStart = (db: Db, taskId: string) => latestEventOfTask(db, taskId, "task_picked_up")?.id ?? 0;
 
 /** 答える項目を、記録が既に示す行為が答えたものは印つきで(ADR 0551 決定4・spec #5662「答える項目」): この session の記憶の書き込みは、制約の問いの答え。
- *  レビューの項目は宣言でなく段階が決める —— 初回は「直すものがあるか」の1つ、ほかの段階には無い。 */
+ *  レビューの項目は宣言でなく段階が決める —— 初回は「直すものがあるか」の1つ、見届けと修理子が完了せずに決着した段階は最後の修理に渡した指摘の1件ずつ、
+ *  破綻の判断待ちには無い。 */
 export function itemsToAnswerOf(db: Db, task: Task, items: readonly ItemToAnswer[]): Array<ItemToAnswer & { answered_by_memory_writes?: number[] }> {
-  if (task.type === "review") return reviewRepairHistory(db, task.id).stage === "first" ? [NEEDS_REPAIR_ITEM] : [];
+  if (task.type === "review") {
+    const { stage, lastRepair } = reviewRepairHistory(db, task.id);
+    if (stage === "first") return [NEEDS_REPAIR_ITEM];
+    return stage === "premise_breach_judgment" ? [] : findingItems(db, getTask(db, lastRepair!.id)!, "What became of this finding, which this review gave to its last repair task");
+  }
   const start = sessionStart(db, task.id);
   const writes = listEvents(db, task.id).flatMap(({ id, kind }) => (id > start && kind === "memory_written" ? [id] : []));
   return items.map((item) => (item.question === CONSTRAINTS_ITEM.question && writes.length > 0 ? { ...item, answered_by_memory_writes: writes } : item));
@@ -2098,9 +2103,11 @@ export function reviewLogRules(db: Db, task: Task, verb: TaskLogVerb): ReviewLog
   if (task.type !== "review") return undefined;
   const { stage } = reviewRepairHistory(db, task.id);
   const exits = "Choose tracked and say where, or left.";
-  // ADR 0301 決定3 / ADR 0468 決定4: 分解の verb を持たない2つの場合
+  // ADR 0301 決定3 / ADR 0551 決定6: 分解の verb を持たない2つの場合
   if (whyNoReturnDestination(db, task.id) !== undefined) return { stage, repair: { refused: `this review can file no repair, because its result has nowhere to go. ${exits}` } };
-  if (stage === "inspection") return { stage, repair: { refused: `this review is in inspection, where it files no new repair. ${exits}` } };
+  if (repairsLeft(db, task.id) === 0) {
+    return { stage, repair: { refused: `${REPAIR_LIMIT_REACHED}. ${exits} ${ASK_AT_REPAIR_LIMIT}` } };
+  }
   const repairVerb = stage === "premise_breach_judgment" ? "redecompose" : "decompose";
   const repair = verb === "decompose" || verb === "redecompose" ? "filed" : verb === "escalate" ? "recorded" : { refused: `${verb} files no repair; a finding to repair goes in ${repairVerb}` };
   return { stage, repair, repairVerb };
@@ -3729,7 +3736,7 @@ export function continueDecomposition(
   origin: EventOrigin,
 ): void {
   if (origin === "worker") assertNotResolverExit(db, parent);
-  assertNotInspecting(db, parent, "continue_decomposition");
+  assertRepairsLeft(db, parent, "continue_decomposition");
   const declarerId = requireOpenPremiseBreachChildId(db, parent.id);
   db.transaction(() => {
     logDecision(db, parent, line, actorId, now, origin);
@@ -3760,7 +3767,7 @@ export function redecompose(
   if (interviewTargets(db, parent.id) !== null) {
     throw new DomainError(`an Interview is not redecomposed: ${POSED_INTERVIEW_EXITS}`);
   }
-  assertNotInspecting(db, parent, "redecompose");
+  assertRepairsLeft(db, parent, "redecompose");
   const declarerId = requireOpenPremiseBreachChildId(db, parent.id);
   return withTargetQuestionSweep(db, now, () => {
     cancelUnsettledSubtree(db, redecomposeCancelRoots(db, parent), actorId, now, { kind: "task_cancelled", origin_breach_task_id: declarerId }, origin, stoppedResolver);
@@ -3853,7 +3860,7 @@ export type ReviewStage = "first" | "premise_breach_judgment" | "inspection" | "
 
 /** ADR 0278 Status 追記 / ADR 0457 決定1: 盤面で修理子を動かしても、見届けと完了の判断は同じ、最後に登録した修理子を読む。
  *  ADR 0468 決定2: `stage` は最後の修理子と開いた破綻から導く段階で、帰り先を問わない —— 差分の選び方と完了の値は帰り先を失った系譜でも
- *  今の読みのまま。段階を持つ review かは `reviewStage` が問う。修理子が未決着で破綻が開いていなければ "repair_unsettled"(review は
+ *  今の読みのまま。段階を持つ review かは `holdsReviewStage` が問う。修理子が未決着で破綻が開いていなければ "repair_unsettled"(review は
  *  blocked で spawn されず、段階ではない)。 */
 export function reviewRepairHistory(db: Db, reviewId: string) {
   const repairs = repairChildren(db, reviewId);
@@ -3881,24 +3888,31 @@ function holdsReviewStage(db: Db, task: Task): boolean {
   return reviewOtherThanRcaOrProbeAudit(db, task) && whyNoReturnDestination(db, task.id) === undefined;
 }
 
-/** review の段階(ADR 0468 決定2)。段階を持たない task と、修理子が未決着で破綻の開いていない review(blocked)は undefined。 */
-function reviewStage(db: Db, task: Task): ReviewStage | undefined {
-  if (!holdsReviewStage(db, task)) return undefined;
-  const { stage } = reviewRepairHistory(db, task.id);
-  return stage === "repair_unsettled" ? undefined : stage;
+/** 人間の答えを挟まずに完了してよい、1つの review の修理の数(ADR 0551 決定6)。 */
+const REPAIRS_BEFORE_ANSWER = 2;
+export const REPAIR_LIMIT_REACHED =
+  `this review can file no more repair now: ${REPAIRS_BEFORE_ANSWER} of its repair tasks have completed, and no human has answered a question of this review between them or since`;
+export const ASK_AT_REPAIR_LIMIT = "If a defect that should stop the landing remains, ask a human with escalate; after the answer, this review can file repairs again.";
+
+/** 上限までに、あと何回修理が完了してよいか。数えるのは、review の question に人間が最後に答えた後に完了した修理子 —— 取りやめた修理子は完了しない。 */
+function repairsLeft(db: Db, reviewId: string): number {
+  const eventId = (taskId: string, kind: EventKind) => latestEventOfTask(db, taskId, kind)?.id ?? 0;
+  const answered = Math.max(0, ...listChildren(db, reviewId).map(({ id }) => eventId(id, "question_answered")));
+  return Math.max(0, REPAIRS_BEFORE_ANSWER - repairChildren(db, reviewId).filter(({ id }) => eventId(id, "task_completed") > answered).length);
 }
 
 /** 段階の指示が言う段階(ADR 0468 決定5・7): 段階を持つ review の段階に、帰り先を失った系譜の review の見届けと修理子が完了せずに決着した段階を
- *  足す —— タスクブランチを持つ review は帰り先を失っても再 spawn されうる(ADR 0421 決定3 の拒否は fork 元を読むときだけ)。見届けの指示は分解の
- *  verb を名指さず、決着の指示は伏せた分解を言わない。初回と破綻の判断待ちは手順が分解の verb なので足さない。
+ *  足す —— タスクブランチを持つ review は帰り先を失っても再 spawn されうる(ADR 0421 決定3 の拒否は fork 元を読むときだけ)。その2つの指示は
+ *  伏せた分解を言わない —— `repairsLeft`(上限までに、あと何回修理が完了してよいか)は、帰り先の無い系譜には無い。初回と破綻の判断待ちは手順が分解の verb なので足さない。
  *  `since` はその段階が始まった event の id(ADR 0468 決定8、前の session の文が数える起点)—— 初回は 0(登録から)、破綻の判断待ちは修理子の
  *  破綻の宣言、見届けは最後の修理子の完了、修理子が完了せずに決着はその cancel。event は修理子の側にあるので id は盤面全体の順で比べる。
  *  記録が引けなければ 0 —— 前の session の文を余分に言う側に倒れる。 */
-export function instructedReviewStage(db: Db, task: Task): { stage: ReviewStage; since: number } | undefined {
+export function instructedReviewStage(db: Db, task: Task): { stage: ReviewStage; since: number; repairsLeft?: number } | undefined {
   if (!reviewOtherThanRcaOrProbeAudit(db, task)) return undefined;
   const { lastRepair, stage } = reviewRepairHistory(db, task.id);
   if (stage === "repair_unsettled") return undefined;
-  if (whyNoReturnDestination(db, task.id) !== undefined && stage !== "inspection" && stage !== "settled_without_completing") return undefined;
+  const returns = whyNoReturnDestination(db, task.id) === undefined;
+  if (!returns && stage !== "inspection" && stage !== "settled_without_completing") return undefined;
   const latestId = (taskId: string | undefined, kinds: EventKind[]) =>
     taskId === undefined ? 0 : Math.max(0, ...kinds.map((kind) => latestEventOfTask(db, taskId, kind)?.id ?? 0));
   const since = {
@@ -3907,22 +3921,23 @@ export function instructedReviewStage(db: Db, task: Task): { stage: ReviewStage;
     inspection: () => latestId(lastRepair?.id, ["task_completed"]),
     settled_without_completing: () => latestId(lastRepair?.id, ["task_cancelled", "task_cancelled_directly"]),
   }[stage]();
-  return { stage, since };
+  return { stage, since, ...(returns && { repairsLeft: repairsLeft(db, task.id) }) };
 }
 
-/** ADR 0468 決定4: 見届けの review は分解の verb を持たない —— agent の3つの verb の床(面は verbSwapOf)。開いた破綻の検査より先に読む
- *  —— 見届けに破綻は無く、後に置けば redecompose と continue_decomposition は段階を言わない文で拒まれる。 */
-function assertNotInspecting(db: Db, parent: Task, verb: string): void {
-  if (reviewStage(db, parent) === "inspection") {
+/** ADR 0551 決定6: 完了した修理が2回に達した review は分解の verb を持たない —— agent の3つの verb の床(面は verbSwapOf)。開いた破綻の検査より先に読む
+ *  —— 上限に破綻は無く、後に置けば redecompose と continue_decomposition は回数を言わない文で拒まれる。 */
+function assertRepairsLeft(db: Db, parent: Task, verb: string): void {
+  if (holdsReviewStage(db, parent) && repairsLeft(db, parent.id) === 0) {
     throw new DomainError(
-      `this review is in inspection: its repair task has completed, so ${verb} files no new repair — ` +
-        "check the repair's diff finding by finding (fixed, or declined with a reason) and complete the review",
+      `${REPAIR_LIMIT_REACHED}, so ${verb} is refused. ${ASK_AT_REPAIR_LIMIT} ` +
+        "Otherwise give each finding of the last repair task its handling (fixed, tracked, left or not_a_problem) and complete the review.",
     );
   }
 }
 
-/** ADR 0468 決定3: 段階を持つ review の agent の分解は修理子1つ —— 呼び出しの時点の記録を読む。cancelled の修理子と、決着した question
- *  (却下なら修理子は立たず、承認なら立った修理子のほうを数える)は数えない。人間の扉は通らない(決定6)。 */
+/** ADR 0468 決定3: 段階を持つ review の agent の分解は一度に修理子1つ —— 呼び出しの時点の記録を読む。完了した修理子は数えない
+ *  (ADR 0551 決定6 —— 回数は assertRepairsLeft が見る)。取りやめた修理子と、決着した question(却下なら修理子は立たず、承認なら立った修理子のほうを
+ *  数える)も数えない。人間の扉は通らない(ADR 0468 決定6)。 */
 function assertOneRepair(db: Db, parent: Task, children: DecomposeInput["children"]): void {
   if (!holdsReviewStage(db, parent)) return;
   if (children.some((child) => child.place_in_workspace !== undefined)) {
@@ -3934,16 +3949,13 @@ function assertOneRepair(db: Db, parent: Task, children: DecomposeInput["childre
   if (children.length > 1) {
     throw new DomainError("a review files its findings within scope as one repair task: pass one child — the repair task decomposes itself if the repair is large");
   }
-  const repair = repairChildren(db, parent.id).find((r) => r.status !== "cancelled");
-  if (repair) {
-    const exit = repair.status === "done" ? "complete the review" : "wait for it to settle";
-    throw new DomainError(`a review files one repair task, and this review already has repair task ${repair.id} (${repair.status}): ${exit}`);
-  }
+  const repair = repairChildren(db, parent.id).find((r) => !isSettled(r.status));
+  if (repair) throw new DomainError(`a review files one repair task at a time, and this review already has repair task ${repair.id} (${repair.status}): wait for it to settle`);
   // 修理子を実体化する未決着の question —— assertReturnDestination の pendingWork と同じ読み(work を立てる承認・宛先の question)
   const pending = listChildren(db, parent.id).find(
     (c) => c.type === "question" && c.based_on_decision !== null && !isSettled(c.status) && c.question_pending_child !== null && pendingChildType(c.question_pending_child) === "work",
   );
-  if (pending) throw new DomainError(`a review files one repair task, and question ${pending.id} would register this review's repair task: wait for it to settle`);
+  if (pending) throw new DomainError(`a review files one repair task at a time, and question ${pending.id} would register this review's repair task: wait for it to settle`);
 }
 
 /** レビューの受理の値(ADR 0551 決定6 / ADR 0278 Status 追記): 最後の修理子の決着から、修理子が無ければ「直すものがあるか」の答えから導く。直すものが
@@ -3972,15 +3984,27 @@ export function repairDecomposition(
   return { children: [{ ...repair, purpose, completion_criteria }], repair_findings: findings.map(({ id }) => id) };
 }
 
-/** 破綻の判断待ちの review に見せる、破綻した修理に渡した指摘(spec #5662「答える項目」)。その段階でないか、人間が立てた修理なら undefined。 */
-export function breachedRepairFindings(db: Db, task: Task): Array<{ id: number; finding: string; repair_instruction?: string }> | undefined {
-  const breached = openPremiseBreachChildId(db, task.id);
-  const filed = breached === undefined ? undefined : getEvent(db, getTask(db, breached)!.premise_breach_decision!)?.payload;
-  if (filed?.kind !== "repair_filed") return undefined;
+/** レビューが `repair` に渡した指摘を、渡した順に。人間が立てた修理と、修理でない task には無い。 */
+function findingsGivenTo(db: Db, repair: Task): Array<{ id: number; finding: string; repair_instruction?: string }> {
+  const filed = repair.based_on_decision === null ? undefined : getEvent(db, repair.based_on_decision)?.payload;
+  if (filed?.kind !== "repair_filed") return [];
   return filed.findings.map((id) => {
     const { finding, repair_instruction } = getEvent(db, id)!.payload as Extract<EventPayload, { kind: "finding_recorded" }>;
     return { id, finding, repair_instruction };
   });
+}
+
+const findingItems = (db: Db, repair: Task, question: string): ItemToAnswer[] =>
+  findingsGivenTo(db, repair).map(({ id, finding }) => ({ item: `finding_${id}`, question: `${question}: ${finding}`, finding: id }));
+
+/** 修理の task の答える項目のうち、渡された指摘の1件ずつ(ADR 0551 決定4)。 */
+export const givenFindingItems = (db: Db, task: Task): ItemToAnswer[] => findingItems(db, task, "What did you do about this finding you were given to repair");
+
+/** 破綻の判断待ちの review に見せる、破綻した修理に渡した指摘(spec #5662「答える項目」)。その段階でないか、人間が立てた修理なら undefined。 */
+export function breachedRepairFindings(db: Db, task: Task): ReturnType<typeof findingsGivenTo> | undefined {
+  const breached = openPremiseBreachChildId(db, task.id);
+  const given = breached === undefined ? [] : findingsGivenTo(db, getTask(db, breached)!);
+  return given.length > 0 ? given : undefined;
 }
 
 /** 出題済みの Interview の root の出口(ADR 0251 決定5): 拒否文は escalate でなくこの2つを指す。 */
@@ -4806,7 +4830,7 @@ export function decomposeTask(
   assertDecomposable(db, parent);
   // ADR 0468 決定6: 段階の床は agent の verb にだけ掛ける —— 人間の扉(humanDecomposeTask)は今の門のまま
   if (actorId !== HUMAN_ACTOR_ID) {
-    assertNotInspecting(db, parent, "decompose");
+    assertRepairsLeft(db, parent, "decompose");
     assertOneRepair(db, parent, input.children);
   }
   // ADR 0301 決定3: 承認を要する子も登録前に床を通す。根の配置は承認 question 自体が床を通る(ADR 0384 帰結)。

@@ -7,7 +7,7 @@ import { exactProtectedBranchRef } from "./pickup-predicates.js";
 import { declaredItemsToAnswer, invalidDeclarationOf, prBodyFormFor, type WorkspaceEntry } from "./registry.js";
 import { skillBodyAt } from "./skill-injection.js";
 import type { ItemToAnswer } from "./task-log.js";
-import { derivedWorkspace, type Task } from "./tasks.js";
+import { derivedWorkspace, givenFindingItems, type Task } from "./tasks.js";
 import { buildWorkspaceResolver, resolveUnlessDrifted, type WorkspaceConfig } from "./workspace.js";
 
 export interface CompletionDeclarationDeps {
@@ -20,7 +20,7 @@ export interface CompletionDeclarationDeps {
 
 type DeclaredRecords = Pick<WorkspaceEntry, "items_to_answer" | "tree_context" | "pr_body" | "repo">;
 
-/** What a completion is checked against: the items to answer (ADR 0551 決定4), and the PR body form of a root that lands through a PR in a workspace
+/** What a completion is checked against: the items to answer (ADR 0551 決定4) —— the declared ones, then on a repair each finding it was given ——, and the PR body form of a root that lands through a PR in a workspace
  *  that declares one. */
 export interface CompletionDeclaration {
   items: readonly ItemToAnswer[];
@@ -53,7 +53,7 @@ export function assertUsableDeclaration(declared: DeclaredRecords, verb: string)
 export function completionDeclarationOf(deps: CompletionDeclarationDeps, task: Task): CompletionDeclaration {
   const declared = declaredRecordsOf(deps, task) ?? {};
   assertUsableDeclaration(declared, "complete");
-  return { items: declaredItemsToAnswer(declared), prBody: prBodyFormFor(task, declared) };
+  return { items: [...declaredItemsToAnswer(declared), ...givenFindingItems(deps.db, task)], prBody: prBodyFormFor(task, declared) };
 }
 
 /** The instructions of a declared form, for the drafting assist: the text, or the skill's text on the workspace's protected branch. A skill that
