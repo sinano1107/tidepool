@@ -1,15 +1,16 @@
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
-import type { PrBodyDeclaration, TreeContextDeclaration } from "./completion-records.js";
+import type { PrBodyDeclaration } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import { latestEventOfTask } from "./events.js";
 import { exactProtectedBranchRef } from "./pickup-predicates.js";
-import { declaredTreeContext, invalidDeclarationOf, prBodyFormFor, type WorkspaceEntry } from "./registry.js";
+import { declaredItemsToAnswer, invalidDeclarationOf, prBodyFormFor, type WorkspaceEntry } from "./registry.js";
 import { skillBodyAt } from "./skill-injection.js";
+import type { ItemToAnswer } from "./task-log.js";
 import { derivedWorkspace, type Task } from "./tasks.js";
 import { buildWorkspaceResolver, resolveUnlessDrifted, type WorkspaceConfig } from "./workspace.js";
 
-export interface TreeContextFieldsDeps {
+export interface CompletionDeclarationDeps {
   db: Db;
   workspace?: WorkspaceConfig;
   resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
@@ -17,19 +18,19 @@ export interface TreeContextFieldsDeps {
   workspaceEntryAt?: (commit: string, workspace: string) => WorkspaceEntry | undefined;
 }
 
-type DeclaredRecords = Pick<WorkspaceEntry, "tree_context" | "pr_body" | "repo">;
+type DeclaredRecords = Pick<WorkspaceEntry, "items_to_answer" | "tree_context" | "pr_body" | "repo">;
 
-/** What a completion is checked against: the tree-context fields, and the PR body form of a root that lands through a PR in a workspace that
- *  declares one. */
+/** What a completion is checked against: the items to answer (ADR 0551 決定4), and the PR body form of a root that lands through a PR in a workspace
+ *  that declares one. */
 export interface CompletionDeclaration {
-  fields: readonly TreeContextDeclaration[];
+  items: readonly ItemToAnswer[];
   prBody?: PrBodyDeclaration;
 }
 
 /** The declarations a completion of `task` is checked against, as written (ADR 0453 決定4): the registry commit its writer received its
  *  instructions from —— an agent's spawn, a human's `start_work`. A human who never started the work receives them now, from the current
  *  declaration. Undefined → nothing is declared. */
-function declaredRecordsOf(deps: TreeContextFieldsDeps, task: Task): DeclaredRecords | undefined {
+function declaredRecordsOf(deps: CompletionDeclarationDeps, task: Task): DeclaredRecords | undefined {
   const human = task.assignee === HUMAN_ACTOR_ID;
   const commit = latestEventOfTask(deps.db, task.id, human ? "task_work_started" : "worker_spawned")?.payload.registry_commit;
   const name = derivedWorkspace(deps.db, task);
@@ -49,15 +50,15 @@ export function assertUsableDeclaration(declared: DeclaredRecords, verb: string)
 
 /** The declaration a completion of `task` is checked against. A spawn and a `start_work` refuse an invalid one, so only a human who never started
  *  the work can meet one here. */
-export function completionDeclarationOf(deps: TreeContextFieldsDeps, task: Task): CompletionDeclaration {
+export function completionDeclarationOf(deps: CompletionDeclarationDeps, task: Task): CompletionDeclaration {
   const declared = declaredRecordsOf(deps, task) ?? {};
   assertUsableDeclaration(declared, "complete");
-  return { fields: declaredTreeContext(declared.tree_context), prBody: prBodyFormFor(task, declared) };
+  return { items: declaredItemsToAnswer(declared), prBody: prBodyFormFor(task, declared) };
 }
 
 /** The instructions of a declared form, for the drafting assist: the text, or the skill's text on the workspace's protected branch. A skill that
  *  is not there throws —— the assist does not quietly draft without the form. */
-export function prBodyInstructions(deps: TreeContextFieldsDeps, task: Task, form: PrBodyDeclaration): string {
+export function prBodyInstructions(deps: CompletionDeclarationDeps, task: Task, form: PrBodyDeclaration): string {
   if ("text" in form) return form.text;
   const workspace = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)!(derivedWorkspace(deps.db, task));
   const body = skillBodyAt(workspace.path, exactProtectedBranchRef(workspace), form.skill);

@@ -775,7 +775,7 @@ it("管理MCP の complete_task はタスクブランチに応じた完了記録
   try {
     const { tools } = await client.listTools();
     const tool = tools.find(({ name }) => name === "complete_task")!;
-    expect(tool.description).toContain("requires completion_report and every required field of get_task's tree_context_fields");
+    expect(tool.description).toContain("A work task with a task branch requires completion_report, and pr_body when");
     expect(tool.inputSchema.properties).toHaveProperty("completion_report");
     expect(tool.inputSchema.properties).toHaveProperty("tree_context");
   } finally {

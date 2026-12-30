@@ -6,9 +6,10 @@
  *  import してよいのは leaf の語彙だけ(ADR 0133 決定3)。動的セグメントはテンプレート形(`:id`)を
  *  キーにする。 */
 import type { Cause } from "./cause.js";
-import type { CompletionInput, InstructionFilesReverted, PrBodyDeclaration, TreeContextDeclaration, TreeContextField } from "./completion-records.js";
+import type { InstructionFilesReverted, PrBodyDeclaration, ReportInput, TreeContextField } from "./completion-records.js";
 import type { HaltKind } from "./halt-kind.js";
 import type { IssueTextVerdict } from "./issue-text-verdict.js";
+import type { ItemToAnswer } from "./task-log.js";
 
 /** Stable advisory codes for registration, separate from the dangerous-value confirmation of ADR 0088. */
 export type LiveCheckoutSignal =
@@ -508,9 +509,9 @@ export interface WireContract {
     /** ADR 0453 決定1: 完了の3つの記録。木の文脈は保存した欄名のまま、書かれた欄だけを宣言の順に持つ。 */
     completion_report: string | null;
     tree_context: TreeContextField[] | null;
-    /** ADR 0453 決定4: 人間担当の未決着の task(question を除く)だけ —— その完了が照らされる木の文脈の欄(宣言の順)。宣言が不正か読めなければ null。 */
-    tree_context_fields?: readonly TreeContextDeclaration[] | null;
-    /** ADR 0453 決定6: `tree_context_fields` を持つ task のうち、PR で着地する根で workspace が宣言しているときだけ —— その PR 本文の形。 */
+    /** ADR 0453 決定4: 人間担当の未決着の task(question を除く)だけ —— その完了に見せる答える項目(宣言の順)。宣言が不正か読めなければ null。 */
+    items_to_answer?: readonly ItemToAnswer[] | null;
+    /** ADR 0453 決定6: `items_to_answer` を持つ task のうち、PR で着地する根で workspace が宣言しているときだけ —— その PR 本文の形。 */
     pr_body_form?: PrBodyDeclaration;
     /** ADR 0466 決定9: 報告の後に盤面が戻した指示の file。task が完了した側で写す。 */
     instruction_files_reverted_by_board: InstructionFilesReverted | null;
@@ -633,8 +634,8 @@ export interface WireContract {
     risk_flag?: boolean;
     review_flag?: boolean;
   };
-  /** 欄名は task の `tree_context_fields`。`missing` は完了が拒む欠けた名前 —— `pr_body` は、タスクブランチを持つ根なら着地する中身があるかを判じずに載せる(判じるのは完了)。 */
-  "POST /api/tasks/:id/complete/draft": CompletionInput & { missing: string[] };
+  /** `tree_context` の欄名は task の `items_to_answer`。`missing` は完了が拒む欠けた名前 —— `pr_body` は、タスクブランチを持つ根なら着地する中身があるかを判じずに載せる(判じるのは完了)。 */
+  "POST /api/tasks/:id/complete/draft": ReportInput & { missing: string[] };
   /** ADR 0485 決定3: 盤面が持つ checkout の file の一覧(lstat、`.git` の下は出さない)—— 上限で止まれば complete が偽。 */
   "GET /api/tasks/:id/held-checkout": { entries: Array<{ path: string; size: number; kind: "file" | "symlink" | "other" }>; complete: boolean };
   /** ADR 0485 決定3: 一覧が出した regular file の中身 —— binary は大きさだけ、上限を超えれば先頭だけ(truncated)。 */
@@ -667,7 +668,8 @@ export interface WireContract {
       human_merge_paths?: string[];
       instruction_paths?: string[];
       issue_state_labels?: boolean;
-      /** workspaces.yaml に書かれたまま(ADR 0453 決定5)—— 手で書いた宣言は形が不正なこともある。 */
+      /** workspaces.yaml に書かれたまま(ADR 0453 決定5)—— 手で書いた宣言は形が不正なこともある。`tree_context` は `items_to_answer` が置き換えた宣言の残り。 */
+      items_to_answer?: unknown;
       tree_context?: unknown;
       pr_body?: unknown;
     }>;

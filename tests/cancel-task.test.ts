@@ -1,19 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { pickupTask, registerTask } from "../src/tasks.js";
-import {
-  api,
-  bootTidepool,
-  HOUR,
-  HUMAN_WEBUI,
-  humanDecomposeTaskViaWebui,
-  managementMcpClient,
-  queueWork,
-  registerQuestion,
-  registerWork,
-  type Tidepool,
-  WORK_COMPLETION,
-} from "./harness.js";
+import { api, bootTidepool, HOUR, HUMAN_WEBUI, HUMAN_WORK_COMPLETION, humanDecomposeTaskViaWebui, managementMcpClient, queueWork, registerQuestion, registerWork, type Tidepool, } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -60,7 +48,7 @@ it("直接 cancel は対象と未決着の子孫を一括で cancelled にし、
   const grandchild = await addChild(t, todoChild.id, "grandchild", "human");
 
   // settle one branch (a human-assignee task completes with no completion records required)
-  await api(t.baseUrl, "POST", `/api/tasks/${doneChild.id}/complete`, WORK_COMPLETION);
+  await api(t.baseUrl, "POST", `/api/tasks/${doneChild.id}/complete`, HUMAN_WORK_COMPLETION);
 
   const res = await api(t.baseUrl, "POST", `/api/tasks/${parent.id}/cancel`, {});
   expect(res.status).toBe(200);

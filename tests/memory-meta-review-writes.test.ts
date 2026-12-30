@@ -800,7 +800,7 @@ it("Exemplar の提案の detail の case は、出所の session の完了の�
   const proposed = proposeMemoryChange(db, declared, task.id, { op: "consolidate", text, replaces, based_on_decision: decision, rationale: "r" }, "auditor", at);
   const { detail } = getTask(db, proposed.question_id)!.question_items![0]!;
 
-  expect(detail).toContain(`Tree context: ${STORED_TREE_CONTEXT_RENDERED}\nCompletion report: ${WORK_COMPLETION.completion_report}`);
+  expect(detail).toContain(`Tree context: ${STORED_TREE_CONTEXT_RENDERED}\nCompletion report: ${WORK_COMPLETION.completion.conclusion}`);
 });
 
 it.each([

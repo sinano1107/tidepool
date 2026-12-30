@@ -46,6 +46,8 @@ async function connectedWork(sandbox: WorkspaceConfig, prod: WorkspaceConfig) {
   url.searchParams.set("task", task.id);
   const client = new Client({ name: "test", version: "0.0.0" });
   await client.connect(new StreamableHTTPClientTransport(url));
+  // 1回目(ADR 0551 決定3)は済ませておく —— 門が掛かるのは2回目
+  await client.callTool({ name: "complete_task", arguments: {} });
   onTestFinished(async () => {
     await client.close();
     await new Promise<void>((resolve, reject) => listener.close((err) => (err ? reject(err) : resolve())));
@@ -70,7 +72,7 @@ describe("mcp の releasing verb が task.workspace を解決する", () => {
     expect(git(place.path, "status", "--porcelain")).toBe("");
     const denied = await complete();
     expect(denied.isError).toBe(true);
-    expect(denied.content[0].text).toContain("with a message whose body says what changed and why in a few lines, readable from the git history alone, then call complete_task again");
+    expect(denied.content[0].text).toContain("with a message that says what changed, then call complete_task again");
     expect(denied.content[0].text).toContain("\n- README.md");
     expect(denied.content[0].text).toContain("\n- notes.txt");
 

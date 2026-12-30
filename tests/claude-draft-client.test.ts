@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { ClaudeDraftClient } from "../src/claude-draft-client.js";
 import { CliAuthError, quarantineCliAuthForProvider, RowRefusalError } from "../src/cli-auth.js";
-import { TREE_CONTEXT_FIELDS } from "../src/completion-records.js";
 import { type Db, openDb } from "../src/db.js";
 import { applyExecutionSettingsChange } from "../src/execution-setting.js";
+import { ITEMS_TO_ANSWER } from "../src/task-log.js";
 import { type ProviderUsageWindow, reportProviderUsage } from "../src/throttle.js";
 import { answerExec, boardCallStream, boardCallSystemPrompt, CLI_ENVELOPE_USAGE, noUsageReread } from "./fakes.js";
 
@@ -95,7 +95,7 @@ describe("ClaudeDraftClient", () => {
 
     const expected = "Failed to authenticate: OAuth session expired and could not be refreshed";
     await expect(client.draftTask("dump", "English")).rejects.toThrow(expected);
-    await expect(client.draftCompletion("dump", "English", TREE_CONTEXT_FIELDS)).rejects.toThrow(expected);
+    await expect(client.draftCompletion("dump", "English", ITEMS_TO_ANSWER)).rejects.toThrow(expected);
     await expect(client.inspectIssue({ title: "t", body: "b", comments: [] })).rejects.toThrow(expected);
   });
 
@@ -274,7 +274,7 @@ describe("ClaudeDraftClient", () => {
     });
 
     await client.draftTask("set up the greenhouse sensor", "English");
-    await client.draftCompletion("mounted the sensor", "English", TREE_CONTEXT_FIELDS);
+    await client.draftCompletion("mounted the sensor", "English", ITEMS_TO_ANSWER);
     await client.inspectIssue({ title: "t", body: "b", comments: [] });
 
     expect(calls).toHaveLength(3);
@@ -472,7 +472,7 @@ describe("ClaudeDraftClient", () => {
     });
 
     await client.draftTask("set up the greenhouse sensor", "English");
-    await client.draftCompletion("set up the greenhouse sensor", "English", TREE_CONTEXT_FIELDS);
+    await client.draftCompletion("set up the greenhouse sensor", "English", ITEMS_TO_ANSWER);
     await client.inspectIssue({ title: "t", body: "b", comments: [] });
 
     expect(calls).toHaveLength(3);
@@ -637,7 +637,7 @@ function unreadableBoard(reread: (board: Db) => void, answer: unknown = {}, now 
 it.each<[string, unknown, (client: ClaudeDraftClient) => Promise<unknown>]>([
   ["issue の検査", { ok: true }, (client) => client.inspectIssue({ title: "t", body: "b", comments: [] })],
   ["task の下書き", { title: "t", purpose: "p", completion_criteria: "c" }, (client) => client.draftTask("dump", "English")],
-  ["完了の下書き", {}, (client) => client.draftCompletion("dump", "English", TREE_CONTEXT_FIELDS)],
+  ["完了の下書き", {}, (client) => client.draftCompletion("dump", "English", ITEMS_TO_ANSWER)],
 ])("%s は、使用量が観測できなかった記録を1回読み直し、観測できて窓が開いていれば撃つ", async (_, answer, call) => {
   const { client, count } = unreadableBoard((board) => usageRecord(board, "observed"), answer);
 
@@ -653,11 +653,11 @@ it("観測できている記録は、窓が閉じていても読み直さずに�
   const resetsAt = new Date(NOW.getTime() + HOUR);
   usageRecord(board, "observed", [{ window: "session", model: null, usedPercent: 100, durationMs: 5 * HOUR, resetsAt }]);
 
-  await expect(client.draftCompletion("dump", "English", TREE_CONTEXT_FIELDS)).rejects.toThrow("draft not made: the Anthropic window is closed");
+  await expect(client.draftCompletion("dump", "English", ITEMS_TO_ANSWER)).rejects.toThrow("draft not made: the Anthropic window is closed");
   expect(count).toEqual({ calls: 0, rereads: 0 });
 
   now = resetsAt;
-  await client.draftCompletion("dump", "English", TREE_CONTEXT_FIELDS);
+  await client.draftCompletion("dump", "English", ITEMS_TO_ANSWER);
   expect(count).toEqual({ calls: 1, rereads: 0 });
 });
 

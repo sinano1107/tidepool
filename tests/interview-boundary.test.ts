@@ -16,51 +16,7 @@ import { UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js
 import type { WorkspaceDeletionReferences } from "../src/workspace-create.js";
 import { leaks } from "./board-term-check.js";
 import { FakeContainerRuntime, noSkillPings, recordingSpawn, withHealthyUsage } from "./fakes.js";
-import {
-  addSubmodule,
-  api,
-  type BootOptions,
-  bootTidepool,
-  breakCheckoutStaging,
-  callAsTask,
-  checkoutOf,
-  children,
-  claudeWorkerOnBoard,
-  commit,
-  commitWork,
-  completeMetaReviews,
-  driftable,
-  expectPoseReclaimed,
-  failGitCommits,
-  GIT_FIXTURE_TEST_TIMEOUT,
-  git,
-  gitObjectFileCount,
-  HOUR,
-  leaveBaseline,
-  makeRemoteBackedWorkspace,
-  makeWorkspace,
-  managementMcpClient,
-  mcpClient,
-  object,
-  poseThroughAudit,
-  QUIET_EXIT,
-  questions,
-  readFollowingNext,
-  registerQuestion,
-  rewriteTreeContext,
-  routingMaterialViaWebui,
-  runNow,
-  STAGING_FAILURES,
-  STORED_TREE_CONTEXT_RENDERED,
-  servedQuarantineQuestion,
-  sessionId,
-  shimGit,
-  startFirstMetaReviewViaWebui,
-  submoduleSource,
-  type Tidepool,
-  WORK_COMPLETION,
-  WORKER_SPAWNED,
-} from "./harness.js";
+import { addSubmodule, api, type BootOptions, bootTidepool, breakCheckoutStaging, callAsTask, checkoutOf, children, claudeWorkerOnBoard, commit, commitWork, completeMetaReviews, driftable, expectPoseReclaimed, failGitCommits, GIT_FIXTURE_TEST_TIMEOUT, git, gitObjectFileCount, HOUR, leaveBaseline, makeRemoteBackedWorkspace, makeWorkspace, managementMcpClient, mcpClient, object, poseThroughAudit, QUIET_EXIT, questions, readFollowingNext, registerQuestion, rewriteTreeContext, routingMaterialViaWebui, runNow, STAGING_FAILURES, STORED_TREE_CONTEXT_RENDERED, servedQuarantineQuestion, sessionId, shimGit, startFirstMetaReviewViaWebui, submoduleSource, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -344,7 +300,7 @@ it("根拠の history の読み口は根拠の task の判断・記憶の書き�
   expect(JSON.parse(read.content[0].text).history).toEqual([
     { id: decided, decision: "chose a hand-written lexer" },
     { id: written, memory_written: "wrote knowledge #1 \"lexer\" at build (whole board)" },
-    { id: completed, completion: WORK_COMPLETION.completion_report, tree_context: STORED_TREE_CONTEXT_RENDERED, instruction_files_reverted_by_board: reverted },
+    { id: completed, completion: WORK_COMPLETION.completion.conclusion, tree_context: STORED_TREE_CONTEXT_RENDERED, instruction_files_reverted_by_board: reverted },
     { id: reviewed, allocation_review: { allocation: "overpowered", cause: "capability", evidence: "a cheaper row would do" } },
   ]);
   const refused: any = await callAsTask(t, root.id, "read_evidence_history", { task_id: other.id });
@@ -1765,7 +1721,7 @@ async function lastExaminee() {
   const refusal = (await questions(t)).find((q) => q.question_quarantine_kind === "interviewTarget");
   expect((await api(t.baseUrl, "POST", `/api/tasks/${refusal.id}/answer`, { answers: ["do not measure this target"] })).status).toBe(200);
   commitWork(lastCheckoutOf(done), "probe.txt", "probe\n");
-  expect((await callAsTask(t, done, "complete_task", { ...WORK_COMPLETION, completion_report: SIBLING_ANSWER })).isError).toBeFalsy();
+  expect((await callAsTask(t, done, "complete_task", workCompletion(SIBLING_ANSWER, "ran it"))).isError).toBeFalsy();
   await t.clock.advance(HOUR);
   expect(t.worker.started.at(-1)!.id).toBe(reader);
   t.worker.exitWith(reader, { ...QUIET_EXIT, exit_code: 1 });

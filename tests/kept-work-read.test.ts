@@ -79,7 +79,7 @@ it("完了した task のブランチが失われていれば、fork 元は完�
   const { db, named, task, keep, read } = await keptPlace("kept-read-frozen");
   const fork = commitOff(named, "main", "parent.txt", "the parent's\n");
   const ref = keep(commitOff(named, fork, "kept.txt", "kept\n"));
-  finishTask(db, task, { completion_report: WORK_COMPLETION.completion_report, tree_context: null, fork_source: fork, recorded_tip: fork }, "deckhand", NOW, "worker");
+  finishTask(db, task, { completion_report: WORK_COMPLETION.completion.conclusion, tree_context: null, fork_source: fork, recorded_tip: fork }, "deckhand", NOW, "worker");
   loseTaskBranch(db, named, task.id, NOW);
 
   expect(read(ref, { owner: getTask(db, task.id)! })).toMatchObject({ base: { from: "fork_source", commit: fork } });

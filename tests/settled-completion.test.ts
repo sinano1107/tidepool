@@ -3,7 +3,7 @@ import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { listEvents } from "../src/events.js";
 import { cancelTaskDirectly, completeTask, getTask, listChildren, registerTask } from "../src/tasks.js";
-import { HUMAN_WEBUI, humanDecomposeTaskViaWebui, WORK_COMPLETION } from "./harness.js";
+import { HUMAN_WEBUI, humanDecomposeTaskViaWebui, WORK_COMPLETION, workCompletion } from "./harness.js";
 
 const NOW = new Date("2026-10-23T00:00:00.000Z");
 let db: Db;
@@ -28,7 +28,7 @@ it.each(["current", "stale"] as const)("done の work の再完了は %s snapsho
   expect(listEvents(db, task.id).filter((event) => event.kind === "task_completed")).toHaveLength(1);
   expect(reviews).toHaveLength(1);
 
-  expect(() => completeTask(db, snapshot === "stale" ? task : done, { ...WORK_COMPLETION, completion_report: "overwritten" }, "deckhand", NOW, "worker")).toThrow(new DomainError("a settled task cannot be completed"));
+  expect(() => completeTask(db, snapshot === "stale" ? task : done, workCompletion("overwritten", "ran it"), "deckhand", NOW, "worker")).toThrow(new DomainError("a settled task cannot be completed"));
   expect(getTask(db, task.id)).toEqual(done);
   expect(listEvents(db, task.id).filter((event) => event.kind === "task_completed")).toHaveLength(1);
   expect(listChildren(db, task.id)).toEqual(reviews);

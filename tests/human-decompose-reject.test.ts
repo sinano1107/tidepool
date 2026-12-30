@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { escalateTask, getTask, listChildren, registerTask, type Task } from "../src/tasks.js";
-import { api, bootTidepool, decomposeTaskViaWorker, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, mcpClient, registerWork, type Tidepool } from "./harness.js";
+import { api, bootTidepool, decomposeTaskViaWorker, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, mcpClient, registerWork, type Tidepool, workCompletion } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -69,10 +69,7 @@ it("done/cancelled な親への人間の子追加は 400 で拒否される", as
   const mcp = await mcpClient(t.mcpBaseUrl, parent.id);
   await mcp.callTool({
     name: "complete_task",
-    arguments: {
-      completion_report: "done",
-      tree_context: { verification: "checked the result" },
-    },
+    arguments: workCompletion("done", "checked the result"),
   });
   await mcp.close();
 

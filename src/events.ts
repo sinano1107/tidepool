@@ -18,6 +18,7 @@ import type { QuietHoursConfig } from "./quiet-hours.js";
 import type { RefusedWork } from "./refused-entries.js";
 import type { RoutingJudgmentItem, RoutingObject } from "./routing-review.js";
 import type { WithheldSkill } from "./skill-frontmatter.js";
+import type { CompletionRecord, DecisionRecord, FactRecord, FindingRecord } from "./task-log.js";
 import type { TaskStatus } from "./task-status.js";
 import type { MemoryProposal, ProposalAmendment, TaskType } from "./tasks.js";
 import type { ProviderUsageObservation } from "./throttle.js";
@@ -162,10 +163,17 @@ export type EventPayload =
   // interview_probe: Interview の root の出題(ADR 0253 決定1)。line は盤面が4つ全部から組む文で、読み手は今までどおり line を読む。
   // head は面接室の写しの commit —— 受験者は全部ここから分岐する(ADR 0263 決定6 / ADR 0273 決定3)。head の無い出題は無い(追記5)
   // judgment: 完了の verb が運ぶ判断(ADR 0278 決定4)。line は盤面が組む文で、読み手は今までどおり line を読む
-  | { kind: "decision_logged"; line: string; interview_probe?: undefined; head?: undefined; judgment?: Judgment }
-  | { kind: "decision_logged"; line: string; interview_probe: InterviewProbe; head: string; judgment?: undefined }
+  | { kind: "decision_logged"; line: string; interview_probe?: undefined; head?: undefined; judgment?: Judgment; decision?: undefined }
+  | { kind: "decision_logged"; line: string; interview_probe: InterviewProbe; head: string; judgment?: undefined; decision?: undefined }
+  // 作業記録の決定(ADR 0551 決定1): `decision` が記録。BRIDGE(#5682): `line` は盤面がそこから描いた文で、新しい読み手は読まない
+  | { kind: "decision_logged"; line: string; decision: DecisionRecord; interview_probe?: undefined; head?: undefined; judgment?: undefined }
+  // 作業記録の判明と指摘(ADR 0551 決定1): work を完了する呼び出しが、完了を出した記録の前に書く。まだ判断ログの行ではない
+  | ({ kind: "fact_recorded" } & FactRecord)
+  | ({ kind: "finding_recorded" } & FindingRecord)
   // メモ(ADR 0551 決定1): 実装とレビューの worker が作業中に書いた1つ。判断ログの行ではない
   | { kind: "note_written"; body: string }
+  // session を終える verb の1回目の呼び出し(ADR 0551 決定3): 盤面がメモと答える項目を返し、session は続く。同じ session の次の呼び出しが2回目
+  | { kind: "items_to_answer_returned"; verb: "complete_task" }
   // Interview の採点(ADR 0111 決定6 / ADR 0253 決定4 / ADR 0181 決定4): interview の root が統合復帰で、伏せた完了報告と木の文脈を rubric で採点した結果。task_id は
   // 採点された受験者、worker は root の agent。root が done なら、学習器は受理をその対象と root の段の種に読む(ADR 0273 決定7、loadSeeds)。
   | { kind: "interview_scored"; verdict: InterviewVerdict }
@@ -196,7 +204,9 @@ export type EventPayload =
   | { kind: "task_moved"; after: string | null }
   // ADR 0466 決定1: 完了を出した記録 —— 盤面が完了の呼び出しを受け取った(完了の門が止めた呼び出しも含む、拒んだ呼び出しは含まない)。
   // 完了報告と書いたときの木の文脈を持ち、session の読み手はここから読む。主体は event の actor と origin。盤面は書かない(決定2)
-  | { kind: "completion_reported"; completion_report: string | null; tree_context: TreeContextField[] | null }
+  // 作業記録(ADR 0551)で完了を出した work では、`completion` が記録で、`nothing_to_report` は「該当なし」と答えた項目(worker は書かなかった、と読む)。
+  // BRIDGE(#5682): そのとき `completion_report` と `tree_context` は盤面が記録から描いた文で、新しい読み手は読まない
+  | { kind: "completion_reported"; completion_report: string | null; tree_context: TreeContextField[] | null; completion?: CompletionRecord; nothing_to_report?: string[] }
   // ADR 0466 決定2: task が完了した状態の移り変わりだけ。fork_source は work の完了の門が判じた fork 元 —— 親のブランチへ戻す前に解いた値で、
   // task の差分の始点を凍らせる(ADR 0457 決定2)。完了後の task の差分の始点は、これとタスクブランチを切った commit(最新の task_branch_created)から取る(ADR 0479 決定3)。
   // recorded_tip は記録の tip —— タスクブランチを持つ work の完了だけが持ち、門のある完了の解放はこれを運ぶ(ADR 0478 決定5・6)

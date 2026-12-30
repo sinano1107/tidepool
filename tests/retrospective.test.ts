@@ -34,48 +34,7 @@ import {
   recordPrompt,
   usagePanelText,
 } from "./fakes.js";
-import {
-  api,
-  bootTidepool,
-  bundledObjection,
-  children,
-  commit,
-  completeByKindViaMcp,
-  completeIntegrationReviews,
-  completeViaMcp,
-  decomposedChild,
-  followedRows,
-  GIT_FIXTURE_TEST_TIMEOUT,
-  HOUR,
-  HUMAN_WEBUI,
-  haltedRefires,
-  KEEP_FIXTURES,
-  loggedEntry,
-  makeRemoteBackedWorkspace,
-  managementMcpClient,
-  markPickedUp,
-  mcpClient,
-  memoryEntries,
-  nextPoll,
-  object,
-  objectedForDraft,
-  pickedInterviewRoot,
-  propose,
-  QUIET_EXIT,
-  questions,
-  RCA_ROOT_CAUSE,
-  rcaFindings,
-  registerWork,
-  runNow,
-  settleRcaByWorker,
-  settleReview,
-  skillCall,
-  skillsInit,
-  type Tidepool,
-  toolCall,
-  WORK_COMPLETION,
-  WORKER_SPAWNED,
-} from "./harness.js";
+import { api, bootTidepool, bundledObjection, children, commit, completeByKindViaMcp, completeIntegrationReviews, completeViaMcp, decomposedChild, followedRows, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, haltedRefires, KEEP_FIXTURES, loggedEntry, makeRemoteBackedWorkspace, managementMcpClient, markPickedUp, mcpClient, memoryEntries, nextPoll, object, objectedForDraft, pickedInterviewRoot, propose, QUIET_EXIT, questions, RCA_ROOT_CAUSE, rcaFindings, registerWork, runNow, settleRcaByWorker, settleReview, skillCall, skillsInit, type Tidepool, toolCall, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 let t: Tidepool;
@@ -85,7 +44,7 @@ afterEach(() => {
 });
 
 /** 定型の outcome で完了した RCA 子が findings に残す1行(RCA review は人間の直接 cancel の範囲外 —— ADR 0194)。 */
-const RCA_OUTCOME = `completion report: ${WORK_COMPLETION.completion_report}`;
+const RCA_OUTCOME = `completion report: ${WORK_COMPLETION.completion.conclusion}`;
 /** RCA の所見の行の文(harness の complete_rca は材料を1つの所見に no_act で入れる、ADR 0280 決定3)。 */
 const noAct = (entry: number, rootCause = RCA_ROOT_CAUSE) => `no_act: entries ${entry} — ${rootCause}`;
 /** 判事の入力の行(ADR 0322 決定5): 文を釘付けし、id は行の形だけを見る。 */
@@ -371,7 +330,7 @@ it("Board call は異議されたエントリ本文・steering 列・当時の d
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   await client.callTool({
     name: "complete_task",
-    arguments: { ...WORK_COMPLETION, completion_report: "shipped plan B" },
+    arguments: workCompletion("shipped plan B", "ran it"),
   });
   await client.close();
   await api(t.baseUrl, "POST", "/api/triage/start");
@@ -913,7 +872,7 @@ async function draftable(
   };
   const rca = (who: "self" | "auditor") => listChildren(db, task.id).find((c) => c.title.startsWith(`rca (${who})`))!;
   /** RCA 子を先頭へ動かして(人間の run now と同じ)complete_rca で決着させる —— 所見は材料を1つに、`outcome` は完了報告。 */
-  const settleRca = (who: "self" | "auditor", rootCause?: string, outcome = WORK_COMPLETION.completion_report) => {
+  const settleRca = (who: "self" | "auditor", rootCause?: string, outcome = WORK_COMPLETION.completion.conclusion) => {
     moveTask(db, rca(who), null, now, HUMAN_ACTOR_ID, "webui");
     completeRca(db, rca(who), { ...rcaFindings(db, rca(who).id, rootCause), completion_report: outcome }, who === "self" ? DRAFT_WORKER : "auditor", now, "worker");
   };
@@ -2272,7 +2231,7 @@ it.each([
     const deps = { ...noRetrospectiveCalls, attributionClient: client, behaviorDraftClient: drafter, workspace: declared("charts") };
     commitTriage(db, at, [], initial ? await attributeObjections(db, deps, session.id, () => at) : new Map());
     logDecision(db, task, "decided after the commit", "deckhand", at, "worker");
-    completeTask(db, task, { ...WORK_COMPLETION, completion_report: "done as specified" }, "deckhand", at, "worker");
+    completeTask(db, task, WORK_COMPLETION, "deckhand", at, "worker");
     for (const rca of listChildren(db, task.id).filter((c) => c.type === "review" && listEvents(db, c.id).some((e) => e.payload.kind === "task_registered" && e.payload.opened_on_event_ids?.includes(objection)))) {
       completeRca(db, rca, rcaFindings(db, rca.id, `finding from ${rca.title}`), "auditor", at, "worker");
     }

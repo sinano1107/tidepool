@@ -22,7 +22,7 @@ import {
 import { getCachedTranslation, hashSource } from "../src/translation-cache.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import { FakeTranslationClient } from "./fakes.js";
-import { completedWork, decomposeTaskViaWorker, HUMAN_WEBUI, rewriteTreeContext, STORED_TREE_CONTEXT, WORK_COMPLETION } from "./harness.js";
+import { bridgedTreeContext, completedWork, decomposeTaskViaWorker, HUMAN_WEBUI, rewriteTreeContext, STORED_TREE_CONTEXT, WORK_COMPLETION } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 let db: Db | undefined;
@@ -201,7 +201,7 @@ it("盤面の名義で閉じた worker の木の文脈は翻訳する", async ()
   const client = new FakeTranslationClient();
 
   await expect(translateTreeContext(db, client, completed.id, "Japanese", () => NOW)).resolves.toMatchObject({ status: "translated" });
-  expect(client.calls).toEqual([{ fragments: ["checked against the completion criteria"], language: "Japanese" }]);
+  expect(client.calls).toEqual([{ fragments: bridgedTreeContext(WORK_COMPLETION.completion.checked[0]!.check).map(({ text }) => text), language: "Japanese" }]);
 });
 
 it("木の文脈を持たないタスクは TranslationTargetError を投げる", async () => {

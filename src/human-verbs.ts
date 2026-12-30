@@ -18,6 +18,7 @@ import {
   recordProbeBoardCall,
 } from "./cli-auth.js";
 import type { Clock } from "./clock.js";
+import { assertUsableDeclaration, type CompletionDeclarationDeps, completionDeclarationOf } from "./completion-declaration.js";
 import { passStoppedCompletion } from "./completion-gate.js";
 import type { ContainmentCapability, ContainmentCheck } from "./containment.js";
 import type { Db } from "./db.js";
@@ -186,7 +187,6 @@ import {
 import { type FailedTeardownCheck, redoReleasesOverLimit, sessionInTeardown, teardownStep, type UnclosedSessionCheck, writeStopping, writeStoppingFallingResolver } from "./teardown.js";
 import { proposalTierNames, type Tier, tierNames } from "./tier.js";
 import { probeRecordContainer } from "./transcript-store.js";
-import { assertUsableDeclaration, completionDeclarationOf, type TreeContextFieldsDeps } from "./tree-context-fields.js";
 import { stageFrontInsert, triageActivity } from "./triage.js";
 import { retriedOnce } from "./unobserved.js";
 import { type PendingReclaim, recordHumanStop, type StopSession } from "./watchdog.js";
@@ -1700,7 +1700,7 @@ export interface HumanWorkDeps {
   agentRegistered?: (name: string) => boolean;
   workspace?: WorkspaceConfig;
   resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
-  workspaceEntryAt?: TreeContextFieldsDeps["workspaceEntryAt"];
+  workspaceEntryAt?: CompletionDeclarationDeps["workspaceEntryAt"];
   githubAuth?: GitHubAuth;
   /** 準備の失敗の Quarantine に添える repo アクセスの修復案内(ADR 0067 決定2)。Absent → 案内を訊かない。 */
   github?: GitHubClient;
@@ -1867,8 +1867,8 @@ export async function takeInWorkThroughHumanDoor(deps: HumanWorkDeps, taskId: st
 
 export const humanCompletionInputSchema = z.strictObject({
   completion_report: z.string().optional(),
-  // 欄は task ごとの宣言で決まる(ADR 0453 決定4)ので、宣言に無い名前は完了の検査が拒む
-  tree_context: z.record(z.string(), z.string()).optional().describe("Tree context by field name; the task's fields, their guides and which are required are in get_task's tree_context_fields."),
+  // 項目は task ごとの宣言で決まる(ADR 0453 決定4)ので、宣言に無い名前は完了の検査が拒む
+  tree_context: z.record(z.string(), z.string()).optional().describe("What later tasks need to know, by item name; the task's items and their questions are in get_task's items_to_answer, and none of them is required."),
   pr_body: z.string().optional().describe("The description of the pull request the board opens from this root task's branch, in the form of get_task's pr_body_form. Required when get_task has that form and the branch has content to land."),
   review_flag: z.boolean().optional(),
   review_by: z.array(requiredTextSchema).optional(),
@@ -1903,12 +1903,12 @@ export async function completeThroughHumanDoor(
     if (!hasTaskBranch(deps.db, task.id)) {
       // 木の文脈も PR 本文も書かない完了は registry を読まない —— 物理作業は workspace の宣言が壊れていても1タップで閉じる
       const declared = tree_context || pr_body !== undefined ? completionDeclarationOf(deps, task) : undefined;
-      completeTask(deps.db, task, input, HUMAN_ACTOR_ID, now(), origin, declared?.fields, declared?.prBody && "optional");
+      completeTask(deps.db, task, input, HUMAN_ACTOR_ID, now(), origin, declared?.items, declared?.prBody && "optional");
     } else {
       notice = await throughHumanWorkPlace(deps, task, "complete", now, (fresh, named, base) => {
         const at = now();
-        const { fields, prBody } = completionDeclarationOf(deps, fresh);
-        const checked = assertCompletable(deps.db, fresh, input, fields, prBody && "optional");
+        const { items, prBody } = completionDeclarationOf(deps, fresh);
+        const checked = assertCompletable(deps.db, fresh, input, items, prBody && "optional");
         const designation = checkReview(fresh);
         return completeHumanWork(deps.db, named, fresh, base, { actorId: HUMAN_ACTOR_ID, origin }, at, (forkSource, recordedTip) => {
           // ADR 0448 決定1: 人間名義の commit は信頼できる書き手。ADR 0405 決定1・4: 完了と記録は両方残るか両方残らないか —— 呼び手のここで1つの

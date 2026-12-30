@@ -23,7 +23,7 @@ import {
   WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
-import { type Arrange, answered, audit, breached, decomposedChild, integrationReview, interview, metaReview, POSE, rca, spec, working } from "./releasing-verb-arrangements.js";
+import { type Arrange, answered, audit, breached, decomposedChild, integrationReview, interview, metaReview, POSE, rca, readyToComplete, spec, working } from "./releasing-verb-arrangements.js";
 import { conflictedResolver, resolveConflict } from "./resolver-fixture.js";
 
 // ADR 0452 決定1・2・3: 成果を記録する verb は、容器の中で作業の process(Harness の sandbox の下)か走っている subagent が残る間は拒まれる。
@@ -90,7 +90,7 @@ const eventsOf = async (taskId: string) => (await api(t.baseUrl, "GET", `/api/ta
 const statusOf = async (taskId: string) => (await api(t.baseUrl, "GET", `/api/tasks/${taskId}`)).json.status;
 
 it.each<[string, Arrange, Record<string, unknown>]>([
-  ["complete_task", working, WORK_COMPLETION],
+  ["complete_task", readyToComplete, WORK_COMPLETION],
   ["pose_probe", interview, POSE],
   ["complete_audit", audit, { verdict: "accepted", findings: "f" }],
   ["complete_integration_review", integrationReview, NOTHING_TO_REPAIR],
@@ -293,7 +293,7 @@ it("作業の process が見えても session の Harness の記録が無けれ�
 
 it("容器が空でも、Codex の子が止まっていると確かめられなければ complete_task は拒まれ、拒否文は盤面の verb でない list_agents と escalate を名指し、何も書かない", async () => {
   t = await bootTidepool({ workspace: await makeWorkspace("running-work") });
-  const { id } = await working(t);
+  const { id } = await readyToComplete(t);
   spawnedAs(id, "codex");
   ledgerHas(id, spawnedChild);
   const before = await eventsOf(id);
@@ -396,7 +396,7 @@ it("Codex の台帳が読めなければ worker に直せないので、failure 
 
 it("容器が空でも、Claude の台帳に走っている子が居れば complete_task は拒まれ、拒否文は子の数を名指し、何も書かない", async () => {
   t = await bootTidepool({ workspace: await makeWorkspace("running-work") });
-  const { id } = await working(t);
+  const { id } = await readyToComplete(t);
   spawnedAs(id, "claude-code");
   claudeLedgerHas(id, { hook_event_name: "SubagentStart", agent_id: "a1" });
   const before = await eventsOf(id);
@@ -412,7 +412,7 @@ it("容器が空でも、Claude の台帳に走っている子が居れば compl
 
 it("Claude の台帳を数えられなければ complete_task は拒まれ、拒否文は盤面が見たものと escalate を名指し、何も書かない", async () => {
   t = await bootTidepool({ workspace: await makeWorkspace("running-work") });
-  const { id } = await working(t);
+  const { id } = await readyToComplete(t);
   spawnedAs(id, "claude-code");
   claudeLedgerHas(id, { hook_event_name: "SubagentResume", agent_id: "a1" });
   const before = await eventsOf(id);

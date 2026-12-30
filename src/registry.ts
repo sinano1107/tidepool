@@ -6,7 +6,7 @@ import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { isNonAgentActorId } from "./actor-id.js";
 import { withDefinitions } from "./board-terms.js";
-import { type PrBodyDeclaration, TREE_CONTEXT_FIELDS, type TreeContextDeclaration } from "./completion-records.js";
+import type { PrBodyDeclaration } from "./completion-records.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
 import { git, gitBytesWithInput, requiredRef, splitCatFileBatch, symrefTargetOf } from "./git.js";
@@ -28,6 +28,7 @@ import { whyInvalidRegistryName } from "./registry-name.js";
 import { carriesCredential, RepoCredentialError, repositoryLabel } from "./repo-access.js";
 import { whyBlank } from "./required-text.js";
 import { findSkillAllowlistError, skillReferenceNames, whyInvalidSkillAllowlist } from "./skill-allowlist.js";
+import { ITEMS_TO_ANSWER, type ItemToAnswer } from "./task-log.js";
 import { tryRead, tryReadAsync } from "./unattended-failure.js";
 
 /** An agent definition file: `agents/<name>.md` in the registry clone.
@@ -493,11 +494,14 @@ const workspaceEntrySchema = z.object({
   instruction_paths: z.array(z.string()).optional(),
   /** ADR 0546 決定8: whether the board puts state labels on this workspace's delegated issues. Absent → it does not. */
   issue_state_labels: z.boolean().optional(),
-  /** ADR 0453 決定5: this workspace's tree-context fields, as written. Read them through `declaredTreeContext`: an invalid value stops
-   *  the workspace's pairs, not the registry read. */
+  /** ADR 0551 決定4: the items a work task here has to answer when it completes, as written. Read them through `declaredItemsToAnswer`: an
+   *  invalid value stops the workspace's pairs, not the registry read. */
+  items_to_answer: z.unknown().optional(),
+  /** What `items_to_answer` replaced (ADR 0551 決定5). Kept in the schema so that a leftover one is an invalid declaration, not a silent
+   *  fall back to the default items. */
   tree_context: z.unknown().optional(),
   /** ADR 0453 決定5: the form of this workspace's PR bodies, as written. Read it through `prBodyFormFor`; an invalid value stops the
-   *  workspace's pairs, like `tree_context`. */
+   *  workspace's pairs, like `items_to_answer`. */
   pr_body: z.unknown().optional(),
 });
 
@@ -695,53 +699,61 @@ export function assertValidAllowedDomains(domains: string[]): void {
   }
 }
 
-/** A workspace's `tree_context` or `pr_body` declares nothing usable (ADR 0453 決定5). The write doors refuse it; found on read, it stops the
+/** A workspace's `items_to_answer` or `pr_body` declares nothing usable, or it still declares `tree_context` (ADR 0453 決定5 / ADR 0551 決定4). The write doors refuse it; found on read, it stops the
  *  workspace's (agent, workspace) pairs (`stopInvalidDeclaration`). */
+type DeclarationKey = "items_to_answer" | "tree_context" | "pr_body";
 export class InvalidDeclarationError extends Error {
   static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
-  constructor(key: "tree_context" | "pr_body", reason: string) {
+  constructor(key: DeclarationKey, reason: string) {
     super(`invalid ${key}: ${reason}`);
     this.name = "InvalidDeclarationError";
   }
 }
 
-/** The shape alone, shared with the write doors; `declaredTreeContext` checks the rest. */
-export const treeContextDeclarationSchema = z.array(
-  z.strictObject({ name: z.string(), title: z.string(), required: z.boolean(), guide: z.string() }),
-);
+/** The shape alone, shared with the write doors; `declaredItemsToAnswer` checks the rest. */
+export const itemsToAnswerDeclarationSchema = z.array(z.strictObject({ item: z.string(), question: z.string() }));
 
 const shapeIssues = ({ issues }: z.ZodError): string =>
   issues.map(({ path, message }) => (path.length > 0 ? `${path.join(".")}: ${message}` : message)).join("; ");
 
-/** Names that would collide: with the other records in the list of missing records, and with what every object inherits. */
-const RESERVED_TREE_CONTEXT_NAMES = ["completion_report", "pr_body", "constructor"];
+/** Names that would collide in a human's completion (until #5675): with the other records in the list of missing records, and with what every
+ *  object inherits. */
+const RESERVED_ITEM_NAMES = ["completion_report", "pr_body", "constructor"];
 
-/** Why a workspace entry's `tree_context` cannot be used, or undefined when it can —— an absent one can (ADR 0453 決定5). */
-function whyInvalidTreeContext(declared: unknown): string | undefined {
+/** Why a workspace entry's `items_to_answer` cannot be used, or undefined when it can —— an absent one can. */
+function whyInvalidItemsToAnswer(declared: unknown): string | undefined {
   if (declared === undefined) return undefined;
-  const parsed = treeContextDeclarationSchema.safeParse(declared);
+  const parsed = itemsToAnswerDeclarationSchema.safeParse(declared);
   if (!parsed.success) return shapeIssues(parsed.error);
-  const fields = parsed.data;
-  if (fields.length === 0) return "the list is empty; remove tree_context to use the default fields";
+  if (parsed.data.length === 0) return "the list is empty; remove items_to_answer to use the default items";
   const names = new Set<string>();
-  for (const { name, title, guide } of fields) {
-    const quoted = JSON.stringify(name);
-    if (!/^[a-z][a-z0-9_]*$/.test(name)) return `${quoted} is not a field name; use lower-case letters, digits and underscores, starting with a letter`;
-    if (RESERVED_TREE_CONTEXT_NAMES.includes(name)) return `${quoted} is reserved`;
-    if (names.has(name)) return `the name ${quoted} is used twice`;
-    names.add(name);
-    if (whyBlank(title)) return `the title of ${quoted} is blank`;
-    if (/[\r\n]/.test(title)) return `the title of ${quoted} has more than one line`;
-    if (whyBlank(guide)) return `the guide of ${quoted} is blank`;
+  for (const { item, question } of parsed.data) {
+    const quoted = JSON.stringify(item);
+    if (!/^[a-z][a-z0-9_]*$/.test(item)) return `${quoted} is not an item name; use lower-case letters, digits and underscores, starting with a letter`;
+    if (RESERVED_ITEM_NAMES.includes(item)) return `${quoted} is reserved`;
+    if (names.has(item)) return `the name ${quoted} is used twice`;
+    names.add(item);
+    if (whyBlank(question)) return `the question of ${quoted} is blank`;
   }
-  return fields.some(({ required }) => required) ? undefined : "no field is required; set required: true on at least one";
+  return undefined;
 }
 
-/** The fields a workspace entry's `tree_context` declares; the seven defaults when it declares none (ADR 0453 決定3・5). */
-export function declaredTreeContext(declared: unknown): readonly TreeContextDeclaration[] {
-  const invalid = whyInvalidTreeContext(declared);
-  if (invalid !== undefined) throw new InvalidDeclarationError("tree_context", invalid);
-  return (declared as TreeContextDeclaration[] | undefined) ?? TREE_CONTEXT_FIELDS;
+type ItemsDeclaration = Pick<WorkspaceEntry, "items_to_answer" | "tree_context">;
+
+/** What is wrong with the items an entry declares, by key. A leftover `tree_context` is wrong whatever it holds: its fields are not questions. */
+function invalidItemsOf({ items_to_answer, tree_context }: ItemsDeclaration): { key: DeclarationKey; reason: string } | undefined {
+  if (tree_context !== undefined) {
+    return { key: "tree_context", reason: "the board no longer reads tree_context; declare the questions a completing worker has to answer as items_to_answer, or remove tree_context to use the default items" };
+  }
+  const reason = whyInvalidItemsToAnswer(items_to_answer);
+  return reason === undefined ? undefined : { key: "items_to_answer", reason };
+}
+
+/** The items a workspace entry declares; the seven defaults when it declares none (ADR 0551 決定4). */
+export function declaredItemsToAnswer(declared: ItemsDeclaration): readonly ItemToAnswer[] {
+  const invalid = invalidItemsOf(declared);
+  if (invalid !== undefined) throw new InvalidDeclarationError(invalid.key, invalid.reason);
+  return (declared.items_to_answer as ItemToAnswer[] | undefined) ?? ITEMS_TO_ANSWER;
 }
 
 /** The shape alone, shared with the write doors; `whyInvalidPrBody` checks the rest. */
@@ -760,9 +772,9 @@ export function whyInvalidPrBody(declared: unknown): string | undefined {
 }
 
 /** What is wrong with an entry's declarations of the completion records, by key (ADR 0453 決定5). */
-export function invalidDeclarationOf({ tree_context, pr_body }: Pick<WorkspaceEntry, "tree_context" | "pr_body">): { key: "tree_context" | "pr_body"; reason: string } | undefined {
-  const treeContext = whyInvalidTreeContext(tree_context);
-  if (treeContext !== undefined) return { key: "tree_context", reason: treeContext };
+export function invalidDeclarationOf({ pr_body, ...items }: ItemsDeclaration & Pick<WorkspaceEntry, "pr_body">): { key: DeclarationKey; reason: string } | undefined {
+  const invalidItems = invalidItemsOf(items);
+  if (invalidItems !== undefined) return invalidItems;
   const prBody = whyInvalidPrBody(pr_body);
   return prBody === undefined ? undefined : { key: "pr_body", reason: prBody };
 }

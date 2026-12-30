@@ -46,7 +46,7 @@ it("review タスクの get_current_task に、親(レビュー対象)の histor
       decision: "kept the API surface small",
       children: [],
     });
-    expect(payload.parent.history[1]).toEqual({ id: expect.any(Number), completion: WORK_COMPLETION.completion_report });
+    expect(payload.parent.history[1]).toEqual({ id: expect.any(Number), completion: WORK_COMPLETION.completion.conclusion });
     expect(payload.parent.decision_log).toBeUndefined();
   } finally {
     await reviewClient.close();

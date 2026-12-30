@@ -25,7 +25,7 @@ async function blockingTree(t: Tidepool): Promise<string> {
   return parent.id;
 }
 
-test("親を塞ぐ human タスクの Done は完了ダイアログを開き、draft を完了報告と木の文脈に写して送れる", async ({
+test("親を塞ぐ human タスクの Done は完了ダイアログを開き、draft を完了報告と答える項目の欄に写して送れる", async ({
   boot,
   page,
 }) => {
@@ -49,20 +49,20 @@ test("親を塞ぐ human タスクの Done は完了ダイアログを開き、d
   await page.getByRole("button", { name: "Draft completion" }).click();
 
   await expect(page.getByLabel("Completion report")).toHaveValue("greenhouse watered — criteria met");
-  await expect(page.getByLabel("Verification")).toHaveValue("read the moisture meter");
-  await expect(page.getByLabel("Dead ends")).toHaveValue("the hose kinked at the spigot");
-  await expect(page.getByLabel("Implicit decisions")).toHaveValue("");
+  await expect(page.getByLabel("verification")).toHaveValue("read the moisture meter");
+  await expect(page.getByLabel("dead_ends")).toHaveValue("the hose kinked at the spigot");
+  await expect(page.getByLabel("choices")).toHaveValue("");
   // タスクブランチを持たない人間の task は記録を求めない —— 欠けた欄の警告は出ない
   await expect(page.getByText("the draft found nothing for this")).toHaveCount(0);
 
   // 下書きし直しは、下書きが埋めた欄だけを写し、人間が打った欄を消さない
-  await page.getByLabel("Assumptions").fill("The watering schedule stays weekly.");
+  await page.getByLabel("assumptions").fill("The watering schedule stays weekly.");
   draftClient.scriptCompletionDraft({ completion_report: "greenhouse watered" });
   await page.getByRole("button", { name: "Draft completion" }).click();
 
   await expect(page.getByLabel("Completion report")).toHaveValue("greenhouse watered");
-  await expect(page.getByLabel("Assumptions")).toHaveValue("The watering schedule stays weekly.");
-  await expect(page.getByLabel("Verification")).toHaveValue("read the moisture meter");
+  await expect(page.getByLabel("assumptions")).toHaveValue("The watering schedule stays weekly.");
+  await expect(page.getByLabel("verification")).toHaveValue("read the moisture meter");
 
   await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
   await expect(page.getByText(CHILD_TITLE)).toHaveCount(0);

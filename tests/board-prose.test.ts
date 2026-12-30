@@ -50,7 +50,7 @@ const NO_AUTHORITY_THEN = "You were given no Authority section and no Roster sec
 const CLAUDE = { delegate: "the Agent tool", workflow: true };
 const CODEX = { delegate: "a subagent", workflow: false };
 const NOT_SPLIT =
-  "This task is not split: complete it in this session. If it is larger than one session can finish, finish what you can and state in the completion report what remains.";
+  "This task is not split: complete it in this session. If it is larger than one session can finish, finish what you can and say what remains when you complete it.";
 const words = (text: string) => text.replace(/\s+/g, " ");
 /** `WorkerSessions` と同じく、文面を描く session の `worker_spawned` を先に刻んでその id を返す(ADR 0295 決定3)。 */
 const spawn = (db: Db, task: Task, at: Date, actorId = "deckhand", payload = WORKER_SPAWNED) => appendEvent(db, { taskId: task.id, actorId, origin: "board", at, payload });
@@ -73,7 +73,7 @@ it("分ける task の doctrine はバイト単位で不変(#695)", () => {
   );
 });
 
-it("分けない task の doctrine は decompose を指さず、1 session で完了して残りを完了報告に書けと言う(ADR 0245 決定2 追記)", () => {
+it("分けない task の doctrine は decompose を指さず、1 session で完了して、残りは完了するときに言えと言う(ADR 0245 決定2 追記)", () => {
   for (const vocabulary of [CLAUDE, CODEX]) {
     const doctrine = boardDoctrine(vocabulary, NOT_SPLIT_SWAP);
     expect(doctrine).not.toContain("decompose");
@@ -1505,6 +1505,22 @@ it("規則の節は、note を持つ読み手にだけ、未決の点とその�
     const holds = !taskVerbSwap(db, task.id).withheld.includes("note");
     expect([reader, prose.includes(NOTES), prose.includes("`note`")]).toEqual([reader, holds, holds]);
   }
+});
+
+it("規則の節は、完了で作業記録を書く読み手にだけ、2回の呼び出しと何を書くかを言い、commit に理由を求めない(ADR 0551 決定2・3・9)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-30T00:00:00.000Z");
+  const dirs = await boardDirs();
+  const told: string[] = [];
+  for (const [reader, task] of boardReaders(db, at)) {
+    const prose = reviewProse(db, dirs, task, spawn(db, task, at));
+    expect([reader, prose.includes("changed and why")]).toEqual([reader, false]);
+    if (!prose.includes("task log")) continue;
+    told.push(reader);
+    expect(prose).toContain("The first call of `complete_task` does not end the session. It returns your notes in time order and the items to answer.");
+    expect(prose).toContain("Why you did something belongs in the task log, not in a commit message; if the repository itself asks for reasons in its commits, write them there as well.");
+  }
+  expect(told).toEqual(["work", "conflict resolver", "examinee"]);
 });
 
 /** 宛先を持つ profile と持たない profile(rosterOf の読み手の profile)。 */

@@ -2,21 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { appendEvent } from "../src/events.js";
 import type { WorkspaceEntry } from "../src/registry.js";
 import { FakeDraftClient } from "./fakes.js";
-import {
-  api,
-  bootTidepool,
-  callAsTask,
-  checkoutOf,
-  commitWork,
-  completeIntegrationReviews,
-  GIT_FIXTURE_TEST_TIMEOUT,
-  git,
-  makeLandingWorkspace,
-  mcpClient,
-  registerWork,
-  type Tidepool,
-  WORKER_SPAWNED,
-} from "./harness.js";
+import { api, bootTidepool, bridgedTreeContextRendered, callAsTask, checkoutOf, commitWork, completeIntegrationReviews, GIT_FIXTURE_TEST_TIMEOUT, git, makeLandingWorkspace, mcpClient, registerWork, type Tidepool, WORKER_SPAWNED, workCompletion } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0453 決定4〜7 at the server boundary: a landing root of a workspace that declares `pr_body` writes the description of its own PR.
@@ -29,7 +15,8 @@ afterEach(async () => {
 });
 
 const FORM = { text: "Summary, then evidence." };
-const RECORDS = { completion_report: "charted", tree_context: { verification: "read it back" } };
+const RECORDS = workCompletion("charted", "read it back");
+const BY_HAND = { completion_report: "charted", tree_context: { verification: "read it back" } };
 const BODY = "## Summary\n\nCharts the reef. Closes #12\n\n## Evidence\n\nRead it back.";
 
 /** A board on a landing workspace whose registry entry, at every recorded commit, carries `declared`; `now` is what the registry says today. */
@@ -70,10 +57,10 @@ const runningTask = (is: (row: any) => boolean) =>
     return found;
   });
 
-const withBody = (pr_body: string | undefined) => (pr_body === undefined ? RECORDS : { ...RECORDS, pr_body });
+const withBody = (records: Record<string, unknown>, pr_body: string | undefined) => (pr_body === undefined ? records : { ...records, pr_body });
 
 async function complete(id: string, pr_body?: string) {
-  const result = await callAsTask(t, id, "complete_task", withBody(pr_body));
+  const result = await callAsTask(t, id, "complete_task", withBody(RECORDS, pr_body));
   return { refused: result.isError ?? false, text: result.content[0].text };
 }
 
@@ -87,14 +74,14 @@ async function completionInputs(id: string) {
 }
 
 const startWork = (id: string) => api(t.baseUrl, "POST", `/api/tasks/${id}/start-work`, {});
-const completeByHand = (id: string, pr_body?: string) => api(t.baseUrl, "POST", `/api/tasks/${id}/complete`, withBody(pr_body));
+const completeByHand = (id: string, pr_body?: string) => api(t.baseUrl, "POST", `/api/tasks/${id}/complete`, withBody(BY_HAND, pr_body));
 
 it("a landing root with content is refused without pr_body, and the PR it opens carries the body it wrote before the board's footer", async () => {
   await boot("written", { pr_body: FORM }, {});
   const root = await runningRoot();
   commitWork(checkoutOf(t.db, root.id), "chart.txt", "reef\n");
 
-  expect(await completionInputs(root.id)).toEqual(["completion_report", "tree_context", "pr_body"]);
+  expect(await completionInputs(root.id)).toContain("pr_body");
   expect(await complete(root.id)).toEqual({ refused: true, text: expect.stringContaining("completion requires: pr_body") });
   expect(await complete(root.id, BODY)).toMatchObject({ refused: false });
   expect((await taskOf(root.id)).pr_body).toBe(BODY);
@@ -127,7 +114,7 @@ it("a root whose content is already on the protected branch completes without pr
   await completeIntegrationReviews(t, root.id);
 
   expect(await openedPayload(root.id)).toMatchObject({ pr_body_fallback: true });
-  expect(t.github.requests[0]?.body).toContain("## Completion report\n\ncharted\n\n## Verification\n\nread it back");
+  expect(t.github.requests[0]?.body).toContain(`## Completion report\n\ncharted\n\n${bridgedTreeContextRendered("read it back")}`);
 });
 
 it("a root with no content completes without pr_body", async () => {
@@ -173,9 +160,9 @@ it("the completion draft of a human landing root covers the PR body, giving the 
   expect((await startWork(root.id)).status).toBe(200);
   const draft = () => api(t.baseUrl, "POST", `/api/tasks/${root.id}/complete/draft`, { dump: "charted it" });
 
-  draftClient.scriptCompletionDraft(RECORDS);
+  draftClient.scriptCompletionDraft(BY_HAND);
   expect(await draft()).toMatchObject({ status: 200, json: { missing: ["pr_body"] } });
-  draftClient.scriptCompletionDraft(withBody(BODY));
+  draftClient.scriptCompletionDraft(withBody(BY_HAND, BODY));
   expect(await draft()).toMatchObject({ status: 200, json: { pr_body: BODY, missing: [] } });
   expect(draftClient.prBodyForms).toEqual(["Summary, then evidence.\n", "Summary, then evidence.\n"]);
   expect((await taskOf(root.id)).pr_body).toBeNull();
@@ -185,9 +172,9 @@ it("when the declared skill is not on the protected branch, a human root without
   const { draftClient } = await boot("drafted-without-skill", { pr_body: { skill: "pr" } });
   const root = await registerWork(t, "look at it myself", undefined, "human");
   const draft = () => api(t.baseUrl, "POST", `/api/tasks/${root.id}/complete/draft`, { dump: "looked at it" });
-  draftClient.scriptCompletionDraft(RECORDS);
+  draftClient.scriptCompletionDraft(BY_HAND);
 
-  expect(await draft()).toMatchObject({ status: 200, json: { ...RECORDS, missing: [] } });
+  expect(await draft()).toMatchObject({ status: 200, json: { ...BY_HAND, missing: [] } });
   expect(draftClient.prBodyForms).toEqual([undefined]);
 
   expect((await startWork(root.id)).status).toBe(200);

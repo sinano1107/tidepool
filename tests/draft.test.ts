@@ -1,8 +1,8 @@
 import { expect, it } from "vitest";
 import { BoardCallUsageError, listBoardCalls } from "../src/board-call-usage.js";
-import { TREE_CONTEXT_FIELDS } from "../src/completion-records.js";
 import { openDb } from "../src/db.js";
 import { type ChildDraftContext, draftCompletion, draftTask } from "../src/draft.js";
+import { ITEMS_TO_ANSWER } from "../src/task-log.js";
 import { getTask, registerTask } from "../src/tasks.js";
 import { BOARD_CALL_USAGE, FakeDraftClient } from "./fakes.js";
 import { HUMAN_WEBUI, recordTaskBranchCreated } from "./harness.js";
@@ -19,7 +19,7 @@ const CHILD: ChildDraftContext = { parentTitle: "build the toolchain", parentPur
 const fire = {
   task_draft: (db: ReturnType<typeof openDb>, client: FakeDraftClient) => draftTask(db, client, { dump: "d", language: "English" }, () => now),
   child_draft: (db: ReturnType<typeof openDb>, client: FakeDraftClient) => draftTask(db, client, { dump: "d", language: "English", context: CHILD }, () => now),
-  completion_draft: (db: ReturnType<typeof openDb>, client: FakeDraftClient) => draftCompletion(db, client, { dump: "d", language: "English", task: humanWork(db), fields: TREE_CONTEXT_FIELDS }, () => now),
+  completion_draft: (db: ReturnType<typeof openDb>, client: FakeDraftClient) => draftCompletion(db, client, { dump: "d", language: "English", task: humanWork(db), items: ITEMS_TO_ANSWER }, () => now),
 };
 
 it.each(Object.keys(fire) as (keyof typeof fire)[])("%s の下書きは、撃った行でその用途の行を1つ残す(ADR 0299 決定1)", async (use) => {
@@ -43,24 +43,23 @@ it.each(Object.keys(fire) as (keyof typeof fire)[])("usage を報告して失敗
   expect(listBoardCalls(db).map((row) => row.use)).toEqual([use]);
 });
 
-// ADR 0453 決定2・4: 起草の補助は完了報告と宣言の欄を下書きし、完了が拒む欠けた名前を返す —— 何も保存しない
-it("完了の下書きは完了報告と宣言された木の文脈の欄を返し、タスクブランチを持つ人間の work では欠けた必須の欄を missing に名指す", async () => {
+// ADR 0453 決定2・4: 起草の補助は完了報告と答える項目を下書きし、完了が拒む欠けた名前を返す —— 何も保存しない
+it("完了の下書きは完了報告と、宣言された答える項目ごとの本文を返し、タスクブランチを持つ人間の work では欠けた完了報告を missing に名指す", async () => {
   const db = openDb(":memory:");
   const task = humanWork(db);
   recordTaskBranchCreated(db, task.id);
   const client = new FakeDraftClient();
-  client.scriptCompletionDraft({ completion_report: "sensor mounted", tree_context: { gotchas: "the glue did not hold" } });
-  const fields = [
-    { name: "proof", title: "Proof", required: true, guide: "What you ran." },
-    { name: "gotchas", title: "Gotchas", required: false, guide: "What surprised you." },
+  client.scriptCompletionDraft({ tree_context: { gotchas: "the glue did not hold" } });
+  const items = [
+    { item: "proof", question: "What did you run?" },
+    { item: "gotchas", question: "What surprised you?" },
   ];
 
-  const draft = await draftCompletion(db, client, { dump: "mounted it", language: "English", task, fields }, () => now);
+  const draft = await draftCompletion(db, client, { dump: "mounted it", language: "English", task, items }, () => now);
 
   expect(draft).toEqual({
-    completion_report: "sensor mounted",
     tree_context: { gotchas: "the glue did not hold" },
-    missing: ["proof"],
+    missing: ["completion_report"],
   });
   expect(getTask(db, task.id)).toMatchObject({ status: "todo", completion_report: null, tree_context: null });
 });

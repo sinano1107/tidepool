@@ -32,7 +32,7 @@ import { type CodexAppServerProbe, codexLoginAbsence } from "../src/codex-app-se
 import { CodexWorker, type CodexWorkerOptions } from "../src/codex-worker.js";
 import { AGENT_EMAIL_DOMAIN } from "../src/commit-references.js";
 import { gateWorkerCompletion } from "../src/completion-gate.js";
-import { type CompletionInput, TREE_CONTEXT_FIELDS, type TreeContextField } from "../src/completion-records.js";
+import type { CompletionInput, TreeContextField } from "../src/completion-records.js";
 import { type Db, openDb } from "../src/db.js";
 import type { Declarations } from "../src/declarations.js";
 import { DomainError } from "../src/domain-error.js";
@@ -70,6 +70,7 @@ import { type BoardCallers, type ServerOptions, startServer, type WorkerFactory 
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import type { Slot } from "../src/slot.js";
 import { claudeSubagents, codexSubagents } from "../src/subagent-ledger.js";
+import { ITEMS_TO_ANSWER } from "../src/task-log.js";
 import {
   answerQuestion,
   assertCompletable,
@@ -853,18 +854,29 @@ const RELEASING_VERBS = new Set([
   "complete_rca",
 ]);
 
-/** Real MCP client over streamable HTTP, attributed to a task via ?task=. */
-export async function mcpClient(baseUrl: string, taskId?: string): Promise<Client> {
+/** session を終えない呼び出しへの応答か(1回目と、メモの続き —— ADR 0551 決定3)。 */
+const firstCallReply = (result: any): boolean => result.isError !== true && String(result.content?.[0]?.text).startsWith('{"session_ended":false');
+
+/** `mcpClient` の、session の終わりも2回目の呼び出しも演じないもの。 */
+export async function rawMcpClient(baseUrl: string, taskId?: string): Promise<Client> {
   const url = new URL(`${baseUrl}/mcp`);
   if (taskId !== undefined) url.searchParams.set("task", taskId);
   const client = new Client({ name: "tidepool-test", version: "0.0.0" });
   await client.connect(new StreamableHTTPClientTransport(url));
+  return client;
+}
+
+/** Real MCP client over streamable HTTP, attributed to a task via ?task=. */
+export async function mcpClient(baseUrl: string, taskId?: string): Promise<Client> {
+  const client = await rawMcpClient(baseUrl, taskId);
   const worker = boards.get(baseUrl);
   if (worker && taskId !== undefined) {
     const callTool = client.callTool.bind(client);
     client.callTool = (async (params: Parameters<Client["callTool"]>[0], ...rest: never[]) => {
-      const result = await callTool(params, ...rest);
-      if (RELEASING_VERBS.has(params.name) && result.isError !== true) {
+      let result = await callTool(params, ...rest);
+      // 作業記録を持たせた完了は、1回目(ADR 0551 決定3)なら同じ引数で2回目まで撃つ —— 1回目そのものを測るテストは引数無しか `rawMcpClient` で呼ぶ
+      if (firstCallReply(result) && params.arguments?.completion !== undefined) result = await callTool(params, ...rest);
+      if (RELEASING_VERBS.has(params.name) && result.isError !== true && !firstCallReply(result)) {
         worker.exit(taskId);
         // 後始末は回収済み観測の後ろ = microtask の先にある。テストが続きを読む前に
         // 走り切らせる(実物では締めのターンと exit にかかる時間がここに入る)
@@ -1343,7 +1355,7 @@ function rememberNamedPlace(db: Db, workspace: WorkspaceConfig): void {
 /** setup のみ: 完了の門を通らずに、work の完了の記録だけを作る。タスクブランチを持てば、門が通したのと同じく記録の tip を持たせる(ADR 0478 決定5)—— fixture が置いた
  *  名前の場所に `task/<id>` が在ればその今の値(名前の場所で直に commit した内容が門を通った内容として運ばれる)、無ければ作ったときの sha
  *  (git を持たない記録だけの fixture)。持たなければ普段の `completeTask`。 */
-export function completeOnTaskBranch(db: Db, task: Task, actorId: string, now: Date, input: CompletionInput = WORK_COMPLETION, origin: EventOrigin = "worker"): Task {
+export function completeOnTaskBranch(db: Db, task: Task, actorId: string, now: Date, input: CompletionInput = completionFor(task), origin: EventOrigin = "worker"): Task {
   const current = getTask(db, task.id)!;
   const created = latestEventOfTask(db, task.id, "task_branch_created")?.payload;
   if (created === undefined) return completeTask(db, current, input, actorId, now, origin);
@@ -1354,7 +1366,7 @@ export function completeOnTaskBranch(db: Db, task: Task, actorId: string, now: D
   } catch {
     // 名前の場所にブランチが無い fixture は作ったときの sha のまま
   }
-  return finishTask(db, current, { ...assertCompletable(db, current, input, TREE_CONTEXT_FIELDS), recorded_tip: tip }, actorId, now, origin);
+  return finishTask(db, current, { ...assertCompletable(db, current, input, ITEMS_TO_ANSWER), recorded_tip: tip }, actorId, now, origin);
 }
 
 /** setup のみ: 盤面がタスクブランチを作った姿(ADR 0372 決定2)—— `task/<id>` を `from`(既定は HEAD)から切り、空の列に workspace の名前を書き、
@@ -1478,7 +1490,7 @@ export function beyondBranchRefusal(db: Db, place: RunPlace, taskId: string, now
 /** 完了の門の module を通して完了する。門が解き手を cancel するか、承認 question で止めれば落ちる。 */
 export function completeThroughGate(db: Db, place: RunPlace, task: Task, now: Date): Task {
   if (place.namedPlace === undefined) throw new Error(`task ${task.id} does not run in a task checkout (${place.path})`);
-  gateWorkerCompletion(db, place, task, "worker", () => now, () => new Set(), { fields: TREE_CONTEXT_FIELDS })(WORK_COMPLETION, now);
+  gateWorkerCompletion(db, place, task, "worker", () => now, () => new Set(), { items: ITEMS_TO_ANSWER })(WORK_COMPLETION, now);
   const done = getTask(db, task.id)!;
   if (done.status !== "done") throw new Error(`the completion gate left task ${task.id} ${done.status}`);
   return done;
@@ -1987,7 +1999,7 @@ export async function completedInterviewRoot(db: Db, name: string, at: Date) {
   openTestInterviewRoom(db, registered);
   commitWork(recordedInterviewRoom(db, registered.id)!.path, "README.md", "workspace\n");
   const picked = await pickUpInterviewRoot(db, registered, workspace);
-  const root = finishTask(db, registered, { completion_report: WORK_COMPLETION.completion_report, tree_context: null }, "worker", at, "worker");
+  const root = finishTask(db, registered, { completion_report: WORK_COMPLETION.completion.conclusion, tree_context: null }, "worker", at, "worker");
   return { workspace, root, ...picked };
 }
 
@@ -2512,7 +2524,7 @@ export const RCA_ROOT_CAUSE = "the objection came from the call itself";
 export function rcaFindings(db: Db, reviewId: string, root_cause = RCA_ROOT_CAUSE) {
   const objections = latestEventOfTask(db, reviewId, "task_registered")!.payload.opened_on_event_ids ?? [];
   const entries = [...new Set(objections.map((id) => (getEvent(db, id)!.payload as Extract<EventPayload, { kind: "objection_raised" }>).entry_id))];
-  return { findings: [{ material: entries, root_cause, no_act: true as const }], completion_report: WORK_COMPLETION.completion_report };
+  return { findings: [{ material: entries, root_cause, no_act: true as const }], completion_report: WORK_COMPLETION.completion.conclusion };
 }
 
 /** slot task をその種別の完了の verb で完了させる: 統合レビューは「指摘なし」、memory meta-review は項目をすべて据え置き、
@@ -2573,10 +2585,19 @@ export async function completeMetaReviews(tp: Tidepool) {
 
 /** A valid completion for work tests that have nothing specific to report. */
 export const REPORT_ONLY_COMPLETION = { completion_report: "done as specified" };
-export const WORK_COMPLETION = {
-  ...REPORT_ONLY_COMPLETION,
-  tree_context: { verification: "checked against the completion criteria" },
-};
+/** 確かめたこと1つだけの作業記録(ADR 0551)—— ほかの項目は「該当なし」。 */
+export const workCompletion = (conclusion: string, check: string) => ({
+  completion: { conclusion, checked: [{ check, confidence: "high" as const }], not_done: [], answers: ["verification"] },
+  nothing_to_report: ITEMS_TO_ANSWER.flatMap(({ item }) => (item === "verification" ? [] : [item])),
+});
+export const WORK_COMPLETION = workCompletion(REPORT_ONLY_COMPLETION.completion_report, "checked against the completion criteria");
+/** BRIDGE(#5682): `workCompletion` から盤面が描く木の文脈と、その描画。 */
+export const bridgedTreeContext = (check: string): TreeContextField[] => [{ name: "checked", title: "Checked", text: `- ${check} (confidence: high)` }];
+export const bridgedTreeContextRendered = (check: string) => `## Checked\n\n- ${check} (confidence: high)`;
+/** 担当に合わせた、言うことの無い work の完了。 */
+const completionFor = (task: Pick<Task, "assignee">): CompletionInput => (task.assignee === HUMAN_ACTOR_ID ? HUMAN_WORK_COMPLETION : WORK_COMPLETION);
+/** 人間の work の完了(#5675 まで): 完了報告と、答える項目ごとの任意の本文。 */
+export const HUMAN_WORK_COMPLETION = { ...REPORT_ONLY_COMPLETION, tree_context: { verification: "checked against the completion criteria" } };
 
 /** setup のみ: 盤面の書き込みを模す口の記録の文脈(ADR 0478 決定4)—— 理由・task・時刻は基準の扱いに効かない。 */
 export const SETUP_REF_WRITE: RefWriteCause = { reason: "merge_back", taskId: null, at: new Date(0) };
@@ -2593,13 +2614,13 @@ export function boardAdvancesTaskBranch(db: Db, ws: WorkspaceConfig, taskId: str
  *  `placeUngatedTip` の答え)を記録の tip として持たせる(ADR 0478 決定5)。`tip` の無い完了は旧版の完了で、解放は `task/<id>` へ運ばずに取り置く(ADR 0478 決定6、ADR 0485 決定1)。 */
 export function completeAtGate(db: Db, task: Task, tip: string, now: Date, actorId = "worker"): Task {
   const current = getTask(db, task.id)!;
-  return finishTask(db, current, { ...assertCompletable(db, current, WORK_COMPLETION, TREE_CONTEXT_FIELDS), recorded_tip: tip }, actorId, now, "worker");
+  return finishTask(db, current, { ...assertCompletable(db, current, WORK_COMPLETION, ITEMS_TO_ANSWER), recorded_tip: tip }, actorId, now, "worker");
 }
 
 /** setup のみ: 旧版の盤面が書いた完了 —— 完了の記録が記録の tip を持たない(ADR 0478 決定6)。今の完了の出口はタスクブランチを持つ work を
  *  記録の tip 無しには完了させない(決定5)ので、task の行と完了の記録を直に書く。 */
 export function completeAsEarlierVersion(db: Db, task: Task, now: Date): Task {
-  db.prepare("UPDATE tasks SET status = 'done', completion_report = ? WHERE id = ?").run(WORK_COMPLETION.completion_report, task.id);
+  db.prepare("UPDATE tasks SET status = 'done', completion_report = ? WHERE id = ?").run(WORK_COMPLETION.completion.conclusion, task.id);
   appendEvent(db, { taskId: task.id, actorId: "worker", origin: "worker", payload: { kind: "task_completed" }, at: now });
   return getTask(db, task.id)!;
 }

@@ -36,7 +36,7 @@ describe("completeTask はタスクブランチを持たない human 宛て work
     expect(getTask(db, human.id)?.status).toBe("done");
 
     expect(() => completeTask(db, agent, undefined, "reef-crab", new Date(3), "worker")).toThrow(
-      /completion requires: completion_report, verification/,
+      /completion: required to complete the task/,
     );
   });
 });

@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { api, bootTidepool, HOUR, mcpClient, registerWork, type Tidepool } from "./harness.js";
+import { api, bootTidepool, HOUR, mcpClient, registerWork, type Tidepool, workCompletion } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -78,15 +78,12 @@ it("decompose stamps each child with the registering worker and the decision it 
   }
 });
 
-/** Complete the slot task via MCP with a completion report and a tree context. */
+/** Complete the slot task via MCP with a task log. */
 async function completeVia(t: Tidepool, taskId: string, deliverables = "the code") {
   const client = await mcpClient(t.mcpBaseUrl, taskId);
   const res: any = await client.callTool({
     name: "complete_task",
-    arguments: {
-      completion_report: "criteria met",
-      tree_context: { verification: "checked the result", known_issues: deliverables },
-    },
+    arguments: workCompletion("criteria met", `checked ${deliverables}`),
   });
   await client.close();
   return res;
@@ -129,7 +126,7 @@ it("when every child is done the parent resumes and completes by decomposition",
   expect(res.isError ?? false).toBe(false);
   const done = (await api(t.baseUrl, "GET", `/api/tasks/${parent.id}`)).json;
   expect(done.status).toBe("done");
-  expect(done.tree_context).toContainEqual(expect.objectContaining({ name: "known_issues", text: expect.stringContaining("build the lexer") }));
+  expect(done.tree_context).toContainEqual(expect.objectContaining({ name: "checked", text: expect.stringContaining("build the lexer") }));
 });
 
 it("a task with an unfinished child cannot complete — completion criteria cover the whole", async () => {

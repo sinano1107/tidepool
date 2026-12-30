@@ -7,6 +7,8 @@ import {
   api,
   boardAdvancesTaskBranch,
   bootTidepool,
+  bridgedTreeContext,
+  bridgedTreeContextRendered,
   callAsTask,
   checkoutOf,
   commitWork,
@@ -20,6 +22,7 @@ import {
   sessionId,
   type Tidepool,
   WORKER_SPAWNED,
+  workCompletion,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -32,9 +35,9 @@ afterEach(async () => {
   await t?.stop();
 });
 
-const REPORTED = { completion_report: "Tidied the docs and the house rules.", tree_context: { verification: "Read the docs back." } };
-const REPORTED_TREE_CONTEXT = "## Verification\n\nRead the docs back.";
-const SECOND = { completion_report: "Tidied the docs without touching the house rules.", tree_context: { verification: "Read the docs again." } };
+const REPORTED = workCompletion("Tidied the docs and the house rules.", "Read the docs back.");
+const REPORTED_TREE_CONTEXT = bridgedTreeContextRendered("Read the docs back.");
+const SECOND = workCompletion("Tidied the docs without touching the house rules.", "Read the docs again.");
 
 const taskOf = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}`)).json;
 const eventsOf = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json as Array<{ id: number; kind: string; actor_id: string; origin: string; payload: any }>;
@@ -76,7 +79,7 @@ it("完了の門が止めた完了は、止めた時点で worker の session �
 
   expect(await completions(task.id)).toEqual([{ kind: "completion_reported", actor_id: t.worker.id, origin: "worker" }]);
   expect(await logEntryOf(task.id)).toEqual([
-    expect.objectContaining({ actor_id: t.worker.id, worker_spawned_event_id: spawned, payload: { kind: "completion_reported", ...REPORTED, tree_context: [{ name: "verification", title: "Verification", text: "Read the docs back." }] } }),
+    expect.objectContaining({ actor_id: t.worker.id, worker_spawned_event_id: spawned, payload: { kind: "completion_reported", completion_report: REPORTED.completion.conclusion, tree_context: bridgedTreeContext("Read the docs back."), ...REPORTED } }),
   ]);
   expect((await taskOf(task.id)).completion_report).toBeNull();
   // 完了時レビューは task が完了した側にだけ掛かる
@@ -96,10 +99,10 @@ it("approve は盤面の task_completed だけを書いて task の行に報告�
   ]);
   expect(await taskOf(task.id)).toMatchObject({
     status: "done",
-    completion_report: REPORTED.completion_report,
-    tree_context: [{ name: "verification", title: "Verification", text: "Read the docs back." }],
+    completion_report: REPORTED.completion.conclusion,
+    tree_context: bridgedTreeContext("Read the docs back."),
   });
-  expect(await caseOf(spawned)).toEqual({ decisions: [], tree_context: REPORTED_TREE_CONTEXT, completion_report: REPORTED.completion_report });
+  expect(await caseOf(spawned)).toEqual({ decisions: [], tree_context: REPORTED_TREE_CONTEXT, completion_report: REPORTED.completion.conclusion });
   expect(await reviewOf(task.id)).toBeDefined();
 
   const [entry] = await logEntryOf(task.id);
@@ -110,9 +113,9 @@ it("approve は盤面の task_completed だけを書いて task の行に報告�
   expect(attributionClient.calls.map(({ input }) => input)).toEqual([
     expect.objectContaining({
       entry_id: entry.id,
-      entry: { id: entry.id, line: `completion report: ${REPORTED.completion_report}` },
+      entry: { id: entry.id, line: `completion report: ${REPORTED.completion.conclusion}` },
       actor: t.worker.id,
-      decision_log: [{ id: entry.id, line: `completion report: ${REPORTED.completion_report}` }],
+      decision_log: [{ id: entry.id, line: `completion report: ${REPORTED.completion.conclusion}` }],
     }),
   ]);
 });
@@ -128,16 +131,16 @@ it("根が直接 revert and continue で通ると、戻した指示の file が 
     { kind: "completion_reported", actor_id: t.worker.id, origin: "worker" },
     { kind: "task_completed", actor_id: BOARD_ACTOR_ID, origin: "board" },
   ]);
-  expect(await taskOf(task.id)).toMatchObject({ completion_report: REPORTED.completion_report, instruction_files_reverted_by_board: reverted });
-  expect(await caseOf(spawned)).toEqual({ decisions: [], tree_context: REPORTED_TREE_CONTEXT, completion_report: REPORTED.completion_report });
+  expect(await taskOf(task.id)).toMatchObject({ completion_report: REPORTED.completion.conclusion, instruction_files_reverted_by_board: reverted });
+  expect(await caseOf(spawned)).toEqual({ decisions: [], tree_context: REPORTED_TREE_CONTEXT, completion_report: REPORTED.completion.conclusion });
 
   const review = await reviewOf(task.id);
   await t.clock.advance(HOUR);
   expect(t.worker.started.at(-1)!.id).toBe(review.id);
   const { parent } = await currentTask(review.id);
-  expect(parent).toMatchObject({ completion_report: REPORTED.completion_report, tree_context: REPORTED_TREE_CONTEXT, instruction_files_reverted_by_board: reverted });
+  expect(parent).toMatchObject({ completion_report: REPORTED.completion.conclusion, tree_context: REPORTED_TREE_CONTEXT, instruction_files_reverted_by_board: reverted });
   const completionRows = parent.history.filter((row: any) => "completion" in row);
-  expect(completionRows).toEqual([{ id: expect.any(Number), completion: REPORTED.completion_report }]);
+  expect(completionRows).toEqual([{ id: expect.any(Number), completion: REPORTED.completion.conclusion }]);
 });
 
 it("分解した子が revert and continue で通ると、統合に戻った親の history の子の要約に戻した指示の file が付く(ADR 0466 決定9 / #4350)", async () => {
@@ -159,7 +162,7 @@ it("分解した子が revert and continue で通ると、統合に戻った親�
   expect(t.worker.started.at(-1)!.id).toBe(parent.id);
   const { history } = await currentTask(parent.id);
   const summary = history.flatMap((row: any) => row.children ?? []).find((c: any) => c.id === child.id);
-  expect(summary).toMatchObject({ completion_report: REPORTED.completion_report, tree_context: REPORTED_TREE_CONTEXT, instruction_files_reverted_by_board: reverted });
+  expect(summary).toMatchObject({ completion_report: REPORTED.completion.conclusion, tree_context: REPORTED_TREE_CONTEXT, instruction_files_reverted_by_board: reverted });
 });
 
 it("rework では最初の session の完了報告と木の文脈が最初の session の case に残り、task の行は戻した後の session の報告で通る(ADR 0466 決定1・6)", async () => {
@@ -178,11 +181,11 @@ it("rework では最初の session の完了報告と木の文脈が最初の se
     { kind: "completion_reported", actor_id: t.worker.id, origin: "worker" },
     { kind: "task_completed", actor_id: t.worker.id, origin: "worker" },
   ]);
-  expect(await caseOf(spawned)).toEqual({ decisions: [], tree_context: REPORTED_TREE_CONTEXT, completion_report: REPORTED.completion_report });
-  expect(await caseOf(second)).toEqual({ decisions: [], tree_context: "## Verification\n\nRead the docs again.", completion_report: SECOND.completion_report });
+  expect(await caseOf(spawned)).toEqual({ decisions: [], tree_context: REPORTED_TREE_CONTEXT, completion_report: REPORTED.completion.conclusion });
+  expect(await caseOf(second)).toEqual({ decisions: [], tree_context: bridgedTreeContextRendered("Read the docs again."), completion_report: SECOND.completion.conclusion });
   // WebUI の完了の行の展開は、task の行が持つ報告の行にだけ出る
   expect((await logEntryOf(task.id)).map((e: any) => e.passed_completion)).toEqual([false, true]);
-  expect(await taskOf(task.id)).toMatchObject({ completion_report: SECOND.completion_report });
+  expect(await taskOf(task.id)).toMatchObject({ completion_report: SECOND.completion.conclusion });
 });
 
 it("答えの時点で tip が動いていれば、completion_reported を書き直さず、queue に戻した task の最初の session の報告はその case に残る(ADR 0466 決定2 / ADR 0483 決定2)", async () => {
@@ -201,6 +204,6 @@ it("答えの時点で tip が動いていれば、completion_reported を書き
   expect(t.worker.started.at(-1)!.id).toBe(task.id);
   spawn(task.id);
   expect((await callAsTask(t, task.id, "complete_task", SECOND)).isError ?? false).toBe(false);
-  expect(await caseOf(spawned)).toEqual({ decisions: [], tree_context: REPORTED_TREE_CONTEXT, completion_report: REPORTED.completion_report });
-  expect(await taskOf(task.id)).toMatchObject({ status: "done", completion_report: SECOND.completion_report });
+  expect(await caseOf(spawned)).toEqual({ decisions: [], tree_context: REPORTED_TREE_CONTEXT, completion_report: REPORTED.completion.conclusion });
+  expect(await taskOf(task.id)).toMatchObject({ status: "done", completion_report: SECOND.completion.conclusion });
 });

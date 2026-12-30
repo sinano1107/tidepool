@@ -433,7 +433,7 @@ it("probe の破綻の報告は root の agent 名義の question(continue / aba
   expect(getRegistrant(db, question.id)).toBe("auditor");
   expect(question.question_items).toEqual([expect.objectContaining({ options: ["continue", "abandon", "retry"], recommendation: "retry" })]);
   for (const text of [BROKEN.reason, POSE.probe, POSE.rubric, ...children.map(({ id }) => id)]) expect(question.purpose).toContain(text);
-  expect(question.purpose).not.toContain(WORK_COMPLETION.completion_report);
+  expect(question.purpose).not.toContain(WORK_COMPLETION.completion.conclusion);
   expect(presentTask(db, getTask(db, root.id)!).status).toBe("blocked");
   expect(nextSlotTask(db)).toBeUndefined();
 });
@@ -832,7 +832,7 @@ it("Interview の root の history で、受験者は id と完了報告と保�
   const [child] = ranChildren(db, root) as [Task];
   rewriteTreeContext(db, child.id);
   const [entry] = taskHistoryRows(db, root.id).map((row) => row.entry).filter((entry) => "children" in entry);
-  expect(entry).toEqual({ id: expect.any(Number), decision: expect.stringContaining(POSE.rubric), children: [expect.objectContaining({ id: child.id, title: POSE.title, completion_report: WORK_COMPLETION.completion_report, tree_context: STORED_TREE_CONTEXT_RENDERED })] });
+  expect(entry).toEqual({ id: expect.any(Number), decision: expect.stringContaining(POSE.rubric), children: [expect.objectContaining({ id: child.id, title: POSE.title, completion_report: WORK_COMPLETION.completion.conclusion, tree_context: STORED_TREE_CONTEXT_RENDERED })] });
   expect(Object.keys((entry as { children: object[] }).children[0]!).sort()).toEqual(["completion_criteria", "completion_report", "id", "purpose", "status", "title", "tree_context"]);
 });
 

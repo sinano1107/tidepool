@@ -1280,10 +1280,10 @@ function StopTaskDialog({ task, onStopped, onClose, say }: {
 }
 
 type HumanCompletionTask = Pick<WireContract['GET /api/tasks/:id'],
-  'id' | 'title' | 'type' | 'assignee' | 'parent_id' | 'risk_flag' | 'interview_root_id' | 'has_task_branch' | 'workbench' | 'tree_context_fields' | 'pr_body_form'>
+  'id' | 'title' | 'type' | 'assignee' | 'parent_id' | 'risk_flag' | 'interview_root_id' | 'has_task_branch' | 'workbench' | 'items_to_answer' | 'pr_body_form'>
   & { blocking: string | null };
 
-// ADR 0453 決定2・4: タスクブランチを持つ人間担当の work は完了報告と、workspace が宣言した必須の欄が要る。
+// ADR 0453 決定2: タスクブランチを持つ人間担当の work は完了報告が要る。答える項目(ADR 0551 決定4)は任意の欄で並べる(#5675 まで)。
 function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
   task: HumanCompletionTask;
   onCompleted: () => Promise<void> | void;
@@ -1308,10 +1308,10 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
   });
   const showReviewControls = review.flag || review.designation;
   const requiresRecords = task.type === 'work' && task.has_task_branch;
-  const treeContextFields = task.tree_context_fields ?? [];
+  const items = task.items_to_answer ?? [];
   const completionFields = [
     { name: 'completion_report', title: 'Completion report', required: true, guide: undefined },
-    ...treeContextFields,
+    ...items.map(({ item, question }) => ({ name: item, title: item, required: false, guide: question })),
     // ADR 0453 決定6: 要るかは着地する中身で決まり、完了の扉が判じる —— ここでは必須と言い切らない
     ...(task.pr_body_form ? [{ name: 'pr_body', title: 'PR body — required if the branch has content to land', required: false, guide: 'text' in task.pr_body_form
       ? task.pr_body_form.text
@@ -1342,8 +1342,8 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
     setRefusal(null);
     try {
       const completion_report = TidepoolRules.normalizeText(fields.completion_report ?? '');
-      const tree_context = Object.fromEntries(treeContextFields
-        .map(({ name }) => [name, TidepoolRules.normalizeText(fields[name] ?? '')]).filter(([, value]) => value));
+      const tree_context = Object.fromEntries(items
+        .map(({ item }) => [item, TidepoolRules.normalizeText(fields[item] ?? '')]).filter(([, value]) => value));
       const pr_body = TidepoolRules.normalizeText(fields.pr_body ?? '');
       const body = {
         ...(completion_report && { completion_report }),

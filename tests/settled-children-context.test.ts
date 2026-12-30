@@ -112,7 +112,7 @@ it("get_current_task の history に、完了済み work 子タスクの完了�
             purpose: "purpose",
             completion_criteria: "criteria",
             status: "done",
-            completion_report: WORK_COMPLETION.completion_report,
+            completion_report: WORK_COMPLETION.completion.conclusion,
             tree_context: STORED_TREE_CONTEXT_RENDERED,
           },
         ],

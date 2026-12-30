@@ -4,27 +4,7 @@ import type { ServerOptions } from "../src/server.js";
 import { buildServerOptions } from "../src/server-options.js";
 import { composition } from "./board-composition.js";
 import { fixtureMemoryWrites } from "./declared.js";
-import {
-  api,
-  bootTidepool,
-  callAsTask,
-  checkoutOf,
-  commitWork,
-  GIT_FIXTURE_TEST_TIMEOUT,
-  HOUR,
-  injectRoutingMaterial,
-  makeWorkspace,
-  managementMcpClient,
-  mcpClient,
-  questions,
-  registerWork,
-  routingMaterialViaWebui,
-  servedQuarantineQuestion,
-  sessionId,
-  startFirstMetaReviewViaWebui,
-  type Tidepool,
-  WORK_COMPLETION,
-} from "./harness.js";
+import { api, bootTidepool, callAsTask, checkoutOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, HOUR, injectRoutingMaterial, makeWorkspace, managementMcpClient, mcpClient, questions, registerWork, routingMaterialViaWebui, servedQuarantineQuestion, sessionId, startFirstMetaReviewViaWebui, type Tidepool, WORK_COMPLETION } from "./harness.js";
 import { breakRegistry, makeRegistry } from "./registry-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -109,7 +89,7 @@ const registryStop = () => servedQuarantineQuestion(t, "registryUnreadable", nul
 const VERBS: Array<[string, () => Promise<{ id: string; session: string }>, (taskId: string) => Record<string, unknown>]> = [
   ["decompose", workInSlot, () => ({ reason: "split", children: [{ title: "c", purpose: "p", completion_criteria: "c", assignee: "deckhand" }] })],
   ["list_agents", workInSlot, () => ({})],
-  ["complete_task", workInSlot, () => ({ completion_report: "done", tree_context: { verification: "ran" } })],
+  ["complete_task", workInSlot, () => WORK_COMPLETION],
   ["complete_routing_review", () => metaReviewInSlot("routing"), (id) => ({ judgments: injectRoutingMaterial(t.db, id, t.worker.id, t.clock.now(), []) })],
   ["propose_memory_change", () => metaReviewInSlot("memory"), () => ({
     op: "consolidate",

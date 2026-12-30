@@ -73,7 +73,7 @@ import {
   readMetaReviewStatus,
 } from "./meta-review.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
-import { authorityProfileSchema, isBuiltInAgentName, prBodyDeclarationSchema, treeContextDeclarationSchema } from "./registry.js";
+import { authorityProfileSchema, isBuiltInAgentName, itemsToAnswerDeclarationSchema, prBodyDeclarationSchema } from "./registry.js";
 import { registryDoorRefusalOf } from "./registry-door-refusal.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { nextDescription, packItems, type ReadPosition, readNext } from "./response-budget.js";
@@ -345,8 +345,8 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     "get_task",
     {
       description: withDefinitions(`Get a task and its event history, newest first (event id descending). ${nextDescription("get_task", "events", "The task itself comes", getTaskResumesByKey)} ` +
-        "A completion_reported event is a completion the actor reported, with its completion report and tree context; task_completed only records " +
-        `that the task became done — the board writes it alone when a human lets through a completion it stopped. \`tree_context_fields\`, on an unsettled task assigned to the human that is not a question, lists the tree-context fields complete_task takes; it is null while the workspace's declaration in the registry is invalid or cannot be read. \`pr_body_form\`, on such a task when it is a root that lands through a pull request and its workspace declares one, is the form of complete_task's pr_body: \`text\`, or the \`skill\` in the workspace's repository to follow. ${WAITING_ON_DESCRIPTION} ` +
+        "A completion_reported event is a completion the actor reported, with its completion report and tree context, and the fact_recorded, decision_logged and finding_recorded events before it are the facts, decisions and findings of a worker's task log; task_completed only records " +
+        `that the task became done — the board writes it alone when a human lets through a completion it stopped. \`items_to_answer\`, on an unsettled task assigned to the human that is not a question, lists the items complete_task's tree_context may answer, each with its question; it is null while the workspace's declaration in the registry is invalid or cannot be read. \`pr_body_form\`, on such a task when it is a root that lands through a pull request and its workspace declares one, is the form of complete_task's pr_body: \`text\`, or the \`skill\` in the workspace's repository to follow. ${WAITING_ON_DESCRIPTION} ` +
         QUESTION_ANNOTATIONS_DESCRIPTION, "tier", "settled", "objection", "premiseBreach", "quarantine", "interview", "attachedChild", "heldCheckout"),
       inputSchema: { task_id: z.string().optional(), next: z.string().optional() },
     },
@@ -482,13 +482,12 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
               "repo anyone can see the agents' names, when they are running, and how long the work has waited for a human. GitHub Actions workflows in the " +
               "repo that run on label events will be started.",
           ),
-        tree_context: treeContextDeclarationSchema
+        items_to_answer: itemsToAnswerDeclarationSchema
           .nullable()
           .optional()
           .describe(
-            "The tree-context fields a work task in this workspace writes when it completes, in the order they are shown: `name` (lower-case letters, digits and " +
-              "underscores, unique), `title` (its heading), `required`, and `guide` (what the writer is told to put there). At least one must be required. " +
-              "null removes the declaration, so the board's default fields apply.",
+            "The items a work task in this workspace has to answer when it completes, in the order they are shown: `item` (its name: lower-case letters, digits and " +
+              "underscores, unique) and `question` (what the worker is asked). null removes the declaration, so the board's default items apply.",
           ),
         pr_body: prBodyDeclarationSchema
           .nullable()
@@ -1134,7 +1133,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     "complete_task",
     {
       description: withDefinitions("Complete a task assigned to the human. A task without a task branch can omit the completion report and tree context. A work task with a task branch " +
-        "requires completion_report and every required field of get_task's tree_context_fields, and pr_body when get_task has a pr_body_form and the branch has content to land; it takes its workbench in and deletes the workbench. " +
+        "requires completion_report, and pr_body when get_task has a pr_body_form and the branch has content to land; it takes its workbench in and deletes the workbench. " +
         "A root or risk-flag child with a task branch raises a completion review. Set review_flag on another child with a task branch to review it individually. " +
         "When a review will be raised, review_by names one reviewer per review (omitted: the board's default reviewer agent) and review_tier requests its tier. " +
         `${TASK_ACK_DESCRIPTION} A completion that kept the workbench also returns its notice.`, "tier", "reviewFlag", "riskFlag"),

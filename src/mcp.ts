@@ -2,20 +2,21 @@ import { McpServer, type ToolCallback } from "@modelcontextprotocol/sdk/server/m
 import { CallToolRequestSchema, type CallToolResult, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { Router } from "express";
 import { z } from "zod";
-import { HUMAN_ACTOR_ID } from "./actor-id.js";
+import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { AgentAdmin, AgentView } from "./agent-create.js";
 import { assertAssigneeCanTake } from "./assignee.js";
 import { ON_TASK_BRANCH, rosterOf } from "./board-prose.js";
 import { authorityScope, BOARD_TERMS, type BoardTerm, withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
+import { type CompletionDeclaration, type CompletionDeclarationDeps, completionDeclarationOf } from "./completion-declaration.js";
 import { gateWorkerCompletion, type RecordCompletion } from "./completion-gate.js";
-import { prBodyInputSchema, treeContextInputSchema } from "./completion-input-schema.js";
-import { passedCompletionView, TREE_CONTEXT_FIELDS } from "./completion-records.js";
+import { prBodyInputSchema } from "./completion-input-schema.js";
+import { type CompletionInput, passedCompletionView } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { EFFORT_LEVELS } from "./effort.js";
-import { INTERVIEW_VERDICTS, pickupSpawn } from "./events.js";
+import { appendEvent, INTERVIEW_VERDICTS, pickupSpawn } from "./events.js";
 import { PRIORITY_FIELD_DESCRIPTION, rowKeySchema, tierFieldDescriptions } from "./execution-setting.js";
 import { CheckoutUnreadableError, CopyOverLimitError, displayWorktreePath, WorktreeStatusError } from "./git.js";
 import type { GitHubClient } from "./github.js";
@@ -82,6 +83,7 @@ import type { TaskExecutionCandidates } from "./scheduler.js";
 import type { Slot } from "./slot.js";
 import { createStatelessMcpRouter, wrapEveryVerb } from "./stateless-mcp.js";
 import type { SubagentCount } from "./subagent-ledger.js";
+import { ITEMS_TO_ANSWER, type ItemToAnswer, taskLogShape } from "./task-log.js";
 import {
   assertPosable,
   assertTargetsRunnable,
@@ -96,6 +98,7 @@ import {
   decomposeTask,
   escalateTask,
   evidenceHistoryRows,
+  firstCallMade,
   getTask,
   type HistoryRow,
   HUMAN_ROSTER_AGENT,
@@ -106,6 +109,7 @@ import {
   isRepairType,
   isSubjectReaderRca,
   issueRepoOf,
+  itemsToAnswerOf,
   joinHistory,
   listExaminees,
   logDecision,
@@ -117,6 +121,7 @@ import {
   reportBrokenProbe,
   resolverMarkOf,
   resolveTaskAgent,
+  sessionNotes,
   sessionReadCheckoutOf,
   sessionRealEnvironmentCheckout,
   type Task,
@@ -126,10 +131,10 @@ import {
   taskVerbSwap,
   type Unstored,
   writeNote,
+  writesTaskLog,
 } from "./tasks.js";
 import { markTeardown, redecomposeStoppingResolver, runTeardown, type TeardownDeps, teardownStep } from "./teardown.js";
 import { readTiers } from "./tier.js";
-import { type CompletionDeclaration, completionDeclarationOf, type TreeContextFieldsDeps } from "./tree-context-fields.js";
 import { tryRead } from "./unattended-failure.js";
 import { reclaimIntoTeardown, registerFailureAndMarkTeardown, type StopSession } from "./watchdog.js";
 import { type WorkProcess, workProcesses } from "./work-processes.js";
@@ -178,6 +183,7 @@ const SESSION_OVER_NOTICE =
   "waiting for this session's processes to exit before it releases the workspace.";
 
 const FINAL_VERB_SENTENCE = "Unless the board refuses this call, it ends this session.";
+const SECOND_CALL_SENTENCE = "Unless the board refuses it, the second call ends this session.";
 
 /** 後始末に入った session からの以降の呼び出しに返すもの(ADR 0109 決定6)。失敗として
  *  読ませると別の手を試されるので、`SESSION_OVER_NOTICE` と同じことを言わせる。 */
@@ -210,7 +216,7 @@ export interface McpDeps {
    *  the board's single fixed `workspace` (pre-#26 behavior). */
   resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
   /** A workspace's entry in the registry commit recorded at spawn (ADR 0453 決定4). Absent → no registry configured. */
-  workspaceEntryAt?: TreeContextFieldsDeps["workspaceEntryAt"];
+  workspaceEntryAt?: CompletionDeclarationDeps["workspaceEntryAt"];
   /** ADR 0442 決定1: what the teardown a verb starts resolves its place through —— the board's own read, which raises the registry's stop. A
    *  verb never reads through it. Absent → `resolveWorkspace`. */
   teardownResolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
@@ -712,9 +718,13 @@ function finalVerbRegistrar(server: McpServer, deps: McpDeps, attributedTaskId: 
    *  `gate` は verb の**前**に走る(完了の門 —— ADR 0539 決定2、出題の面接室の写し —— ADR 0273 決定3)。ADR 0363 決定3: 門を持つのは
    *  記録へ書く手を持つ verb だけで、門は自分で走る場所を導き(`taskRunPlaceForBoard`)、検査した場所を返す。返した場所は後始末へ
    *  渡り、後始末は門が検査した場所を解放する。返さなければ後始末が自分で解き、drift の観測者になる(ADR 0363 決定2)。
-   *  完了の門が掛かる task が門なしに `done` へ決着すれば記録ごと拒む —— `done` ⇔ tip が記録にある(ADR 0359 決定1)。 */
-  function runReleasingVerb(name: string, ...[recordsDeliverable, verb, gate]: ReleasingVerbCall) {
+   *  完了の門が掛かる task が門なしに `done` へ決着すれば記録ごと拒む —— `done` ⇔ tip が記録にある(ADR 0359 決定1)。
+   *
+   *  `firstCall` が応答を返した呼び出しは session を終えず、門にも掛けない(ADR 0551 決定3)。 */
+  function runReleasingVerb(name: string, firstCall: ((task: Task) => object | undefined) | undefined, ...[recordsDeliverable, verb, gate]: ReleasingVerbCall) {
     return runVerb(deps, attributedTaskId, name, async (first) => {
+      const reply = firstCall?.(first);
+      if (reply) return reply;
       let task = first;
       // ADR 0452 決定2: 走っている作業が見えたら短く待って判定し直す(exit の観測が届く前の偽の拒否を避ける)。待ちは event loop を
       // 塞がない。待ちは着地の前だけで、着地は final MCP call の中のまま worker の exit を待たない(ADR 0109 決定1)。何も見えなければ
@@ -755,11 +765,17 @@ function finalVerbRegistrar(server: McpServer, deps: McpDeps, attributedTaskId: 
 
   return <Input extends z.ZodRawShape | z.ZodObject>(
     name: string,
-    { description, inputSchema, terms = [] }: { description: string; inputSchema: Input; terms?: BoardTerm[] },
+    { description, inputSchema, terms = [], firstCall }: {
+      description: string;
+      inputSchema: Input;
+      terms?: BoardTerm[];
+      /** 2回の呼び出しで終わる verb の、終わらせない呼び出しへの応答(ADR 0551 決定3)。undefined なら2回目。 */
+      firstCall?: (task: Task, input: object) => object | undefined;
+    },
     prepareRelease: (input: Parameters<ToolCallback<NoInfer<Input>>>[0]) => ReleasingVerbCall,
   ) => {
-    const handler = (...[input]: Parameters<ToolCallback<Input>>) => runReleasingVerb(name, ...prepareRelease(input));
-    server.registerTool(name, { description: withDefinitions(`${description} ${FINAL_VERB_SENTENCE}`, ...terms), inputSchema }, handler as ToolCallback<Input>);
+    const handler = (...[input]: Parameters<ToolCallback<Input>>) => runReleasingVerb(name, firstCall && ((task) => firstCall(task, input as object)), ...prepareRelease(input));
+    server.registerTool(name, { description: withDefinitions(`${description} ${firstCall ? SECOND_CALL_SENTENCE : FINAL_VERB_SENTENCE}`, ...terms), inputSchema }, handler as ToolCallback<Input>);
   };
 }
 
@@ -799,6 +815,23 @@ const UNRUNNABLE_TARGET_REMEDY = ' — fix the default agent\'s entry and answer
 
 /** 応答予算で読む読み口の続き(ADR 0195)。 */
 const next = z.string().optional().describe("The next string from a previous response of this verb; pass it alone.");
+
+/** session を終える verb の、session を終えない呼び出しへの応答(ADR 0551 決定3): この session の1回目と、メモの続きを読む `next`。`next` を持つ
+ *  呼び出しは2回目に数えない。undefined なら2回目で、呼び手が記録して終わらせる。1回目を済ませた印だけを書く —— 記録は何も書かない。 */
+function itemsToAnswerReply(deps: McpDeps, task: Task, verb: "complete_task", input: { next?: unknown }, items: readonly ItemToAnswer[]): object | undefined {
+  const continues = input.next !== undefined;
+  if (!continues && firstCallMade(deps.db, task.id)) return undefined;
+  const read = readPosition(verb, continues ? { ...input, next: String(input.next) } : {});
+  if (!continues) appendEvent(deps.db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "items_to_answer_returned", verb }, at: deps.clock.now() });
+  return packItems(read, "notes", sessionNotes(deps.db, task.id), {
+    session_ended: false,
+    items_to_answer: itemsToAnswerOf(deps.db, task, items),
+    next_step:
+      "This was the first call: nothing is recorded, any arguments you passed were not used, and the session goes on. Read your notes back and look for mistakes and gaps. " +
+      `Then call ${verb} again with the task log. Answer every item. A record answers an item by naming it in its answers field; put the names of items you have nothing to report for in nothing_to_report. ` +
+      "Do not write the same thing in two records of this log; what is only in the result or in a commit message still has to be written here.",
+  });
+}
 
 /** decompose と redecompose が共有する。 */
 function assertChildrenKnown(deps: McpDeps, children: z.infer<ReturnType<typeof decomposeChildrenSchema>>): void {
@@ -1065,38 +1098,43 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
 
   if (!withheld.includes("complete_task")) {
     const attributed = attributedTaskId === null ? undefined : getTask(deps.db, attributedTaskId);
-    const work = attributed?.type === "work";
-    // ADR 0453 決定4: 欄は spawn で記録した registry の commit の宣言。git を読むので、面を読む要求と complete_task の要求でだけ引く
-    const readsFields = [body].flat().some((message) => {
-      const { method, params } = (message ?? {}) as { method?: unknown; params?: { name?: unknown } };
-      return method === "tools/list" || (method === "tools/call" && params?.name === "complete_task");
-    });
-    const read = tryRead("treeContextFields", (): CompletionDeclaration => (work && readsFields ? completionDeclarationOf(deps, attributed) : { fields: TREE_CONTEXT_FIELDS }));
-    const requiredFields = read.ok ? ` with ${read.value.fields.filter(({ required }) => required).map(({ name }) => name).join(", ")}` : "";
+    const writesLog = attributed !== undefined && writesTaskLog(attributed);
+    // ADR 0453 決定4: 答える項目と PR 本文の形は spawn で記録した registry の commit の宣言。git を読むので、面を読む要求と complete_task の要求でだけ引く
+    const requested = [body].flat().map((message) => (message ?? {}) as { method?: unknown; params?: { name?: unknown } });
+    const called = requested.some(({ method, params }) => method === "tools/call" && params?.name === "complete_task");
+    const readsDeclaration = writesLog && (called || requested.some(({ method }) => method === "tools/list"));
+    const read = tryRead("completionDeclaration", (): CompletionDeclaration => (readsDeclaration ? completionDeclarationOf(deps, attributed) : { items: ITEMS_TO_ANSWER }));
     // ADR 0442 決定3: 読めなかった失敗は runner の中で投げ、session を回収させる
     const declaration = () => {
       if (!read.ok) throw read.reason;
       return read.value;
     };
+    const landing = "Do not describe landing state (push / PR / merge) in these records. The board lands the branch after you complete. ";
+    // ADR 0551 決定3: 1回目は引数を見ず、2回目は形の違反も名指しの違反と一緒に全部返すので、呼び出しの schema は何でも受けて完了の検査(checkTaskLog)が見る
+    const inputSchema: z.ZodObject = !writesLog
+      ? z.object({ completion_report: z.string().optional() })
+      : called
+        ? z.looseObject({})
+        : z.object({
+            ...taskLogShape,
+            ...((!read.ok || read.value.prBody) && { pr_body: prBodyInputSchema }),
+            next: next.describe("The next string from a previous response of this verb; pass it alone. It reads the rest of your notes and does not count as the second call."),
+          });
     registerFinalVerb(
       "complete_task",
       {
-        description:
-          "Complete the current task. Write the result against the completion criteria, or your findings or judgment, in completion_report. " +
-          (work
-            ? `Work tasks also require tree_context${requiredFields} and a committed work tree. ` +
-              "Include only context that cannot be reconstructed from git, the decision log or the completion criteria. "
-            : "") +
-          "Do not describe landing state (push / PR / merge) in these records. The board lands the branch after you complete. " +
-          BOARD_WRITE_LANGUAGE_RULE,
-        // ADR 0453 決定2: 足りない値は完了の検査で名指しする。欄を読めなければどの欄も受け、呼び出しを runner に届ける
-        inputSchema: {
-          completion_report: z.string().optional(),
-          ...(work && { tree_context: read.ok ? treeContextInputSchema(read.value.fields) : z.record(z.string(), z.string()).optional() }),
-          ...((!read.ok || read.value.prBody) && { pr_body: prBodyInputSchema }),
-        },
+        description: writesLog
+          ? "Complete the current task with its task log. The first call does not end the session and records nothing: call it with no arguments, and it returns your notes " +
+            "in time order and the items to answer. Then call complete_task again with the task log. Every item needs an answer: a record that names the item in answers, or the " +
+            "item's name in nothing_to_report; an item with answered_by_memory_writes is already answered by the memory writes it lists. Each text field holds one thing and takes at most 200 characters; the board refuses a longer one and names it. " +
+            `The second call also requires a committed work tree. ${landing}${BOARD_WRITE_LANGUAGE_RULE}`
+          : `Complete the current task. Write the result against the completion criteria, or your findings or judgment, in completion_report. ${landing}${BOARD_WRITE_LANGUAGE_RULE}`,
+        inputSchema,
+        ...(writesLog && { firstCall: (task: Task, input: object) => itemsToAnswerReply(deps, task, "complete_task", input, declaration().items) }),
       },
-      (input) => {
+      (given) => {
+        // 形は完了の検査が見る(上の schema)
+        const input = given as CompletionInput;
         // 門が返した、完了を記録する関数を記録へ渡す(pose_probe の head と同じ形)
         let gated: ReturnType<typeof completionGatedPlace>;
         // 着地(PR 昇格)は後始末の中、**merge-back の後**に走る(ADR 0109 決定1):
@@ -1107,8 +1145,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           (task) => (actorId, now) => {
             if (gated) return gated.record(input, now);
             // 門の掛からない完了 —— work 以外の task と、走る場所の解決の口が無い盤面
-            const { fields, prBody } = declaration();
-            const { id, status } = completeTask(deps.db, task, input, actorId, now, "worker", fields, prBody && "optional");
+            const { items, prBody } = declaration();
+            const { id, status } = completeTask(deps.db, task, input, actorId, now, "worker", items, prBody && "optional");
             return { id, status };
           },
           (task) => {
@@ -1125,6 +1163,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     {
       description: "Record an in-authority decision as one log line and keep working. " +
         "The line lands in the human-skimmed decision log. " +
+        // #5667 が実装の task から外すまで、同じ決定が2件にならないように
+        (listed && writesTaskLog(listed) ? "The task log you write in complete_task lands there too, so do not record one decision in both. " : "") +
         `${BOARD_WRITE_LANGUAGE_RULE} ${withheld.includes("escalate") ? authorityScope : BOARD_TERMS.authority.definition}.`,
       inputSchema: { line: requiredTextSchema },
     },

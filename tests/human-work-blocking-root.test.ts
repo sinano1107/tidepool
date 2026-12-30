@@ -9,7 +9,7 @@ import { landingState, registerPrPromotionFailureQuestion } from "../src/landing
 import { openQuarantineQuestion } from "../src/quarantine.js";
 import { getTask, listBoard, registerTask, type Task } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
-import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, WORK_COMPLETION } from "./harness.js";
+import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, HUMAN_WORK_COMPLETION } from "./harness.js";
 import { fetchHeldAtToken, mergeOnGitHub, promotionFailures, reefWithPrRootAndChild, reRegister, reRegisterOnFreshClone, withTasksSetAside } from "./landing-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -147,5 +147,5 @@ it("根が塞がる前に書き始めた人間担当の work は、塞がれた�
   expect(await c.start(h)).toMatchObject({ ok: false, failure: { error: closedRefusal(c.root) } });
 
   expect(await takeInWorkThroughHumanDoor(c.deps(), h.id, () => c.clock.now(), "webui")).toMatchObject({ ok: true });
-  expect(await completeThroughHumanDoor(c.deps(), h.id, WORK_COMPLETION, () => c.clock.now(), "webui")).toMatchObject({ ok: true, value: { status: "done" } });
+  expect(await completeThroughHumanDoor(c.deps(), h.id, HUMAN_WORK_COMPLETION, () => c.clock.now(), "webui")).toMatchObject({ ok: true, value: { status: "done" } });
 });

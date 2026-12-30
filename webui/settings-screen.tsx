@@ -133,39 +133,34 @@ function FreeEntryAllowlistInput({
   );
 }
 
-type TreeContextRow = import('../src/completion-records').TreeContextDeclaration;
+type ItemRow = import('../src/task-log').ItemToAnswer;
 
-/** The declaration as editable rows. The registry holds it as written, so a hand-edited one may not be a list of fields. */
-function treeContextRows(declared: unknown): TreeContextRow[] {
+/** The declaration as editable rows. The registry holds it as written, so a hand-edited one may not be a list of items. */
+function itemRows(declared: unknown): ItemRow[] {
   if (!Array.isArray(declared)) return [];
-  return declared.map((field) => ({
-    name: String(field?.name ?? ''), title: String(field?.title ?? ''), required: field?.required === true, guide: String(field?.guide ?? ''),
-  }));
+  return declared.map((row) => ({ item: String(row?.item ?? ''), question: String(row?.question ?? '') }));
 }
 
-// The workspace's tree-context fields (ADR 0453 決定5). What makes a declaration valid is checked server-side before the write.
-function TreeContextFieldsInput({ rows, onChange }: { rows: TreeContextRow[]; onChange: (rows: TreeContextRow[]) => void }) {
-  const { Button, Checkbox, Input } = window.TidepoolDesignSystem_8a0ead;
-  const change = (at: number, patch: Partial<TreeContextRow>) => onChange(rows.map((row, i) => (i === at ? { ...row, ...patch } : row)));
+// The items a completing worker has to answer here (ADR 0551 決定4). What makes a declaration valid is checked server-side before the write.
+function ItemsToAnswerInput({ rows, onChange }: { rows: ItemRow[]; onChange: (rows: ItemRow[]) => void }) {
+  const { Button, Input } = window.TidepoolDesignSystem_8a0ead;
+  const change = (at: number, patch: Partial<ItemRow>) => onChange(rows.map((row, i) => (i === at ? { ...row, ...patch } : row)));
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-        Tree context fields
+        Items to answer
       </span>
       <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
-        What a work task here writes for the rest of its tree when it completes, in this order. At least one field must be required.
-        With no field listed, the board's seven default fields apply.
+        What a worker is asked when it completes a work task here, in this order. With no item listed, the board's seven default items apply.
       </p>
       {rows.map((row, i) => (
         <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingBottom: 8, borderBottom: '1px dashed var(--border-hairline)' }}>
-          <Input label={`Field ${i + 1} name`} mono value={row.name} onChange={(e) => change(i, { name: e.target.value })} placeholder="lower-case letters, digits and underscores" />
-          <Input label={`Field ${i + 1} title`} value={row.title} onChange={(e) => change(i, { title: e.target.value })} placeholder="the heading readers see" />
-          <Input label={`Field ${i + 1} guide`} multiline rows={2} value={row.guide} onChange={(e) => change(i, { guide: e.target.value })} placeholder="what the writer is told to put here" />
-          <Checkbox label="required" checked={row.required} onChange={() => change(i, { required: !row.required })} />
-          <Button variant="ghost" size="sm" onClick={() => onChange(rows.filter((_, at) => at !== i))}>Remove field {i + 1}</Button>
+          <Input label={`Item ${i + 1} name`} mono value={row.item} onChange={(e) => change(i, { item: e.target.value })} placeholder="lower-case letters, digits and underscores" />
+          <Input label={`Item ${i + 1} question`} multiline rows={2} value={row.question} onChange={(e) => change(i, { question: e.target.value })} placeholder="what the worker is asked" />
+          <Button variant="ghost" size="sm" onClick={() => onChange(rows.filter((_, at) => at !== i))}>Remove item {i + 1}</Button>
         </div>
       ))}
-      <Button variant="secondary" size="sm" onClick={() => onChange([...rows, { name: '', title: '', required: false, guide: '' }])}>Add a field</Button>
+      <Button variant="secondary" size="sm" onClick={() => onChange([...rows, { item: '', question: '' }])}>Add an item</Button>
     </div>
   );
 }
@@ -256,7 +251,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
   const [instructionPaths, setInstructionPaths] = React.useState(ws.instruction_paths ?? []);
   const [originalInstructionPaths, setOriginalInstructionPaths] = React.useState(ws.instruction_paths ?? []);
   // null → untouched: an unreadable hand-edited declaration is never rewritten by an edit of another field
-  const [treeContext, setTreeContext] = React.useState<TreeContextRow[] | null>(null);
+  const [items, setItems] = React.useState<ItemRow[] | null>(null);
   const [prBody, setPrBody] = React.useState<{ skill: string; text: string } | null>(null);
   const declaredPrBody = prBodyInputs(ws.pr_body);
   const shownPrBody = prBody ?? declaredPrBody;
@@ -272,7 +267,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
     || !sameStrings(domains, ws.allowed_domains ?? [])
     || !sameStrings(mergePaths, originalMergePaths)
     || !sameStrings(instructionPaths, originalInstructionPaths)
-    || treeContext !== null
+    || items !== null
     || prBody !== null
     || stateLabels !== !!ws.issue_state_labels
     || sendHeadRepo;
@@ -286,7 +281,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
     setOriginalMergePaths(ws.human_merge_paths ?? []);
     setInstructionPaths(ws.instruction_paths ?? []);
     setOriginalInstructionPaths(ws.instruction_paths ?? []);
-    setTreeContext(null);
+    setItems(null);
     setPrBody(null);
     setHeadRepo(ws.head_repo ?? '');
     setHeadRepoTouched(false);
@@ -295,7 +290,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
   // Notes always travels; dangerous fields join only when actually changed —
   // untouched fields stay absent from the partial patch (ADR 0061 決定2).
   const save = () => {
-    const body: Partial<Pick<SettingsWorkspace, 'notes' | 'protected' | 'review_allowed_commands' | 'allowed_domains' | 'human_merge_paths' | 'instruction_paths' | 'tree_context' | 'pr_body' | 'head_repo' | 'issue_state_labels'>> & { expected_human_merge_paths?: string[]; expected_instruction_paths?: string[] } = { notes: notes.trim() };
+    const body: Partial<Pick<SettingsWorkspace, 'notes' | 'protected' | 'review_allowed_commands' | 'allowed_domains' | 'human_merge_paths' | 'instruction_paths' | 'items_to_answer' | 'pr_body' | 'head_repo' | 'issue_state_labels'>> & { expected_human_merge_paths?: string[]; expected_instruction_paths?: string[] } = { notes: notes.trim() };
     if (prot !== !!ws.protected) body.protected = prot;
     if (!sameStrings(cmds, ws.review_allowed_commands ?? [])) body.review_allowed_commands = cmds;
     if (!sameStrings(domains, ws.allowed_domains ?? [])) body.allowed_domains = domains;
@@ -307,7 +302,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
       body.instruction_paths = instructionPaths;
       body.expected_instruction_paths = originalInstructionPaths;
     }
-    if (treeContext !== null) body.tree_context = treeContext.length > 0 ? treeContext : null;
+    if (items !== null) body.items_to_answer = items.length > 0 ? items : null;
     if (prBody !== null) {
       const filled = Object.fromEntries(Object.entries(prBody).filter(([, value]) => !TidepoolRules.whyBlank(value)));
       body.pr_body = Object.keys(filled).length > 0 ? filled : null;
@@ -351,9 +346,12 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
             tags={ws.human_merge_paths ?? []} unsetLabel="built-in workflow and CODEOWNERS paths only" />
           <FieldRow label="instruction paths" kind={(ws.instruction_paths ?? []).length ? 'tags' : 'unset'}
             tags={ws.instruction_paths ?? []} unsetLabel="built-in instruction files only" />
-          <FieldRow label="tree context fields" kind={treeContextRows(ws.tree_context).length ? 'tags' : 'unset'}
-            tags={treeContextRows(ws.tree_context).map(({ name, required }) => (required ? `${name} (required)` : name))}
-            unsetLabel={ws.tree_context === undefined ? "the board's default fields" : 'the declaration in the registry lists no field'} />
+          <FieldRow label="items to answer" kind={itemRows(ws.items_to_answer).length ? 'tags' : 'unset'}
+            tags={itemRows(ws.items_to_answer).map(({ item }) => item)}
+            unsetLabel={ws.items_to_answer === undefined ? "the board's default items" : 'the declaration in the registry lists no item'} />
+          {ws.tree_context !== undefined && (
+            <FieldRow label="tree context fields" kind="text" value="No longer read, and work here is stopped until this is removed. Saving the items to answer removes it." />
+          )}
           <FieldRow label="PR body form" kind={declaredPrBody.skill || declaredPrBody.text ? 'text' : 'unset'}
             value={[declaredPrBody.skill && `skill ${declaredPrBody.skill}`, declaredPrBody.text].filter(Boolean).join(' · ')}
             unsetLabel={ws.pr_body === undefined ? 'rendered by the board from the completion report and tree context' : 'the declaration in the registry names no form'} />
@@ -387,9 +385,9 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
             label="Instruction paths"
             description="Repository-relative globs for more files agents read as instructions in this workspace. Name any leading dot explicitly. Only an instruction maintainer may change them; another worker's change waits for your approval. CLAUDE.md, AGENTS.md and the skill, rules and command folders always count (removing a path is confirmed on save)."
             placeholder='path glob — e.g. "docs/agents/**"' />
-          <TreeContextFieldsInput rows={treeContext ?? treeContextRows(ws.tree_context)} onChange={setTreeContext} />
-          {ws.tree_context !== undefined && (
-            <Button variant="ghost" size="sm" onClick={() => setTreeContext([])}>Use the default tree context fields</Button>
+          <ItemsToAnswerInput rows={items ?? itemRows(ws.items_to_answer)} onChange={setItems} />
+          {(ws.items_to_answer !== undefined || ws.tree_context !== undefined) && (
+            <Button variant="ghost" size="sm" onClick={() => setItems([])}>Use the default items</Button>
           )}
           <Input label="PR body skill" mono value={shownPrBody.skill} onChange={(e) => setPrBody({ ...shownPrBody, skill: e.target.value })}
             placeholder="name of a skill in the repository that says how to write PR bodies" />

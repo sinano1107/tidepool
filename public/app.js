@@ -1697,19 +1697,14 @@ function FreeEntryAllowlistInput({
     }
   )), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", disabled: !!TidepoolRules.whyBlank(free), onClick: addFree }, "Add")));
 }
-function treeContextRows(declared) {
+function itemRows(declared) {
   if (!Array.isArray(declared)) return [];
-  return declared.map((field) => ({
-    name: String(field?.name ?? ""),
-    title: String(field?.title ?? ""),
-    required: field?.required === true,
-    guide: String(field?.guide ?? "")
-  }));
+  return declared.map((row) => ({ item: String(row?.item ?? ""), question: String(row?.question ?? "") }));
 }
-function TreeContextFieldsInput({ rows, onChange }) {
-  const { Button, Checkbox, Input } = window.TidepoolDesignSystem_8a0ead;
+function ItemsToAnswerInput({ rows, onChange }) {
+  const { Button, Input } = window.TidepoolDesignSystem_8a0ead;
   const change = (at, patch) => onChange(rows.map((row, i) => i === at ? { ...row, ...patch } : row));
-  return /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.08em" } }, "Tree context fields"), /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, "What a work task here writes for the rest of its tree when it completes, in this order. At least one field must be required. With no field listed, the board's seven default fields apply."), rows.map((row, i) => /* @__PURE__ */ React.createElement("div", { key: i, style: { display: "flex", flexDirection: "column", gap: 6, paddingBottom: 8, borderBottom: "1px dashed var(--border-hairline)" } }, /* @__PURE__ */ React.createElement(Input, { label: `Field ${i + 1} name`, mono: true, value: row.name, onChange: (e) => change(i, { name: e.target.value }), placeholder: "lower-case letters, digits and underscores" }), /* @__PURE__ */ React.createElement(Input, { label: `Field ${i + 1} title`, value: row.title, onChange: (e) => change(i, { title: e.target.value }), placeholder: "the heading readers see" }), /* @__PURE__ */ React.createElement(Input, { label: `Field ${i + 1} guide`, multiline: true, rows: 2, value: row.guide, onChange: (e) => change(i, { guide: e.target.value }), placeholder: "what the writer is told to put here" }), /* @__PURE__ */ React.createElement(Checkbox, { label: "required", checked: row.required, onChange: () => change(i, { required: !row.required }) }), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => onChange(rows.filter((_, at) => at !== i)) }, "Remove field ", i + 1))), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: () => onChange([...rows, { name: "", title: "", required: false, guide: "" }]) }, "Add a field"));
+  return /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.08em" } }, "Items to answer"), /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, "What a worker is asked when it completes a work task here, in this order. With no item listed, the board's seven default items apply."), rows.map((row, i) => /* @__PURE__ */ React.createElement("div", { key: i, style: { display: "flex", flexDirection: "column", gap: 6, paddingBottom: 8, borderBottom: "1px dashed var(--border-hairline)" } }, /* @__PURE__ */ React.createElement(Input, { label: `Item ${i + 1} name`, mono: true, value: row.item, onChange: (e) => change(i, { item: e.target.value }), placeholder: "lower-case letters, digits and underscores" }), /* @__PURE__ */ React.createElement(Input, { label: `Item ${i + 1} question`, multiline: true, rows: 2, value: row.question, onChange: (e) => change(i, { question: e.target.value }), placeholder: "what the worker is asked" }), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => onChange(rows.filter((_, at) => at !== i)) }, "Remove item ", i + 1))), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: () => onChange([...rows, { item: "", question: "" }]) }, "Add an item"));
 }
 function prBodyInputs(declared) {
   const { skill, text } = declared ?? {};
@@ -1758,7 +1753,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
   const [originalMergePaths, setOriginalMergePaths] = React.useState(ws.human_merge_paths ?? []);
   const [instructionPaths, setInstructionPaths] = React.useState(ws.instruction_paths ?? []);
   const [originalInstructionPaths, setOriginalInstructionPaths] = React.useState(ws.instruction_paths ?? []);
-  const [treeContext, setTreeContext] = React.useState(null);
+  const [items, setItems] = React.useState(null);
   const [prBody, setPrBody] = React.useState(null);
   const declaredPrBody = prBodyInputs(ws.pr_body);
   const shownPrBody = prBody ?? declaredPrBody;
@@ -1767,7 +1762,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
   const sendHeadRepo = headRepo.trim() !== (ws.head_repo ?? "") || headRepoTouched && headRepo.trim() !== "";
   const [stateLabels, setStateLabels] = React.useState(!!ws.issue_state_labels);
   const origin = ws.repo ?? ws.path;
-  const dirty = notes.trim() !== (ws.notes ?? "") || prot !== !!ws.protected || !sameStrings(cmds, ws.review_allowed_commands ?? []) || !sameStrings(domains, ws.allowed_domains ?? []) || !sameStrings(mergePaths, originalMergePaths) || !sameStrings(instructionPaths, originalInstructionPaths) || treeContext !== null || prBody !== null || stateLabels !== !!ws.issue_state_labels || sendHeadRepo;
+  const dirty = notes.trim() !== (ws.notes ?? "") || prot !== !!ws.protected || !sameStrings(cmds, ws.review_allowed_commands ?? []) || !sameStrings(domains, ws.allowed_domains ?? []) || !sameStrings(mergePaths, originalMergePaths) || !sameStrings(instructionPaths, originalInstructionPaths) || items !== null || prBody !== null || stateLabels !== !!ws.issue_state_labels || sendHeadRepo;
   useDirtySignal(edit, open, dirty);
   const { busy, save: submit, dialog } = useWorkspaceSave(say, async () => {
     edit.close();
@@ -1782,7 +1777,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
     setOriginalMergePaths(ws.human_merge_paths ?? []);
     setInstructionPaths(ws.instruction_paths ?? []);
     setOriginalInstructionPaths(ws.instruction_paths ?? []);
-    setTreeContext(null);
+    setItems(null);
     setPrBody(null);
     setHeadRepo(ws.head_repo ?? "");
     setHeadRepoTouched(false);
@@ -1801,7 +1796,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
       body.instruction_paths = instructionPaths;
       body.expected_instruction_paths = originalInstructionPaths;
     }
-    if (treeContext !== null) body.tree_context = treeContext.length > 0 ? treeContext : null;
+    if (items !== null) body.items_to_answer = items.length > 0 ? items : null;
     if (prBody !== null) {
       const filled = Object.fromEntries(Object.entries(prBody).filter(([, value]) => !TidepoolRules.whyBlank(value)));
       body.pr_body = Object.keys(filled).length > 0 ? filled : null;
@@ -1864,12 +1859,12 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
   ), /* @__PURE__ */ React.createElement(
     FieldRow,
     {
-      label: "tree context fields",
-      kind: treeContextRows(ws.tree_context).length ? "tags" : "unset",
-      tags: treeContextRows(ws.tree_context).map(({ name, required }) => required ? `${name} (required)` : name),
-      unsetLabel: ws.tree_context === void 0 ? "the board's default fields" : "the declaration in the registry lists no field"
+      label: "items to answer",
+      kind: itemRows(ws.items_to_answer).length ? "tags" : "unset",
+      tags: itemRows(ws.items_to_answer).map(({ item }) => item),
+      unsetLabel: ws.items_to_answer === void 0 ? "the board's default items" : "the declaration in the registry lists no item"
     }
-  ), /* @__PURE__ */ React.createElement(
+  ), ws.tree_context !== void 0 && /* @__PURE__ */ React.createElement(FieldRow, { label: "tree context fields", kind: "text", value: "No longer read, and work here is stopped until this is removed. Saving the items to answer removes it." }), /* @__PURE__ */ React.createElement(
     FieldRow,
     {
       label: "PR body form",
@@ -1937,7 +1932,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
       description: "Repository-relative globs for more files agents read as instructions in this workspace. Name any leading dot explicitly. Only an instruction maintainer may change them; another worker's change waits for your approval. CLAUDE.md, AGENTS.md and the skill, rules and command folders always count (removing a path is confirmed on save).",
       placeholder: 'path glob \u2014 e.g. "docs/agents/**"'
     }
-  ), /* @__PURE__ */ React.createElement(TreeContextFieldsInput, { rows: treeContext ?? treeContextRows(ws.tree_context), onChange: setTreeContext }), ws.tree_context !== void 0 && /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => setTreeContext([]) }, "Use the default tree context fields"), /* @__PURE__ */ React.createElement(
+  ), /* @__PURE__ */ React.createElement(ItemsToAnswerInput, { rows: items ?? itemRows(ws.items_to_answer), onChange: setItems }), (ws.items_to_answer !== void 0 || ws.tree_context !== void 0) && /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => setItems([]) }, "Use the default items"), /* @__PURE__ */ React.createElement(
     Input,
     {
       label: "PR body skill",
@@ -5444,10 +5439,10 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
   });
   const showReviewControls = review.flag || review.designation;
   const requiresRecords = task.type === "work" && task.has_task_branch;
-  const treeContextFields = task.tree_context_fields ?? [];
+  const items = task.items_to_answer ?? [];
   const completionFields = [
     { name: "completion_report", title: "Completion report", required: true, guide: void 0 },
-    ...treeContextFields,
+    ...items.map(({ item, question }) => ({ name: item, title: item, required: false, guide: question })),
     // ADR 0453 決定6: 要るかは着地する中身で決まり、完了の扉が判じる —— ここでは必須と言い切らない
     ...task.pr_body_form ? [{ name: "pr_body", title: "PR body \u2014 required if the branch has content to land", required: false, guide: "text" in task.pr_body_form ? task.pr_body_form.text : `the pull request's description, in the form of the repository's ${task.pr_body_form.skill} skill` }] : []
   ];
@@ -5475,7 +5470,7 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
     setRefusal(null);
     try {
       const completion_report = TidepoolRules.normalizeText(fields.completion_report ?? "");
-      const tree_context = Object.fromEntries(treeContextFields.map(({ name }) => [name, TidepoolRules.normalizeText(fields[name] ?? "")]).filter(([, value]) => value));
+      const tree_context = Object.fromEntries(items.map(({ item }) => [item, TidepoolRules.normalizeText(fields[item] ?? "")]).filter(([, value]) => value));
       const pr_body = TidepoolRules.normalizeText(fields.pr_body ?? "");
       const body = {
         ...completion_report && { completion_report },

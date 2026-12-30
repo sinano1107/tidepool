@@ -132,10 +132,11 @@ it("worker の tool の説明は、Claude worker の spawn が CLI に渡す説�
 it("worker MCP の最終 verb だけが、拒まれなければこの session が終わると説明する(ADR 0505)", async () => {
   await renderAll();
   const finalVerbs = new Set(registeredNames("mcp.ts", "registerFinalVerb"));
-  const sentence = "Unless the board refuses this call, it ends this session.";
+  // 2回の呼び出しで終わる verb(ADR 0551 決定3)は、2回目が終えると言う
+  const sentence = /Unless the board refuses (this call, it|it, the second call) ends this session\./;
   expect(finalVerbs.size).toBeGreaterThan(0);
   expect(workerDescriptions
-    .filter(({ name, description }) => description.includes(sentence) !== finalVerbs.has(name))
+    .filter(({ name, description }) => sentence.test(description) !== finalVerbs.has(name))
     .map(({ reader, name }) => `${reader}: ${name}`)).toEqual([]);
 });
 

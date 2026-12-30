@@ -4,6 +4,7 @@ import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import { listTranslationUsage } from "./board-call-usage.js";
 import { quarantineCliAuthFailure } from "./cli-auth.js";
 import { whyInvalidClockTime } from "./clock-time.js";
+import { completionDeclarationOf, prBodyInstructions } from "./completion-declaration.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import {
   getDisplayLanguage,
@@ -81,9 +82,9 @@ import { getQuietHours, setBoardTimezone, setQuietHours } from "./quiet-hours.js
 import {
   authorityProfileSchema,
   isBuiltInAgentName,
+  itemsToAnswerDeclarationSchema,
   PROVIDER_OPTIONS,
   prBodyDeclarationSchema,
-  treeContextDeclarationSchema,
 } from "./registry.js";
 import { registryDoorRefusalOf } from "./registry-door-refusal.js";
 import { RegistryUnreadableError } from "./registry-unreadable.js";
@@ -120,7 +121,6 @@ import {
   translateSource,
   translateTreeContext,
 } from "./translation.js";
-import { completionDeclarationOf, prBodyInstructions } from "./tree-context-fields.js";
 import {
   activeTriageSession,
   addScratchpadLine,
@@ -325,8 +325,8 @@ const updateWorkspaceSchema = z.object({
   instruction_paths: z.array(z.string()).optional(),
   expected_instruction_paths: z.array(z.string()).optional(),
   issue_state_labels: z.boolean().optional(),
-  // ADR 0453 決定5: null removes the declaration
-  tree_context: treeContextDeclarationSchema.nullable().optional(),
+  // ADR 0453 決定5 / ADR 0551 決定4: null removes the declaration
+  items_to_answer: itemsToAnswerDeclarationSchema.nullable().optional(),
   pr_body: prBodyDeclarationSchema.nullable().optional(),
   confirm: z.boolean().optional(),
 });
@@ -1353,10 +1353,10 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       return;
     }
     try {
-      const { fields, prBody } = completionDeclarationOf(deps, task);
+      const { items, prBody } = completionDeclarationOf(deps, task);
       // a task without a task branch opens no PR, so a form that cannot be read must not cost it the rest of the draft
       const prBodyForm = prBody && hasTaskBranch(db, task.id) ? prBodyInstructions(deps, task, prBody) : undefined;
-      const draft = await draftCompletion(db, draftClient, { dump: parsed.data.dump, language: getDisplayLanguage(db), task, fields, prBodyForm }, () => clock.now());
+      const draft = await draftCompletion(db, draftClient, { dump: parsed.data.dump, language: getDisplayLanguage(db), task, items, prBodyForm }, () => clock.now());
       sendJson(res, draft satisfies WireContract["POST /api/tasks/:id/complete/draft"]);
     } catch (err) {
       // same "any failure = unreachable" 503 fallback /tasks/draft uses

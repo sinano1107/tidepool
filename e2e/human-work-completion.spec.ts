@@ -22,7 +22,7 @@ test("書き始めた人間担当の work の Done は完了報告と検証が�
   await expect(page.getByText(`Completing deletes the workbench at ${path}, including ignored files.`)).toBeVisible();
   const done = page.getByRole("dialog").getByRole("button", { name: "Done" });
   await expect(done).toBeDisabled();
-  for (const label of ["Completion report", "Verification", "Dead ends"]) {
+  for (const label of ["Completion report", "verification", "dead_ends"]) {
     await page.getByLabel(label).fill("n/a");
   }
   await expect(done).toBeEnabled();

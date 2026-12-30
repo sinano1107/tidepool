@@ -40,7 +40,7 @@ import {
   assertValidAllowedDomains,
   assertValidReviewAllowedCommands,
   assertValidWorkspaceName,
-  declaredTreeContext,
+  declaredItemsToAnswer,
   InvalidDeclarationError,
   ownEntry,
   type RegistrySource,
@@ -342,8 +342,9 @@ export interface UpdateWorkspaceInput {
   expected_instruction_paths?: string[];
   /** ADR 0546 決定8: whether the board puts state labels on the delegated issues. Not a dangerous value: it widens no permission. */
   issue_state_labels?: boolean;
-  /** ADR 0453 決定5: the workspace's tree-context fields. `null` removes the declaration (an empty list is refused, not a removal). */
-  tree_context?: unknown;
+  /** ADR 0551 決定4: the items a completing worker here has to answer. `null` removes the declaration (an empty list is refused, not a removal).
+   *  Either way it takes the place of a leftover `tree_context`, which is removed. */
+  items_to_answer?: unknown;
   /** ADR 0453 決定5: the form of the workspace's PR bodies. `null` removes the declaration. */
   pr_body?: unknown;
   /** Consent to every dangerous value in this payload, not to unprotecting
@@ -571,7 +572,7 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
   if (input.allowed_domains !== undefined) {
     assertValidAllowedDomains(input.allowed_domains);
   }
-  if (input.tree_context !== null) declaredTreeContext(input.tree_context);
+  if (input.items_to_answer !== null) declaredItemsToAnswer({ items_to_answer: input.items_to_answer });
   const invalidPrBody = input.pr_body === null ? undefined : whyInvalidPrBody(input.pr_body);
   if (invalidPrBody !== undefined) throw new InvalidDeclarationError("pr_body", invalidPrBody);
   const path = entryCheckoutPath(entry, input.name, deps.workspacesBaseDir);
@@ -611,9 +612,10 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
     if (input.issue_state_labels) next.issue_state_labels = true;
     else delete next.issue_state_labels;
   }
-  if (input.tree_context !== undefined) {
-    if (input.tree_context === null) delete next.tree_context;
-    else next.tree_context = input.tree_context;
+  if (input.items_to_answer !== undefined) {
+    delete next.tree_context;
+    if (input.items_to_answer === null) delete next.items_to_answer;
+    else next.items_to_answer = input.items_to_answer;
   }
   if (input.pr_body !== undefined) {
     if (input.pr_body === null) delete next.pr_body;
