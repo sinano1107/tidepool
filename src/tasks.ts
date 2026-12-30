@@ -12,7 +12,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
-import { type AuditVerdict, appendEvent, type CiPursuitStop, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, type EventRow, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, sessionRan, sessionTurnObservationsBySpawn, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
+import { type AuditVerdict, appendEvent, type CiPursuitStop, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, type EventRow, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type PickupProviderUsage, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, sessionRan, sessionTurnObservationsBySpawn, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
 import { fenced } from "./fence.js";
 import { shortRef } from "./git.js";
@@ -1951,8 +1951,10 @@ export function registerTask(
  *  execution setting and the event's attribution were resolved from `task`,
  *  so a row whose assignee — or named workspace — changed in that window is
  *  abandoned too (issue #973). The fills test the row, not `task`, so a
- *  workspace named in that window onto an empty one is kept. */
-export function pickupTask(db: Db, task: Task, actorId: string, now: Date, fill: ResolvedFromDefault = {}): Task | null {
+ *  workspace named in that window onto an empty one is kept.
+ *
+ *  `providerUsage` is what the poll read and judged this pickup on (ADR 0550 決定3), copied into the event as it is. */
+export function pickupTask(db: Db, task: Task, actorId: string, now: Date, fill: ResolvedFromDefault = {}, providerUsage?: PickupProviderUsage[]): Task | null {
   return db.transaction(() => {
     const { changes } = db
       .prepare(
@@ -1982,6 +1984,7 @@ export function pickupTask(db: Db, task: Task, actorId: string, now: Date, fill:
         ...(Object.keys(filled).length > 0 && { resolved_from_default: filled }),
         ...(ancestorWorkspaceName && { workspace_from_ancestor: ancestorWorkspaceName }),
         ...(filledWorkspaceName && { column_filled_from: ancestor?.id ?? "default" }),
+        ...(providerUsage && { provider_usage: providerUsage }),
       },
       at: now,
     });

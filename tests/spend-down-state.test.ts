@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
+import { listEventsOfKinds } from "../src/events.js";
 import {
   clearSpendDown,
   expireSpendDown,
@@ -44,7 +45,7 @@ it("開いている窓に arm すると、最新の観測のその窓の reset �
   const resetsAt = new Date(now.getTime() + 2 * HOUR);
   observe(db, "anthropic", new Date(now.getTime() - 10 * MIN), [{ window: "session", resetsAt }]);
 
-  setSpendDown(db, "anthropic", "session", now);
+  setSpendDown(db, "anthropic", "session", "webui", now);
 
   expect(getSpendDown(db).anthropic.session).toEqual({ activatedAt: now, resetsAt });
   db.close();
@@ -60,7 +61,7 @@ it.each([
   const now = new Date("2026-08-20T10:00:00.000Z");
   observe(db, "anthropic", new Date("2026-08-20T08:00:00.000Z"), [...windows], status);
 
-  setSpendDown(db, "anthropic", "session", now);
+  setSpendDown(db, "anthropic", "session", "webui", now);
 
   expect(getSpendDown(db).anthropic.session).toEqual({ activatedAt: now, resetsAt: null });
   db.close();
@@ -86,12 +87,12 @@ it.each([
   observe(db, "anthropic", new Date(resetsAt.getTime() - HOUR), [{ window: "session", resetsAt }], status);
 
   if (outcome === "refused") {
-    expect(() => setSpendDown(db, "anthropic", "session", now)).toThrow(
+    expect(() => setSpendDown(db, "anthropic", "session", "webui", now)).toThrow(
       new DomainError("window is resetting; arm again after the new window opens"),
     );
     expect(getSpendDown(db).anthropic.session).toBeNull();
   } else {
-    setSpendDown(db, "anthropic", "session", now);
+    setSpendDown(db, "anthropic", "session", "webui", now);
     expect(getSpendDown(db).anthropic.session).toEqual({
       activatedAt: now,
       resetsAt: outcome === "bound" ? resetsAt : null,
@@ -105,14 +106,14 @@ it("Provider × ウィンドウを独立に保存し、1つだけ取り消せる
   const sessionAt = new Date("2026-08-20T10:00:00.000Z");
   const primaryAt = new Date("2026-08-20T11:00:00.000Z");
 
-  setSpendDown(db, "anthropic", "session", sessionAt);
-  setSpendDown(db, "openai", "primary", primaryAt);
+  setSpendDown(db, "anthropic", "session", "webui", sessionAt);
+  setSpendDown(db, "openai", "primary", "webui", primaryAt);
   expect(getSpendDown(db)).toEqual({
     anthropic: { session: { activatedAt: sessionAt, resetsAt: null }, week: null },
     openai: { primary: { activatedAt: primaryAt, resetsAt: null }, secondary: null },
   });
 
-  clearSpendDown(db, "anthropic", "session");
+  clearSpendDown(db, "anthropic", "session", "webui", new Date(0));
   expect(getSpendDown(db)).toEqual({
     anthropic: { session: null, week: null },
     openai: { primary: { activatedAt: primaryAt, resetsAt: null }, secondary: null },
@@ -124,9 +125,9 @@ it("同名の窓でも Provider が違えば別の対象になる", () => {
   const db = openDb(":memory:");
   const at = new Date("2026-08-20T10:00:00.000Z");
 
-  setSpendDown(db, "anthropic", "session", at);
-  setSpendDown(db, "openai", "session", new Date("2026-08-20T12:00:00.000Z"));
-  clearSpendDown(db, "openai", "session");
+  setSpendDown(db, "anthropic", "session", "webui", at);
+  setSpendDown(db, "openai", "session", "webui", new Date("2026-08-20T12:00:00.000Z"));
+  clearSpendDown(db, "openai", "session", "webui", new Date(0));
 
   expect(getSpendDown(db).anthropic.session).toEqual({ activatedAt: at, resetsAt: null });
   db.close();
@@ -143,9 +144,9 @@ it("結んだ窓と別の窓が観測されると、その対象の行だけが�
     { window: "primary", resetsAt: primaryResets },
     { window: "secondary", resetsAt: secondaryResets },
   ]);
-  setSpendDown(db, "openai", "primary", armedAt);
-  setSpendDown(db, "openai", "secondary", armedAt);
-  setSpendDown(db, "anthropic", "session", armedAt);
+  setSpendDown(db, "openai", "primary", "webui", armedAt);
+  setSpendDown(db, "openai", "secondary", "webui", armedAt);
+  setSpendDown(db, "anthropic", "session", "webui", armedAt);
 
   expireSpendDown(db, {
     provider: "openai",
@@ -155,7 +156,7 @@ it("結んだ窓と別の窓が観測されると、その対象の行だけが�
       // secondary は同じ窓(表示が1分早い)
       { window: "secondary", resetsAt: new Date(secondaryResets.getTime() - MIN) },
     ],
-  });
+  }, new Date(0));
 
   expect(getSpendDown(db)).toEqual({
     anthropic: { session: { activatedAt: armedAt, resetsAt: null }, week: null },
@@ -169,12 +170,12 @@ it("観測に現れない窓(Idle・観測不能)の行は残る", () => {
   const armedAt = new Date("2026-08-20T10:00:00.000Z");
   const weekResets = new Date(armedAt.getTime() + 48 * HOUR);
   observe(db, "anthropic", armedAt, [{ window: "week", resetsAt: weekResets }]);
-  setSpendDown(db, "anthropic", "week", armedAt);
+  setSpendDown(db, "anthropic", "week", "webui", armedAt);
 
   expireSpendDown(db, {
     provider: "anthropic",
     windows: [{ window: "session", resetsAt: new Date(armedAt.getTime() + 6 * HOUR) }],
-  });
+  }, new Date(0));
 
   expect(getSpendDown(db).anthropic.week).toEqual({ activatedAt: armedAt, resetsAt: weekResets });
   db.close();
@@ -183,20 +184,20 @@ it("観測に現れない窓(Idle・観測不能)の行は残る", () => {
 it("未確定の行は、reset が arm より後の最初に観測された窓に結ばれ、その後の別の窓で消える", () => {
   const db = openDb(":memory:");
   const armedAt = new Date("2026-08-20T10:00:00.000Z");
-  setSpendDown(db, "openai", "primary", armedAt);
+  setSpendDown(db, "openai", "primary", "webui", armedAt);
 
   // arm 以前にリセット済みの窓の(古い)観測では結ばない
-  expireSpendDown(db, { provider: "openai", windows: [{ window: "primary", resetsAt: armedAt }] });
+  expireSpendDown(db, { provider: "openai", windows: [{ window: "primary", resetsAt: armedAt }] }, new Date(0));
   expect(getSpendDown(db).openai.primary).toEqual({ activatedAt: armedAt, resetsAt: null });
 
   const opened = new Date(armedAt.getTime() + 5 * HOUR);
-  expireSpendDown(db, { provider: "openai", windows: [{ window: "primary", resetsAt: opened }] });
+  expireSpendDown(db, { provider: "openai", windows: [{ window: "primary", resetsAt: opened }] }, new Date(0));
   expect(getSpendDown(db).openai.primary).toEqual({ activatedAt: armedAt, resetsAt: opened });
 
   expireSpendDown(db, {
     provider: "openai",
     windows: [{ window: "primary", resetsAt: new Date(opened.getTime() + 5 * HOUR) }],
-  });
+  }, new Date(0));
   expect(getSpendDown(db).openai.primary).toBeNull();
   db.close();
 });
@@ -206,7 +207,7 @@ it("week に結んだ arm は、同じ reset の anthropic の fable の線も�
   const now = new Date("2026-08-20T10:00:00.000Z");
   const resetsAt = new Date("2026-08-25T00:00:00.000Z");
   observe(db, "anthropic", now, [{ window: "week", resetsAt }]);
-  setSpendDown(db, "anthropic", "week", now);
+  setSpendDown(db, "anthropic", "week", "webui", now);
 
   // 同じ瞬間に失効する予算(ADR 0091 決定2)
   expect(isSpendDownActive(getSpendDown(db), "anthropic", "fable", resetsAt)).toBe(true);
@@ -217,10 +218,10 @@ it("week が idle の間の次の窓への arm は、開いている fable の�
   const db = openDb(":memory:");
   const armedAt = new Date("2026-08-20T10:00:00.000Z");
   const fableResetsAt = new Date("2026-08-25T00:00:00.000Z");
-  setSpendDown(db, "anthropic", "week", armedAt);
+  setSpendDown(db, "anthropic", "week", "webui", armedAt);
 
   expect(isSpendDownActive(getSpendDown(db), "anthropic", "fable", fableResetsAt)).toBe(false);
-  expireSpendDown(db, { provider: "anthropic", windows: [{ window: "fable", resetsAt: fableResetsAt }] });
+  expireSpendDown(db, { provider: "anthropic", windows: [{ window: "fable", resetsAt: fableResetsAt }] }, new Date(0));
   expect(getSpendDown(db).anthropic.week).toEqual({ activatedAt: armedAt, resetsAt: null });
   db.close();
 });
@@ -233,7 +234,7 @@ it.each([
 ] as const)("Spend-down の述語: %s", (_, armedProvider, armedWindow, provider, window, active) => {
   const db = openDb(":memory:");
   const armedAt = new Date("2026-08-20T01:00:00.000Z");
-  setSpendDown(db, armedProvider, armedWindow, armedAt);
+  setSpendDown(db, armedProvider, armedWindow, "webui", armedAt);
 
   expect(isSpendDownActive(getSpendDown(db), provider, window, new Date(armedAt.getTime() + 4 * HOUR))).toBe(active);
   db.close();
@@ -253,7 +254,7 @@ it.each([
   const now = new Date("2026-08-20T10:00:00.000Z");
   const resetsAt = new Date(now.getTime() + 2 * HOUR);
   observe(db, "openai", now, [{ window: "primary", resetsAt }]);
-  setSpendDown(db, "openai", "primary", now);
+  setSpendDown(db, "openai", "primary", "webui", now);
 
   expect(isSpendDownActive(getSpendDown(db), "openai", "primary", new Date(resetsAt.getTime() + shift))).toBe(active);
   db.close();
@@ -262,7 +263,7 @@ it.each([
 it("未確定の arm は、reset が arm より後の窓に当たり、reset が arm 以前の(古い)窓には当たらない", () => {
   const db = openDb(":memory:");
   const armedAt = new Date("2026-08-20T10:00:00.000Z");
-  setSpendDown(db, "anthropic", "session", armedAt);
+  setSpendDown(db, "anthropic", "session", "webui", armedAt);
   const state = getSpendDown(db);
 
   expect(isSpendDownActive(state, "anthropic", "session", new Date(armedAt.getTime() + 5 * HOUR))).toBe(true);
@@ -292,7 +293,7 @@ it("idle の間に arm した直後に開いた窓には、表示の reset が�
   observe(db, "anthropic", new Date("2026-10-14T22:00:00.000Z"), [
     { window: "week", resetsAt: new Date("2026-10-17T04:00:00.000Z") },
   ]);
-  setSpendDown(db, "anthropic", "session", armedAt);
+  setSpendDown(db, "anthropic", "session", "webui", armedAt);
 
   // 表示の reset は Oct 15 1:09pm / 1:10pm JST で揺れる —— 逆算した開始は arm より最大1分52秒前
   for (const [at, resetsAt] of [
@@ -302,7 +303,7 @@ it("idle の間に arm した直後に開いた窓には、表示の reset が�
   ] as const) {
     const observed = { provider: "anthropic" as const, windows: [{ window: "session", resetsAt: new Date(resetsAt) }] };
     expect(evaluateSession(db, new Date(at), new Date(resetsAt))).toBe(false);
-    expireSpendDown(db, observed);
+    expireSpendDown(db, observed, new Date(0));
     expect(getSpendDown(db).anthropic.session).toEqual({
       activatedAt: armedAt,
       resetsAt: new Date("2026-10-15T04:09:00.000Z"),
@@ -312,7 +313,94 @@ it("idle の間に arm した直後に開いた窓には、表示の reset が�
   // 次の窓: 失効処理の前の評価でも当たらない
   const nextResets = new Date("2026-10-15T09:20:00.000Z");
   expect(evaluateSession(db, new Date("2026-10-15T04:20:00.000Z"), nextResets)).toBe(true);
-  expireSpendDown(db, { provider: "anthropic", windows: [{ window: "session", resetsAt: nextResets }] });
+  expireSpendDown(db, { provider: "anthropic", windows: [{ window: "session", resetsAt: nextResets }] }, new Date(0));
   expect(getSpendDown(db).anthropic.session).toBeNull();
+  db.close();
+});
+
+// --- 行を書き換える4つの出来事を event に残す(ADR 0550 決定2) ---
+
+const changesOf = (db: ReturnType<typeof openDb>) =>
+  listEventsOfKinds(db, ["spend_down_changed"]).map(({ task_id, actor_id, origin, created_at, payload: { kind, ...payload } }) => {
+    expect(task_id).toBeNull();
+    return { by: `${actor_id}/${origin}`, at: created_at, ...payload };
+  });
+
+it("idle の間の arm は、有効化・結び付け・失効の3つを気づいた時刻で順に残し、失効は結んだ窓と観測した窓の両方の reset を持つ", () => {
+  const db = openDb(":memory:");
+  const armedAt = new Date("2026-08-20T10:00:00.000Z");
+  const boundAt = new Date("2026-08-20T11:00:00.000Z");
+  const noticedAt = new Date("2026-08-20T18:00:00.000Z");
+  const opened = new Date("2026-08-20T15:30:00.000Z");
+  const next = new Date("2026-08-20T21:00:00.000Z");
+  const observed = (resetsAt: Date) => ({ provider: "anthropic" as const, windows: [{ window: "session", resetsAt }] });
+
+  setSpendDown(db, "anthropic", "session", "webui", armedAt);
+  expireSpendDown(db, observed(opened), boundAt);
+  // 同じ窓の表示の揺れは何も残さない
+  expireSpendDown(db, observed(new Date(opened.getTime() - MIN)), boundAt);
+  expireSpendDown(db, observed(new Date(opened.getTime() + 5 * MIN)), boundAt);
+  expireSpendDown(db, observed(next), noticedAt);
+
+  const target = { provider: "anthropic", window: "session" };
+  expect(changesOf(db)).toEqual([
+    { ...target, by: "human/webui", at: armedAt.toISOString(), change: "armed", resets_at: null },
+    { ...target, by: "tidepool/board", at: boundAt.toISOString(), change: "bound", resets_at: opened.toISOString() },
+    { ...target, by: "tidepool/board", at: noticedAt.toISOString(), change: "expired", resets_at: opened.toISOString(), observed_resets_at: next.toISOString() },
+  ]);
+  db.close();
+});
+
+it("開いている窓への arm は押し直しも1件ずつ、解除は1件残り、どれも結んだ窓の reset を持つ。行の無い窓の解除は残さない", () => {
+  const db = openDb(":memory:");
+  const now = new Date("2026-08-20T10:00:00.000Z");
+  const later = new Date("2026-08-20T10:30:00.000Z");
+  const resetsAt = new Date("2026-08-20T12:00:00.000Z");
+  observe(db, "openai", now, [{ window: "primary", resetsAt }]);
+
+  setSpendDown(db, "openai", "primary", "webui", now);
+  setSpendDown(db, "openai", "primary", "webui", later);
+  clearSpendDown(db, "openai", "primary", "webui", later);
+  clearSpendDown(db, "openai", "primary", "webui", later);
+  clearSpendDown(db, "openai", "secondary", "webui", later);
+
+  const common = { provider: "openai", window: "primary", by: "human/webui", resets_at: resetsAt.toISOString() };
+  expect(changesOf(db)).toEqual([
+    { ...common, at: now.toISOString(), change: "armed" },
+    { ...common, at: later.toISOString(), change: "armed" },
+    { ...common, at: later.toISOString(), change: "cleared" },
+  ]);
+  db.close();
+});
+
+it("リセット直後に拒まれた arm は event を残さない", () => {
+  const db = openDb(":memory:");
+  const resetsAt = new Date("2026-08-20T10:00:00.000Z");
+  observe(db, "anthropic", new Date(resetsAt.getTime() - HOUR), [{ window: "session", resetsAt }]);
+  expect(() => setSpendDown(db, "anthropic", "session", "webui", resetsAt)).toThrow(DomainError);
+  expect(changesOf(db)).toEqual([]);
+  db.close();
+});
+
+it("event を書けなければ、有効化・結び付け・解除・失効のどれも行を変えない", () => {
+  const db = openDb(":memory:");
+  const armedAt = new Date("2026-08-20T10:00:00.000Z");
+  const resetsAt = new Date("2026-08-20T12:00:00.000Z");
+  observe(db, "anthropic", armedAt, [{ window: "session", resetsAt }]);
+  setSpendDown(db, "anthropic", "session", "webui", armedAt);
+  setSpendDown(db, "openai", "primary", "webui", armedAt);
+  const before = getSpendDown(db);
+  db.exec("CREATE TEMP TRIGGER no_events BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'disk is full'); END");
+
+  const next = new Date("2026-08-20T17:00:00.000Z");
+  for (const change of [
+    () => setSpendDown(db, "anthropic", "week", "webui", armedAt),
+    () => clearSpendDown(db, "anthropic", "session", "webui", armedAt),
+    () => expireSpendDown(db, { provider: "anthropic", windows: [{ window: "session", resetsAt: next }] }, armedAt),
+    () => expireSpendDown(db, { provider: "openai", windows: [{ window: "primary", resetsAt: next }] }, armedAt),
+  ]) {
+    expect(change).toThrow("disk is full");
+    expect(getSpendDown(db)).toEqual(before);
+  }
   db.close();
 });

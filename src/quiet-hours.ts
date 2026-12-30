@@ -1,5 +1,7 @@
 import { whyInvalidClockTime } from "./clock-time.js";
 import type { Db } from "./db.js";
+import type { EventOrigin } from "./events.js";
+import { changeSetting } from "./setting-change.js";
 import { offsetMinutesEastOfUtc } from "./tz.js";
 
 export interface QuietHoursConfig {
@@ -70,23 +72,27 @@ export function quietHoursTurnAt(db: Db, now: Date): Date | null {
   return at;
 }
 
+const quietHoursChanged = (db: Db) => ({ kind: "quiet_hours_changed" as const, ...getQuietHours(db) });
+
 /** Sets the human-configured start/end (issue #14's own quiet-hours API) —
  *  never touches tz, which is only ever set via POST /api/settings/timezone
  *  (ADR 0022's decision to keep the two senders separate). */
-export function setQuietHours(db: Db, config: Pick<QuietHoursConfig, "start" | "end">): void {
-  db.prepare(
+export function setQuietHours(db: Db, config: Pick<QuietHoursConfig, "start" | "end">, origin: EventOrigin, at: Date): void {
+  const write = db.prepare(
     `INSERT INTO quiet_hours (id, start, end) VALUES (1, ?, ?)
      ON CONFLICT(id) DO UPDATE SET start = excluded.start, end = excluded.end`,
-  ).run(config.start, config.end);
+  );
+  changeSetting(db, () => quietHoursChanged(db), () => write.run(config.start, config.end), origin, at);
 }
 
 /** Sets the one board timezone (issue #63 / ADR 0022) — never touches
  *  start/end, which are only ever set via POST /api/settings/quiet-hours. A
  *  first-ever call (no row yet) seeds start/end with the quiet-hours
  *  default rather than leaving them unset. */
-export function setBoardTimezone(db: Db, tz: string): void {
-  db.prepare(
+export function setBoardTimezone(db: Db, tz: string, origin: EventOrigin, at: Date): void {
+  const write = db.prepare(
     `INSERT INTO quiet_hours (id, start, end, tz) VALUES (1, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET tz = excluded.tz`,
-  ).run(DEFAULT_QUIET_HOURS.start, DEFAULT_QUIET_HOURS.end, tz);
+  );
+  changeSetting(db, () => quietHoursChanged(db), () => write.run(DEFAULT_QUIET_HOURS.start, DEFAULT_QUIET_HOURS.end, tz), origin, at);
 }

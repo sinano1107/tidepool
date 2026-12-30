@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { BOARD_TERMS, definitionsOf } from "../src/board-terms.js";
 import { openDb } from "../src/db.js";
-import { getEvent, listEvents } from "../src/events.js";
+import { getEvent, listEvents, listEventsOfKinds } from "../src/events.js";
 import {
   approveMemoryProposal,
   buildMemoryInjection,
@@ -426,11 +426,12 @@ it("注入上限は未設定なら 2,000 トークンで、変更は読み口に
   const db = openDb(":memory:");
   expect(readMemorySettings(db)).toEqual({ injection_token_cap: 2000 });
 
-  const eventId = changeMemorySettings(db, { injection_token_cap: 500 }, "webui", at);
+  changeMemorySettings(db, { injection_token_cap: 500 }, "webui", at);
 
   expect(readMemorySettings(db)).toEqual({ injection_token_cap: 500 });
-  expect(getEvent(db, eventId)).toMatchObject({ task_id: null, actor_id: "human", origin: "webui" });
-  expect(getEvent(db, eventId)?.payload).toEqual({ kind: "memory_settings_changed", injection_token_cap: 500 });
+  const [event] = listEventsOfKinds(db, ["memory_settings_changed"]);
+  expect(event).toMatchObject({ task_id: null, actor_id: "human", origin: "webui" });
+  expect(event?.payload).toEqual({ kind: "memory_settings_changed", injection_token_cap: 500 });
 });
 
 it("受験者が読む枝の定義を Interview の root の定義が置き換えても、受験者の注入の INDEX には置き換えられた定義が生きて出る —— 視界に無い後継による無効化はその読み手には起きていない(ADR 0264 決定4)", () => {

@@ -69,11 +69,11 @@ it("門で返った poll(Pause)は行を残し、Pause を解いて本体に入�
   await clock.advance(HOURLY);
   const failure = scheduler.lastPollFailure();
 
-  setPaused(db, true);
+  setPaused(db, true, "webui", new Date(0));
   await clock.advance(HOURLY);
   expect(scheduler.lastPollFailure()).toEqual(failure);
 
-  setPaused(db, false);
+  setPaused(db, false, "webui", new Date(0));
   state.broken = false;
   await clock.advance(HOURLY);
   expect(worker.started.map((t) => t.title)).toEqual(["head"]);
@@ -401,7 +401,7 @@ describe("撃ち直しの口(ADR 0294 決定2 の受理の検査)", () => {
     slot.occupy("task-in-the-slot", sessionId(db, "task-in-the-slot"));
     expect(await scheduler.rerunPoll()).toEqual({ outcome: "blocked", reason: "the slot is held by task task-in-the-slot" });
     slot.release();
-    setPaused(db, true);
+    setPaused(db, true, "webui", new Date(0));
     expect(await scheduler.rerunPoll()).toEqual({ outcome: "blocked", reason: "pickup is stopped: pause" });
     expect(state.calls).toBe(0);
     scheduler.stop();

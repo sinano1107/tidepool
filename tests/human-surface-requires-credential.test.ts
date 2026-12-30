@@ -1,36 +1,15 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import type { Db } from "../src/db.js";
-import { apiRouterForRoutes, bootTidepool, mcpClient, TEST_TOKEN, type Tidepool } from "./harness.js";
+import { apiRoutes, bootTidepool, mcpClient, TEST_TOKEN, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-/** `/api` の全ルートを実装そのもの(createApiRouter)から列挙する — 手書きの
- *  リストは将来のルート追加がこのテストの射程から黙って漏れる
- *  (tests/human-get-endpoints-are-read-only.test.ts と同じ手口)。GET だけでなく
- *  全メソッドを拾う: credential は読取も操作も等しく要求する(ADR 0036)。 */
-function listRoutes(db: Db): { method: string; path: string }[] {
-  const router = apiRouterForRoutes(db);
-  const stack = (
-    router as unknown as {
-      stack: { route?: { path: string; methods: Record<string, boolean> } }[];
-    }
-  ).stack;
-  return stack.flatMap((layer) =>
-    layer.route
-      ? Object.keys(layer.route.methods).map((method) => ({
-          method: method.toUpperCase(),
-          path: layer.route!.path,
-        }))
-      : [],
-  );
-}
-
 it("/api の全ルートは credential なしでは 401(issue #153 / ADR 0036)", async () => {
   t = await bootTidepool();
-  const routes = listRoutes(t.db);
+  // GET だけでなく全メソッドを拾う: credential は読取も操作も等しく要求する(ADR 0036)
+  const routes = apiRoutes(t.db);
   // 列挙の空回り(express 内部構造の変化等)で vacuous に green になる事故を弾く
   // 番犬。総数は下限ではなく実数で固定する — ルートが増減したときに人間がこの
   // 数字を意図して更新することに意味がある

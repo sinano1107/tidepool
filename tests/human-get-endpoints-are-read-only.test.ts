@@ -2,13 +2,12 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
-import type { Db } from "../src/db.js";
 import { appendEvent, keptWorktreeRef } from "../src/events.js";
 import { getTask, listChildren, logDecision, raiseKeptWorkQuestion } from "../src/tasks.js";
 import { FakeTranslationClient } from "./fakes.js";
 import {
   AUTH_HEADERS,
-  apiRouterForRoutes,
+  apiRoutes,
   bootTidepool,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
@@ -30,16 +29,6 @@ afterEach(async () => {
  *  静的ルートが増えても自動では追随しない**。盤面の状態を持たないファイル配信なので
  *  変異のリスクは低く、手書きの代価に見合うと判断している。 */
 const STATIC_GET_PATHS = ["/", "/styles.css", "/_ds_bundle.js"];
-
-// /api の全 GET ルートを実装そのもの(createApiRouter)から列挙する。手書きの
-// リストは将来のルート追加がこのテストの射程から黙って漏れる — 列挙が実装と
-// 同じ源から出ていれば、新しい GET は登録された瞬間からここを通る。
-function listGetRoutes(db: Db): string[] {
-  const router = apiRouterForRoutes(db);
-  return (router as unknown as { stack: { route?: { path: string; methods: Record<string, boolean> } }[] }).stack
-    .filter((layer) => layer.route?.methods.get)
-    .map((layer) => layer.route!.path);
-}
 
 // 射程は**人間用リスナーの GET 全部**(GLOSSARY.md の人間面)。今日それは `/api` の
 // ルーターと `server.ts` が直接 `app` に置く静的配信の2種で尽きている — 管理MCP
@@ -86,7 +75,7 @@ it("人間面の全 GET エンドポイントは盤面 DB を1行も変異させ
   // read-only にし、どの GET からでも書き込みを試みれば 200 でなくす。
   t.db.pragma("query_only = ON");
 
-  const routes = listGetRoutes(t.db);
+  const routes = apiRoutes(t.db).filter(({ method }) => method === "GET").map(({ path }) => path);
   // 列挙の空回り(express 内部構造の変化等)で vacuous に green になる事故を
   // 弾く番犬。総数は下限ではなく実数で固定する — 下限だと1本消えても気づけず、
   // ルートが増減したときに人間がこの数字を意図して更新することに意味がある

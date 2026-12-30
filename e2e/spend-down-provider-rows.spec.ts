@@ -109,7 +109,7 @@ test("week の Spend-down は fable の行にも出る。20時間より先の時
 test("取り分を残さない窓には arm の入口が無いが、残った arm は取り消せる", async ({ boot, page }) => {
   const t = await boot();
   for (const provider of ["anthropic", "openai"] as const) {
-    setHumanShare(t.db, { provider, window: provider === "anthropic" ? "session" : "primary", kept: "never" });
+    setHumanShare(t.db, { provider, window: provider === "anthropic" ? "session" : "primary", kept: "never" }, "webui", new Date(0));
   }
   observeAnthropic(t, [{ window: "session", usedPercent: 90, resetsInHours: 2 }]);
   await api(t.baseUrl, "POST", "/api/spend-down", { provider: "openai", window: "primary", active: true });

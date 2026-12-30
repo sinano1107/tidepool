@@ -152,11 +152,11 @@ describe("createNotificationTick(issue #14): quiet hours 明けの1通まとめ�
       const { db, push, clock, tick } = redBoard();
       await tick.run();
 
-      setBoardTimezone(db, "Etc/UTC"); // JST の深夜は UTC の 15:00
+      setBoardTimezone(db, "Etc/UTC", "webui", new Date(0)); // JST の深夜は UTC の 15:00
       await tick.run();
       expect(push.sent.at(-1)?.payload.body).toBe("2 questions · 0 your tasks · 0 new log entries");
 
-      setBoardTimezone(db, "Asia/Tokyo");
+      setBoardTimezone(db, "Asia/Tokyo", "webui", new Date(0));
       for (const at of [MIDNIGHT, SEVEN_AM, NOON]) {
         clock.now = at;
         await tick.run();
@@ -168,7 +168,7 @@ describe("createNotificationTick(issue #14): quiet hours 明けの1通まとめ�
       const { db, push, clock, tick } = redBoard(undefined, NOON);
       await tick.run();
 
-      setBoardTimezone(db, "Etc/UTC"); // JST の正午は UTC の 3:00
+      setBoardTimezone(db, "Etc/UTC", "webui", new Date(0)); // JST の正午は UTC の 3:00
       for (const at of [NOON, new Date(Date.UTC(2026, 0, 1, 7, 0))]) {
         clock.now = at;
         await tick.run();
@@ -256,7 +256,7 @@ describe("createNotificationTick(issue #14): quiet hours 明けの1通まとめ�
     // 15:00 で、quiet hours 外になる。wasQuietHours が前 tick の状態を tz 非依存に
     // 覚えている一方、次の isQuietHours 呼び出しは新しい tz で評価されるので、
     // 「時計が進んだのではなく tz が変わった」だけの遷移でも正しく検出されるはず。
-    setBoardTimezone(db, "Etc/UTC");
+    setBoardTimezone(db, "Etc/UTC", "webui", new Date(0));
     await tick.run();
 
     expect(push.sent).toHaveLength(1);

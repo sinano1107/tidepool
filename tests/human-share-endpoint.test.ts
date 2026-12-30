@@ -37,7 +37,7 @@ it.each([
  *  使用率 35% はそれを超え、catch-up は 10:45。 */
 async function closedBySession(kept: "always" | "awake", quietHours?: { start: string; end: string }) {
   t = await bootTidepool();
-  setHumanShare(t.db, { provider: "anthropic", window: "session", kept });
+  setHumanShare(t.db, { provider: "anthropic", window: "session", kept }, "webui", new Date(0));
   if (quietHours) await api(t.baseUrl, "POST", "/api/settings/quiet-hours", quietHours);
   const task = queueWork(t, "waits behind the session pace line");
   const resetsAt = new Date(t.clock.now().getTime() + 4 * HOUR);
@@ -59,6 +59,22 @@ it.each<["always" | "awake", string, string, unknown]>([
   ["awake", "タイムゾーン", "/api/settings/timezone", { tz: "UTC" }],
 ])("%s の窓が閉じている間に%sを変えて窓が開けば、毎時の tick を待たずに pickup される", async (kept, _, path, body) => {
   const task = await closedBySession(kept);
+  expect((await api(t.baseUrl, "POST", path, body)).status).toBe(200);
+  await vi.waitFor(() => expect(t.worker.started.map(({ id }) => id)).toEqual([task.id]));
+});
+
+it.each<[string, string, unknown]>([
+  ["取り分の残し方", SHARES, { provider: "anthropic", window: "session", kept: "always" }],
+  ["オフセット", "/api/settings/provider-pace-offsets", { provider: "anthropic", window: "session", offset: 20 }],
+  ["Quiet hours", "/api/settings/quiet-hours", { start: "23:00", end: "07:00" }],
+  ["タイムゾーン", "/api/settings/timezone", { tz: "Asia/Tokyo" }],
+  ["Spend-down の解除(行は無い)", "/api/spend-down", { provider: "anthropic", window: "session", active: false }],
+])("%sは、値が変わらない要求でも pickup の契機を撃つ(issue #296)", async (_, path, body) => {
+  const task = await closedBySession("always");
+  // 次の毎時の tick まで、使用量が下がったことを盤面は知らない
+  t.worker.scriptUsage(
+    usagePanelText({ session: { percent: 5, resetsAt: new Date(t.clock.now().getTime() + 3 * HOUR) }, week: { percent: 5, resetsAt: new Date(t.clock.now().getTime() + 27 * HOUR) } }),
+  );
   expect((await api(t.baseUrl, "POST", path, body)).status).toBe(200);
   await vi.waitFor(() => expect(t.worker.started.map(({ id }) => id)).toEqual([task.id]));
 });

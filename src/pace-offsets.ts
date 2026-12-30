@@ -1,6 +1,8 @@
 import type { Db } from "./db.js";
+import type { EventOrigin } from "./events.js";
 import { isValidOffset } from "./pace-offset-rule.js";
 import type { Provider } from "./provider.js";
+import { changeSetting } from "./setting-change.js";
 
 export interface ProviderPaceOffset {
   provider: Provider;
@@ -27,11 +29,13 @@ function defaultProviderPaceOffset(provider: Provider, window: string): number {
   return isKnownPaceOffsetTarget(provider, window) ? PROVIDER_PACE_OFFSET_DEFAULTS[provider]![window]! : 10;
 }
 
-export function setProviderPaceOffset(db: Db, value: ProviderPaceOffset): void {
-  db.prepare(
+export function setProviderPaceOffset(db: Db, { provider, window, offset }: ProviderPaceOffset, origin: EventOrigin, at: Date): void {
+  const write = db.prepare(
     `INSERT INTO provider_pace_offsets (provider, window, offset) VALUES (?, ?, ?)
      ON CONFLICT(provider, window) DO UPDATE SET offset = excluded.offset`,
-  ).run(value.provider, value.window, value.offset);
+  );
+  const read = () => ({ kind: "pace_offset_changed" as const, provider, window, offset: getProviderPaceOffset(db, provider, window) });
+  changeSetting(db, read, () => write.run(provider, window, offset), origin, at);
 }
 
 /** 既知の組ごとの実効値(保存値か既定値)。表に無い組の行は返さない。 */

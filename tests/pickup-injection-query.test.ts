@@ -57,7 +57,7 @@ it.each([
   [
     "表示言語 English の盤面で人間が登録した task",
     (t: Tidepool) => {
-      setDisplayLanguage(t.db, "English");
+      setDisplayLanguage(t.db, "English", "webui", new Date(0));
       return queueWork(t, "人間");
     },
   ],

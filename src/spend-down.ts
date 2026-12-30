@@ -1,5 +1,7 @@
+import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
+import { appendEvent, type EventOrigin } from "./events.js";
 import type { Provider } from "./provider.js";
 
 /** Spend-down の対象になる「Provider × ウィンドウ」の既知の組(ADR 0143 決定1・2)。
@@ -47,21 +49,32 @@ function storedWindow(db: Db, provider: Provider, window: string): { resetsAt: D
  *  最新の観測で開いている窓(今がその reset より前)に結び、そうでなければ未確定にする。表示の reset を
  *  過ぎて許容幅の内の arm は、どちらの窓のつもりか分からないので拒む(ADR 0260 決定4)—— 観測不能の観測に
  *  保存された窓の行でも拒む。結ぶのは観測済みの窓だけ(決定1)。 */
-export function setSpendDown(db: Db, provider: Provider, window: string, now: Date): void {
+export function setSpendDown(db: Db, provider: Provider, window: string, origin: EventOrigin, now: Date): void {
   const stored = storedWindow(db, provider, window);
   if (stored && stored.resetsAt <= now && now.getTime() < stored.resetsAt.getTime() + WINDOW_TOLERANCE_MS) {
     throw new DomainError("window is resetting; arm again after the new window opens");
   }
   const resetsAt = stored?.observed && now < stored.resetsAt ? stored.resetsAt.toISOString() : null;
-  db.prepare(
-    `INSERT INTO spend_down_state (provider, window, activated_at, resets_at) VALUES (?, ?, ?, ?)
-     ON CONFLICT(provider, window) DO UPDATE SET
-       activated_at = excluded.activated_at, resets_at = excluded.resets_at`,
-  ).run(provider, window, now.toISOString(), resetsAt);
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO spend_down_state (provider, window, activated_at, resets_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(provider, window) DO UPDATE SET
+         activated_at = excluded.activated_at, resets_at = excluded.resets_at`,
+    ).run(provider, window, now.toISOString(), resetsAt);
+    const payload = { kind: "spend_down_changed", provider, window, change: "armed", resets_at: resetsAt } as const;
+    appendEvent(db, { taskId: null, actorId: HUMAN_ACTOR_ID, origin, payload, at: now });
+  })();
 }
 
-export function clearSpendDown(db: Db, provider: Provider, window: string): void {
-  db.prepare("DELETE FROM spend_down_state WHERE provider = ? AND window = ?").run(provider, window);
+export function clearSpendDown(db: Db, provider: Provider, window: string, origin: EventOrigin, at: Date): void {
+  db.transaction(() => {
+    const cleared = db.prepare("DELETE FROM spend_down_state WHERE provider = ? AND window = ? RETURNING resets_at").get(provider, window) as
+      | { resets_at: string | null }
+      | undefined;
+    if (!cleared) return;
+    const payload = { kind: "spend_down_changed", provider, window, change: "cleared", ...cleared } as const;
+    appendEvent(db, { taskId: null, actorId: HUMAN_ACTOR_ID, origin, payload, at });
+  })();
 }
 
 export function getSpendDown(db: Db): SpendDownState {
@@ -108,23 +121,28 @@ export function isSpendDownActive(
 
 /** 失効の後始末(ADR 0260 決定2): 結んだ窓と別の窓が観測されたら、その (provider, window) の行を消し、
  *  未確定の行は reset が arm より後の窓に結ぶ —— どちらも当たりと同じ述語で決める。観測に現れない窓
- *  (Idle・観測不能)の行は残す —— 当たる線が無いので無害。 */
+ *  (Idle・観測不能)の行は残す —— 当たる線が無いので無害。`at` は盤面が気づいた時刻(ADR 0550 決定2)。 */
 export function expireSpendDown(
   db: Db,
-  observation: { provider: Provider; windows: Array<{ window: string; resetsAt: Date }> },
+  { provider, windows }: { provider: Provider; windows: Array<{ window: string; resetsAt: Date }> },
+  at: Date,
 ): void {
   const state = getSpendDown(db);
-  for (const window of observation.windows) {
-    const armed = (state as LooseSpendDownState)[observation.provider]?.[window.window];
-    if (!armed) continue;
-    if (!isSpendDownActive(state, observation.provider, window.window, window.resetsAt)) {
-      if (armed.resetsAt) clearSpendDown(db, observation.provider, window.window);
-    } else if (!armed.resetsAt) {
-      db.prepare("UPDATE spend_down_state SET resets_at = ? WHERE provider = ? AND window = ?").run(
-        window.resetsAt.toISOString(),
-        observation.provider,
-        window.window,
-      );
+  const event = { taskId: null, actorId: BOARD_ACTOR_ID, origin: "board", at } as const;
+  db.transaction(() => {
+    for (const { window, resetsAt } of windows) {
+      const armed = (state as LooseSpendDownState)[provider]?.[window];
+      if (!armed) continue;
+      const observed = resetsAt.toISOString();
+      if (!isSpendDownActive(state, provider, window, resetsAt)) {
+        if (!armed.resetsAt) continue;
+        db.prepare("DELETE FROM spend_down_state WHERE provider = ? AND window = ?").run(provider, window);
+        const bound = armed.resetsAt.toISOString();
+        appendEvent(db, { ...event, payload: { kind: "spend_down_changed", provider, window, change: "expired", resets_at: bound, observed_resets_at: observed } });
+      } else if (!armed.resetsAt) {
+        db.prepare("UPDATE spend_down_state SET resets_at = ? WHERE provider = ? AND window = ?").run(observed, provider, window);
+        appendEvent(db, { ...event, payload: { kind: "spend_down_changed", provider, window, change: "bound", resets_at: observed } });
+      }
     }
-  }
+  })();
 }
