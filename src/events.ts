@@ -408,6 +408,11 @@ export type EventPayload =
   // 着地そのもの(`pr_opened` / `nothing_to_land`)は question が指すタスクの側に
   // 残っているので、この行は payload を持たない
   | { kind: "pr_promotion_observed" }
+  // ADR 0549 決定4: 無人 merge の tick か10分ごとの走査が、続く失敗を問う昇格失敗の question `question_id` を根に立てた —— 盤面が回答なしで閉じてよいのは、
+  // この印のある question だけ。根に刻む
+  | { kind: "landing_failure_asked"; question_id: string }
+  // その question を回答なしで閉じた —— PR を失敗せずに処理し終えたか、PR が無人 merge のキューと走査から外れた(ADR 0549 決定4)。question 自身に刻む
+  | { kind: "landing_failure_over" }
   // ADR 0482 決定5: 作業台へ倒れた根の開いている作業台の question を、人間が conflict を外で扱ったという観測(外の merge・close、外で動いて conflict の
   // 無くなった head)で閉じた —— `task/<root>` の専有が解ける(ADR 0503 決定2)。question 自身に刻む
   | { kind: "conflict_settled_outside_observed"; observed: PrOutsideChange }

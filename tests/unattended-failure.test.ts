@@ -358,44 +358,46 @@ it.each<[Stage, string, string, Record<string, string>]>([
 });
 
 it.each<[Stage, string, string, Record<string, string>]>([
-  ["autoMergeTick", "無人 merge の tick", "logged", {
-    "名前の場所の側の失敗": "logged(決定 0229 決定1)",
-    "git の道具の失敗": "logged(決定 0229 決定1)",
-    "host の失敗": "logged(決定 0229 決定1)",
+  ["autoMergeTick", "無人 merge の tick", "rootFailure", {
+    "名前の場所の側の失敗": "rootFailure(決定 0549 決定3)",
+    "git の道具の失敗": "rootFailure(決定 0549 決定3)",
+    "host の失敗": "rootFailure(決定 0549 決定3)",
     "remote の側の失敗": "gitHubFailure(決定 0549 決定3)",
     "止まりを立て済みの失敗": "nextTick(決定 0549 決定3)",
-    "drift": "logged(写し #5112)",
+    "drift": "rootFailure(決定 0549 決定3)",
     "repo の食い違い": "stopRoot(決定 0399 決定5)",
     "宣言が覚えた repo と違う失敗": "nextTick(決定 0378 決定8)",
     "gh の版の不一致": "nextTick(決定 0402 決定3)",
-    "宣言と実態のずれ": "logged(写し #5112)",
-    "どの族にも属さない失敗": "logged(決定 0229 決定1)",
+    "宣言と実態のずれ": "rootFailure(決定 0549 決定3)",
+    "どの族にも属さない失敗": "rootFailure(決定 0549 決定3)",
   }],
-  ["outsideScan", "merge question と external の走査", "logged", {
+  ["outsideScan", "merge question と external の走査", "rootFailure", {
+    "git の道具の失敗": "rootFailure(決定 0549 決定6)",
+    "host の失敗": "rootFailure(決定 0549 決定6)",
     "remote の側の失敗": "gitHubFailure(決定 0549 決定6)",
     "止まりを立て済みの失敗": "nextTick(決定 0549 決定3)",
-    "drift": "logged(写し #5112)",
+    "drift": "rootFailure(決定 0549 決定6)",
     "repo の食い違い": "stopRoot(決定 0399 決定5)",
     "宣言が覚えた repo と違う失敗": "nextTick(決定 0378 決定8)",
     "gh の版の不一致": "nextTick(決定 0549 決定3)",
-    "宣言と実態のずれ": "logged(写し #5112)",
-    "どの族にも属さない失敗": "logged(決定 0229 決定1)",
+    "宣言と実態のずれ": "rootFailure(決定 0549 決定6)",
+    "どの族にも属さない失敗": "rootFailure(決定 0549 決定6)",
   }],
-  ["autoMergeFire", "無人 merge を撃つ手", "promotionFailure", {
+  ["autoMergeFire", "無人 merge を撃つ手", "rootFailure", {
     "remote の側の失敗": "passOn(決定 0549 決定4)",
     "止まりを立て済みの失敗": "passOn(決定 0444 決定4)",
-    "drift": "promotionFailure(決定 0545 決定4)",
+    "drift": "rootFailure(決定 0549 決定4)",
     "repo の食い違い": "passOn(決定 0399 決定5)",
     "宣言が覚えた repo と違う失敗": "passOn(決定 0378 決定8)",
     "gh の版の不一致": "passOn(決定 0402 決定3)",
-    "宣言と実態のずれ": "promotionFailure(決定 0545 決定4)",
-    "どの族にも属さない失敗": "promotionFailure(決定 0433 決定8)",
+    "宣言と実態のずれ": "rootFailure(決定 0549 決定4)",
+    "どの族にも属さない失敗": "rootFailure(決定 0549 決定4)",
   }],
-  ["mergeReferenceCheck", "merge の直前の履歴の検査", "promotionFailure", {
-    "git の道具の失敗": "promotionFailure(決定 0545 決定1)",
-    "host の失敗": "promotionFailure(写し #5073)",
-    "読めない checkout": "promotionFailure(決定 0545 決定1)",
-    "どの族にも属さない失敗": "promotionFailure(決定 0433 決定8)",
+  ["mergeReferenceCheck", "merge の直前の履歴の検査", "rootFailure", {
+    "git の道具の失敗": "rootFailure(決定 0549 決定4)",
+    "host の失敗": "rootFailure(決定 0549 決定4)",
+    "読めない checkout": "rootFailure(決定 0549 決定4)",
+    "どの族にも属さない失敗": "rootFailure(決定 0549 決定4)",
   }],
   ["ciRerun", "CI の run の再実行", "logged", {
     "remote の側の失敗": "logged(決定 0549 決定3)",

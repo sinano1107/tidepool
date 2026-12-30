@@ -4,7 +4,18 @@ import { FAILURE_QUESTION_AFTER, openQuarantineQuestion, registerQuarantine } fr
 import { settleQuestionAsObserved } from "./tasks.js";
 import { loggedAs, settleFailure } from "./unattended-failure.js";
 
-type FailedCall = { at: Date; message: string };
+type FailedPass = { at: Date; message: string };
+/** 成功を挟まずに続いている、1つの PR の失敗(ADR 0549 決定3)。 */
+export type FailureStreak = { first: FailedPass; latest: FailedPass; count: number };
+
+export function extendStreak(streak: FailureStreak | undefined, cause: unknown, at: Date): FailureStreak {
+  const latest = { at, message: cause instanceof Error ? cause.message : String(cause) };
+  return { first: streak?.first ?? latest, latest, count: (streak?.count ?? 0) + 1 };
+}
+export const isPastQuestionLine = ({ first, latest }: FailureStreak): boolean => latest.at.getTime() - first.at.getTime() >= FAILURE_QUESTION_AFTER;
+/** `failed` が、何回・いつから落ちているかと、最初と最新の原因。 */
+export const describeStreak = (failed: string, { first, latest, count }: FailureStreak): string =>
+  `${failed} ${count} times since ${first.at.toISOString()} with no success in between.\n\nFirst failure: ${first.message}\n\nLatest failure: ${latest.message}`;
 
 /** 続く PR の読みの失敗(GLOSSARY.md「Quarantine」/ ADR 0549 決定3・4)の計測と question。計測は PR の根ごとに memory に持つ —— repo でまとめると、読めない
  *  1つの PR が、ほかの PR が読めることで隠れる。どの口も投げない: question の失敗は tick を落とさない(ADR 0229 決定1)。 */
@@ -21,7 +32,7 @@ export interface PrReadFailures {
 
 export function createPrReadFailures(db: Db, clock: Clock): PrReadFailures {
   /** 失敗中の PR。`streak` は続いている失敗で、処理を試さずに待った後は無い。 */
-  const failing = new Map<string, { repo: string; streak?: { first: FailedCall; count: number } }>();
+  const failing = new Map<string, { repo: string; streak?: FailureStreak }>();
   const quietly = (write: () => void) => {
     try {
       write();
@@ -44,21 +55,13 @@ export function createPrReadFailures(db: Db, clock: Clock): PrReadFailures {
   };
   return {
     failed(root, prNumber, repo, cause) {
-      const latest = { at: clock.now(), message: cause instanceof Error ? cause.message : String(cause) };
       // 宣言の repo が変われば、前の repo の question の失敗ではなくなる
       if (failing.has(root) && failing.get(root)!.repo !== repo) forget(root);
-      const { first, count } = failing.get(root)?.streak ?? { first: latest, count: 0 };
-      failing.set(root, { repo, streak: { first, count: count + 1 } });
-      if (latest.at.getTime() - first.at.getTime() < FAILURE_QUESTION_AFTER) return;
+      const streak = extendStreak(failing.get(root)?.streak, cause, clock.now());
+      failing.set(root, { repo, streak });
+      if (!isPastQuestionLine(streak)) return;
       quietly(() =>
-        registerQuarantine(
-          db,
-          "prReadFailure",
-          repo,
-          `The board's GitHub calls for PR #${prNumber} of ${repo} have failed ${count + 1} times since ${first.at.toISOString()} with no success in between.\n\n` +
-            `First failure: ${first.message}\n\nLatest failure: ${latest.message}`,
-          latest.at,
-        ));
+        registerQuarantine(db, "prReadFailure", repo, describeStreak(`The board's GitHub calls for PR #${prNumber} of ${repo} have failed`, streak), streak.latest.at));
     },
     read(root, repo) {
       forget(root);

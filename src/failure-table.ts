@@ -481,8 +481,8 @@ const REF_CHECK_SHARED = {
 const REF_BASELINE = {
   /** The landing's ref check. `placeQuarantine` gives the failure itself as the reason, `unverifiedQuarantine` says that the refs could not be
    *  verified; a check that failed before the open keeps the gate's wrapper as its reason under both. `rootFailure` stops no place: the
-   *  convergence turns it into the root's promotion failure question, the auto-merge tick only logs it and keeps the PR queued (ADR 0229 決定1;
-   *  #5077 asks again), and a human door refuses. */
+   *  convergence turns it into the root's promotion failure question, the auto-merge tick keeps the PR queued and asks the same once it lasts (ADR 0549
+   *  決定3), and a human door refuses. */
   landingRefCheck: {
     ...REF_CHECK_SHARED,
     host: decided("rootFailure", "0545 決定2"),
@@ -597,8 +597,8 @@ const WRITE_TARGET_PASS = {
 /** The landing's ticks. Whatever failed is met again by the next tick. */
 const LANDING_TICKS = {
   /** The auto-merge tick, over one queued PR, which stays queued. `nextTick` says nothing: what stopped the PR has its own question.
-   *  `gitHubFailure` is logged and counted, and asks on the declared repo once it lasts (`pr-read-failures.ts`). A failure of the read of the PR's state,
-   *  and one that its own step has logged, comes here too, and the hand does not log it. */
+   *  `gitHubFailure` and `rootFailure` are logged and counted, and ask once they last: on the declared repo (`pr-read-failures.ts`), and on the root. A failure
+   *  of the read of the PR's state, one that its own step has logged, and one of the merge section come here too, and the hand does not log them. */
   autoMergeTick: {
     remoteSide: decided("gitHubFailure", "0549 決定3"),
     declaredRepo: decided("stopRoot", "0399 決定5"),
@@ -606,27 +606,25 @@ const LANDING_TICKS = {
     rememberedRepo: decided("nextTick", "0378 決定8"),
     ghVersion: decided("nextTick", "0402 決定3"),
     stopRaised: decided("nextTick", "0549 決定3"),
-    ...cells(copied("logged", 5112), "drift", "remoteMismatch"),
-    // #5077 asks again whether these reach a human
-    unclassified: decided("logged", "0229 決定1"),
-    ...cells(unreached("logged"), ...notMetByGitHubCalls),
-    // Fetching the protected branch's tip, asking whether the PR's head holds it, and trying their merge: ADR 0229 決定1 keeps a failure it does not sort
-    // inside its PR, logged and still queued
-    ...cells(decided("logged", "0229 決定1"), "namedPlaceSide", "gitTool", "host"),
+    ...cells(unreached("rootFailure"), ...notMetByGitHubCalls),
+    // `namedPlaceSide`, `gitTool` and `host`: fetching the protected branch's tip, asking whether the PR's head holds it, and trying their merge
+    ...cells(decided("rootFailure", "0549 決定3"), "namedPlaceSide", "gitTool", "host", "drift", "remoteMismatch", "unclassified"),
   },
   /** The outside-merge tick's scans, each over one PR: the changes a resolver or a workbench waits on, the open merge questions, the `external` PRs,
-   *  and the PRs of abandoned roots. The destinations are as in `autoMergeTick`. */
+   *  and the PRs of abandoned roots. The destinations are as in `autoMergeTick`, but `rootFailure` counts only the `external` PRs that no resolver or
+   *  workbench waits on: the others have a receiver, and are only logged. */
   outsideScan: {
     remoteSide: decided("gitHubFailure", "0549 決定6"),
     declaredRepo: decided("stopRoot", "0399 決定5"),
     // The check that throws it stopped the workspace
     rememberedRepo: decided("nextTick", "0378 決定8"),
     ...cells(decided("nextTick", "0549 決定3"), "ghVersion", "stopRaised"),
-    ...cells(copied("logged", 5112), "drift", "remoteMismatch"),
-    unclassified: decided("logged", "0229 決定1"),
-    ...cells(unreached("logged"), ...notMetByGitHubCalls),
+    ...cells(unreached("rootFailure"), ...notMetByGitHubCalls),
+    // `gitTool` and `host`: comparing the content of the head whose CI is red
+    ...cells(decided("rootFailure", "0549 決定6"), "gitTool", "host", "drift", "remoteMismatch", "unclassified"),
   },
-  /** The merge itself: gh's token and version, and the last synchronous section. `passOn` goes to `autoMergeTick`. gh's own failure to merge becomes
+  /** The merge itself: gh's token and version, and the last synchronous section. `passOn` goes to `autoMergeTick`, and so does `rootFailure`, which is not
+   *  logged. gh's own failure to merge becomes
    *  the `merge_failed` question: the catch tells it by its type (`GhProcessError`) before it asks here. */
   autoMergeFire: {
     remoteSide: decided("passOn", "0549 決定4"),
@@ -634,17 +632,14 @@ const LANDING_TICKS = {
     declaredRepo: decided("passOn", "0399 決定5"),
     rememberedRepo: decided("passOn", "0378 決定8"),
     ghVersion: decided("passOn", "0402 決定3"),
-    ...cells(decided("promotionFailure", "0545 決定4"), "drift", "remoteMismatch"),
-    unclassified: decided("promotionFailure", "0433 決定8"),
-    ...cells(unreached("promotionFailure"), ...notMetByGitHubCalls),
+    ...cells(decided("rootFailure", "0549 決定4"), "drift", "remoteMismatch", "unclassified"),
+    ...cells(unreached("rootFailure"), ...notMetByGitHubCalls),
   },
-  /** Inspecting the commits' references in that synchronous section, before gh merges. */
+  /** Inspecting the commits' references in that synchronous section, before gh merges. `rootFailure` as in `autoMergeFire`. */
   mergeReferenceCheck: {
-    ...cells(decided("promotionFailure", "0545 決定1"), "gitTool", "checkoutUnreadable"),
-    host: copied("promotionFailure", 5073),
-    unclassified: decided("promotionFailure", "0433 決定8"),
+    ...cells(decided("rootFailure", "0549 決定4"), "gitTool", "host", "checkoutUnreadable", "unclassified"),
     ...cells(
-      unreached("promotionFailure"),
+      unreached("rootFailure"),
       "namedPlaceSide", "remoteSide", "copyOverLimit", "stopRaised", "refsMoved", "drift", "declaredRepo", "rememberedRepo", "ghVersion", "firstCaptureRefused",
       "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "remoteMismatch", "belongingMark",
     ),

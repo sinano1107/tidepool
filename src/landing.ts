@@ -18,7 +18,7 @@ import {
 } from "./events.js";
 import { type ConflictedPath, diffTreeEntries, git, isAncestor, keepAroundRef, overlapsAnyOf, refsOrAbsent, requiredRef, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
 import {
-  type CommitChecks, cancelledChecks, ciRepairVerdict, ciStatusOf, codeFailures, commitCiVerdict, type FoundPr, forkPrCredentialRefusal, GhProcessError, type GitHubClient, isPursuedCiRed, type PrCheck, type PrHeadRef, 
+  type CommitChecks, cancelledChecks, ciRepairVerdict, ciStatusOf, codeFailures, commitCiVerdict, type FoundPr, forkPrCredentialRefusal, GhProcessError, type GitHubClient, gitHubSide, isPursuedCiRed, type PrCheck, type PrHeadRef, 
   type ProtectedBranchWaitReason, type PrStateRead, RunRerunRefusedError, UnreadCommentIdError,
 } from "./github.js";
 import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, RemoteSideError, workspaceNetworkDestination } from "./github-auth.js";
@@ -28,7 +28,7 @@ import { attribution, type VerbAuthor } from "./github-verbs.js";
 import { type HumanMergePathReview, humanMergePathChanges } from "./human-merge-paths.js";
 import { changedInstructionFiles, judgedTip } from "./instruction-stop.js";
 import { declaredProtectedBranchRef, exactProtectedBranchRef, isRemoteBacked, taskIdOfBranch } from "./pickup-predicates.js";
-import { createPrReadFailures } from "./pr-read-failures.js";
+import { createPrReadFailures, describeStreak, extendStreak, type FailureStreak, isPastQuestionLine } from "./pr-read-failures.js";
 import { openQuarantineQuestion, openQuarantineValues, parseWorkspaceContainmentValue, type QuarantineKind, quarantineAgent } from "./quarantine.js";
 import { type PrMergeQuestionContent, type PrMergeReason, type QuestionColumns, type QuestionKind, questionKindOf } from "./question-kind.js";
 import type { AuthorityProfile, InvalidAgentDefinitionError, MergeDial, RegistryCandidates, UnknownAgentError } from "./registry.js";
@@ -73,6 +73,7 @@ import {
   mergeQuestionWasReplaced,
   namedMergeReferenceDigest,
   nextCatchUpReceiver,
+  openAskedLandingFailures,
   openLandingWorkbenchesUnder,
   openPrPromotionQuestionIds,
   openWorkbenchQuestionIds,
@@ -379,19 +380,22 @@ export function landingBlock(db: Db, taskId: string, duringPromotion = false): L
   return objections > 0 ? { kind: "objections", count: objections } : null;
 }
 
-/** 無人 merge のキューに PR を残した、とその理由。 */
-type Kept = { kind: "kept"; reason: QueueReason };
+/** 無人 merge のキューに PR を残した、とその理由。`stopped` は、着地の門か自分の question を持つ停止で止まり、処理を試していない(ADR 0549 決定3)。 */
+type Kept = { kind: "kept"; reason: QueueReason; stopped?: true };
 /** ADR 0549 決定1: 無人 merge の tick が PR 1件を処理した結果 —— 決着した、人間に渡した、残した(理由)のどれか。 */
 type QueuedPrResult = { kind: "settled" | "handed_over" } | Kept;
 const waiting = (wait: QueueWait): Kept => ({ kind: "kept", reason: { waiting: wait } });
+const stoppedAt = (wait: QueueWait): Kept => ({ ...waiting(wait), stopped: true });
 const failing = (failure: QueueFailure): Kept => ({ kind: "kept", reason: { failing: failure } });
+/** 処理の途中の手が落ちた。原因の行き先は呼び手の段が決める(ADR 0549 決定3)。 */
+type StepFailed = { kind: "failed"; failure: QueueFailure; cause: unknown };
 
 /** 着地の門が閉じていれば、キューの PR がそれを待つ理由。門を閉じているのが CI 修理子か受け手だけなら、門でなくそれを名指す。 */
 function keptByGate(db: Db, rootId: string): Kept | undefined {
   const block = landingBlock(db, rootId);
   if (!block) return undefined;
-  if (block.kind === "live_receivers") return waiting(openLandingWorkbenchesUnder(db, rootId, false).length > 0 ? "question" : "conflict");
-  return waiting(block.kind === "attached_children" && block.count === 1 && unsettledCiRepairOf(db, rootId) ? "ci_repair" : "landing_gate");
+  if (block.kind === "live_receivers") return stoppedAt(openLandingWorkbenchesUnder(db, rootId, false).length > 0 ? "question" : "conflict");
+  return stoppedAt(block.kind === "attached_children" && block.count === 1 && unsettledCiRepairOf(db, rootId) ? "ci_repair" : "landing_gate");
 }
 
 export class LandingRefCheckError extends DomainError {}
@@ -473,9 +477,9 @@ function hasContentLeftBehind(
 }
 
 /** `hasContentLeftBehind` のとき、キューの PR が残る理由 —— 比べられないことは、積み残しでなく失敗と言う。 */
-function keptByContent(db: Db, workspace: WorkspaceConfig, taskId: string, candidate: string | undefined, writer: CandidateWriter): Kept | undefined {
+function keptByContent(db: Db, workspace: WorkspaceConfig, taskId: string, candidate: string | undefined, writer: CandidateWriter): Kept | StepFailed | undefined {
   const left = tryRead("contentLeftBehind", () => contentLeftBehindLocally(db, workspace, taskId, candidate, writer));
-  if (!left.ok) return failing("head_uncomparable");
+  if (!left.ok) return { kind: "failed", failure: "head_uncomparable", cause: left.reason };
   return left.value.length > 0 ? waiting("content_left_behind") : undefined;
 }
 
@@ -970,6 +974,7 @@ export function* resolverPickupAwaits(db: Db, named: WorkspaceConfig, resolver: 
 const QUESTION_RECORDED_SQL = Object.keys({
   auto_merge_requeued: true,
   pr_promotion_observed: true,
+  landing_failure_over: true,
   conflict_settled_outside_observed: true,
   task_branch_lost_observed: true,
   pair_retired_observed: true,
@@ -1198,9 +1203,9 @@ export interface Landing {
   /** ADR 0225 の Status 追記: 印を持つ手が、昇格の断念を今受けても PR を push か merge しうるか —— そうなら断念の回答を拒む。無人 merge の tick は gh の
    *  merge を撃つ直前に断念を読み直すので、撃つまでは拒まない。 */
   refusesAbandon(rootId: string): boolean;
-  /** ADR 0227 の Status 追記: merge question への回答の処理の始まりを覚え、終わりを言う関数を返す —— 処理中の question を、遅い走査は閉じてキューに
-   *  戻さない。処理中の印(`takeInFlightMark`)と違い、回答も執行も拒まない。 */
-  beginMergeAnswer(questionId: string): () => void;
+  /** ADR 0227 の Status 追記 / ADR 0549 決定4: merge question か昇格失敗の question への回答の処理の始まりを覚え、終わりを言う関数を返す —— 処理中の
+   *  question を、tick と走査は観測で閉じない。処理中の印(`takeInFlightMark`)と違い、回答も執行も拒まない。 */
+  beginAnswer(questionId: string): () => void;
   /** 収束がその workspace の根を着地させている間(根ごとの着地の入口から出口まで)、その根の id。読むだけ —— give-up の受理が拒むための口
    *  (ADR 0407 決定2 追記、#3732)。 */
   landingRootIn(workspace: string): string | undefined;
@@ -1335,6 +1340,15 @@ export function registerPrPromotionFailureQuestion(
   })();
 }
 
+/** ADR 0549 決定3〜5: 無人 merge の tick か10分ごとの走査で、GitHub の側でない失敗が続く PR の根に昇格失敗の question を立て、盤面が閉じてよい印を同じ
+ *  transaction で根に刻む。 */
+function registerLandingFailureQuestion(db: Db, task: Task, purpose: string, now: Date): void {
+  db.transaction(() => {
+    const { id } = registerPrPromotionQuestion(db, task, `PR promotion failed: ${task.title}`, purpose, now, null, "tick_failure");
+    appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "landing_failure_asked", question_id: id }, at: now });
+  })();
+}
+
 /** ADR 0503 決定2・3: 追いつきの作業台の question が (`task/<root>`, `protectedRef`) を名指し、`task/<root>` の専有を始める記録。 */
 function recordCatchUpFall(db: Db, root: string, question: string, protectedRef: string, agreedHead: string | undefined, now: Date): void {
   appendEvent(db, {
@@ -1367,10 +1381,10 @@ function registerPrPromotionQuestion(
   purpose: string,
   now: Date,
   tip: string | null,
-  /** 立った理由の印: repo の食い違い(ADR 0456 決定3)か積み残し(ADR 0492 決定4)。 */
-  mark?: "repo_mismatch" | "left_behind",
+  /** 立った理由: repo の食い違い(ADR 0456 決定3)と積み残し(ADR 0492 決定4)は question に印を残し、tick か走査の続く失敗は断念を出さない(ADR 0549 決定5)。 */
+  mark?: "repo_mismatch" | "left_behind" | "tick_failure",
 ): Task {
-  const options = promotionFailureOptions(db, task.id, mark === "repo_mismatch");
+  const options = mark === "tick_failure" ? [PR_PROMOTION_FAILURE_OPTIONS[0], END_LANDING_OPTION] : promotionFailureOptions(db, task.id, mark === "repo_mismatch");
   return registerTask(
     db,
     {
@@ -1950,17 +1964,17 @@ export async function staleCiPair(
  *  届かなかった呼び出しの原因(`unreached`、question の無い失敗は log に出した)を返す。`subject` は log が名指す、再実行を求めたもの。 */
 async function rerunRuns(
   github: GitHubClient, workspace: WorkspaceConfig, runIds: string[], subject: string, record: (accepted: string[]) => void = () => {},
-): Promise<{ refused: string[]; unreached: unknown[] }> {
+): Promise<{ refused: Map<string, RunRerunRefusedError>; unreached: unknown[] }> {
   const reruns = await Promise.allSettled(runIds.map((runId) => github.rerunFailedJobs({ workspace }, runId)));
   record(runIds.filter((_, i) => reruns[i]!.status === "fulfilled"));
-  const refused: string[] = [];
+  const refused = new Map<string, RunRerunRefusedError>();
   const unreached: unknown[] = [];
   reruns.forEach((rerun, i) => {
     if (rerun.status === "fulfilled") return;
     settleFailure("ciRerun", rerun.reason, {
       nextTick: ({ error }) => void unreached.push(error),
       logged: ({ error }) => {
-        if (error instanceof RunRerunRefusedError) refused.push(runIds[i]!);
+        if (error instanceof RunRerunRefusedError) refused.set(runIds[i]!, error);
         else unreached.push(error);
         console.error(`[landing] GitHub did not rerun run ${runIds[i]}'s failed jobs for ${subject}; the next tick retries:`, error);
       },
@@ -1991,13 +2005,13 @@ export async function rerunFreshRuns(
     });
   });
   const { refused, unreached } = await rerunRuns(github, workspace, fresh, subject, record);
-  return { spent: [...spent, ...refused], unreached: [...unread, ...unreached] };
+  return { spent: [...spent, ...refused.keys()], unreached: [...unread, ...unreached] };
 }
 
 type CiRedFall = Omit<Extract<TaskScopedPayload, { kind: "ci_red_fell" }>, "kind">;
-/** CI の赤を追う手が途中で退いた —— PR が呼び手の面を離れたか、残る理由(キューの tick だけが読む)か、run の再実行の依頼が届かなかった。`cause` は、
- *  question の無い失敗なら log に出してあり、行き先は呼び手の段が決める。 */
-type CiPursuitStopped = { kind: "left_surface" } | Kept | { kind: "unreached"; cause: unknown };
+/** CI の赤を追う手が途中で退いた —— PR が呼び手の面を離れたか、残る理由(キューの tick だけが読む)か、head の内容の比較か run の再実行の依頼が落ちた
+ *  (再実行の、question の無い失敗は log に出してある)。 */
+type CiPursuitStopped = { kind: "left_surface" } | Kept | StepFailed;
 
 /** ADR 0394 決定3: question が問うていない外の部分への `merge` の回答の拒否 —— 今の外の部分で question を立て直し(決定2)、足された commit
  *  (`lastPushed..head`、ADR 0387 決定2 と同じ範囲)と立て直した question を名指す文を返す。呼び手はそれを投げる(立て直しは残る)。
@@ -2285,33 +2299,74 @@ export function createLanding(deps: LandingDeps): Landing {
     for (const root of stopped) if (!failed.has(root)) prReads.reset(root);
     for (const root of read) if (!failed.has(root)) prReads.read(root, repoOfRoot(root));
   };
+  // ADR 0549 決定3: GitHub の側でない失敗の計測、根ごと。`since` は最初の失敗の時の最新の event —— その後に受理された `retry` は計測を戻す
+  const landingFailures = new Map<string, FailureStreak & { since: number }>();
+  /** 計測と question の手は投げない —— 落ちても tick を落とさない(ADR 0229 決定1)。 */
+  const quietly = (hand: () => void) => {
+    try {
+      hand();
+    } catch (error) {
+      settleFailure("convergenceHand", error, loggedAs("could not raise or settle the question about a PR that keeps failing"));
+    }
+  };
+  /** ADR 0549 決定3: 根 `root` の PR の処理が、GitHub の側でない失敗で落ちた。最初の失敗から10分以上で、その根に昇格失敗の question も、同じ原因を持ちうる
+   *  registry か workspace の止まりの question も開いていなければ、question を立てる。着地の門は読まない —— 走査は門が閉じていても PR を読む。 */
+  const countLandingFailure = (root: string, prNumber: number, cause: unknown) => quietly(() => {
+    const known = landingFailures.get(root);
+    const continued = known && !retryAcceptedSince(deps.db, root, known.since) ? known : undefined;
+    const streak = { ...extendStreak(continued, cause, deps.clock.now()), since: continued?.since ?? latestEventId(deps.db) };
+    landingFailures.set(root, streak);
+    if (!isPastQuestionLine(streak) || openPrPromotionQuestionIds(deps.db, root).length > 0) return;
+    const task = getTask(deps.db, root)!;
+    if (registryUnreadableOpen(deps.db) || quarantinedRoot(quietlyResolved(task)?.name)) return;
+    const purpose = `${describeStreak(`The board's handling of PR #${prNumber} of completed task "${task.title}" has failed`, streak)}\n\n` +
+      "The board keeps trying, and closes this question without an answer once it succeeds.";
+    registerLandingFailureQuestion(deps.db, task, purpose, streak.latest.at);
+  });
+  /** 盤面が閉じてよい question(`openAskedLandingFailures`)のうち、根が `over` のものを観測で閉じる(ADR 0549 決定4)。人間が答えている途中のものは閉じない。
+   *  閉じたら、止まっていた push を撃つために収束を頼む。 */
+  const closeLandingFailures = (requestConvergence: () => void, over: (root: string) => boolean) => quietly(() => {
+    for (const { id, root } of openAskedLandingFailures(deps.db)) {
+      if (!over(root) || isBeingAnswered(id)) continue;
+      settleQuestionAsObserved(deps.db, id, { kind: "landing_failure_over" }, deps.clock.now());
+      requestConvergence();
+    }
+  });
+  /** 根 `root` の PR を、失敗せずに処理し終えた。 */
+  const handled = (root: string, requestConvergence: () => void) => {
+    landingFailures.delete(root);
+    closeLandingFailures(requestConvergence, (asked) => asked === root);
+  };
   /** The execution of the `outsideScan` stage, shared by the scans' catches: `scan` names the one that failed, or is null for a failure that is not
-   *  logged here, and `open` says whether the record it scans is still open. */
-  const outsideScan = (pass: GitHubPass, root: string, prNumber: number, scan: string | null, open = () => true) => {
+   *  logged here, `open` says whether the record it scans is still open, and `asks` whether a failure that lasts asks on the root (ADR 0549 決定6). */
+  const outsideScan = (pass: GitHubPass, root: string, prNumber: number, scan: string | null, { open, asks }: { open?: () => boolean; asks?: () => boolean } = {}) => {
     const logged = ({ error }: Failure) => {
       if (scan !== null) console.error(`[landing] ${scan}:`, error);
     };
     return {
       stopRoot: ({ cause }: Failure) => {
         pass.stopped.add(root);
-        if (!isMarked(root) && open()) stopForRepoMismatch(root, cause as DeclaredRepoMismatchError, deps.clock.now());
+        if (!isMarked(root) && open?.() !== false) stopForRepoMismatch(root, cause as DeclaredRepoMismatchError, deps.clock.now());
       },
       nextTick: () => void pass.stopped.add(root),
       gitHubFailure: (failure: Failure) => {
         gitHubFailed(pass, root, prNumber, failure.cause);
         logged(failure);
       },
-      logged,
+      rootFailure: (failure: Failure) => {
+        logged(failure);
+        if (asks?.()) countLandingFailure(root, prNumber, failure.cause);
+      },
     };
   };
   /** A scan's read of one PR. ADR 0229 決定3: one that fails is left to the next tick without a log line —— none for every blip of the network. */
-  const scanPr = (pass: GitHubPass, root: string, prNumber: number) => async (reading: Promise<PrStateRead>): Promise<PrStateRead | null> => {
+  const scanPr = (pass: GitHubPass, root: string, prNumber: number, asks?: () => boolean) => async (reading: Promise<PrStateRead>): Promise<PrStateRead | null> => {
     const read = await tryReadAsync("openPrState", () => reading);
     if (read.ok) {
       pass.read.add(root);
       return read.value;
     }
-    settleFailure("outsideScan", read.reason, outsideScan(pass, root, prNumber, null));
+    settleFailure("outsideScan", read.reason, outsideScan(pass, root, prNumber, null, { asks }));
     return null;
   };
   /** 答えている回答だけを拒む止まり —— 昇格失敗 question を立てない。 */
@@ -2570,7 +2625,7 @@ export function createLanding(deps: LandingDeps): Landing {
       catchUp();
       return catchUpWait(root.id, workspace.name, "catch_up");
     }
-    return unreached.length > 0 ? { kind: "unreached", cause: unreached[0] } : waiting("protected_branch_ci");
+    return unreached.length > 0 ? { kind: "failed", failure: "step_failed", cause: unreached[0] } : waiting("protected_branch_ci");
   };
   /** ADR 0516 決定3: 保護ブランチを待つ head の CI が緑になれば(人間が GitHub で再実行した)、待ちを終える —— 赤でない head は追わないので、終えなければ
    *  注釈に待ちが残り続ける。 */
@@ -2620,14 +2675,14 @@ export function createLanding(deps: LandingDeps): Landing {
       // 待つ間に重なった tick が刻んだ run は刻み直さない。受けた外の書き込みは、待つ間に PR が面を離れても head が進んでも真なので刻む
       // (ADR 0405 決定3 (a))
       let allAccepted = false;
-      const { unreached } = await rerunRuns(github, workspace, unrerun, `root ${root.id}`, (runs) => {
+      const { refused, unreached } = await rerunRuns(github, workspace, unrerun, `root ${root.id}`, (runs) => {
         allAccepted = runs.length === unrerun.length;
         const recorded = ciRedRecordOf(deps.db, root.id, prNumber).rerun;
         const accepted = runs.filter((runId) => !recorded.has(rerunKey(head, runId)));
         if (accepted.length > 0) recordBoardFact(root.id, { kind: "ci_failed_jobs_rerun", pr_number: prNumber, head, run_ids: accepted });
       });
       if (allAccepted) return waiting("ci_rerun");
-      return unreached.length > 0 ? { kind: "unreached", cause: unreached[0] } : failing("step_failed");
+      return { kind: "failed", failure: "step_failed", cause: [...unreached, ...refused.values()][0] };
     }
     // ADR 0516 決定2: 再実行でもまた cancel されたら、新しい head か GitHub での再実行で結果が変わるまで待つ —— 止めたのは人間か GitHub で、直すものが無い
     if (cancelledOnly) return waiting("ci");
@@ -2669,7 +2724,7 @@ export function createLanding(deps: LandingDeps): Landing {
       await github.addIssueComment({ workspace, number: fall.pr_number, issueRepo: issueRepoOf(workspace)! }, body);
     } catch (error) {
       // GitHubClient.addIssueComment の契約: id を読めなかっただけで、コメントは GitHub に載った
-      if (!(error instanceof UnreadCommentIdError)) throw error;
+      if (!(error instanceof UnreadCommentIdError)) throw gitHubSide(error);
     }
     recordBoardFact(root.id, { kind: "ci_red_fell", ...fall });
   };
@@ -2727,13 +2782,14 @@ export function createLanding(deps: LandingDeps): Landing {
       inFlight.delete(rootId);
     };
   };
-  // merge question への処理中の回答 —— 同じ question への回答が重なりうるので、回答ごとに1つ
-  const mergeAnswers = new Set<{ questionId: string }>();
-  const beginMergeAnswer = (questionId: string) => {
+  // merge question か昇格失敗の question への処理中の回答 —— 同じ question への回答が重なりうるので、回答ごとに1つ
+  const answers = new Set<{ questionId: string }>();
+  const beginAnswer = (questionId: string) => {
     const answer = { questionId };
-    mergeAnswers.add(answer);
-    return () => void mergeAnswers.delete(answer);
+    answers.add(answer);
+    return () => void answers.delete(answer);
   };
+  const isBeingAnswered = (question: string) => [...answers].some(({ questionId }) => questionId === question);
   /** ADR 0482 決定4: 根の PR の読み `read` が言う外の変化 —— 外の merge・close、盤面の最後に push した値から外で動いた head。盤面自身の merge は外でない。
    *  ADR 0387 決定4 と Status 追記(2): 読みの await の後の同期区間で呼ぶ —— 印があるか、読む前の最後に push した値(`pushedBefore`)から変わって
    *  いれば盤面自身の push の途中か直後なので判じず、無ければ最後に push した値をその場で読む。 */
@@ -2814,7 +2870,24 @@ export function createLanding(deps: LandingDeps): Landing {
     for (const { task_id, pr_number } of listPendingAutoMerges(deps.db)) watched.set(task_id, { prNumber: pr_number });
     return watched;
   };
-  const dropUnwatchedPrs = () => prReads.dropUnwatched(() => new Set(watchedPrs().keys()));
+  /** 続く失敗を根に問う PR の根(ADR 0549 決定3・6): 無人 merge のキューと、走査が読む `external` の PR。dial を引けない根は、外れたとは言えないので含む。 */
+  const rootsAskedOnFailure = (): Set<string> => new Set([
+    ...listPendingAutoMerges(deps.db).map(({ task_id }) => task_id),
+    ...openPrRootsOffTheBoardSurfaces(deps.db).filter(({ id }) => {
+      const outside = landsOutside(id);
+      return !outside.ok || outside.value;
+    }).map(({ id }) => id),
+  ]);
+  /** tick の終わりに、もう読まれないか問わなくなった PR の計測を捨て、question を閉じる。 */
+  const dropUnwatchedPrs = (requestConvergence: () => void) => {
+    prReads.dropUnwatched(() => new Set(watchedPrs().keys()));
+    quietly(() => {
+      if (landingFailures.size === 0 && openAskedLandingFailures(deps.db).length === 0) return;
+      const asks = rootsAskedOnFailure();
+      for (const root of [...landingFailures.keys()]) if (!asks.has(root)) landingFailures.delete(root);
+      closeLandingFailures(requestConvergence, (root) => !asks.has(root));
+    });
+  };
   /** ADR 0482 決定4・5: 生きている解き手と作業台は外の変化を観測して片づける。着地後も受け手が残れば決着の記録から止め直す(ADR 0502 決定2)。 */
   const observeOutsideChanges = async (resolve: WorkspaceResolver, github: GitHubClient, pass: GitHubPass) => {
     const roots = deps.db.prepare(`SELECT t.id, t.pr_number FROM tasks t WHERE t.pr_number IS NOT NULL AND (
@@ -3649,6 +3722,10 @@ export function createLanding(deps: LandingDeps): Landing {
         marked = true;
         return true;
       },
+      /** 印を付けずに、tick の終わりの収束だけを頼む。 */
+      request: () => {
+        marked = true;
+      },
       run: async () => {
         if (!marked) return;
         await landing.converge().catch((error: unknown) =>
@@ -3838,7 +3915,7 @@ export function createLanding(deps: LandingDeps): Landing {
           if (!reported && asked.question_pr_merge_reason !== "promotion_abandoned") return false;
           if (isMarked(root) || promotionAbandoned(deps.db, root)) return false;
           // 人間が答えている question を閉じると、`hold` が記録されずに PR が無人で merge されうる
-          if ([...mergeAnswers].some(({ questionId }) => questionId === id)) return false;
+          if (isBeingAnswered(id)) return false;
           deps.db.transaction(() => {
             settleQuestionAsObserved(deps.db, id, { kind: "auto_merge_requeued", pr_number, head: read.head }, deps.clock.now());
             queuePendingAutoMerge(deps.db, root, pr_number);
@@ -3879,11 +3956,11 @@ export function createLanding(deps: LandingDeps): Landing {
               const root = getTask(deps.db, question.root)!;
               const pursuit = await pursueCiRepair(github, root, workspace, pr_number, read, () => getTask(deps.db, id)?.status === "todo", () => catchUps.mark(question.root, "ci_restart"));
               if (pursuit.kind === "fell") fallToMergeQuestion(root, workspace, read, pursuit.fall);
-              else if (pursuit.kind === "unreached") settleFailure("outsideScan", pursuit.cause, outsideScan(pass, question.root, pr_number, null));
+              else if (pursuit.kind === "failed") settleFailure("outsideScan", pursuit.cause, outsideScan(pass, question.root, pr_number, null));
             }
           } catch (error) {
             // ADR 0229 決定1: 分類できない失敗はログに出し、その question は open のまま残して次へ進む
-            settleFailure("outsideScan", error, outsideScan(pass, question.root, pr_number, `outside-merge scan of PR #${pr_number} (question ${id}) failed; it stays open`, () => getTask(deps.db, id)?.status === "todo"));
+            settleFailure("outsideScan", error, outsideScan(pass, question.root, pr_number, `outside-merge scan of PR #${pr_number} (question ${id}) failed; it stays open`, { open: () => getTask(deps.db, id)?.status === "todo" }));
           }
         }
         // ADR 0482 決定9: `external` の開いている PR も conflict を読む。ADR 0502 決定2: この読みで見た決着も根へ刻む。
@@ -3897,6 +3974,7 @@ export function createLanding(deps: LandingDeps): Landing {
             if (!outside.ok) pass.stopped.add(id);
             continue;
           }
+          const asks = () => external && !holds(awaitsOutsideChange(id));
           try {
             const resolved = resolveOrQuarantine(deps.db, resolve, task.workspace, deps.clock.now());
             if (!resolved) {
@@ -3904,7 +3982,7 @@ export function createLanding(deps: LandingDeps): Landing {
               continue;
             }
             const workspace = enterRoot(resolved, id);
-            const read = await scanPr(pass, id, pr_number)(readPrState(github, workspace, pr_number));
+            const read = await scanPr(pass, id, pr_number, asks)(readPrState(github, workspace, pr_number));
             // ADR 0502 決定3: 読みを待つ間に内容で終えた根に、後から閉じた観測を刻んで塞がない。
             if (landingEnded(deps.db, id)) continue;
             if (read && read.state !== "OPEN" && !isMarked(id) && rootPrOutcome(deps.db, id) === null) {
@@ -3919,15 +3997,23 @@ export function createLanding(deps: LandingDeps): Landing {
               const live = () => !landingEnded(deps.db, id) && !declineInForce(deps.db, id, "pr_merge");
               const pursuit = await pursueCiRepair(github, task, workspace, pr_number, read, live, () => catchUps.mark(id, "ci_restart"));
               if (pursuit.kind === "fell") await commentCiRedFall(github, task, workspace, pursuit.fall);
-              else if (pursuit.kind === "unreached") settleFailure("outsideScan", pursuit.cause, outsideScan(pass, id, pr_number, null));
+              else if (pursuit.kind === "failed") {
+                settleFailure("outsideScan", pursuit.cause, outsideScan(pass, id, pr_number, null, { asks }));
+                continue;
+              } else if (pursuit.kind === "kept" && pursuit.stopped) {
+                landingFailures.delete(id);
+                continue;
+              }
             }
+            if (read) handled(id, catchUps.request);
           } catch (error) {
-            settleFailure("outsideScan", error, outsideScan(pass, id, pr_number, `${external ? "conflict scan of external" : "outcome scan of"} PR #${pr_number} (task ${id}) failed`));
+            settleFailure("outsideScan", error, outsideScan(pass, id, pr_number, `${external ? "conflict scan of external" : "outcome scan of"} PR #${pr_number} (task ${id}) failed`, { asks }));
           }
         }
         // 走査の中の2つが同じ PR を見ることがあるので、全部の後に
         settleGitHubPass(pass);
-        dropUnwatchedPrs();
+        for (const root of pass.stopped) landingFailures.delete(root);
+        dropUnwatchedPrs(catchUps.request);
         await catchUps.run();
         return;
       }
@@ -3955,16 +4041,19 @@ export function createLanding(deps: LandingDeps): Landing {
               if (!isQueuedForAutoMerge(deps.db, task_id)) return offQueue();
               stopForRepoMismatch(task_id, cause as DeclaredRepoMismatchError, deps.clock.now());
               // question を立てられなければ、答えるものが無い
-              return openPrPromotionQuestionIds(deps.db, task_id).length > 0 ? waiting("question") : failing("step_failed");
+              return openPrPromotionQuestionIds(deps.db, task_id).length > 0 ? stoppedAt("question") : failing("step_failed");
             },
-            nextTick: () => waiting("question"),
+            nextTick: () => stoppedAt("question"),
             gitHubFailure: ({ cause }) => {
               log();
               gitHubFailed(pass, task_id, pr_number, cause);
               return failing(failure);
             },
-            logged: () => {
+            rootFailure: ({ cause }) => {
               log();
+              // 待つ間にキューを外れた PR には問わない(ADR 0394 決定2)
+              if (!isQueuedForAutoMerge(deps.db, task_id)) return offQueue();
+              countLandingFailure(task_id, pr_number, cause);
               return failing(failure);
             },
           });
@@ -3982,7 +4071,7 @@ export function createLanding(deps: LandingDeps): Landing {
           // repo の食い違いで止まった根は下の入口の読みで投げるので、その前に
           if (catchUpStopped(task_id)) endRetestTurn();
           const resolved = resolveOrQuarantine(deps.db, resolve, task.workspace, deps.clock.now());
-          if (!resolved) return waiting("question");
+          if (!resolved) return stoppedAt("question");
           const workspace = enterRoot(resolved, task_id);
           // 盤面の名義の行為(merge / merge question)の直前に profile → 門 → 着地の面の順で読み直す(ADR 0217 決定1・
           // ADR 0232)。CI を読む前は profile と門だけを読み、面は PR の状態の後で読む —— 閉じた PR は面に依らず観測になり、
@@ -3990,7 +4079,7 @@ export function createLanding(deps: LandingDeps): Landing {
           // PR はキューを外れる。profile が読めなければ agent を quarantine に落とし、キューに残してこの回は飛ばす(ADR 0217 決定3)
           const authorityIfGateOpen = () => {
             const resolved = readAuthority(task, deps.clock.now());
-            return "profile" in resolved ? keptByGate(deps.db, task_id) ?? resolved : waiting("question");
+            return "profile" in resolved ? keptByGate(deps.db, task_id) ?? resolved : stoppedAt("question");
           };
           const entry = authorityIfGateOpen();
           if ("kind" in entry) {
@@ -4101,7 +4190,7 @@ export function createLanding(deps: LandingDeps): Landing {
             if (isPursuedCiRed(verdict)) {
               const pursuit = await pursueCiRepair(github, task, workspace, pr_number, pr, pursued, () => catchUps.mark(task_id, "ci_restart"));
               if (pursuit.kind === "kept") return pursuit;
-              if (pursuit.kind === "unreached") return failedOn(pursuit.cause, "step_failed", null);
+              if (pursuit.kind === "failed") return failedOn(pursuit.cause, pursuit.failure, null);
               if (pursuit.kind === "fell") fall = pursuit.fall;
               else if (!isQueuedForAutoMerge(deps.db, task_id)) return offQueue();
             }
@@ -4146,7 +4235,7 @@ export function createLanding(deps: LandingDeps): Landing {
               return { kind: "handed_over" };
             }
             if (ci !== "success") return waiting("ci");
-            if (content === null) return compared?.ok === false ? failedOn(compared.reason, "head_uncomparable", null) : failing("head_uncomparable");
+            if (content === null) return failedOn(compared?.ok === false ? compared.reason : undefined, "head_uncomparable", null);
             if (content.left.length > 0) return waiting("content_left_behind");
             // ADR 0529 決定4: 別の PR が順番を持つ間は、組が古くても新しくても待つ —— ログも読まない。読みを待つ間に取られた順番は、追いつきと merge の直前に読む
             const waits = () => {
@@ -4177,27 +4266,21 @@ export function createLanding(deps: LandingDeps): Landing {
             inFlight.set(task_id, "auto_merge_fire_wait");
             // merge は CI を読んだ head に固定する(ADR 0231 決定1)
             const inspected = tryCheckMergeReferences(workspace, pr);
-            /** ADR 0433 決定8 / ADR 0403 決定3: gh の merge を撃つ前に落ちた —— 昇格失敗の question を重ねずに1枚立て、PR はキューに残す。 */
-            const askUnfired = (error: unknown, purposeOf?: (reason: string) => string) => {
-              // 断念した根は、次の tick が merge question に倒す(ADR 0225 の Status 追記)
-              if (openPrPromotionQuestionIds(deps.db, task_id).length > 0 || promotionAbandoned(deps.db, task_id)) return;
-              const reason = error instanceof Error ? error.message : String(error);
-              stopOrAsk(task_id, workspace.name, false, () => registerPrPromotionFailureQuestion(deps.db, task, reason, deps.clock.now(), purposeOf?.(reason)));
-            };
             const gate = (): QueuedPrResult | null => {
               // ADR 0330 決定1・4: token と版を待つ間の変化は、gh の起動と同じ同期区間のこの1箇所で読む
               assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now());
               const stopped = stop(askSurface) ?? (waits() ? waiting("retest_turn") : keptByContent(deps.db, workspace, task_id, head, "outside"));
+              if (stopped?.kind === "failed") return failedOn(stopped.cause, stopped.failure, null);
               if (stopped) return stopped;
               let warning: MergeReferenceWarning | undefined;
               try {
                 ({ warning } = checkMergeReferences(workspace, pr, inspected));
               } catch (error) {
-                settleFailure("mergeReferenceCheck", error, {
-                  promotionFailure: () =>
-                    askUnfired(error, (reason) => `Could not inspect PR #${pr_number}'s head ${head} for unwrapped GitHub references in its commits: ${reason}`),
+                const reason = error instanceof Error ? error.message : String(error);
+                return settleFailure<"mergeReferenceCheck", QueuedPrResult>("mergeReferenceCheck", error, {
+                  rootFailure: () =>
+                    failedOn(new Error(`Could not inspect PR #${pr_number}'s head ${head} for unwrapped GitHub references in its commits: ${reason}`, { cause: error }), "step_failed", null),
                 });
-                return failing("step_failed");
               }
               if (warning === undefined) return null;
               ask(commitReferencesPrompt(pr_number), warning);
@@ -4214,14 +4297,7 @@ export function createLanding(deps: LandingDeps): Landing {
               if (error instanceof LandingRefCheckError) throw error;
               // ADR 0545 決定4: gh の merge そのものの失敗。族ではない(ADR 0522 決定8: 着地だけが見る型)
               if (error instanceof GhProcessError) return error.message;
-              return settleFailure<"autoMergeFire", QueuedPrResult>("autoMergeFire", error, {
-                promotionFailure: () => {
-                  // token を待つ間にキューを外れた PR には問わない(ADR 0394 決定2)
-                  if (!isQueuedForAutoMerge(deps.db, task_id)) return offQueue();
-                  askUnfired(error);
-                  return failing("step_failed");
-                },
-              });
+              return settleFailure<"autoMergeFire", QueuedPrResult>("autoMergeFire", error, { rootFailure: () => failedOn(error, "step_failed", null) });
             });
             if (failure !== null && typeof failure !== "string") return failure;
             if (failure === null) {
@@ -4276,7 +4352,7 @@ export function createLanding(deps: LandingDeps): Landing {
           });
         } catch (error) {
           // 止めた workspace の question が信号を持つ
-          if (error instanceof LandingRefsRefusedError) return waiting("question");
+          if (error instanceof LandingRefsRefusedError) return stoppedAt("question");
           return failedOn(error);
         }
       };
@@ -4291,6 +4367,8 @@ export function createLanding(deps: LandingDeps): Landing {
           // ADR 0549 決定6: 解き手か作業台が外の変化を待つ PR は、着地の門が閉じている間も走査が読んで計測するので、門の待ちで戻さない
           if (result.kind === "kept" && "waiting" in result.reason && !holds(awaitsOutsideChange(row.task_id))) pass.stopped.add(row.task_id);
           settleGitHubPass(pass);
+          if (result.kind === "kept" && result.stopped) landingFailures.delete(row.task_id);
+          else if (result.kind !== "later" && !(result.kind === "kept" && "failing" in result.reason)) handled(row.task_id, catchUps.request);
           if (result.kind === "later") queued.push({ ...row, takesTurn: true });
           else if (result.kind === "kept" && isQueuedForAutoMerge(deps.db, row.task_id)) queueReasons.set(row.task_id, result.reason);
           else queueReasons.delete(row.task_id);
@@ -4298,7 +4376,7 @@ export function createLanding(deps: LandingDeps): Landing {
           release();
         }
       }
-      dropUnwatchedPrs();
+      dropUnwatchedPrs(catchUps.request);
       // conflict した PR は他の PR の merge を待たせない —— 収束はすべての PR の後に1回。merge された根の突きは決着の口が撃つ(ADR 0482 決定7)
       await catchUps.run();
     },
@@ -4318,7 +4396,7 @@ export function createLanding(deps: LandingDeps): Landing {
           const pr = await readPrState(github, workspace, prNumber);
           const checks = pr.checks ?? [];
           // 落ちたのは PR の状態の後の読みかもしれない: tick と走査が GitHub の側の失敗に数える読みをやり直す。
-          // shortcut: 再実行の依頼は書き込みなので撃たず、run の読みで代える。依頼だけが落ち続ければ、受理の10分後にまた問う
+          // shortcut: 再実行の依頼は書き込みなので撃たず、run の読みで代える。修理を止めたと告げるコメントも撃たない。書き込みだけが落ち続ければ、受理の10分後にまた問う
           const compareRefs = () => assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now());
           const lastPushed = lastPushedHead(deps.db, root);
           if (isQueuedForAutoMerge(deps.db, root) && pr.head === lastPushed) {
@@ -4358,7 +4436,7 @@ export function createLanding(deps: LandingDeps): Landing {
     isMarked,
     refusesAbandon,
     takeInFlightMark,
-    beginMergeAnswer,
+    beginAnswer,
     landingRootIn: (workspace) => landingIn.get(workspace),
   };
   return landing;

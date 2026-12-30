@@ -7,9 +7,10 @@ import { createLanding, lastPushedHead, registerPrPromotionFailureQuestion } fro
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { cancelTaskDirectly, clearPendingAutoMerge, issueRepoOf, listBoard } from "../src/tasks.js";
 import { DeclaredRepoMismatchError, UnknownWorkspaceError, WorkspaceRepoMismatchError } from "../src/workspace.js";
-import { GIT_FIXTURE_TEST_TIMEOUT, git, settleReviews, whenPrepared } from "./harness.js";
+import { GIT_FIXTURE_TEST_TIMEOUT, settleReviews, whenPrepared } from "./harness.js";
 import {
-  answerHoldOnPr, answerPromotion, attachUnsettledChild, boardEvents, completeThroughTaskCheckout, escalatedRoot, finish, landingWork, mergeQuestions, openPushedPr, profile, promotionFailures, resolversOf,
+  answerHoldOnPr, answerPromotion, askedPr, attachUnsettledChild, boardEvents, completeThroughTaskCheckout, externalPr, failForTenMinutes, landingWork, MINUTE, mergeQuestions, profile,
+  promotionFailures, queuedPr, resolvedPr,
 } from "./landing-fixture.js";
 
 // ADR 0549 決定3・4・6: 盤面が GitHub の側の失敗で PR を10分処理できなければ、宣言の repo ごとに確認 question が1枚立ち、読めれば盤面が閉じる。
@@ -21,18 +22,9 @@ beforeEach(() => {
   logged = vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
-const MINUTE = 60_000;
 const down = (message = "HTTP 502: Bad Gateway") => new GitHubCallError(new Error(message));
 
 type Queued = Awaited<ReturnType<typeof queuedPr>>;
-
-/** 無人 merge のキューで PR #1 が待つ、完了した根。CI は緑。 */
-async function queuedPr(name: string) {
-  const pr = await openPushedPr(name, "auto_if_ci_green");
-  git(pr.workspace.path, "checkout", "main");
-  finish(pr.db, pr.clock, pr.work);
-  return pr;
-}
 
 const asked = ({ db }: Pick<Queued, "db">) => listBoard(db).filter((task) => task.question_quarantine_kind === "prReadFailure" && task.status === "todo");
 
@@ -65,13 +57,6 @@ async function alongside(pr: Queued) {
   settleReviews(pr.db, pr.clock.now());
   await pr.landing.converge();
   return root;
-}
-
-/** 失敗が10分続いた2回の tick。 */
-async function failForTenMinutes({ landing, clock }: Pick<Queued, "landing" | "clock">, kind: "auto_merge" | "outside_merge" = "auto_merge") {
-  await landing.tick(kind);
-  await clock.advance(10 * MINUTE);
-  await landing.tick(kind);
 }
 
 const REGISTRY_STOP = new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "the registry does not parse" });
@@ -207,7 +192,7 @@ it.each<[string, (pr: Queued) => unknown]>([
   expect(promotionFailures(pr.db, pr.work.id)).toEqual([]);
 });
 
-// GitHub が答えて断ったことと、GitHub の側でない失敗。根に問うのは #5640、断られた再実行は #5637
+// GitHub が答えて断ったことと、GitHub の側でない失敗。根に問うことは landing-root-failure-question.test.ts
 it.each<[string, (pr: Queued) => unknown]>([
   ["GitHub が PR 自身の run の再実行を断る", ({ github }) => {
     github.scriptChecks(RED);
@@ -297,30 +282,6 @@ it.each([REGISTRY_STOP, new WorkspaceRepoMismatchError("remembered another repo"
   await pr.landing.tick("auto_merge");
   expect(asked(pr)).toEqual([]);
 });
-
-/** merge question の開いた PR #1 の根。 */
-async function askedPr(name: string) {
-  const scene = await escalatedRoot(name);
-  return { ...scene, work: scene.root };
-}
-
-/** `external` の PR #1 の根。 */
-async function externalPr(name: string) {
-  const pr = await openPushedPr(name, "external");
-  git(pr.workspace.path, "checkout", "main");
-  finish(pr.db, pr.clock, pr.work);
-  return pr;
-}
-
-/** 無人 merge のキューで、保護ブランチとの conflict の解き手を待つ PR #1 の根。 */
-async function resolvedPr(name: string) {
-  const pr = await queuedPr(name);
-  pr.publish("feature.txt", "protected version\n", "move main on GitHub");
-  pr.github.scriptMergeable(1, "CONFLICTING");
-  await pr.landing.tick("auto_merge");
-  expect(resolversOf(pr.db, pr.work.id)).toHaveLength(1);
-  return pr;
-}
 
 /** 昇格を断念し、倒れた merge question に `hold` と答えた PR #1 の根。走査が決着だけを読む(ADR 0225 の Status 追記)。 */
 async function abandonedPr(name: string) {

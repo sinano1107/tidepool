@@ -95,6 +95,7 @@ export type SettledByObservation =
   | RootSettledByObservation
   | "auto_merge_requeued"
   | "pr_promotion_observed"
+  | "landing_failure_over"
   | "conflict_settled_outside_observed"
   | "task_branch_lost_observed"
   | "pair_retired_observed"

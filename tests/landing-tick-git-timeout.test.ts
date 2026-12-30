@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { GIT_FIXTURE_TEST_TIMEOUT } from "./harness.js";
-import { finish, mergeQuestions, openPushedPr, promotionFailures, readOnNextTick } from "./landing-fixture.js";
+import { failForTenMinutes, finish, mergeQuestions, openPushedPr, promotionFailures, readOnNextTick } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // The git time limit (ADR 0357) in the auto-merge tick's reference check. A file of its own: the short limit holds for every git in the file.
@@ -13,8 +13,8 @@ vi.mock("../src/worker-tree-git-timeout.js", async (importOriginal) => ({
 }));
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
-// ADR 0545 決定1
-it("merge の直前の履歴の検査が git の上限を超えれば、昇格失敗の question を1枚だけ立て、merge せずキューに残す", async () => {
+// ADR 0549 決定4
+it("merge の直前の履歴の検査が git の上限を超え続ければ、昇格失敗の question を1枚だけ立て、merge せずキューに残す", async () => {
   const { db, clock, work, landing, github } = await openPushedPr("references-timeout", "auto_if_ci_green");
   finish(db, clock, work);
   const bin = await tempDir("tidepool-git-slow-references-");
@@ -23,7 +23,7 @@ it("merge の直前の履歴の検査が git の上限を超えれば、昇格�
   vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
   onTestFinished(() => void vi.unstubAllEnvs());
 
-  await landing.tick("auto_merge");
+  await failForTenMinutes({ landing, clock });
   expect(await readOnNextTick(landing, github)).toEqual([1]);
 
   expect(promotionFailures(db, work.id).map(({ purpose }) => purpose)).toEqual([expect.stringContaining("did not finish within 1 s")]);
