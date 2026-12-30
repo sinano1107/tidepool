@@ -686,6 +686,47 @@ export async function openPushedPr(name: string, merge: MergeDial) {
   return { workspace, publish, db, clock, github, work: getTask(db, work.id)!, landing };
 }
 
+/** 無人 merge のキューで PR #1 が待つ、完了した根。CI は緑。 */
+export async function queuedPr(name: string) {
+  const pr = await openPushedPr(name, "auto_if_ci_green");
+  git(pr.workspace.path, "checkout", "main");
+  finish(pr.db, pr.clock, pr.work);
+  return pr;
+}
+
+/** `external` の PR #1 の根。 */
+export async function externalPr(name: string) {
+  const pr = await openPushedPr(name, "external");
+  git(pr.workspace.path, "checkout", "main");
+  finish(pr.db, pr.clock, pr.work);
+  return pr;
+}
+
+/** merge question の開いた PR #1 の根。 */
+export async function askedPr(name: string) {
+  const scene = await escalatedRoot(name);
+  return { ...scene, work: scene.root };
+}
+
+/** 無人 merge のキューで、保護ブランチとの conflict の解き手を待つ PR #1 の根。 */
+export async function resolvedPr(name: string) {
+  const pr = await queuedPr(name);
+  pr.publish("feature.txt", "protected version\n", "move main on GitHub");
+  pr.github.scriptMergeable(1, "CONFLICTING");
+  await pr.landing.tick("auto_merge");
+  expect(resolversOf(pr.db, pr.work.id)).toHaveLength(1);
+  return pr;
+}
+
+export const MINUTE = 60_000;
+
+/** 失敗が10分続いた2回の tick。 */
+export async function failForTenMinutes({ landing, clock }: { landing: Landing; clock: FakeClock }, kind: "auto_merge" | "outside_merge" = "auto_merge") {
+  await landing.tick(kind);
+  await clock.advance(10 * MINUTE);
+  await landing.tick(kind);
+}
+
 /** 修理(`parentId` の付帯子)を盤面の経路で done にする: 拾い(lineage の帰り先から fork し、名前の場所は保護ブランチに休む)、
  *  task の checkout で `repair.txt` を commit し、完了の門が tip を名前の場所へ引く(ADR 0356 決定3)。後始末(解放の merge back)は
  *  まだ走っていない —— 走らせるのは `tearDownRepair`。着地の門は開いている。`ungated` なら完了の門を通さずに tip を置く —— `file` が門の拒む path のとき(ADR 0539 決定1)。 */
@@ -960,7 +1001,7 @@ export function answerPromotion(
   landing: ReturnType<typeof createLanding>,
   workspace: WorkspaceConfig | undefined,
   question: { id: string },
-  answer: "retry" | "abandon promotion",
+  answer: "retry" | "abandon promotion" | "end landing",
   pollNow: () => void = () => {},
 ) {
   return submitAnswer(

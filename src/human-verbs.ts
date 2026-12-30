@@ -2230,7 +2230,7 @@ export async function submitAnswer(
   }
 
   const mark: { release: (() => void) | null } = { release: null };
-  let endMergeAnswer: (() => void) | undefined;
+  let endAnswer: (() => void) | undefined;
   let notice: string | undefined;
   // 回答の書き込みと同じ transaction で撃つ Quarantine の受理の段(ADR 0385 決定3・6)
   let withAnswer: ((questionId: string) => void) | undefined;
@@ -2263,6 +2263,8 @@ export async function submitAnswer(
     // 回答を記録する前に済ませる種類ごとの副作用。種類は1つなので順は互いに独立
     switch (kind.kind) {
       case "pr_promotion_retry": {
+        // 下の収束か PR の探索を待つ間に、tick と走査が question を観測で閉じないように(ADR 0549 決定4)
+        endAnswer = deps.landing.beginAnswer(task.id);
         const pair = catchUpPairOf(deps.db, task.id);
         if (pair) {
           // この告知は workspace が解けたときだけ読む。「end landing」は workspace を要らず、断念も、番号が無く出元 repo の記録がある根が PR を探せずに
@@ -2406,7 +2408,7 @@ export async function submitAnswer(
         break;
       case "pr_merge": {
         // 下の PR の読みを待つ間に、走査が question を閉じて PR をキューに戻さないように、最初の await より前に
-        endMergeAnswer = deps.landing.beginMergeAnswer(task.id);
+        endAnswer = deps.landing.beginAnswer(task.id);
         const mergePr = kind.pr;
         const merging = answers[0] === MERGE_QUESTION_OPTIONS[0];
         // ADR 0079 決定3 / ADR 0229 決定4 のバックストップ。回答の値に依らず、かつ CI ゲートより**先**に
@@ -2904,6 +2906,6 @@ export async function submitAnswer(
     throw err;
   } finally {
     mark.release?.();
-    endMergeAnswer?.();
+    endAnswer?.();
   }
 }

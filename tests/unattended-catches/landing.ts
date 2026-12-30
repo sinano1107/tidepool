@@ -5,6 +5,7 @@ export default [
   { fn: "questionTip", sites: ["catch folds"], kind: "readAfterWrite", reason: "the auto-merge tick asks a merge question in the transaction that first takes the PR off the queue, and the question copies the tip; `FAILED_READS.questionTip` says what it counts" },
   { fn: "tryCheckMergeReferences", sites: ["catch folds"], kind: "readAfterWrite", reason: "the same transaction inspects the commits' references for the question; `FAILED_READS.questionReferences` says what it counts" },
   { fn: "checkMergeReferenceApproval", sites: ["catch folds"], kind: "humanDoor", reason: "the answer to a merge question" },
+  { fn: "createLanding>commentCiRedFall", sites: ["catch rewraps"], kind: "typesAtSource", reason: "`gitHubSide` puts the remote side's type on gh's own failure of a comment the landing's scan posts, which other stages post with gh's own type" },
   { fn: "createLanding>converge", sites: [".catch folds"], kind: "conformsOutOfSight", reason: "the callers of this run get its rejection as it was thrown; the queue only waits for the run to end" },
   { fn: "createLanding>tick>processQueued", sites: ["catch folds"], kind: "conformsOutOfSight", reason: "`failedOn`, which the reads that answer with a failure share, hands it to the `autoMergeTick` stage" },
   { fn: "createLanding>recheckPrReads", sites: ["catch reads DeclaredRepoMismatchError, WorkspaceRepoMismatchError; rewraps"], kind: "humanDoor", reason: "the answer to the question about failing PR reads (ADR 0549 決定3)" },

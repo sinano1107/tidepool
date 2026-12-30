@@ -323,7 +323,7 @@ export class GitHubCallError extends RemoteSideError {
 }
 
 /** `error` of such a call. What failed before `gh` ran keeps its own type. */
-const gitHubSide = (error: unknown): unknown => (error instanceof GhProcessError ? new GitHubCallError(error) : error);
+export const gitHubSide = (error: unknown): unknown => (error instanceof GhProcessError ? new GitHubCallError(error) : error);
 
 /** Awaits such a call and decodes its answer. */
 async function decodedAnswer<T>(call: Promise<string>, decode: (text: string) => T): Promise<T> {

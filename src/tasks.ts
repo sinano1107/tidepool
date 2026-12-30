@@ -1248,6 +1248,14 @@ export function openPrPromotionQuestionIds(db: Db, taskId: string): string[] {
   return db.prepare("SELECT id FROM tasks WHERE question_pending_pr_promotion_task_id = ? AND status = 'todo'").pluck().all(taskId) as string[];
 }
 
+/** 盤面が回答なしで閉じてよい、開いている昇格失敗の question —— 無人 merge の tick か走査が立てた印(`landing_failure_asked`)が根にあるもの(ADR 0549 決定4)。 */
+export function openAskedLandingFailures(db: Db): Array<{ id: string; root: string }> {
+  return db.prepare(`
+    SELECT q.id, e.task_id AS root FROM tasks q CROSS JOIN events e ON e.task_id = q.question_pending_pr_promotion_task_id
+       AND e.kind = 'landing_failure_asked' AND json_extract(e.payload, '$.question_id') = q.id
+     WHERE q.status = 'todo'`).all() as Array<{ id: string; root: string }>;
+}
+
 /** ADR 0503 決定2・3: 追いつきの作業台と根の解き手が託した question だけが書く先を専有する。 */
 export function openWorkbenchQuestionIds(db: Db, rootId: string, protectedRef?: string): string[] {
   return db.prepare(`
