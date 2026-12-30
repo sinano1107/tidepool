@@ -1,5 +1,7 @@
 # 無人 merge で merge できない PR は状態で分けてキューから外し、閉じた PR は盤面が決裁を持つ面すべてで観測する
 
+**Status 追記: 決定1 の「分類できない失敗はログに出してキューに残す」と、決定3 の「状態が読めないならキューに残し、上限は設けない」は、続く失敗について変わる —— キューに残すのは同じだが、10分続けば question を立てる。GitHub の側の失敗は repo ごとの確認 question、それ以外はその根の昇格失敗 question で、直れば盤面が閉じる。残した理由は根の行に出る([ADR 0549](0549-the-unattended-merge-always-says-why-a-pr-stays-queued-and-a-failure-that-lasts-ten-minutes-asks-on-what-broke.md) 決定1〜4・6、2026-12-30、issue #1866)。**
+
 **Status 追記: 開いたまま merge が失敗した PR のうち、保護ブランチとの conflict は hold の merge question に倒さず、盤面が追いつきを撃ち、conflict すれば解き手が解く。人間に問うのは解き手が解けなかったときと、解き手に解けない conflict だけ([ADR 0482](0482-an-agent-resolver-is-the-default-for-everyday-conflicts-and-the-workbench-is-where-it-falls-back.md) 決定2・5・9、2026-12-10、issue #3189)。**
 
 **Status 追記: 決定1 の「分類できない失敗」から、ref 検査が git の失敗で読めないことが外れる —— その workspace の Quarantine で止まる([ADR 0403](0403-a-landing-roots-failure-always-reaches-a-human-and-an-unreadable-resource-stops-once-on-its-own-axis.md) 決定4、2026-11-23、issue #3554)。**
