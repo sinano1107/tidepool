@@ -451,8 +451,8 @@ const BOARD_CALL = {
   },
   /** A process that could not be started, or could not be given its input. The caller gets null, as from a call that ran out of time. */
   boardCallProcess: allButUnclassified(unreached("noAnswer"), copied("noAnswer", 5129)),
-  /** A hand whose failure is only said in the log: removing a Board call's directory, raising or settling the question about gh's version, raising the
-   *  registry's stop again after the caller's transaction. */
+  /** A hand whose failure is only said in the log: removing a Board call's directory, raising or settling the question about gh's version or about
+   *  failing GitHub calls for PRs, raising the registry's stop again after the caller's transaction. */
   loggedHand: allButUnclassified(unreached("logged"), copied("logged", 5129)),
 } satisfies Record<string, Column>;
 
@@ -598,7 +598,7 @@ const WRITE_TARGET_PASS = {
 const LANDING_TICKS = {
   /** The auto-merge tick, over one queued PR, which stays queued. `nextTick` says nothing: what stopped the PR has its own question.
    *  `gitHubFailure` and `rootFailure` are logged and counted, and ask once they last: on the declared repo (`pr-read-failures.ts`), and on the root. A failure
-   *  of the read of the PR's state, one that its own step has logged, and one of the merge section come here too, and the hand does not log them. */
+   *  of the read of the PR's state, and one that its own step has logged, come here too, and the hand does not log them. */
   autoMergeTick: {
     remoteSide: decided("gitHubFailure", "0549 決定3"),
     declaredRepo: decided("stopRoot", "0399 決定5"),
@@ -623,9 +623,9 @@ const LANDING_TICKS = {
     // `gitTool` and `host`: comparing the content of the head whose CI is red
     ...cells(decided("rootFailure", "0549 決定6"), "gitTool", "host", "drift", "remoteMismatch", "unclassified"),
   },
-  /** The merge itself: gh's token and version, and the last synchronous section. `passOn` goes to `autoMergeTick`, and so does `rootFailure`, which is not
-   *  logged. gh's own failure to merge becomes
-   *  the `merge_failed` question: the catch tells it by its type (`GhProcessError`) before it asks here. */
+  /** The merge itself: gh's token and version, and the last synchronous section. `passOn` goes to `autoMergeTick`; `rootFailure` is
+   *  counted as there, but not logged. gh's own failure to merge becomes the `merge_failed` question: the catch tells it by its type (`GhProcessError`)
+   *  before it asks here. */
   autoMergeFire: {
     remoteSide: decided("passOn", "0549 決定4"),
     stopRaised: decided("passOn", "0444 決定4"),
@@ -720,8 +720,8 @@ const CONVERGENCE = {
     ...cells(copied("failureRecorded", 5129), "drift", "declaredRepo", "remoteMismatch", "ghVersion", "unclassified"),
     ...cells(unreached("failureRecorded"), ...notMetByGitHubCalls),
   },
-  /** A hand whose failure must not stop the pass or the tick: the write-target pass as a whole, asking about a root that failed, recording a failed
-   *  comment, and the catch-up a tick asked for. */
+  /** A hand whose failure must not stop the pass or the tick: the write-target pass as a whole, asking about a root that failed, counting a PR that
+   *  keeps failing and raising or settling the question about it, recording a failed comment, and the convergence a tick asked for. */
   convergenceHand: allButUnclassified(unreached("logged"), copied("logged", 5129)),
 } satisfies Record<string, Column>;
 

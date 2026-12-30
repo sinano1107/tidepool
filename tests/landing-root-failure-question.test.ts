@@ -10,7 +10,7 @@ import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { cancelTaskDirectly, clearPendingAutoMerge, getTask, issueRepoOf, settleQuestionAsObserved } from "../src/tasks.js";
 import { quarantineWorkspace, UnknownWorkspaceError } from "../src/workspace.js";
 import { awaitWindow } from "./fakes.js";
-import { GIT_FIXTURE_TEST_TIMEOUT, whenPrepared } from "./harness.js";
+import { GIT_FIXTURE_TEST_TIMEOUT, git, whenPrepared } from "./harness.js";
 import {
   answerPromotion, askedPr, attachUnsettledChild, boardEvents, externalPr, failForTenMinutes, MINUTE, mergeQuestion, mergeQuestions, openPromotionQuestions, profile, queuedPr, resolvedPr,
   resolversOf, settleRepairNotMergedBack, tearDownRepair,
@@ -49,7 +49,8 @@ it("GitHub の側でない失敗は、10分に届くまで question を立てず
   const [question, ...rest] = asked(pr);
   expect(rest).toEqual([]);
   for (const said of ["PR #1", "ship", "3 times", since, "First failure: a board bug", `Latest failure: ${DRIFT.message}`]) expect(question!.purpose).toContain(said);
-  expect(question!.question_items![0]!.options).toEqual(["retry", "end landing"]);
+  expect(question!.question_items![0]).toMatchObject({ options: ["retry", "end landing"], recommendation: "retry" });
+  expect(question!.purpose).not.toContain("abandoned");
   expect(questionKindOf(getTask(pr.db, question!.id)!)).toEqual({ kind: "pr_promotion_retry", task_id: pr.work.id, tip: null });
   expect(mergeQuestions(pr.db)).toEqual([]);
 });
@@ -150,6 +151,21 @@ it("`retry` の回答は計測を戻し、まだ落ち続ければ10分後にま
   await pr.clock.advance(1);
   await pr.landing.tick("auto_merge");
   expect(asked(pr)).toHaveLength(1);
+});
+
+// ADR 0225 の Status 追記: 受理された `retry` は断念を終える
+it("昇格を断念した根の PR を merge question に倒せない失敗が続けば、question は、断念されていることと `retry` がそれを終えることを言い、`retry` を推奨しない", async () => {
+  const pr = await queuedPr("root-failure-abandoned");
+  registerPrPromotionFailureQuestion(pr.db, pr.work, "push failed", pr.clock.now(), undefined, git(pr.workspace.path, "rev-parse", `task/${pr.work.id}`));
+  await answerPromotion(pr.db, pr.clock, pr.landing, pr.workspace, asked(pr)[0]!, "abandon promotion");
+  pr.github.scriptUnreadable(1, BUG);
+
+  await failForTenMinutes(pr);
+
+  const [question] = asked(pr);
+  expect(question!.purpose).toContain("Promotion of this task was abandoned");
+  expect(question!.purpose).toContain("`retry` ends that");
+  expect(question!.question_items![0]).toMatchObject({ options: ["retry", "end landing"], recommendation: "end landing" });
 });
 
 it("「この根の着地を終える」と答えた PR は、キューを外れ、merge されない", async () => {
@@ -380,6 +396,26 @@ it("`external` の PR の question は、dial を引けない間は閉じず、�
   dial = () => "escalate";
   await landing.tick("outside_merge");
   expect(asked(pr)).toEqual([]);
+});
+
+it("走査が GitHub を待つ間に着地を終えた `external` の根には、その読みが落ちても、もう問わない", async () => {
+  const pr = await externalPr("root-failure-external-ended");
+  pr.github.scriptStateReadFailure(1, BUG);
+  await failForTenMinutes(pr, "outside_merge");
+  const [question] = asked(pr);
+  const window = awaitWindow();
+  vi.spyOn(pr.github, "getPullRequestState").mockImplementation(async () => {
+    await window.hold();
+    throw BUG;
+  });
+  const scan = pr.landing.tick("outside_merge");
+  await window.entered;
+  await answerPromotion(pr.db, pr.clock, pr.landing, pr.workspace, question!, "end landing");
+  window.open();
+  await scan;
+
+  // 立てた question は同じ走査の終わりに閉じるので、立てた記録を数える
+  expect(boardEvents(pr.db, pr.work.id, "landing_failure_asked").map(({ payload }) => payload)).toEqual([{ kind: "landing_failure_asked", question_id: question!.id }]);
 });
 
 /** 保護ブランチとの conflict の解き手を待つ、`external` の PR #1 の根。 */

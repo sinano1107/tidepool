@@ -1341,10 +1341,14 @@ export function registerPrPromotionFailureQuestion(
 }
 
 /** ADR 0549 決定3〜5: 無人 merge の tick か10分ごとの走査で、GitHub の側でない失敗が続く PR の根に昇格失敗の question を立て、盤面が閉じてよい印を同じ
- *  transaction で根に刻む。 */
+ *  transaction で根に刻む。断念した根では、受理された `retry` が断念を終えて無人の merge に戻す(ADR 0225 の Status 追記)ので、そう言い、推奨しない。 */
 function registerLandingFailureQuestion(db: Db, task: Task, purpose: string, now: Date): void {
+  const abandoned = promotionAbandoned(db, task.id);
+  const warning = "\n\nPromotion of this task was abandoned. `retry` ends that, so the board may push to the PR again, and merge it on its own if it is in the auto-merge queue.";
   db.transaction(() => {
-    const { id } = registerPrPromotionQuestion(db, task, `PR promotion failed: ${task.title}`, purpose, now, null, "tick_failure");
+    const { id } = registerPrPromotionQuestion(
+      db, task, `PR promotion failed: ${task.title}`, abandoned ? purpose + warning : purpose, now, null, "keeps_failing", abandoned ? END_LANDING_OPTION : "retry",
+    );
     appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "landing_failure_asked", question_id: id }, at: now });
   })();
 }
@@ -1365,11 +1369,12 @@ export function rootPrRecord(db: Db, rootId: string): "recorded" | "possible" | 
 }
 
 /** ADR 0431 決定2・5: 昇格失敗の question の選択肢の組。question を立てる時点と、断念の回答を受ける時点の両方で読む。PR を持ちうる根にだけ着地を終える
- *  出口を足し、記録と宣言の食い違いで止まっていれば断念を出さない(ADR 0399 決定5)—— 断念はキューの行と merge question を残し、次の tick が同じ
- *  食い違いを問い直す。他の止まりは断念を残す(ADR 0241 決定3)。merge を記録した根の着地は断念に依らず収束が終えるので、断念を出さない(ADR 0500 決定9)。 */
-export function promotionFailureOptions(db: Db, rootId: string, repoMismatch: boolean): string[] {
+ *  出口を足し、`withoutAbandon` なら断念を出さない —— 記録と宣言の食い違いで止まった根(ADR 0399 決定5: 断念はキューの行と merge question を残し、次の
+ *  tick が同じ食い違いを問い直す)と、tick か走査の失敗が続く根(ADR 0549 決定5)。他の止まりは断念を残す(ADR 0241 決定3)。merge を記録した根の着地は
+ *  断念に依らず収束が終えるので、断念を出さない(ADR 0500 決定9)。 */
+export function promotionFailureOptions(db: Db, rootId: string, withoutAbandon: boolean): string[] {
   if (rootPrRecord(db, rootId) === "none") return [...PR_PROMOTION_FAILURE_OPTIONS];
-  return repoMismatch || rootPrOutcome(db, rootId)?.state === "MERGED"
+  return withoutAbandon || rootPrOutcome(db, rootId)?.state === "MERGED"
     ? [PR_PROMOTION_FAILURE_OPTIONS[0], END_LANDING_OPTION]
     : [...PR_PROMOTION_FAILURE_OPTIONS, END_LANDING_OPTION];
 }
@@ -1381,10 +1386,10 @@ function registerPrPromotionQuestion(
   purpose: string,
   now: Date,
   tip: string | null,
-  /** 立った理由: repo の食い違い(ADR 0456 決定3)と積み残し(ADR 0492 決定4)は question に印を残し、tick か走査の続く失敗は断念を出さない(ADR 0549 決定5)。 */
-  mark?: "repo_mismatch" | "left_behind" | "tick_failure",
+  /** 立った理由。question の列に残るのは、repo の食い違い(ADR 0456 決定3)と積み残し(ADR 0492 決定4)だけ。 */
+  cause?: "repo_mismatch" | "left_behind" | "keeps_failing",
+  recommendation = "retry",
 ): Task {
-  const options = mark === "tick_failure" ? [PR_PROMOTION_FAILURE_OPTIONS[0], END_LANDING_OPTION] : promotionFailureOptions(db, task.id, mark === "repo_mismatch");
   return registerTask(
     db,
     {
@@ -1395,11 +1400,11 @@ function registerPrPromotionQuestion(
       question: [
         {
           title,
-          options,
-          recommendation: "retry",
+          options: promotionFailureOptions(db, task.id, cause === "repo_mismatch" || cause === "keeps_failing"),
+          recommendation,
         },
       ],
-      question_kind: { kind: "pr_promotion_retry", task_id: task.id, tip, ...(mark === "repo_mismatch" && { repo_mismatch: true as const }), ...(mark === "left_behind" && { left_behind: true as const }) },
+      question_kind: { kind: "pr_promotion_retry", task_id: task.id, tip, ...(cause === "repo_mismatch" && { repo_mismatch: true as const }), ...(cause === "left_behind" && { left_behind: true as const }) },
       workspace: task.workspace ?? undefined,
     },
     now,
@@ -2879,7 +2884,7 @@ export function createLanding(deps: LandingDeps): Landing {
     }).map(({ id }) => id),
   ]);
   /** tick の終わりに、もう読まれないか問わなくなった PR の計測を捨て、question を閉じる。 */
-  const dropUnwatchedPrs = (requestConvergence: () => void) => {
+  const settleUnwatchedPrs = (requestConvergence: () => void) => {
     prReads.dropUnwatched(() => new Set(watchedPrs().keys()));
     quietly(() => {
       if (landingFailures.size === 0 && openAskedLandingFailures(deps.db).length === 0) return;
@@ -3974,7 +3979,7 @@ export function createLanding(deps: LandingDeps): Landing {
             if (!outside.ok) pass.stopped.add(id);
             continue;
           }
-          const asks = () => external && !holds(awaitsOutsideChange(id));
+          const asks = () => external && !landingEnded(deps.db, id) && !holds(awaitsOutsideChange(id));
           try {
             const resolved = resolveOrQuarantine(deps.db, resolve, task.workspace, deps.clock.now());
             if (!resolved) {
@@ -4013,7 +4018,7 @@ export function createLanding(deps: LandingDeps): Landing {
         // 走査の中の2つが同じ PR を見ることがあるので、全部の後に
         settleGitHubPass(pass);
         for (const root of pass.stopped) landingFailures.delete(root);
-        dropUnwatchedPrs(catchUps.request);
+        settleUnwatchedPrs(catchUps.request);
         await catchUps.run();
         return;
       }
@@ -4031,6 +4036,13 @@ export function createLanding(deps: LandingDeps): Landing {
       ): Promise<QueuedPrResult | { kind: "later" }> => {
         /** 待つ間に収束・人間・重なった tick がキューから外した PR。 */
         const offQueue = (): QueuedPrResult => ({ kind: rootPrOutcome(deps.db, task_id) ? "settled" : "handed_over" });
+        /** GitHub の側でないと段が決めた失敗を、根の計測に数える。 */
+        const failedOnRoot = (cause: unknown, failure: QueueFailure = "step_failed"): QueuedPrResult => {
+          // 待つ間にキューを外れた PR には問わない(ADR 0394 決定2)
+          if (!isQueuedForAutoMerge(deps.db, task_id)) return offQueue();
+          countLandingFailure(task_id, pr_number, cause);
+          return failing(failure);
+        };
         /** 失敗を段 `autoMergeTick` の行き先へ送る。`logged` は log に出すもので、null なら出さない。 */
         const failedOn = (error: unknown, failure: QueueFailure = "step_failed", logged = error): QueuedPrResult => {
           const log = () => {
@@ -4051,10 +4063,7 @@ export function createLanding(deps: LandingDeps): Landing {
             },
             rootFailure: ({ cause }) => {
               log();
-              // 待つ間にキューを外れた PR には問わない(ADR 0394 決定2)
-              if (!isQueuedForAutoMerge(deps.db, task_id)) return offQueue();
-              countLandingFailure(task_id, pr_number, cause);
-              return failing(failure);
+              return failedOnRoot(cause, failure);
             },
           });
         };
@@ -4234,9 +4243,10 @@ export function createLanding(deps: LandingDeps): Landing {
               ask(ciPrompt);
               return { kind: "handed_over" };
             }
-            if (ci !== "success") return waiting("ci");
-            if (content === null) return failedOn(compared?.ok === false ? compared.reason : undefined, "head_uncomparable", null);
-            if (content.left.length > 0) return waiting("content_left_behind");
+            // 盤面が最後に push した head は、CI が緑のときだけ比べてある
+            if (ci !== "success" || compared === undefined) return waiting("ci");
+            if (!compared.ok) return failedOn(compared.reason, "head_uncomparable", null);
+            if (compared.value.left.length > 0) return waiting("content_left_behind");
             // ADR 0529 決定4: 別の PR が順番を持つ間は、組が古くても新しくても待つ —— ログも読まない。読みを待つ間に取られた順番は、追いつきと merge の直前に読む
             const waits = () => {
               const turn = turnOfAnother(task_id);
@@ -4278,8 +4288,7 @@ export function createLanding(deps: LandingDeps): Landing {
               } catch (error) {
                 const reason = error instanceof Error ? error.message : String(error);
                 return settleFailure<"mergeReferenceCheck", QueuedPrResult>("mergeReferenceCheck", error, {
-                  rootFailure: () =>
-                    failedOn(new Error(`Could not inspect PR #${pr_number}'s head ${head} for unwrapped GitHub references in its commits: ${reason}`, { cause: error }), "step_failed", null),
+                  rootFailure: () => failedOnRoot(`Could not inspect PR #${pr_number}'s head ${head} for unwrapped GitHub references in its commits: ${reason}`),
                 });
               }
               if (warning === undefined) return null;
@@ -4297,7 +4306,7 @@ export function createLanding(deps: LandingDeps): Landing {
               if (error instanceof LandingRefCheckError) throw error;
               // ADR 0545 決定4: gh の merge そのものの失敗。族ではない(ADR 0522 決定8: 着地だけが見る型)
               if (error instanceof GhProcessError) return error.message;
-              return settleFailure<"autoMergeFire", QueuedPrResult>("autoMergeFire", error, { rootFailure: () => failedOn(error, "step_failed", null) });
+              return settleFailure<"autoMergeFire", QueuedPrResult>("autoMergeFire", error, { rootFailure: ({ cause }) => failedOnRoot(cause) });
             });
             if (failure !== null && typeof failure !== "string") return failure;
             if (failure === null) {
@@ -4376,7 +4385,7 @@ export function createLanding(deps: LandingDeps): Landing {
           release();
         }
       }
-      dropUnwatchedPrs(catchUps.request);
+      settleUnwatchedPrs(catchUps.request);
       // conflict した PR は他の PR の merge を待たせない —— 収束はすべての PR の後に1回。merge された根の突きは決着の口が撃つ(ADR 0482 決定7)
       await catchUps.run();
     },

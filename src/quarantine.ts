@@ -28,7 +28,7 @@ import type { WorkspaceConfig } from "./workspace.js";
 export const FAILED_TEARDOWN_QUESTION_TITLE = "the board's own teardown failed — pickup is stopped";
 export const UNCLOSED_SESSION_QUESTION_TITLE = "the board could not close a worker session — pickup is stopped";
 export const POLL_FAILURE_QUESTION_TITLE = "the board's poll keeps throwing";
-/** 成功を挟まず続く poll の失敗・issue 展開の一時的失敗・PR の読みの失敗が question になるまで(ADR 0294 決定2 / ADR 0328 決定3 / ADR 0549 決定3): 一過性は秒〜1分で消える。 */
+/** 成功を挟まず続く poll の失敗・issue 展開の一時的失敗・PR の読みの失敗・PR の処理の続く失敗が question になるまで(ADR 0294 決定2 / ADR 0328 決定3 / ADR 0549 決定3): 一過性は秒〜1分で消える。 */
 export const FAILURE_QUESTION_AFTER = 10 * 60 * 1000;
 export const RESTORE_THE_BASELINE = "restore the baseline";
 /** ADR 0373 決定5: 戻す先の object が無い ref だけを今の値で基準に入れ、ほかは `restore the baseline` と同じ。 */

@@ -2104,10 +2104,10 @@ async function answerHeldCheckout(deps: SubmitAnswerDeps, question: Task, answer
   return presentAnswered(deps, getTask(deps.db, question.id)!);
 }
 
-/** ADR 0394 決定2: 立て直しで閉じた question には答えられない。 */
 /** ADR 0394 決定3: 回答自身が question を立て直して返す拒否 —— 下の catch が立て直しで閉じた question への「question closed」に読み替えない。 */
 class ReraisedRefusal extends DomainError {}
 
+/** ADR 0394 決定2: 立て直しで閉じた question には答えられない。 */
 function assertMergeQuestionNotReplaced(db: Db, question: Task): void {
   if (mergeQuestionWasReplaced(db, question)) throw new DomainError("question closed — read the replacement merge question before answering");
 }
