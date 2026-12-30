@@ -440,8 +440,8 @@ function boardWithRegistry(pr: Pick<Queued, "db" | "clock" | "workspace" | "gith
 const DIAL = { askedPr: "escalate", externalPr: "external", resolvedPr: "auto_if_ci_green", closedPr: "escalate" } as const;
 const dialOf = (scene: (typeof surfaces)[number][1]) => DIAL[scene.name as keyof typeof DIAL];
 
-// 回の頭の走査(`observeOutsideChanges`)が解決できた後で解決できなくなる窓 —— 閉じた PR の走査が別の根の PR を読む間
-it("閉じた PR の根の読み取りの失敗の間に、閉じた PR の走査だけが workspace を解決できない回を挟めば、計測は戻る", async () => {
+// 回の頭の走査(`observeOutsideChanges`)が解決できた後で解決できなくなる窓 —— 決着だけを刻む走査が別の根の PR を読む間
+it("閉じた PR の根の読み取りの失敗の間に、決着だけを刻む走査だけが workspace を解決できない回を挟めば、計測は戻る", async () => {
   const pr = await closedPr("github-failure-closed-reset");
   const second = await alongside(pr);
   attachUnsettledChild(pr.db, pr.clock, second.id);
@@ -572,10 +572,12 @@ it("着地の門が計測を戻した後に、失敗中だった PR が読まれ
   expect(asked(pr)).toEqual([]);
 });
 
-it("起動し直して計測が空なら、PR が読まれないままキューから外れても question は閉じない", async () => {
+it("起動し直して計測が空なら、PR が読まれないままキューと走査から外れても question は閉じない", async () => {
   const pr = await restartedAfterFailure("github-failure-restart-left");
-  attachUnsettledChild(pr.db, pr.clock, pr.work.id);
+  const child = attachUnsettledChild(pr.db, pr.clock, pr.work.id);
   await pr.landing.tick("auto_merge");
+  // 走査からも外れるように、未決着の子を残さない
+  cancelTaskDirectly(pr.db, child, null, pr.clock.now(), {}, "webui");
   clearPendingAutoMerge(pr.db, pr.work.id);
 
   await pr.landing.tick("auto_merge");

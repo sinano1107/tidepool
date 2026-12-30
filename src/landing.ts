@@ -1577,7 +1577,8 @@ function listPendingAutoMerges(db: Db): PendingAutoMerge[] {
 }
 
 /** ADR 0079 決定3: the slow scan settles the merge questions the board holds.
- *  The conflict scan records outcomes for `external` PRs (ADR 0482 決定9 / ADR 0502 決定2), and for the PRs of abandoned roots (ADR 0225). */
+ *  The conflict scan records outcomes for `external` PRs (ADR 0482 決定9 / ADR 0502 決定2), and for the PRs of abandoned roots (ADR 0225).
+ *  The outcome scan records them for every other PR whose root has unsettled tasks under it (ADR 0265 決定6 の Status 追記). */
 interface OpenMergeQuestion {
   id: string;
   pr_number: number;
@@ -1597,7 +1598,7 @@ const unendedPrRoots = (db: Db) =>
   db.prepare(`SELECT t.id, t.pr_number FROM tasks t WHERE t.pr_number IS NOT NULL AND ${landingUnendedSql("t")} ORDER BY t.rowid`).all() as Array<{ id: string; pr_number: number }>;
 
 /** ADR 0265 決定6 の Status 追記: 走査が決着を読む PR —— 着地が終わっておらず、merge を記録しておらず、根の下に未決着の task が残る間だけ。
- *  merge の設定にも着地の面にも依らない。 */
+ *  Merge ダイヤルにも着地の面にも依らない。 */
 const prRootsWithUnsettledTasks = (db: Db) =>
   unendedPrRoots(db).filter(({ id }) => rootPrOutcome(db, id)?.state !== "MERGED" && hasUnsettledTaskUnder(db, id));
 
@@ -3946,6 +3947,8 @@ export function createLanding(deps: LandingDeps): Landing {
       if (!resolve || !github) return;
       if (kind === "outside_merge") {
         const pass = gitHubPass();
+        // 外の変化の走査は、根の最後の未決着の task だった解き手を cancel しうるので、その前に読む
+        const unsettledAtStart = prRootsWithUnsettledTasks(deps.db);
         await observeOutsideChanges(resolve, github, pass);
         const catchUps = tickCatchUps();
         /** ADR 0482 決定9: 盤面が最後に push した head の、保護ブランチを base にした開いている PR が conflict していると読んだか。外の head は今の
@@ -4071,8 +4074,9 @@ export function createLanding(deps: LandingDeps): Landing {
           }
         }
         // ADR 0265 決定6 の Status 追記: 上の2つが受け持たない PR は、決着だけを刻む。この回に外の変化の走査が読んだ PR は、その読みを使う
-        for (const { id, pr_number } of prRootsWithUnsettledTasks(deps.db)) {
-          if (covered.has(id)) continue;
+        for (const { id, pr_number } of unsettledAtStart) {
+          // この回にまだ読んでいない PR は、未決着の task が今も残るときだけ読む
+          if (covered.has(id) || (!pass.scanned.has(id) && !hasUnsettledTaskUnder(deps.db, id))) continue;
           try {
             const resolved = resolveOrQuarantine(deps.db, resolve, getTask(deps.db, id)!.workspace, deps.clock.now());
             if (!resolved) {
