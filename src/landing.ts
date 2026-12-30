@@ -27,13 +27,14 @@ import { attribution, type VerbAuthor } from "./github-verbs.js";
 import { type HumanMergePathReview, humanMergePathChanges } from "./human-merge-paths.js";
 import { changedInstructionFiles, judgedTip } from "./instruction-stop.js";
 import { declaredProtectedBranchRef, exactProtectedBranchRef, isRemoteBacked, taskIdOfBranch } from "./pickup-predicates.js";
-import { openQuarantineQuestion, parseWorkspaceContainmentValue, type QuarantineKind, quarantineAgent } from "./quarantine.js";
+import { openQuarantineQuestion, openQuarantineValues, parseWorkspaceContainmentValue, type QuarantineKind, quarantineAgent } from "./quarantine.js";
 import { type PrMergeQuestionContent, type PrMergeReason, type QuestionColumns, type QuestionKind, questionKindOf } from "./question-kind.js";
 import type { AuthorityProfile, InvalidAgentDefinitionError, MergeDial, RegistryCandidates, UnknownAgentError } from "./registry.js";
 import { registryUnreadableOpen } from "./registry-unreadable.js";
 import { repositoryLabel } from "./repo-access.js";
 import { isSettled, unsettledSql } from "./task-status.js";
 import {
+  ancestorsFromTop,
   ancestorsSql,
   type BlockingRoot,
   type BlockingRootOf,
@@ -99,7 +100,7 @@ import { stopRunningTaskByBoard } from "./teardown.js";
 import { activeTriageSession } from "./triage.js";
 import { type Failure, type ReadResult, settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import type { StopSession } from "./watchdog.js";
-import type { LandingState, QueueFailure, QueueReason, QueueWait, RootSettledByObservation, SettledByObservation, WaitedFor } from "./wire-contract.js";
+import type { LandingState, LandingWait, QueueFailure, QueueReason, QueueWait, RootLandingWait, RootSettledByObservation, SettledByObservation, WaitedFor } from "./wire-contract.js";
 import {
   type Answerer,
   boardRefWriter,
@@ -372,7 +373,7 @@ const waiting = (wait: QueueWait): Kept => ({ kind: "kept", reason: { waiting: w
 const failing = (failure: QueueFailure): Kept => ({ kind: "kept", reason: { failing: failure } });
 
 /** 着地の門が閉じていれば、キューの PR がそれを待つ理由。門を閉じているのが CI 修理子か受け手だけなら、門でなくそれを名指す。 */
-function gateHold(db: Db, rootId: string): Kept | undefined {
+function keptByGate(db: Db, rootId: string): Kept | undefined {
   const block = landingBlock(db, rootId);
   if (!block) return undefined;
   if (block.kind === "live_receivers") return waiting(openLandingWorkbenchesUnder(db, rootId, false).length > 0 ? "question" : "conflict");
@@ -454,11 +455,11 @@ function hasContentLeftBehind(
   candidate: string | undefined,
   writer: CandidateWriter,
 ): boolean {
-  return contentHold(db, workspace, taskId, candidate, writer) !== undefined;
+  return keptByContent(db, workspace, taskId, candidate, writer) !== undefined;
 }
 
-/** `hasContentLeftBehind` のとき、キューの PR が残る理由 —— 比べられないことは、積み残しでなく失敗と言う(ADR 0549)。 */
-function contentHold(db: Db, workspace: WorkspaceConfig, taskId: string, candidate: string | undefined, writer: CandidateWriter): Kept | undefined {
+/** `hasContentLeftBehind` のとき、キューの PR が残る理由 —— 比べられないことは、積み残しでなく失敗と言う。 */
+function keptByContent(db: Db, workspace: WorkspaceConfig, taskId: string, candidate: string | undefined, writer: CandidateWriter): Kept | undefined {
   const left = tryRead("contentLeftBehind", () => contentLeftBehindLocally(db, workspace, taskId, candidate, writer));
   if (!left.ok) return failing("head_uncomparable");
   return left.value.length > 0 ? waiting("content_left_behind") : undefined;
@@ -681,9 +682,6 @@ export async function checkPrMergeContent(
   return { left, head: prHeadOrigin(workspace, taskId, pr.head, pr.lastPushed, targets) };
 }
 
-/** 着地が動いていない理由 —— 着地の門を閉じている、決着していない CI 修理子(か宛先の question)と、待っている保護ブランチの base とその理由
- *  (ADR 0516 決定3・5)と、積み残し。積み残しは門ではないので `blocked_by` に混ぜない(ADR 0231 決定3)。 */
-type LandingWait = { ci_repair?: string; ci_protected_branch_wait?: ProtectedBranchWait; content_left_behind?: true };
 /** 記録と手元の git から導く欄が同じことを言う、tick の待ち —— 二重に出さない(ADR 0549 決定2)。 */
 const DERIVED_WAITS: Partial<Record<QueueWait, keyof LandingWait>> = {
   ci_repair: "ci_repair",
@@ -724,7 +722,7 @@ function landingWaitOf(db: Db, resolve: WorkspaceResolver | undefined, rootId: s
  *  消えないので、着地が終わった根は null。理由が無い PR と、PR を持たない行も null。`landing` が無ければ、tick が残した理由は読まない。 */
 export function landingWait(
   db: Db, task: Pick<Task, "id" | "pr_number">, resolve?: WorkspaceResolver, landing?: Pick<Landing, "queueReasonOf">,
-): (LandingWait & { queue_reason?: QueueReason }) | null {
+): RootLandingWait | null {
   if (task.pr_number === null || !yetToLand(db, task.id)) return null;
   const wait = landingWaitOf(db, resolve, task.id, task.pr_number);
   const reason = landing?.queueReasonOf(task.id);
@@ -735,8 +733,8 @@ export function landingWait(
 
 /** 盤面が根 `rootId` に追いつきを撃たない間 —— 作業台に倒れたか昇格の失敗の question が開いた根は人間の答えを待ち、昇格を断念した根には push しない
  *  (ADR 0225)。 */
-const catchUpWaitsForHuman = (db: Db, rootId: string): boolean => catchUpHold(db, rootId) !== undefined;
-const catchUpHold = (db: Db, rootId: string): Kept | undefined =>
+const catchUpWaitsForHuman = (db: Db, rootId: string): boolean => keptByCatchUpStop(db, rootId) !== undefined;
+const keptByCatchUpStop = (db: Db, rootId: string): Kept | undefined =>
   openWorkbenchQuestionIds(db, rootId).length > 0 || openPrPromotionQuestionIds(db, rootId).length > 0 ? waiting("question")
     : promotionAbandoned(db, rootId) ? waiting("promotion_abandoned") : undefined;
 
@@ -2518,12 +2516,12 @@ export function createLanding(deps: LandingDeps): Landing {
     github: GitHubClient, root: Task, workspace: EnteredRoot, prNumber: number, { head, checks }: Pick<PrStateRead, "head" | "checks">, live: () => boolean,
     catchUp: () => void,
   ): Promise<{ kind: "fell"; fall: CiRedFall } | CiPursuitStopped> => {
-    const held = (): CiPursuitStopped | undefined =>
-      live() ? gateHold(deps.db, root.id) ?? contentHold(deps.db, workspace, root.id, head, "board") : { kind: "left_surface" };
+    const blocked = (): CiPursuitStopped | undefined =>
+      live() ? keptByGate(deps.db, root.id) ?? keptByContent(deps.db, workspace, root.id, head, "board") : { kind: "left_surface" };
     const fell = (reason: CiRedFall["reason"]) => ({ kind: "fell" as const, fall: { pr_number: prNumber, head, failed_checks: failedChecks, reason } });
     // PR の状態を読む間に人間が答えたかもしれない
-    const heldAtRead = held();
-    if (heldAtRead) return heldAtRead;
+    const blockedAtRead = blocked();
+    if (blockedAtRead) return blockedAtRead;
     const seen = ciRedRecordOf(deps.db, root.id, prNumber);
     if (seen.fell.has(head)) return waiting("ci");
     const cancelledOnly = ciRepairVerdict(checks ?? []) === "cancelled";
@@ -2539,7 +2537,7 @@ export function createLanding(deps: LandingDeps): Landing {
     // ADR 0516 決定3・4: 失敗した・cancel されたジョブを持つ run —— base を読むログも、再実行もこの run のもの
     const pursuedRuns = idsOf([...failed, ...cancelledChecks(checks ?? [])], "runId");
     const jobIds = idsOf((checks ?? []).filter(({ runId }) => runId !== undefined && pursuedRuns.includes(runId)), "jobId");
-    const stopped = () => held() ?? (lastPushedHead(deps.db, root.id) !== head || leavesCiRed() ? waiting("ci") : undefined);
+    const stopped = () => blocked() ?? (lastPushedHead(deps.db, root.id) !== head || leavesCiRed() ? waiting("ci") : undefined);
     const branchCi = await checkProtectedBranchCi({ github, root, workspace, prNumber, head, jobIds, stopped, catchUp });
     if (branchCi !== "proceed") return branchCi;
     const record = ciRedRecordOf(deps.db, root.id, prNumber);
@@ -3570,9 +3568,16 @@ export function createLanding(deps: LandingDeps): Landing {
   };
   /** 追いつきの push を Quarantine が止めているか —— tick は Quarantine だけでは止まらない(ADR 0429 決定4)。 */
   const pushQuarantined = (workspace: string) => workspaceNeedsHuman(deps.db, workspace) || registryUnreadableOpen(deps.db);
-  /** 追いつきを渡した PR がキューに残る理由 —— push を止めているものがあればそれ、無ければ `wait`。 */
+  /** 根の木の後始末が落ちて、その question が開いているか —— 答えるまで後始末は未了のままで、収束は push しない(`catchUpStopped`)。 */
+  const teardownFailedUnder = (root: string) =>
+    openQuarantineValues(deps.db, "failedTeardown").some((id) => {
+      // question は行の無い task も名指しうる(`quarantineFailedTeardown`)
+      const task = getTask(deps.db, id!);
+      return task !== undefined && (id === root || ancestorsFromTop(deps.db, task).some((ancestor) => ancestor.id === root));
+    });
+  /** 追いつきを渡した PR がキューに残る理由 —— push を止めている question か断念があればそれ、無ければ `wait`。 */
   const catchUpWait = (root: string, workspace: string, wait: Extract<QueueWait, "catch_up" | "conflict">): Kept =>
-    catchUpHold(deps.db, root) ?? waiting(pushQuarantined(workspace) ? "question" : wait);
+    keptByCatchUpStop(deps.db, root) ?? waiting(pushQuarantined(workspace) || teardownFailedUnder(root) ? "question" : wait);
   /** 盤面の記録が、根の追いつきの push を止めているか —— 着地の門と、`landRoot` が push の前に退く理由。 */
   const catchUpStopped = (id: string): boolean =>
     landingBlock(deps.db, id) !== null || openPrPromotionQuestionIds(deps.db, id).length > 0 || teardownUnfinishedUnder(deps.db, id) !== undefined || promotionAbandoned(deps.db, id);
@@ -3823,7 +3828,7 @@ export function createLanding(deps: LandingDeps): Landing {
           // PR はキューを外れる。profile が読めなければ agent を quarantine に落とし、キューに残してこの回は飛ばす(ADR 0217 決定3)
           const authorityIfGateOpen = () => {
             const resolved = readAuthority(task, deps.clock.now());
-            return "profile" in resolved ? gateHold(deps.db, task_id) ?? resolved : waiting("question");
+            return "profile" in resolved ? keptByGate(deps.db, task_id) ?? resolved : waiting("question");
           };
           const entry = authorityIfGateOpen();
           if ("kind" in entry) {
@@ -4004,7 +4009,7 @@ export function createLanding(deps: LandingDeps): Landing {
             const gate = (): QueuedPrResult | null => {
               // ADR 0330 決定1・4: token と版を待つ間の変化は、gh の起動と同じ同期区間のこの1箇所で読む
               assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now());
-              const stopped = stop(askSurface) ?? (waits() ? waiting("retest_turn") : contentHold(deps.db, workspace, task_id, head, "outside"));
+              const stopped = stop(askSurface) ?? (waits() ? waiting("retest_turn") : keptByContent(deps.db, workspace, task_id, head, "outside"));
               if (stopped) return stopped;
               let warning: MergeReferenceWarning | undefined;
               try {
@@ -4114,7 +4119,7 @@ export function createLanding(deps: LandingDeps): Landing {
       };
       for (const row of queued) {
         // 印は await の前に同期で取り、どの抜け方でも finally で放す。重なった tick は印の付いた PR を飛ばす(ADR 0236)—— 処理していないので、
-        // 前の理由を残す(ADR 0549)
+        // 前の理由を残す
         const release = takeInFlightMark(row.task_id, "auto_merge_read");
         if (!release) continue;
         try {

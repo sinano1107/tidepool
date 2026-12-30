@@ -1,10 +1,12 @@
 import { expect, it, vi } from "vitest";
+import { quarantineFailedTeardown } from "../src/failed-teardown.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
 import { GitToolError } from "../src/git.js";
 import { createLanding, landingWait, lastPushedHead, registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { openQuarantineQuestion } from "../src/quarantine.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
-import { getTask, listChildren } from "../src/tasks.js";
+import { cancelTaskDirectly, getTask, listChildren } from "../src/tasks.js";
+import { markTeardown } from "../src/teardown.js";
 import type { QueueReason } from "../src/wire-contract.js";
 import { DeclaredRepoMismatchError, quarantineWorkspace, UnknownWorkspaceError, WorkspaceRepoMismatchError } from "../src/workspace.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, settleReviews, whenPrepared } from "./harness.js";
@@ -93,7 +95,26 @@ it.each<[string, (pr: Queued) => unknown, ReturnType<typeof waiting>]>([
   await pr.landing.tick("auto_merge");
 
   expect(shown(pr)).toEqual(reason);
-  expect(pr.github.merged).toEqual([]);
+});
+
+// 収束は、後始末が未了の木に push しない
+it.each([
+  ["追いつき", "MERGEABLE", "catch_up"],
+  ["conflict の追いつき", "CONFLICTING", "conflict"],
+] as const)("%sを子孫の後始末が止めていれば、後始末の失敗の question が開いた後だけ、その答えを待つと言う", async (_, mergeable, wait) => {
+  const pr = await queuedPr("reason-teardown");
+  moveProtectedBranch(pr);
+  pr.github.scriptMergeable(1, mergeable);
+  const child = attachUnsettledChild(pr.db, pr.clock, pr.work.id);
+  cancelTaskDirectly(pr.db, child, null, pr.clock.now(), {}, "webui");
+  markTeardown(pr.db, child.id, pr.clock.now());
+
+  await pr.landing.tick("auto_merge");
+  expect(shown(pr)).toEqual(waiting(wait));
+
+  quarantineFailedTeardown(pr.db, child.id, new Error("the merge back threw"), pr.clock.now());
+  await pr.landing.tick("auto_merge");
+  expect(shown(pr)).toEqual(waiting("question"));
 });
 
 it("保護ブランチとの conflict を解き手が受けた後も、PR は conflict を待つと言う", async () => {

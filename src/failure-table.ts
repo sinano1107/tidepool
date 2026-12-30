@@ -604,7 +604,7 @@ const LANDING_TICKS = {
     // The check that throws it stopped the workspace
     rememberedRepo: decided("nextTick", "0378 決定8"),
     ghVersion: decided("nextTick", "0402 決定3"),
-    stopRaised: copied("loggedStop", 3840),
+    stopRaised: lagging("loggedStop", "0549 決定3", 5641),
     ...cells(copied("logged", 5112), "drift", "remoteMismatch"),
     // #5077 asks again whether these reach a human
     unclassified: decided("logged", "0229 決定1"),
