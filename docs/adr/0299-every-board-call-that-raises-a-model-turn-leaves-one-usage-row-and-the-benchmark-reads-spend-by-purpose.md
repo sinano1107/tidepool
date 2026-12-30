@@ -1,5 +1,7 @@
 # 盤面が model turn を立てる Board call は呼び出し1回 = 1行で usage を残し、ベンチマークの費用は支出の目的で分けて読む
 
+**Status 追記: 決定1・2 の用途に「会話の文」が1つ増える。支出の目的は人間面に置く([ADR 0552](0552-the-decision-log-is-read-as-one-conversation-per-root-whose-messages-are-written-when-a-session-ends-and-reading-advances-only-over-what-was-shown.md) 決定5、2026-12-30、issue #5247)。**
+
 2026-10-22 の triage → grilling(issue #2447)で決定。ベンチマークの走行の記録(spec #2439 / ADR 0298)は課題の費用を
 `worker_exited.usage` から積むが、盤面自身の Board call の usage は翻訳(`translation_calls`、ADR 0296 決定5)を除いてどこにも残らず、
 runner が受け取った usage を client が捨てていた。判断の段の行だけを替えた2走行は、振り返りの model が替わるのに費用の列が同じになる。

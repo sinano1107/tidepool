@@ -1,5 +1,7 @@
 # worker は作業中に未決の点をメモし、終わりに型つきの作業記録を書く —— 「なぜ」は作業記録にだけ書く
 
+**Status 追記: 決定4 の答える項目に、修理では異議の1件ずつも入る。帰結が決めないとした人間の画面の形は ADR 0552 が決めた([ADR 0552](0552-the-decision-log-is-read-as-one-conversation-per-root-whose-messages-are-written-when-a-session-ends-and-reading-advances-only-over-what-was-shown.md) 決定8、2026-12-30、issue #5247)。**
+
 2026-12-26 から 30 日の grilling(issue #5247)で決定。判断ログは決まったことだけを長文で並べ、どう考えて決めたかが無いので、人間が監査できない。
 思考は transcript に残らず、決定の行は session の終わりにまとめて書かれるので、経緯は後から復元できない。直すのは表示でなく、worker が
 書くものである。形は実験(#5633)で確かめた。測定は両方の issue に置く。
