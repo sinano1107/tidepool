@@ -257,7 +257,7 @@ it("get_current_task describes how to read history in English: its entries, its 
         "such as a repair task from a human objection, this task's own escalation, or a " +
         "failure question the board raised when a session failed. " +
         "An interrupted_by_limit is an earlier session of the task whose history lists it, cut off by a limit before it finished: limit is usage for a model usage limit, " +
-        "and otherwise names the resource of which the session reached its share, with amount_at_that_time the share it had then, which may have changed since. " +
+        "and otherwise names a resource: the session reached the limit the board sets on it for one session, and amount_at_that_time is that limit as it was then, which may have changed since. " +
         "The histories and github_writes are read in rows: each child of a decision is one row (a decision without children is one row), and every other entry is " +
         "one row; the parent's rows come first, then github_writes, then this task's history. " +
         "github_writes lists the gh_issue_create, gh_issue_comment and gh_issue_edit calls that wrote to an issue or tried a dependency edge: those of this task's earlier sessions; " +

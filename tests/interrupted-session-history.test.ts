@@ -1,6 +1,6 @@
 import { expect, it, onTestFinished } from "vitest";
 import { type Db, openDb } from "../src/db.js";
-import { appendEvent, type EventPayload, type TaskScopedPayload } from "../src/events.js";
+import { appendEvent, type EventPayload, listEvents, type TaskScopedPayload } from "../src/events.js";
 import { registerAllotmentStop } from "../src/quarantine.js";
 import { getTask, logDecision, pickupTask, type QueueReturnPayload, registerTask, returnToQueue, type Task, taskHistoryRows } from "../src/tasks.js";
 import { decomposeTaskViaWorker, HUMAN_WEBUI, QUIET_EXIT, WORKER_SPAWNED } from "./harness.js";
@@ -39,7 +39,7 @@ const allotmentStop = (db: Db, task: Task, spawned: number, amount = 5511 * MIB)
 /** 復帰の event を刻み、その id を返す。 */
 function returned(db: Db, task: Task, payload: QueueReturnPayload): number {
   returnToQueue(db, task, payload, at);
-  return db.prepare("SELECT max(id) FROM events WHERE task_id = ?").pluck().get(task.id) as number;
+  return listEvents(db, task.id).at(-1)!.id;
 }
 
 const entries = (db: Db, task: Task, reader?: string) => taskHistoryRows(db, task.id, reader).map(({ entry }) => entry);
