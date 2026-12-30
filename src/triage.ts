@@ -13,6 +13,7 @@ import {
   currentAttributions,
   type DecisionLogEntry,
   type EventOrigin,
+  type EventRow,
   getEvent,
   HUMAN_FACING_KINDS,
   isDecisionLogEntry,
@@ -759,6 +760,39 @@ export interface LogEntry extends DecisionLogEntry {
   no_work_repair: boolean;
 }
 
+/** 異議を打てる行に、読む時に導いて添える欄。 */
+export type EntryAnnotations = Pick<LogEntry, "objections" | "cause" | "wrong_memory_entries" | "evidence" | "worker_spawned_event_id" | "no_work_repair">;
+
+/** `EntryAnnotations` を導く手 —— 流し読み(`listLog`)と会話(conversations.ts)が共有する。`sessionEvents` は `SESSION_WINDOW_KINDS` を含む、
+ *  行の task の event。`entryIds` を渡せばその行の異議だけを引く。 */
+export function entryAnnotator(db: Db, sessionEvents: readonly EventRow[], entryIds?: number[]): (entry: ObjectableEntry) => EntryAnnotations {
+  // flat queries rather than N+1 per entry — grouped in JS below
+  const objectionsByEntry = new Map<number, LogEntry["objections"]>();
+  for (const o of entryObjections(db, entryIds)) {
+    const list = objectionsByEntry.get(o.entry_id) ?? [];
+    list.push({ comment: o.comment, session_id: o.session_id });
+    objectionsByEntry.set(o.entry_id, list);
+  }
+  const attributions = currentAttributions(db, entryIds);
+  // task ごとに1回だけ系譜を読む
+  const withoutDestination = new Map<string, boolean>();
+  const noDestination = (taskId: string) => {
+    if (!withoutDestination.has(taskId)) withoutDestination.set(taskId, whyNoReturnDestination(db, taskId) !== undefined);
+    return withoutDestination.get(taskId)!;
+  };
+  return (entry) => {
+    const attribution = attributions.get(entry.id);
+    return {
+      no_work_repair: isDecisionRow(entry) && noDestination(entry.task_id),
+      objections: objectionsByEntry.get(entry.id) ?? [],
+      cause: attribution?.cause ?? null,
+      wrong_memory_entries: attribution?.wrong_memory_entries ?? null,
+      evidence: attribution?.evidence ?? null,
+      worker_spawned_event_id: isWorkerEvent(entry) ? sessionSpawnOf(sessionEvents, entry)?.id ?? null : null,
+    };
+  };
+}
+
 export function listLog(db: Db, defaultWorkspaceName?: string): LogEntry[] {
   const placeholders = HUMAN_FACING_KINDS.map(() => "?").join(", ");
   // an inner join is safe here only because every HUMAN_FACING_KIND is
@@ -775,25 +809,11 @@ export function listLog(db: Db, defaultWorkspaceName?: string): LogEntry[] {
     )
     .all(defaultWorkspaceName ?? null, ...HUMAN_FACING_KINDS)
     .map((r) => parseEventRow<{ workspace: string | null; interview_root_id: string | null }>(r));
-  // a second, flat query rather than N+1 per entry — grouped in JS below
-  const objectionsByEntry = new Map<number, { comment: string; session_id: number }[]>();
-  for (const o of entryObjections(db)) {
-    const list = objectionsByEntry.get(o.entry_id) ?? [];
-    list.push({ comment: o.comment, session_id: o.session_id });
-    objectionsByEntry.set(o.entry_id, list);
-  }
-  const attributions = currentAttributions(db);
   // session の窓を切るのに要るのは `SESSION_WINDOW_KINDS` だけ。窓の規則は task で絞るので盤面全体を1回で引いて渡す
   // shortcut: エントリ数 × session 数の走査。盤面が育って一覧が重くなったら task ごとに束ねる
-  const sessionEvents = listEventsOfKinds(db, SESSION_WINDOW_KINDS);
+  const annotate = entryAnnotator(db, listEventsOfKinds(db, SESSION_WINDOW_KINDS));
   // Interview ごとに1回だけ引く —— 同じ root の行は同じグループ
   const groups = new Map<string, NonNullable<LogEntry["interview"]>>();
-  // task ごとに1回だけ系譜を読む
-  const withoutDestination = new Map<string, boolean>();
-  const noDestination = (taskId: string) => {
-    if (!withoutDestination.has(taskId)) withoutDestination.set(taskId, whyNoReturnDestination(db, taskId) !== undefined);
-    return withoutDestination.get(taskId)!;
-  };
   const interviewGroup = (rootId: string) => {
     let group = groups.get(rootId);
     if (!group) {
@@ -805,16 +825,6 @@ export function listLog(db: Db, defaultWorkspaceName?: string): LogEntry[] {
   };
   return rows.flatMap(({ interview_root_id, ...entry }) => {
     if (!isDecisionLogEntry(entry)) return []; // SQL で kind を絞り済み —— 型の絞り込みのためだけ
-    const attribution = attributions.get(entry.id);
-    return {
-      ...entry,
-      interview: interview_root_id ? interviewGroup(interview_root_id) : null,
-      no_work_repair: isDecisionRow(entry) && noDestination(entry.task_id),
-      objections: objectionsByEntry.get(entry.id) ?? [],
-      cause: attribution?.cause ?? null,
-      wrong_memory_entries: attribution?.wrong_memory_entries ?? null,
-      evidence: attribution?.evidence ?? null,
-      worker_spawned_event_id: isWorkerEvent(entry) ? sessionSpawnOf(sessionEvents, entry)?.id ?? null : null,
-    };
+    return { ...entry, interview: interview_root_id ? interviewGroup(interview_root_id) : null, ...annotate(entry) };
   });
 }

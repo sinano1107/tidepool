@@ -61,10 +61,11 @@ describe("createNotificationTick(issue #14): quiet hours 明けの1通まとめ�
     let now = MIDNIGHT;
     const tick = createNotificationTick(db, push, () => now);
 
-    const q1 = registerQuestion(db, "深夜の質問1", MIDNIGHT);
-    const q2 = registerQuestion(db, "深夜の質問2", MIDNIGHT);
+    registerQuestion(db, "深夜の質問1", MIDNIGHT);
+    registerQuestion(db, "深夜の質問2", MIDNIGHT);
+    const work = registerTask(db, { type: "work", title: "深夜の仕事", purpose: "p", completion_criteria: "c" }, MIDNIGHT, ...HUMAN_WEBUI);
     appendEvent(db, {
-      taskId: q1.id,
+      taskId: work.id,
       actorId: "tidepool",
       origin: "webui",
       payload: { kind: "decision_logged", line: "a" },
@@ -79,10 +80,9 @@ describe("createNotificationTick(issue #14): quiet hours 明けの1通まとめ�
     expect(push.sent).toHaveLength(1);
     expect(push.sent[0]?.payload).toEqual({
       title: "Good morning",
-      body: "2 questions · 0 your tasks · 1 new log entries",
+      body: "2 questions · 0 your tasks · 1 conversations with new messages",
       url: "/",
     });
-    void q2;
   });
 
   // ADR 0535 決定5・6
@@ -138,7 +138,7 @@ describe("createNotificationTick(issue #14): quiet hours 明けの1通まとめ�
 
       clock.now = SEVEN_AM;
       await tick.run();
-      expect(push.sent.at(-1)?.payload.body).toBe("2 questions · 0 your tasks · 0 new log entries");
+      expect(push.sent.at(-1)?.payload.body).toBe("2 questions · 0 your tasks · 0 conversations with new messages");
 
       for (const at of [NOON, jst(2026, 0, 2, 0, 0), jst(2026, 0, 2, 7, 0)]) {
         clock.now = at;
@@ -154,7 +154,7 @@ describe("createNotificationTick(issue #14): quiet hours 明けの1通まとめ�
 
       setBoardTimezone(db, "Etc/UTC", "webui", new Date(0)); // JST の深夜は UTC の 15:00
       await tick.run();
-      expect(push.sent.at(-1)?.payload.body).toBe("2 questions · 0 your tasks · 0 new log entries");
+      expect(push.sent.at(-1)?.payload.body).toBe("2 questions · 0 your tasks · 0 conversations with new messages");
 
       setBoardTimezone(db, "Asia/Tokyo", "webui", new Date(0));
       for (const at of [MIDNIGHT, SEVEN_AM, NOON]) {
@@ -185,7 +185,7 @@ describe("createNotificationTick(issue #14): quiet hours 明けの1通まとめ�
       clock.now = SEVEN_AM;
       await tick.run();
 
-      expect(push.sent.at(-1)?.payload.body).toBe("1 questions · 0 your tasks · 0 new log entries");
+      expect(push.sent.at(-1)?.payload.body).toBe("1 questions · 0 your tasks · 0 conversations with new messages");
     });
   });
 
@@ -262,7 +262,7 @@ describe("createNotificationTick(issue #14): quiet hours 明けの1通まとめ�
     expect(push.sent).toHaveLength(1);
     expect(push.sent[0]?.payload).toEqual({
       title: "Good morning",
-      body: "1 questions · 0 your tasks · 0 new log entries",
+      body: "1 questions · 0 your tasks · 0 conversations with new messages",
       url: "/",
     });
   });
@@ -297,7 +297,7 @@ describe("createNotificationTick(issue #14): quiet hours 明けの1通まとめ�
     expect(push.sent).toHaveLength(1);
     expect(push.sent[0]?.payload).toEqual({
       title: "Good morning",
-      body: "0 questions · 1 your tasks · 0 new log entries",
+      body: "0 questions · 1 your tasks · 0 conversations with new messages",
       url: "/",
     });
   });

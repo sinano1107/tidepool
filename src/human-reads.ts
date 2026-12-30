@@ -298,12 +298,8 @@ export async function readTask<Omitted extends "landing_state" | "landing_wait" 
   });
 }
 
-/** 人間面の判断ログの読み(古い順)と未読カーソル。行の全部の欄をここで組む(ADR 0525 決定1)。同期で、何も書かない。 */
-export function readDecisionLog<Omitted extends "unread" | "passed_completion" | "allowlist_refusals" = never>(
-  db: Db,
-  defaultWorkspaceName: string | undefined,
-  omitted: Omissions<Omitted>,
-) {
+/** 流し読みの行(古い順)と未読カーソル。読むのは WebUI の流し読みだけで、会話の読み(conversations.ts)に置き換わる(#5678)。同期で、何も書かない。 */
+export function readDecisionLog(db: Db, defaultWorkspaceName: string | undefined) {
   const cursor = getLogCursor(db);
   // task ごとに1回だけ引く
   const passedIds = new Map<string, number | undefined>();
@@ -319,18 +315,13 @@ export function readDecisionLog<Omitted extends "unread" | "passed_completion" |
   // ADR 0485 決定3: 判断ログは event を人間に出す面 —— task の checkout の在り処を伏せる
   const entries = withCheckoutLocationsHidden(db, listLog(db, defaultWorkspaceName)).map((entry) => ({
     ...entry,
-    ...undeclaredFields(
-      {
-        // ADR 0065 決定6: a human-authored entry remains in the log and can still be objected
-        // to, but it is never new information to that same single human.
-        unread: () => entry.actor_id !== HUMAN_ACTOR_ID && entry.id > cursor,
-        // ADR 0466 決定6・9: WebUI の完了の行の展開は task の行の通した完了を描くので、task の行が持つ報告の行にだけ出す
-        passed_completion: () => entry.payload.kind === "completion_reported" && passedId(entry.task_id) === entry.id,
-        // ADR 0490 決定5: 完了報告の行は、その task の全 session の許可リストの拒否を載せる
-        allowlist_refusals: () => (entry.payload.kind === "completion_reported" ? allowlistRefusalsOf(entry.task_id) : null),
-      },
-      omitted,
-    ),
+    // ADR 0065 決定6: a human-authored entry remains in the log and can still be objected
+    // to, but it is never new information to that same single human.
+    unread: entry.actor_id !== HUMAN_ACTOR_ID && entry.id > cursor,
+    // ADR 0466 決定6・9: WebUI の完了の行の展開は task の行の通した完了を描くので、task の行が持つ報告の行にだけ出す
+    passed_completion: entry.payload.kind === "completion_reported" && passedId(entry.task_id) === entry.id,
+    // ADR 0490 決定5: 完了報告の行は、その task の全 session の許可リストの拒否を載せる
+    allowlist_refusals: entry.payload.kind === "completion_reported" ? allowlistRefusalsOf(entry.task_id) : null,
   }));
   return { entries, cursor };
 }

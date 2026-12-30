@@ -18,7 +18,7 @@ import { reportProviderUsage } from "../src/throttle.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
 import { resolveExecutionWorkspace } from "../src/workspace.js";
 import { FakeClock, FakeContainerRuntime, recordingSpawn } from "./fakes.js";
-import { api, attachChild, bootTidepool, completeOnTaskBranch, decomposeTaskViaWorker, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, holdChildren, interviewExaminee, makeWorkspace, managementMcpClient, QUIET_EXIT, queueChild, readFollowingNext, recordTaskBranchCreated, type Tidepool } from "./harness.js";
+import { api, attachChild, completeOnTaskBranch, decomposeTaskViaWorker, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, holdChildren, interviewExaminee, makeWorkspace, managementMcpClient, QUIET_EXIT, queueChild, readFollowingNext, recordTaskBranchCreated, type Tidepool } from "./harness.js";
 import { recordPrOpenedOutsideConvergence } from "./landing-fixture.js";
 import { bootWithDefaults, elsewhere, issueBacked, ROW_STOPPED_BY } from "./pickup-input-fixture.js";
 import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
@@ -53,7 +53,7 @@ const reported = (db: Db, task: Task) =>
 
 const decided = (db: Db, task: Task, actorId = "deckhand") => logDecision(db, task, "kept the grammar LL(1)", actorId, at, actorId === HUMAN_ACTOR_ID ? "webui" : "worker");
 
-const rows = (db: Db) => readDecisionLog(db, undefined, {}).entries;
+const rows = (db: Db) => readDecisionLog(db, undefined).entries;
 
 it("判断ログの行は、未読カーソルが指す行までは未読でなく、その先の行が未読になる。人間が書いた行は先にあっても未読でない(ADR 0065 決定6)", () => {
   const db = openDb(":memory:");
@@ -164,34 +164,6 @@ it("塞ぐ根は、保存された status が todo で人間担当でない行�
   const waiting_on = [{ kind: "root", reason: "landing_ended", task_id: root.id, pr_number: 1 }];
   expect(inQueue.map((row) => row && [row.status, row.waiting_on])).toEqual([["skipped", waiting_on], ["blocked", waiting_on], ["held", waiting_on], undefined, ["done", undefined]]);
   expect(details.map((row) => [row.status, row.waiting_on])).toEqual([["todo", waiting_on], ["blocked", waiting_on], ["held", waiting_on], ["todo", undefined], ["done", undefined]]);
-});
-
-it("read_decision_log の行は GET /api/log の同じ行から宣言した欄だけを除いたもので、どちらの口も盤面に書かない", async () => {
-  t = await bootTidepool({ workspace: await makeWorkspace("reef") });
-  const task = refusedWork(t.db);
-  advanceLogCursor(t.db, reported(t.db, task));
-  completeOnTaskBranch(t.db, task, "deckhand", at);
-  decided(t.db, task);
-  decided(t.db, task, HUMAN_ACTOR_ID);
-  const client = await managementMcpClient(t.baseUrl);
-  try {
-    // 未読カーソルも Displayed も書けない盤面で読む
-    t.db.pragma("query_only = ON");
-    const http = (await api(t.baseUrl, "GET", "/api/log")).json;
-    const [mcp] = (await readFollowingNext(client, "read_decision_log")).map(({ payload }) => payload);
-
-    const mcpRows = new Map<number, any>(mcp.entries.map((e: any) => [e.id, e]));
-    expect([http.entries.length, mcpRows.size]).toEqual([4, 4]);
-    for (const row of http.entries) {
-      const mcpRow = mcpRows.get(row.id);
-      const missing = Object.keys(row).filter((field) => !(field in mcpRow));
-      expect(missing.sort()).toEqual(["allowlist_refusals", "passed_completion", "unread"]);
-      expect(mcpRow).toEqual(Object.fromEntries(Object.entries(row).filter(([field]) => !missing.includes(field))));
-    }
-    expect(mcp.cursor).toBe(http.cursor);
-  } finally {
-    await client.close();
-  }
 });
 
 /** setup: 今 pickup を待たせている事実が1つも無い盤面の、queue の読みの依存。 */

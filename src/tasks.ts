@@ -13,7 +13,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
-import { type AuditVerdict, appendEvent, type CiPursuitStop, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, type EventRow, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type PickupProviderUsage, passedCompletionId, RESOLVER_COUNTERPART_REF, type ReadCheckout, type RefWriteReason, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, type ReviewOutcome, sessionRan, sessionTurnObservationsBySpawn, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
+import { type AuditVerdict, appendEvent, type CiPursuitStop, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, type EventRow, type EventRowOf, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type PickupProviderUsage, passedCompletionId, RESOLVER_COUNTERPART_REF, type ReadCheckout, type RefWriteReason, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, type ReviewOutcome, sessionRan, sessionTurnObservationsBySpawn, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
 import { fenced } from "./fence.js";
 import { shortRef } from "./git.js";
@@ -2552,19 +2552,52 @@ function unfinishedEnding(db: Db, taskId: string): string {
     `${notes === 0 ? "It wrote no notes." : `It left ${notes === 1 ? "1 note" : `${notes} notes`}, which the task's next session reads.`}\n\n`;
 }
 
-/** event `after` より後に、work の session を終える verb のどれかが着地したか —— verb ごとの記録で見る。完了と、解き手の託し(task ごと取りやめ)、
- *  質問、前提の破綻の宣言は task 自身に、分解と分解し直しは判断を持つ子(承認を待つ question も)の登録に、続行は宣言した子に残る。盤面と人間が書いた
+/** event `after` より後(`before` より前)に、session を終える verb のどれかが着地したか —— verb ごとの記録で見る。完了と、解き手の託し(task ごと取りやめ)、
+ *  質問、前提の破綻の宣言、出題は task 自身に、分解と分解し直しは判断を持つ子(承認を待つ question も)の登録に、続行は宣言した子に残る。盤面と人間が書いた
  *  同じ種類の記録は origin で外れる。 */
-function endedByVerb(db: Db, taskId: string, after: number): boolean {
+function endedByVerb(db: Db, taskId: string, after: number, before = Number.MAX_SAFE_INTEGER): boolean {
   return db
     .prepare(
       `SELECT EXISTS (SELECT 1 FROM events e LEFT JOIN tasks c ON c.id = e.task_id AND ${delegatedChildSql("@taskId", "c")}
-        WHERE e.id > @after AND (
-          (e.task_id = @taskId AND (e.kind IN ('completion_reported', 'task_cancelled') OR (e.kind IN ('task_escalated', 'premise_breached') AND e.origin = 'worker')))
+        WHERE e.id > @after AND e.id < @before AND (
+          (e.task_id = @taskId AND (e.kind IN ('completion_reported', 'task_cancelled') OR (e.kind IN ('task_escalated', 'premise_breached') AND e.origin = 'worker')
+            OR (e.kind = 'decision_logged' AND json_extract(e.payload, '$.interview_probe') IS NOT NULL)))
           OR (c.id IS NOT NULL AND e.origin = 'worker' AND (e.kind = 'premise_breach_resolved' OR (e.kind = 'task_registered' AND json_extract(e.payload, '$.based_on_decision') IS NOT NULL)))))`,
     )
     .pluck()
-    .get({ taskId, after }) === 1;
+    .get({ taskId, after, before }) === 1;
+}
+
+/** 途中で終わった session を終わらせたもの: 人間の停止、使用量の上限、資源の停止(取り分を含む)、Provider の拒否、それ以外の失敗。 */
+export type SessionCutBy = "human" | "usage_limit" | "resource" | "provider_refusal" | "failure";
+
+/** `exited` の session が、終える verb を受け取られずに終わったなら、何が終わらせたか。verb で終わったか、1ターンも走らなかったなら undefined。`events` は同じ
+ *  task の event。人間の停止と `todo` への復帰は exit の前にも後にも書かれるので、次の pickup までを見る。 */
+export function sessionCutShort(db: Db, events: readonly EventRow[], exited: EventRowOf<"worker_exited">): { by: SessionCutBy; reason?: string } | undefined {
+  const spawned = events.find(({ id }) => id === exited.payload.worker_spawned_event_id);
+  if (!spawned || !sessionRan(events, spawned, sessionTurnObservationsBySpawn(events))) return undefined;
+  const nextPickup = events.find(({ id, kind }) => id > spawned.id && kind === "task_picked_up")?.id ?? Number.MAX_SAFE_INTEGER;
+  const after = events.filter(({ id }) => id > spawned.id && id < nextPickup).map(({ payload }) => payload);
+  const stop = after.find((payload) => payload.kind === "session_stopped_by_human");
+  if (stop) {
+    const reason = resolvedStopReason(db, stop);
+    return { by: "human", ...(reason !== undefined && { reason }) };
+  }
+  if (endedByVerb(db, exited.task_id!, spawned.id, Math.min(exited.id, nextPickup))) return undefined;
+  const returned = after.find(isQueueReturn);
+  switch (returned?.kind) {
+    case "cap_interrupted":
+      return { by: "usage_limit" };
+    case "session_stopped_by_resource":
+    case "pickup_stopped":
+    case "record_container_unwritable":
+      return { by: "resource" };
+    case "row_refused":
+    case "target_refused":
+      return { by: "provider_refusal" };
+    case undefined:
+      return { by: "failure" };
+  }
 }
 
 /** The failure escalation: a question child in tidepool's own name (the agent
@@ -3088,6 +3121,35 @@ export function assertAnswerable(question: Task, answers: string[], comment: str
     throw new DomainError(`answering ${needs.join(" / ")} to this question requires a non-blank comment: why, or for a defer what is still undecided`);
   }
   return answers;
+}
+
+/** 親を持たずに task を名指す question の、名指す task(ADR 0546 決定4 の対応 / spec #5662「根に属する質問」)。ほかの種類は undefined —— 自分の親に付くか、
+ *  資源や盤面全体の question で、どの task のものでもない。 */
+export function namedTaskOf(kind: QuestionKind<TierRef>): string | undefined {
+  switch (kind.kind) {
+    case "pr_merge":
+    case "local_merge":
+    case "pr_promotion_retry":
+    case "stop_reason":
+      return kind.task_id;
+    case "merge_back_failure":
+      return idOfTaskBranch(kind.target);
+    case "escalation":
+    case "failure":
+    case "premise_breach":
+    case "broken_probe":
+    case "approval":
+    case "recipient":
+    case "proposal":
+    case "quarantine":
+    case "intake":
+    case "cli_auth_expiry_warning":
+    case "instruction_approval":
+    case "issue_version_approval":
+    case "kept_work":
+    case "merge_back_workbench":
+      return undefined;
+  }
 }
 
 /** 着地 question(PR マージ・ローカル着地)か。push の遷移先(buildQuestionPushPayload)が使う(ADR 0190)。 */
@@ -6875,6 +6937,10 @@ export type CommitSubjects = (write: Extract<EventPayload, { kind: "ref_written"
 /** task 自身の仕事を `task/<id>` に運ぶ書き込みの理由(ADR 0551 決定10)—— 祖先や子の内容を運ぶ merge は入れない。 */
 const OWN_WORK_WRITES: readonly RefWriteReason[] = ["completion_gate", "conflict_handoff", "release", "take_in"];
 
+/** `payload` が、work の task `task` 自身の仕事を `task/<id>` に運んだ書き込みか。 */
+export const carriesOwnWork = (task: Pick<Task, "id" | "type">, payload: EventRow["payload"]): payload is Extract<EventPayload, { kind: "ref_written" }> =>
+  payload.kind === "ref_written" && task.type === "work" && payload.ref === `refs/heads/task/${task.id}` && OWN_WORK_WRITES.includes(payload.reason);
+
 /** 完了 `completed` の後に盤面が戻した指示の file(ADR 0466 決定9)—— 次の pickup か次の完了より後のものは、この完了の後と数えない。worker が読む history では、
  *  通らなかった完了の行にも付ける(ADR 0466 Status 追記 / ADR 0551 決定5)。 */
 function revertedAfter(events: readonly EventRow[], completed: EventRow): InstructionFilesReverted | undefined {
@@ -6912,7 +6978,7 @@ function taskLogEntries(db: Db, task: Task, commitSubjects: CommitSubjects | und
         return [{ id, completion: conclusion, ...rest, ...(id !== passed && { not_accepted: true as const }), ...(reverted && { instruction_files_reverted_by_board: reverted }) }];
       }
       case "ref_written": {
-        if (!commitSubjects || task.type !== "work" || payload.ref !== `refs/heads/task/${task.id}` || !OWN_WORK_WRITES.includes(payload.reason)) return [];
+        if (!commitSubjects || !carriesOwnWork(task, payload)) return [];
         const commits = commitSubjects(payload);
         return commits === "" ? [] : [{ id, commits }];
       }

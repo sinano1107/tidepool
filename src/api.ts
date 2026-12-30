@@ -5,6 +5,7 @@ import { listTranslationUsage } from "./board-call-usage.js";
 import { quarantineCliAuthFailure } from "./cli-auth.js";
 import { whyInvalidClockTime } from "./clock-time.js";
 import { completionDeclarationOf, prBodyInstructions } from "./completion-declaration.js";
+import { listConversations, noConversation, readConversation } from "./conversations.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import {
   getDisplayLanguage,
@@ -1423,7 +1424,21 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
   // the decision log: events narrowed to human-facing kinds, oldest first,
   // plus the human's read position
   router.get("/log", (_req, res) => {
-    sendJson(res, readDecisionLog(db, workspace?.name, {}) satisfies WireContract["GET /api/log"]);
+    sendJson(res, readDecisionLog(db, workspace?.name) satisfies WireContract["GET /api/log"]);
+  });
+
+  // ADR 0552: the decision log read as one conversation per root task — the same reads as the management MCP's read_decision_log
+  router.get("/conversations", (_req, res) => {
+    sendJson(res, { conversations: listConversations(deps) });
+  });
+
+  router.get("/conversations/:id", (req, res) => {
+    const conversation = readConversation(deps, req.params.id);
+    if (!conversation) {
+      sendJson(res.status(404), { error: noConversation(req.params.id) });
+      return;
+    }
+    sendJson(res, conversation);
   });
 
   router.post("/log/cursor", (req, res) => {

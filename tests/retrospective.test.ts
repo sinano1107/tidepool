@@ -552,7 +552,7 @@ it("ログの HTTP / 管理 MCP 読取は異議の隣に最新の cause を返�
 
   const client = await managementMcpClient(t.baseUrl);
   try {
-    const result: any = await client.callTool({ name: "read_decision_log", arguments: {} });
+    const result: any = await client.callTool({ name: "read_decision_log", arguments: { root_task_id: s.entry.task_id } });
     const log = JSON.parse(result.content[0].text);
     expect(log.entries.find((entry: any) => entry.id === s.entry.id)).toMatchObject({
       objections: [{ comment: "bring the fixtures back", session_id: expect.any(Number) }],

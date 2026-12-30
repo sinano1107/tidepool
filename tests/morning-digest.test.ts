@@ -3,6 +3,7 @@ import { openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
 import { buildMorningDigest, recordDigestSent } from "../src/push.js";
 import { registerTask } from "../src/tasks.js";
+import { recordDisplayedEntries } from "../src/triage.js";
 import { answerQuestionViaWebui, HUMAN_WEBUI } from "./harness.js";
 
 function registerQuestion(db: ReturnType<typeof openDb>, title: string) {
@@ -36,8 +37,11 @@ function registerHumanTask(
   );
 }
 
-function logDecision(db: ReturnType<typeof openDb>, taskId: string, line: string) {
-  appendEvent(db, {
+const registerWork = (db: ReturnType<typeof openDb>, title: string) =>
+  registerTask(db, { type: "work", title, purpose: `purpose of ${title}`, completion_criteria: "n/a" }, new Date(0), ...HUMAN_WEBUI);
+
+function logDecision(db: ReturnType<typeof openDb>, taskId: string, line: string): number {
+  return appendEvent(db, {
     taskId,
     actorId: "tidepool",
     origin: "webui",
@@ -47,20 +51,22 @@ function logDecision(db: ReturnType<typeof openDb>, taskId: string, line: string
 }
 
 describe("buildMorningDigest(issue #14 / #116): quiet hours 中に溜まった件数をまとめる", () => {
-  it("未通知の question 件数・human タスク件数・新規ログ件数を集計し、3件数のまとめ文言を作る", () => {
+  it("未通知の question 件数・human タスク件数・未読の発言が増えた会話の数を集計し、3件数のまとめ文言を作る", () => {
     const db = openDb(":memory:");
     const q1 = registerQuestion(db, "質問1");
     registerQuestion(db, "質問2");
-    registerHumanTask(db, "水やりして", "planner");
-    logDecision(db, q1.id, "decision A");
-    logDecision(db, q1.id, "decision B");
-    logDecision(db, q1.id, "decision C");
+    const [task, other] = [registerHumanTask(db, "水やりして", "planner"), registerWork(db, "鉢を替える")];
+    logDecision(db, task.id, "decision A");
+    logDecision(db, task.id, "decision B");
+    logDecision(db, other.id, "decision C");
+    // どの根にも属さない question の行は、どの会話のものでもない
+    logDecision(db, q1.id, "decision D");
 
     expect(buildMorningDigest(db)).toEqual({
       questionCount: 2,
       yourTaskCount: 1,
-      logCount: 3,
-      text: "2 questions · 1 your tasks · 3 new log entries",
+      conversationCount: 2,
+      text: "2 questions · 1 your tasks · 2 conversations with new messages",
     });
   });
 
@@ -74,18 +80,26 @@ describe("buildMorningDigest(issue #14 / #116): quiet hours 中に溜まった�
 
   it("recordDigestSent の後は同じ件数を二重に数えない(question も human タスクも)", () => {
     const db = openDb(":memory:");
-    const q1 = registerQuestion(db, "質問1");
-    registerHumanTask(db, "水やりして", "planner");
-    logDecision(db, q1.id, "decision A");
+    registerQuestion(db, "質問1");
+    const task = registerHumanTask(db, "水やりして", "planner");
+    logDecision(db, task.id, "decision A");
 
     recordDigestSent(db, new Date(0));
 
     expect(buildMorningDigest(db)).toEqual({
       questionCount: 0,
       yourTaskCount: 0,
-      logCount: 0,
-      text: "0 questions · 0 your tasks · 0 new log entries",
+      conversationCount: 0,
+      text: "0 questions · 0 your tasks · 0 conversations with new messages",
     });
+
+    // 読まれずに残る会話は、新しい発言が増えたときだけもう1度数える
+    registerWork(db, "鉢を替える");
+    expect(buildMorningDigest(db).conversationCount).toBe(0);
+    const read = logDecision(db, task.id, "decision B");
+    expect(buildMorningDigest(db).conversationCount).toBe(1);
+    recordDisplayedEntries(db, [read], new Date(0));
+    expect(buildMorningDigest(db).conversationCount).toBe(0);
   });
 
   it("digest が発火する前にボードで直接回答済みの question は件数に数えない(code review 指摘)", () => {

@@ -1211,7 +1211,7 @@ export const HUMAN_FACING_KINDS = ["decision_logged", "completion_reported", "pr
   BoardScopedKind
 >[];
 
-/** 流し読み(listLog と push の未読数)に出る行の task の条件。`tasks` を join した SQL に置く —— 受験者の行は出さない(ADR 0268 決定1)。 */
+/** 流し読み(listLog)と会話の未読に出る行の task の条件。`tasks` を join した SQL に置く —— 受験者の行は出さない(ADR 0268 決定1)。 */
 export const SKIM_TASK_SQL = "tasks.interview_target_id IS NULL";
 
 export type DecisionLogEntry = Omit<EventRow, "payload" | "task_id"> & {
@@ -1219,17 +1219,19 @@ export type DecisionLogEntry = Omit<EventRow, "payload" | "task_id"> & {
   payload: Extract<EventRow["payload"], { kind: (typeof HUMAN_FACING_KINDS)[number] }>;
 };
 
-/** SQL 側(listLog / taskDecisionLog / push)の `kind IN (...HUMAN_FACING_KINDS)` と同じ定義。kind だけを見る ——
+/** SQL 側(listLog / taskDecisionLog)の `kind IN (...HUMAN_FACING_KINDS)` と同じ定義。kind だけを見る ——
  *  `task_id: string` への絞り込みは、human-facing kind が BOARD_SCOPED_KINDS に入らないという上の satisfies に依る。 */
 export const isDecisionLogEntry = (e: EventRow | undefined): e is DecisionLogEntry =>
   HUMAN_FACING_KINDS.some((k) => k === e?.kind);
 
-/** 異議を打てる行(ADR 0551 決定1): 判断ログの行と、作業記録の指摘1件。流し読みの一覧はまだ指摘を出さない(#5676)ので、判断ログの行とは別に置く。 */
+/** 異議を打てる行(ADR 0551 決定1): 判断ログの行と、作業記録の指摘1件。流し読みの一覧は指摘を出さない(会話が出す)ので、判断ログの行とは別に置く。 */
 export type ObjectableEntry = Omit<DecisionLogEntry, "payload"> & {
   payload: DecisionLogEntry["payload"] | Extract<EventRow["payload"], { kind: "finding_recorded" }>;
 };
 
-export const isObjectableEntry = (e: EventRow | undefined): e is ObjectableEntry => isDecisionLogEntry(e) || e?.kind === "finding_recorded";
+export const OBJECTABLE_KINDS = [...HUMAN_FACING_KINDS, "finding_recorded"] as const satisfies readonly EventKind[];
+
+export const isObjectableEntry = (e: EventRow | undefined): e is ObjectableEntry => OBJECTABLE_KINDS.some((k) => k === e?.kind);
 
 /** 作業記録の読み手に届く1件: 異議を打てる行と判明。 */
 export type TaskLogEntry = Omit<DecisionLogEntry, "payload"> & {
@@ -1435,6 +1437,19 @@ const HIDDEN_CHECKOUT = "<task checkout>";
 
 const markLocations = (text: string, locations: readonly string[]): string => locations.reduce((hidden, location) => hidden.replaceAll(location, HIDDEN_CHECKOUT), text);
 
+/** 値の中のどの文字列でも、`locations` を印に置き換える。 */
+function markLocationsIn(value: unknown, locations: readonly string[]): unknown {
+  if (typeof value === "string") return markLocations(value, locations);
+  if (Array.isArray(value)) return value.map((item) => markLocationsIn(item, locations));
+  return value !== null && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, field]) => [key, markLocationsIn(field, locations)])) : value;
+}
+
+/** 人間の面が返す値の中のどの文字列でも、task `taskIds` の checkout の在り処を印に置き換える(ADR 0485 決定3)。 */
+export function hideCheckoutLocationsIn<T>(db: Db, taskIds: readonly string[], value: T): T {
+  const locations = taskIds.flatMap((id) => taskCheckoutLocations(db, id)).sort((a, b) => b.length - a.length);
+  return locations.length === 0 ? value : (markLocationsIn(value, locations) as T);
+}
+
 /** ADR 0485 決定3: 盤面が人間に書く文から task の checkout の在り処を伏せる —— worker に届く文(在り処を持つ)から人間に届く文を組む。
  *  主語に添えた「 at <在り処>」は落とし、ほか(git や fs の失敗の本文が名指す path)は印に置き換える。`taskId` が null なら盤面のどの task のものも
  *  (どの task の失敗か分からない拒否の文)。 */
@@ -1452,17 +1467,12 @@ export function withCheckoutLocationsHidden<T extends { task_id: string | null; 
   return rows.map((row) => {
     if (row.task_id === null) return row;
     const locations = locationsOf(row.task_id);
-    const hide = (value: unknown): unknown =>
-      typeof value === "string" ? markLocations(value, locations)
-      : Array.isArray(value) ? value.map(hide)
-      : value !== null && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, field]) => [key, hide(field)]))
-      : value;
     const payload = row.payload as StoredEventPayload;
     // 取り置きが読まなかった linked worktree の指し先も checkout の在り処 —— worker が書いた値なので、文を伏せる鍵にせず欄ごと伏せる
     const shown = payload.kind === "task_checkout_beyond_branch_kept"
       ? { ...payload, outside_worktrees: payload.outside_worktrees.map(({ name, gitdir }) => ({ name, gitdir: gitdir === null ? null : HIDDEN_CHECKOUT })) }
       : payload;
-    return locations.length === 0 && shown === payload ? row : { ...row, payload: hide(shown) };
+    return locations.length === 0 && shown === payload ? row : { ...row, payload: markLocationsIn(shown, locations) };
   });
 }
 

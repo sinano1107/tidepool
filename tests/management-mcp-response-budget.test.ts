@@ -119,10 +119,24 @@ const reads: Array<{
 }> = [
   {
     verb: "read_decision_log",
+    key: "conversations",
+    pile: async (_, count) => {
+      for (let i = 0; i < count; i++) logLines(queueWork(t, `${i} ${KB}`).id, 1);
+      return {};
+    },
+    keyOf: (conversation) => conversation.id,
+    expected: async () => (await http("/api/conversations")).conversations.map((conversation: any) => conversation.id),
+  },
+  {
+    verb: "read_decision_log",
     key: "entries",
-    pile: async (_, count) => (logLines(queueWork(t, "busy").id, count), {}),
+    pile: async (_, count) => {
+      const root_task_id = queueWork(t, "busy").id;
+      logLines(root_task_id, count);
+      return { root_task_id };
+    },
     keyOf: (entry) => entry.id,
-    expected: async () => (await http("/api/log")).entries.map((e: any) => e.id).reverse(),
+    expected: async (args) => (await http(`/api/conversations/${args.root_task_id}`)).entries.map((entry: any) => entry.id),
   },
   {
     verb: "list_board",
@@ -188,7 +202,7 @@ const reads: Array<{
   },
 ];
 
-it.each(reads)("$verb は予算を超える量を予算分ずつ返し、next を追うと欠けも重複もなく揃う。封筒は最初の応答だけに載る", async ({ verb, key, pile, keyOf, expected }) => {
+it.each(reads)("$verb の $key は予算を超える量を予算分ずつ返し、next を追うと欠けも重複もなく揃う。封筒は最初の応答だけに載る", async ({ verb, key, pile, keyOf, expected }) => {
   t = await bootTidepool();
   const client = await managementMcpClient(t.baseUrl);
   try {
@@ -204,7 +218,7 @@ it.each(reads)("$verb は予算を超える量を予算分ずつ返し、next �
   }
 });
 
-it.each(reads)("$verb は小さいとき1回で全部を返し、next も remaining も付かない", async ({ verb, key, pile, keyOf, expected }) => {
+it.each(reads)("$verb の $key は小さいとき1回で全部を返し、next も remaining も付かない", async ({ verb, key, pile, keyOf, expected }) => {
   t = await bootTidepool();
   const client = await managementMcpClient(t.baseUrl);
   try {
@@ -219,19 +233,17 @@ it.each(reads)("$verb は小さいとき1回で全部を返し、next も remain
   }
 });
 
-it("read_decision_log を読んでいる途中に entry が積まれても、next を追った読みは最初の読みの時点のログを新しい順に欠けも重複もなく返し、未読カーソルは最初の応答だけに載る", async () => {
+it("read_decision_log で会話を読んでいる途中に entry が積まれても、next を追った読みは積まれた分まで書かれた順に欠けも重複もなく返す", async () => {
   t = await bootTidepool();
   const task = queueWork(t, "busy");
   logLines(task.id, 100);
-  const before = (await http("/api/log")).entries.map((e: any) => e.id).reverse();
   const client = await managementMcpClient(t.baseUrl);
   try {
-    const responses = [await call(client, {}, "read_decision_log")];
+    const responses = [await call(client, { root_task_id: task.id }, "read_decision_log")];
     logLines(task.id, 5);
     while (responses.at(-1)!.payload.next) responses.push(await call(client, { next: responses.at(-1)!.payload.next }, "read_decision_log"));
 
-    expect(responses.flatMap((response) => response.payload.entries.map((e: any) => e.id))).toEqual(before);
-    expect(responses[0]!.payload.cursor).toEqual(expect.any(Number));
+    expect(responses.flatMap((response) => response.payload.entries.map((e: any) => e.id))).toEqual((await http(`/api/conversations/${task.id}`)).entries.map((e: any) => e.id));
   } finally {
     await client.close();
   }
@@ -291,9 +303,8 @@ it("続きで読む口の説明は、一覧が読む間に変わると最初か�
     expect(description.list_your_tasks).toContain(
       'If the list changes under the read, the call fails with "the list changed since the first list_your_tasks call: call list_your_tasks again without next to read it from the start"; read again from the start.',
     );
-    expect(description.read_decision_log).toContain(nextDescription("read_decision_log", "entries", "`cursor` comes", true));
     expect(description.get_task).toContain(nextDescription("get_task", "events", "The task itself comes", true));
-    for (const verb of ["read_decision_log", "get_task"]) expect(description[verb]).not.toContain("the list changed");
+    expect(description.get_task).not.toContain("the list changed");
   } finally {
     await client.close();
   }

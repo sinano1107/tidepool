@@ -4,11 +4,10 @@ import type { Db } from "./db.js";
 import { appendEvent, latestEventOfTask, type TaskScopedPayload } from "./events.js";
 import { type GitHubClient, IssueGoneError, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal, type NewLabel, UnknownLabelError } from "./github.js";
 import { awaitedCarrier, landingState, mergeLeftToHuman } from "./landing.js";
-import { taskIdOfBranch } from "./pickup-predicates.js";
 import { type QuestionKind, questionKindOf } from "./question-kind.js";
 import type { RegistryCandidates } from "./registry.js";
 import { isSettled, unsettledSql } from "./task-status.js";
-import { delegationScope, derivedWorkspace, derivedWorkspaceSql, getTask, hasUnfinishedChildren, heldTasks, isHumanAssigned, isRepairType, issueRepoOf, landingEndedSql, localLandingExecutedSql, type Task, type TierRef, taskIdsOfIssue, taskIssueRef } from "./tasks.js";
+import { delegationScope, derivedWorkspace, derivedWorkspaceSql, getTask, hasUnfinishedChildren, heldTasks, isHumanAssigned, isRepairType, issueRepoOf, landingEndedSql, localLandingExecutedSql, namedTaskOf, type Task, type TierRef, taskIdsOfIssue, taskIssueRef } from "./tasks.js";
 import { loggedAs, settleFailure, tryRead } from "./unattended-failure.js";
 import type { WorkspaceConfig, WorkspaceResolver } from "./workspace.js";
 
@@ -59,16 +58,15 @@ function verbOf(db: Db, task: Task): AgentVerb {
   return task.based_on_decision === null || getTask(db, task.parent_id)!.type === "review" ? "repairing" : "building";
 }
 
-/** What an open question asks of the human on an issue, and the task it names when it stands outside that task's tree. Null for one that is about
- *  a resource or the whole board (ADR 0546 決定4). */
-function askOf(kind: QuestionKind<TierRef>): { verb: HumanVerb; about?: string } | null {
+/** What an open question asks of the human on an issue. Null for one that is about a resource or the whole board (ADR 0546 決定4). */
+function askOf(kind: QuestionKind<TierRef>): HumanVerb | null {
   switch (kind.kind) {
     case "pr_merge":
     case "local_merge":
-      return { verb: "merge", about: kind.task_id };
+      return "merge";
     case "pr_promotion_retry":
     case "stop_reason":
-      return { verb: "answer", about: kind.task_id };
+    case "merge_back_failure":
     case "escalation":
     case "failure":
     case "premise_breach":
@@ -80,9 +78,7 @@ function askOf(kind: QuestionKind<TierRef>): { verb: HumanVerb; about?: string }
     case "issue_version_approval":
     case "kept_work":
     case "merge_back_workbench":
-      return { verb: "answer" };
-    case "merge_back_failure":
-      return { verb: "answer", about: taskIdOfBranch(kind.target) };
+      return "answer";
     case "quarantine":
     case "cli_auth_expiry_warning":
     case "intake":
@@ -106,8 +102,9 @@ function labelsUnder(db: Db, roots: string[], held: Map<string, boolean>, iconOf
   }
   const open = db.prepare(`SELECT id FROM tasks WHERE type = 'question' AND ${unsettledSql("status")}`).pluck().all() as string[];
   for (const id of open) {
-    const ask = askOf(questionKindOf(getTask(db, id)!));
-    if (ask && scope.has(ask.about ?? id)) add(humanLabel(ask.verb));
+    const kind = questionKindOf(getTask(db, id)!);
+    const ask = askOf(kind);
+    if (ask && scope.has(namedTaskOf(kind) ?? id)) add(humanLabel(ask));
   }
   // another holder's unfinished work does not take the merge of this root from the human
   const idle = (root: string) => !unsettled.some(({ id }) => scopes.get(root)!.has(id));

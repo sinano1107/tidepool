@@ -8,7 +8,6 @@ import { questionAnnotations } from "../src/human-reads.js";
 import { registerThroughHumanDoor } from "../src/human-verbs.js";
 import { taskIdsAwaitingLanding, taskIdsAwaitingLandingInWorkspace } from "../src/landing.js";
 import type { Provider } from "../src/provider.js";
-import { buildMorningDigest } from "../src/push.js";
 import { quarantineStops, registerQuarantine, tableRowEffortValue, tableRowValue, workspaceContainmentValue } from "../src/quarantine.js";
 import { executionWaits } from "../src/scheduler.js";
 import { abandonConsequence, cancelTaskDirectly, completeAudit, completeInterview, completeTask, countUnsettledTasksReferencing, declarePremiseBreach, escalateTask, getRegistrant, getTask, type InterviewFields, interviewFields, interviewTargets, listBoard, listChildren, listExaminees, logDecision, nextSlotTask, openedPlaceNames, pickupTask, poseProbe, presentTask, recordTaskLog, redecompose, registerFailureQuestion, registerTask, reportBrokenProbe, reportCompletion, resolveTaskAgent, retryInterviewRoot, type Task, taskHistoryRows, taskVerbSwap, unrowedTarget, whyNoReturnDestination } from "../src/tasks.js";
@@ -1029,12 +1028,6 @@ it("流し読みの一覧に受験者の行は無く、root と監査の行は I
     [expect.any(String), productionEntry, null],
   ]);
   expect(taskDecisionLog(db, child.id).map((entry) => entry.id)).toEqual(examineeEntries);
-});
-
-it("朝の digest の新着ログ数は受験者の行を数えない(ADR 0268 決定1)", () => {
-  const { db } = examineeLogBoard();
-  // root の出題・監査の完了・本番の work の3行
-  expect(buildMorningDigest(db).logCount).toBe(3);
 });
 
 it("受験者を親にした work と review の登録は扉を問わず拒まれ、question は通る —— root を親にした review も帰り先が無いので拒まれる(ADR 0268 決定5 / ADR 0301 決定2)", () => {
