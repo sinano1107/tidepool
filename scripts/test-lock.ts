@@ -36,14 +36,14 @@ function isAlive(pid: number): boolean {
 // 1本の run の壁時計の上限。テストの時間制限は worker のタイマーで動くので、解決済みの Promise だけで回る無限ループ
 // (#2002 の実装中に full suite が3時間止まり、その間 lock を握り続けた)では発火しない。main process はループに
 // 巻き込まれないのでここで測り、超えたら worker ごと落として exit する —— lock は exit の経路で手放される。
-// macOS の shard は長いもので約 24 分かかる(run 52105464427 の shard 4/5)。job の上限(ci.yml と macos.yml の 30 分)より先に発火させ、準備の時間と、この文と report を残す時間を
+// job の上限(ci.yml と macos.yml の 30 分)より先に発火させ、準備の時間と、この文と report を残す時間を
 // 空ける —— job の上限が先だと、run は理由を言わずに止まる。時計は lock を取ってから回すので、前の run を待つ間は数えない。
 const RUN_LIMIT_MS = 27 * 60_000;
 
 function armRunLimit(): void {
   setTimeout(() => {
     console.error(
-      `The test run exceeded ${RUN_LIMIT_MS / 60_000} minutes and was stopped. A test is likely stuck in a loop that never yields to the event loop; run the files one at a time to find it.`,
+      `The test run exceeded ${RUN_LIMIT_MS / 60_000} minutes and was stopped. If test files were still finishing just before this line, the run has too much work for the limit: split it into more shards. If the output stopped long before it, a test is likely stuck in a loop that never yields to the event loop; run the files one at a time to find it.`,
     );
     killChildren(process.pid);
     process.exit(1);

@@ -14,8 +14,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # shard の数を変えるときは、下の passed_N の outputs・`--shard` の `/5`・unpassed の `range(1; 6)` も一緒に変える。range に無い shard は落ちても試し直されない
-        shard: [1, 2, 3, 4, 5]
+        # shard の数を変えるときは、下の passed_N の outputs・`--shard` の `/10`・unpassed の `range(1; 11)` も一緒に変える。range に無い shard は落ちても試し直されない
+        # macOS の同時実行は5本までなので2巡で走る。5つに割ると、遅い runner で 27 分の上限(scripts/test-lock.ts)に届く
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     runs-on: macos-latest
     # ci.yml の test と同じ上限
     timeout-minutes: 30
@@ -25,6 +26,11 @@ jobs:
       passed_3: ${{ steps.passed.outputs.passed_3 }}
       passed_4: ${{ steps.passed.outputs.passed_4 }}
       passed_5: ${{ steps.passed.outputs.passed_5 }}
+      passed_6: ${{ steps.passed.outputs.passed_6 }}
+      passed_7: ${{ steps.passed.outputs.passed_7 }}
+      passed_8: ${{ steps.passed.outputs.passed_8 }}
+      passed_9: ${{ steps.passed.outputs.passed_9 }}
+      passed_10: ${{ steps.passed.outputs.passed_10 }}
     steps: &steps
       - uses: actions/checkout@v7
         with:
@@ -35,7 +41,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - run: npm run test -- --shard=${{ matrix.shard }}/5
+      - run: npm run test -- --shard=${{ matrix.shard }}/10
       - id: passed
         run: echo "passed_${{ matrix.shard }}=true" >> "$GITHUB_OUTPUT"
 
@@ -52,7 +58,7 @@ jobs:
         env:
           PASSED: ${{ toJSON(needs.test.outputs) }}
         run: |
-          shards=$(jq -cn 'env.PASSED | fromjson as $passed | [range(1; 6) | select($passed["passed_\(.)"] != "true")]')
+          shards=$(jq -cn 'env.PASSED | fromjson as $passed | [range(1; 11) | select($passed["passed_\(.)"] != "true")]')
           echo "shards=$shards" | tee -a "$GITHUB_OUTPUT"
 
   # 別の runner で1回だけ試し直す(ADR 0534 決定3)。
