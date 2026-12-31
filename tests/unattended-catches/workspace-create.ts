@@ -14,6 +14,6 @@ export default [
   { fn: "hasSubagentDefinitions", sites: ["catch folds"], kind: "humanDoor", reason: "the door that registers a workspace" },
   { fn: "liveCheckoutSignals", sites: ["catch folds", "catch folds"], kind: "humanDoor", reason: "the door that registers a workspace" },
   { fn: "unhideableSettingsWarning", sites: ["catch folds"], kind: "humanDoor", reason: "the door that registers a workspace" },
-  { fn: "whyUnfinished", sites: ["catch reads UnreadableRefError; rethrows"], kind: "humanDoor", reason: "the door that registers a workspace" },
+  { fn: "whyUnfinished", sites: ["catch reads GitDirNotADirectoryError, NoOwnGitDirError, ShallowRepositoryError, UnreadableRefError; rethrows"], kind: "humanDoor", reason: "the door that registers a workspace" },
   { fn: "assertUsableRepository", sites: ["catch rewraps"], kind: "humanDoor", reason: "the door that registers a workspace" },
 ] satisfies Exception[];

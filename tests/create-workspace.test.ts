@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -1006,12 +1006,7 @@ describe("createWorkspace: checkout は完成してから規約パスに現れ�
   it.each(["init", "commit"])("create が git %s で失敗すると、置き場には何も残らず、文は一時ディレクトリを名指さない", async (verb) => {
     const deps = await makeDeps(await makeMainRegistry());
     await shimGit({ fails: [verb, "boom"] });
-    let failure: Error;
-    try {
-      failure = (await createWorkspace({ mode: "create", name: "lagoon" }, deps).catch((e: unknown) => e)) as Error;
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    const failure = (await createWorkspace({ mode: "create", name: "lagoon" }, deps).catch((e: unknown) => e)) as Error;
 
     expect(failure.message).toContain("boom");
     expect(failure.message).not.toContain("lagoon@");
@@ -1366,15 +1361,21 @@ describe("createWorkspace: 孤児流用の門(ADR 0087 決定5 / issue #205)", (
   };
   const shapes: [string, (dir: string) => void | Promise<void>, (dir: string) => string][] = [
     ["ディレクトリでないもの", (dir) => writeFile(dir, "a file"), notReusable("it is not a directory")],
-    ["非 Git のディレクトリ", async (dir) => void (await mkdir(dir)), (dir) => `${dir} is not a git repository`],
+    ["非 Git のディレクトリ", async (dir) => void (await mkdir(dir)), (dir) => notReusable(`${dir} is not a git repository`)(dir)],
     [
       "外側の repo の中のディレクトリ",
       async (dir) => {
         place(join(dir, ".."));
         await mkdir(dir);
       },
-      (dir) => `${dir} has no .git of its own — it is a subdirectory of the repository at ${join(dir, "..")} and cannot be a workspace`,
+      (dir) => notReusable(`${dir} has no .git of its own — it is a subdirectory of the repository at ${join(dir, "..")} and cannot be a workspace`)(dir),
     ],
+    [
+      "`.git` がディレクトリでない checkout",
+      async (dir) => void git(await makeUpstream(), "worktree", "add", "--quiet", "-b", "linked", dir),
+      (dir) => notReusable(`${join(dir, ".git")} is not a directory — linked worktrees and submodules cannot be workspaces`)(dir),
+    ],
+    ["指す先の無い symlink", (dir) => symlinkSync(`${dir}-gone`, dir), notReusable("it is a symbolic link whose target cannot be reached")],
     [
       "外側の repo の中で `.git` が空のディレクトリ",
       async (dir) => {
@@ -1392,7 +1393,7 @@ describe("createWorkspace: 孤児流用の門(ADR 0087 決定5 / issue #205)", (
         git(upstream, "clone", "--quiet", "--depth", "1", `file://${upstream}`, dir);
         git(dir, "remote", "remove", "origin");
       },
-      (dir) => `${dir} is a shallow clone — the board makes each task checkout and workbench as a copy holding the branch's whole history, and a shallow clone does not hold it. In ${dir}, run \`git fetch --unshallow\`.`,
+      notReusable("it is a shallow clone, which does not hold its branch's whole history"),
     ],
     ["HEAD の無い checkout", (dir) => void git(join(dir, ".."), "init", "-b", "main", dir), notReusable("its branch main has no commit")],
     [
@@ -1413,7 +1414,7 @@ describe("createWorkspace: 孤児流用の門(ADR 0087 決定5 / issue #205)", (
     ],
   ];
 
-  /** 規約パスに `shape` を置いて作成を撃ち、拒否・registry・既存のファイルを確かめる。 */
+  /** 規約パスに `shape` を置いて作成を撃ち、拒否・registry・既存のファイルを確かめ、文が案内する出口(手で退ける)が通ることを確かめる。 */
   async function expectNotReused(mode: "clone" | "create", shape: (dir: string) => void | Promise<void>, message: (dir: string) => string) {
     const registryDir = await makeMainRegistry();
     const before = git(registryDir, "rev-parse", "HEAD");
@@ -1422,21 +1423,46 @@ describe("createWorkspace: 孤児流用の門(ADR 0087 決定5 / issue #205)", (
     await shape(dir);
     const repo = await makeUpstream();
     if (mode === "clone") spawnSync("git", ["remote", "add", "origin", repo], { cwd: dir });
+    const content = (file: string) => {
+      const stat = lstatSync(file);
+      return stat.isSymbolicLink() ? readlinkSync(file) : stat.isFile() ? readFileSync(file, "base64") : "directory";
+    };
     const files = () =>
-      [dir, ...(statSync(dir).isDirectory() ? readdirSync(dir, { recursive: true }).map((file) => join(dir, String(file))).sort() : [])]
-        .map((file) => [file, statSync(file).isFile() ? readFileSync(file, "base64") : "directory"]);
+      [dir, ...(lstatSync(dir).isDirectory() ? readdirSync(dir, { recursive: true }).map((file) => join(dir, String(file))).sort() : [])]
+        .map((file) => [file, content(file)]);
     const placed = files();
+    const siblings = readdirSync(deps.workspacesBaseDir);
+    const create = () => createWorkspace(mode === "clone" ? { mode, name: "lagoon", repo } : { mode, name: "lagoon" }, deps);
 
-    const err = await createWorkspace(mode === "clone" ? { mode, name: "lagoon", repo } : { mode, name: "lagoon" }, deps).catch((e: unknown) => e);
+    const err = await create().catch((e: unknown) => e);
 
     expect((err as Error).message).toContain(message(dir));
     expect(registryDoorRefusalOf(err)).toMatchObject({ kind: "correctable" });
     expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
     expect(files()).toEqual(placed);
+    expect(readdirSync(deps.workspacesBaseDir)).toEqual(siblings);
+
+    renameSync(dir, `${dir}-aside`);
+    await expect(create()).resolves.toBe(dir);
   }
 
   describe.each(["clone", "create"] as const)("%s モード", (mode) => {
     it.each(shapes)("規約パスの %s は、理由を名指して拒み、registry にも既存のファイルにも触れない", (_, shape, message) => expectNotReused(mode, shape, message));
+  });
+
+  it("規約パスの symlink が要求と整合する完成した checkout を指せば、流用する", async () => {
+    const registryDir = await makeMainRegistry();
+    const deps = await makeDeps(registryDir);
+    const upstream = await makeUpstream();
+    const elsewhere = join(await tempDir("tidepool-elsewhere-"), "checkout");
+    git(upstream, "clone", "--quiet", upstream, elsewhere);
+    const dir = join(deps.workspacesBaseDir, "lagoon");
+    symlinkSync(elsewhere, dir);
+
+    await expect(createWorkspace({ mode: "clone", name: "lagoon", repo: upstream }, deps)).resolves.toBe(dir);
+
+    expect(readlinkSync(dir)).toBe(elsewhere);
+    expect(loadRegistry(registryDir, "purely-local").workspaces.lagoon).toEqual({ repo: upstream });
   });
 
   it("create モード: `main` の無い checkout は、entry の保護ブランチが `main` になるので拒む", () =>

@@ -446,7 +446,8 @@ export class NoOwnGitDirError extends NamedPlaceSideError {
  *  `.git` が無いパスは、git が外側の repo の作業ツリーとして解決するとき(部分ディレクトリ、
  *  ADR 0146 追記 / issue #1964)だけ拒む —— 放せば git 操作が親 repo 全体に効く。
  *  どの repo にも属さないパスは何もせず、今日どおり各門の git 側の失敗で落ちる。作業ツリーを
- *  持たない bare repo も素通りし、今日の扱いのまま。pickup・修理確認・登録の3つの門がこの1つを共有する。 */
+ *  持たない bare repo も素通りし、今日の扱いのまま。pickup・修理確認・登録の3つの門と、
+ *  規約パスに既にある checkout の流用(clone / create モード)がこの1つを共有する。 */
 export function assertOwnGitDirectory(path: string): void {
   const stat = statSync(join(path, ".git"), { throwIfNoEntry: false });
   if (stat && !stat.isDirectory()) throw new GitDirNotADirectoryError(path);
@@ -464,7 +465,7 @@ export class ShallowRepositoryError extends NamedPlaceSideError {
   }
 }
 
-/** 登録の門・pickup・作業台を作る手が共有する shallow の拒否(ADR 0411 決定5)。 */
+/** 登録の門・規約パスの checkout の流用・pickup・作業台を作る手が共有する shallow の拒否(ADR 0411 決定5)。 */
 export function assertNotShallow(path: string): void {
   if (git(path, "rev-parse", "--is-shallow-repository") === "true") throw new ShallowRepositoryError(path);
 }
