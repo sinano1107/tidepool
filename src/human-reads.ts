@@ -46,7 +46,7 @@ type BoardReadDeps = Pick<HumanSurfaceDeps, "db" | "workspace" | "resolveWorkspa
 /** 閉じた根に塞がれた子(ADR 0265 決定6)の述語。scheduler と同じ1本。registry を読み、読めなければその読み込みが盤面全体の停止を立てる(ADR 0403 決定5)。 */
 const blockingRootFor = ({ db, resolveWorkspace, workspace }: Pick<HumanSurfaceDeps, "db" | "resolveWorkspace" | "workspace">) => blockingRootOf(db, buildWorkspaceResolver(resolveWorkspace, workspace));
 
-type WaitReadDeps = Pick<
+export type WaitReadDeps = Pick<
   HumanSurfaceDeps,
   "db" | "clock" | "github" | "issueContent" | "workspace" | "resolveWorkspace" | "defaultAgentName" | "auditorName" | "interviewerName" | "queueFailuresJson" | "taskExecutionCandidates" | "agentAdmin" | "proxiedServers" | "proxiedEndpoints"
 >;

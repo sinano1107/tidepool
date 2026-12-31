@@ -630,6 +630,47 @@ it("register_task と cancel_task の結果は assignee 未指定のタスクを
   }
 });
 
+it("move_task は task を別の task の直後と先頭へ動かし、短い ack を返す。after の省略は先頭と読まずに拒む", async () => {
+  t = await bootTidepool();
+  const [a, b, c] = [queueWork(t, "a"), queueWork(t, "b"), queueWork(t, "c")];
+  const client = await managementMcpClient(t.baseUrl);
+  const order = async () => (readToolPayload(await client.callTool({ name: "list_queue", arguments: {} })) as any).tasks.map(({ id }: any) => id);
+  const moves = async () =>
+    (readToolPayload(await client.callTool({ name: "get_task", arguments: { task_id: c.id } })) as any).events.filter(({ kind }: any) => kind === "task_moved");
+  try {
+    const omitted: any = await client.callTool({ name: "move_task", arguments: { task_id: c.id } });
+    expect(omitted.isError).toBe(true);
+    expect(await order()).toEqual([a.id, b.id, c.id]);
+    expect(await moves()).toEqual([]);
+
+    const ack = { id: c.id, type: "work", status: "todo", assignee: "fake-worker", raw_assignee: null, poll_fired: false };
+    expect(readToolPayload(await client.callTool({ name: "move_task", arguments: { task_id: c.id, after: a.id } }))).toEqual(ack);
+    expect(await order()).toEqual([a.id, c.id, b.id]);
+
+    expect(readToolPayload(await client.callTool({ name: "move_task", arguments: { task_id: c.id, after: null } }))).toEqual(ack);
+    expect(await order()).toEqual([c.id, a.id, b.id]);
+  } finally {
+    await client.close();
+  }
+});
+
+it("move_task の先頭への移動は、次に走る行でなければ並べ替えだけで、もう一度動かすと pickup を促す", async () => {
+  t = await bootTidepool();
+  queueWork(t, "a");
+  const b = queueWork(t, "b");
+  const client = await managementMcpClient(t.baseUrl);
+  const toTop = async () => readToolPayload(await client.callTool({ name: "move_task", arguments: { task_id: b.id, after: null } }));
+  try {
+    expect(await toTop()).toMatchObject({ poll_fired: false });
+    expect(t.worker.started).toEqual([]);
+
+    expect(await toTop()).toMatchObject({ poll_fired: true });
+    await vi.waitFor(() => expect(t.worker.started.map(({ id }) => id)).toEqual([b.id]));
+  } finally {
+    await client.close();
+  }
+});
+
 it("edit_task は人間名義かつ mcp origin で未消費フィールドを更新する(issue #192)", async () => {
   t = await bootTidepool();
   const task = queueWork(t, "index tide charts");
