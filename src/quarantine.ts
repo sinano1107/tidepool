@@ -323,14 +323,15 @@ export const QUARANTINES = [
   {
     kind: "registryUnreadable" satisfies HaltKind,
     scope: "board",
-    // 答えの本文を修理メモに残すのは ADR 0052、github-login は ADR 0093。原因は remote への到達・registry clone の default branch
-    // (ADR 0377 決定7)・読み込みと検査(ADR 0403 決定5)の3つなので、文はどれにも真に書く。remote の無い盤面にも立つ
+    // 答えの本文を修理メモに残すのは ADR 0052、github-login は ADR 0093。原因は手元の git・registry clone の default branch
+    // (ADR 0377 決定7)・読み込みと検査(ADR 0403 決定5)の3つなので、文はどれにも真に書く。remote に届かないだけなら立たない(ADR 0553 決定3)が、
+    // 回答の検査は fetch するので、届かなければ回答は拒まれる。remote の無い盤面にも立つ
     prose: (_value: string | null, reason: string): QuarantineProse => ({
       title: "registry is unavailable — pickup and landing are stopped",
       purpose:
         `${reason}\n\nNo agent task is picked up and no completed task is landed while this stands, because both ` +
         "read the registry. Repair what the reason above names — the registry's files (they must parse and pass the " +
-        "registry's checks), or, on a board with a registry remote, access to that remote or the registry clone's " +
+        "registry's checks), or, on a board with a registry remote, the registry clone on the board host or its " +
         "default branch — then answer. The board reads the registry again (and, with a remote, fetches it) before " +
         "accepting the answer, and keeps any answer text as a repair note. Accepting the answer also re-runs any " +
         "teardown that was waiting for the registry. If the board's GitHub login was revoked " +
@@ -415,11 +416,13 @@ export const QUARANTINES = [
     kind: "remoteFailure",
     scope: "none",
     prose: (repo: string | null, reason: string): QuarantineProse => ({
+      // 値は GitHub の repo とは限らない —— registry の remote はローカル path でもよい
       title: `the board keeps getting no answer from the remote ${repo}`,
       purpose:
         `${reason}\n\n` +
         "The board keeps trying, and this question stops nothing by itself. While an issue read fails, the tasks that read GitHub at pickup " +
-        "wait, and while a workspace cannot be fetched, the tasks that open it wait; other tasks are still picked up. Answering tries what the board uses this repo for again: if anything still fails the answer is " +
+        "wait, and while a workspace cannot be fetched, the tasks that open it wait; other tasks are still picked up. While the registry's remote " +
+        "gives no answer, no agent task starts, and completed tasks still land. Answering tries what the board uses this repo for again: if anything still fails the answer is " +
         "refused, this question stays open, and the refusal carries that failure. This question closes without an answer once nothing fails " +
         "for this repo.",
       completion_criteria: `the board gets answers from the remote ${repo} again`,

@@ -27,7 +27,7 @@ beforeEach(() => {
 });
 
 /** remote を持つ reef と、手元だけの lagoon を持つ盤面。remote は落ちて始まる。`opened` は scheduler を組む前に置く記録。 */
-async function board({ opened }: { opened?: (db: Db, reef: WorkspaceConfig) => void } = {}) {
+async function board({ opened, converge = async () => [] }: { opened?: (db: Db, reef: WorkspaceConfig) => void; converge?: () => Promise<unknown> } = {}) {
   const { workspace: reef } = await makeRemoteBackedWorkspace("reef");
   const places: Record<string, WorkspaceConfig> = { reef, lagoon: await makeWorkspace("lagoon") };
   const db = openDb(":memory:");
@@ -48,7 +48,7 @@ async function board({ opened }: { opened?: (db: Db, reef: WorkspaceConfig) => v
   const failures = createRemoteFailures({ db, clock, github, rechecks: () => [scheduler.recheckIssueReads, scheduler.workspaceFetches.recheck] });
   const scheduler = startScheduler({
     retrospectiveCalls: noRetrospectiveCalls,
-    converge: async () => [],
+    converge,
     db, clock, slot, worker, containers, github, githubAuth, resolveWorkspace, remoteFailures: failures, workspace: reef,
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
@@ -113,6 +113,31 @@ it("同じ repo の issue の読みも落ちていれば、1枚の question に�
 
   expect(openQuarantineValues(b.db, "remoteFailure")).toEqual([issueRepoOf(b.reef)]);
   for (const said of ["fetch workspace reef from", "reads of the GitHub issues of"]) expect(b.question()!.purpose).toContain(said);
+});
+
+it("到達確認が通った時に別の契機の pickup が先に走っても、その fetch が断られれば、続いた時間は最初の失敗から数える", async () => {
+  let held: Promise<unknown> = Promise.resolve();
+  const b = await board({ converge: () => held });
+  const task = b.register();
+  await b.scheduler.rerunPoll();
+  const since = b.clock.now().toISOString();
+  b.up();
+  git(b.reef.repo!, "update-ref", "-d", "refs/heads/main");
+
+  // 同じ収束の終わりを待つ2つの契機。registry の確かめ直しも同じ1分に撃つ
+  let release!: () => void;
+  held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await b.clock.advance(MINUTE);
+  const other = b.scheduler.rerunPoll();
+  const rechecked = b.scheduler.workspaceFetches.recheckAll();
+  await vi.waitFor(() => expect(b.scheduler.workspaceFetches.stops()).toEqual([]));
+  release();
+  await Promise.all([other, rechecked]);
+
+  expect(b.pickups(task.id)).toBe(2);
+  expect(b.scheduler.workspaceFetches.stops()).toEqual([{ scope: "place", name: "reef", by: expect.objectContaining({ since }) }]);
 });
 
 it("remote が答えるのに fetch が断られ続ければ、契機が何度来ても次の fetch は10分後で、続いた時間は数え続けて10分で question が立つ", async () => {

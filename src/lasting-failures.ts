@@ -1,5 +1,5 @@
 /** 続く失敗の計測と10分の線(ADR 0553 決定8)と、remote の側の失敗を repo ごとに1枚の question にまとめて閉じる手(同 決定9)。計測は memory だけ。
- *  続く poll の失敗・issue の読み・workspace の fetch・PR の読み・PR の処理・着地が、同じ計測と線を使う。 */
+ *  続く poll の失敗・issue の読み・workspace の fetch・PR の読み・PR の処理・着地・registry の読み直しが、同じ計測と線を使う。 */
 import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import type { GitHubClient } from "./github.js";
@@ -33,8 +33,8 @@ export const isPastQuestionLine = ({ first, latest }: FailureStreak, at = latest
 export const describeStreak = (failed: string, { first, latest, count }: FailureStreak): string =>
   `${failed} ${count} times since ${first.at.toISOString()} with no success in between.\n\nFirst failure: ${first.message}\n\nLatest failure: ${latest.message}`;
 
-/** remote を使う用途。対象は、issue の読みなら repo、pickup の workspace の fetch なら workspace の名前、PR の読みなら PR の根。 */
-type RemoteUse = "issueRead" | "workspaceFetch" | "prRead";
+/** remote を使う用途。対象は、issue の読みなら repo、pickup の workspace の fetch なら workspace の名前、PR の読みなら PR の根。registry の対象は1つだけ。 */
+type RemoteUse = "issueRead" | "workspaceFetch" | "prRead" | "registry";
 
 /** `repo` の用途を全部確かめ直す。落ちたものを1つずつ `fell` へ渡す —— `fell` が投げれば、残りは確かめない。最後まで確かめられなければ(盤面の停止など)投げる。 */
 export type RemoteRecheck = (repo: string, fell: (failure: Error) => void) => Promise<void>;
@@ -49,6 +49,8 @@ export interface RemoteFailures {
   over(use: RemoteUse, target: string): void;
   /** 用途を試さなかった: 時間と回数だけを戻す。通るまで、落ちている用途には数えたまま。 */
   reset(use: RemoteUse, target: string): void;
+  /** 用途がいつから落ちているかと、最新の原因。続いた時間が無ければ undefined。 */
+  waitOf(use: RemoteUse, target: string): { since: string; cause: string } | undefined;
   /** 落ちている用途のうち `watched` に無い対象は、もう使われない。落ちている用途が無ければ `watched` を呼ばない。 */
   dropUnwatched(use: RemoteUse, watched: () => ReadonlySet<string>): void;
   /** 落ちている issue の読みを、待つ行に載せる形で。 */
@@ -153,6 +155,10 @@ export function createRemoteFailures({ db, clock, github, rechecks }: { db: Db; 
     reset(use, target) {
       const known = failing.get(keyOf(use, target));
       if (known) Object.assign(known, { streak: undefined, listed: false });
+    },
+    waitOf(use, target) {
+      const streak = failing.get(keyOf(use, target))?.streak;
+      return streak && { since: streak.first.at.toISOString(), cause: streak.latest.message };
     },
     dropUnwatched(use, watched) {
       const known = [...failing].filter(([, one]) => one.use === use);

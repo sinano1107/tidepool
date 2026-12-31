@@ -907,6 +907,23 @@ const WORKBENCH = {
   },
 } satisfies Record<string, Column>;
 
+/** The registry and its remote. */
+const REGISTRY_REMOTE = {
+  /** Refreshing the registry clone from its remote. Both answers refuse a write at the human doors. At the pickup, `unanswered` (a broker failure
+   *  included, ADR 0093 決定7) waits for the remote, and `unreadable` stops the whole board. */
+  registryRefresh: {
+    ...allButUnclassified(unreached("unreadable"), copied("unreadable", 5078)),
+    remoteSide: decided("unanswered", "0553 決定2"),
+    gitTool: decided("unreadable", "0052 決定5"),
+    host: copied("unreadable", 5112),
+  },
+  /** The recheck of the remote the refresh got no answer from. `readAgain` lets the refresh itself meet any other failure and send it on. */
+  registryRemoteRecheck: {
+    ...allButUnclassified(unreached("readAgain"), decided("readAgain", "0553 決定4")),
+    remoteSide: decided("remoteWaits", "0553 決定4"),
+  },
+} satisfies Record<string, Column>;
+
 /** ADR 0522 決定2〜4: stage → family → destination, today's behaviour as it is. Each process keeps its own part; an empty cell is a type error. */
 export const FAILURE_TABLE = {
   ...GATE_WRAPPER,
@@ -923,6 +940,7 @@ export const FAILURE_TABLE = {
   ...LANDING_TICKS,
   ...STATE_LABELS,
   ...CONVERGENCE,
+  ...REGISTRY_REMOTE,
   ...TEARDOWN,
   ...WORKBENCH,
 };
@@ -1494,13 +1512,6 @@ const NETWORK_AND_REGISTRY_READS = {
    *  without its type: `protectedHistory` throws it again with the ref and the place named. A memory write compares records in its transaction after
    *  its first write, where `tryRead` must not run, so `recordMatcher` keeps its own catch and this only says what it counts. */
   protectedHistory: untypedOnly({ kind: "copied", issue: 5078 }),
-  /** Refreshing the registry clone from its remote. Unreadable stops the whole board at the pickup, and refuses a write at the human doors. */
-  registryRefresh: {
-    ...untypedOnly({ kind: "copied", issue: 5078 }),
-    // ADR 0093 決定7: broker failures go to the registry's stop.
-    ...counted({ kind: "decided", adr: "0052 決定5" }, "gitTool", "remoteSide"),
-    ...counted({ kind: "copied", issue: 5112 }, "host"),
-  },
   /** Where the registry clone's `origin/HEAD` points. Unreadable stops the whole board, as a refresh that failed does. */
   registryDefaultBranch: {
     ...untypedOnly({ kind: "copied", issue: 5078 }),

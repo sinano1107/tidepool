@@ -88,6 +88,7 @@ import {
   workspaceEntryAt,
 } from "./registry.js";
 import { loadRegistryForVerb, loadRegistryOrStop, RegistryUnreadableError } from "./registry-unreadable.js";
+import { createRegistryRemote } from "./registry-wait.js";
 import { checkSandboxCapability } from "./sandbox.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
 import type { BoardCallers, ServerOptions, WorkerFactory } from "./server.js";
@@ -461,8 +462,8 @@ export function declaredRegistryMode(registryDir: string | undefined): RegistryM
  *  `buildWorkerSessionOptions` だけはここを通らない: あちらの `board` は型で
  *  `registryDir: string` に絞られており、module の `registry` は任意では
  *  ない口なので、undefined を許す面と噛み合わない。 */
-function registrySource(board: BoardComposition): RegistrySource | undefined {
-  return board.registryDir ? { dir: board.registryDir, mode: board.registryMode, homeId: board.boardHomeId } : undefined;
+function registrySource(board: BoardComposition, refreshed?: () => void): RegistrySource | undefined {
+  return board.registryDir ? { dir: board.registryDir, mode: board.registryMode, homeId: board.boardHomeId, refreshed } : undefined;
 }
 
 /** ADR 0052 決定2 の**起動時**の refresh 点で、レジストリ可用性の検査を丸ごと撃つ。`buildServerOptions` の先頭で、
@@ -487,8 +488,9 @@ async function bootRegistryCheck(board: BoardComposition): Promise<void> {
   const reachability = await checkRegistryAvailability(registryDir, board.githubAuth);
   if (reachability.available) return;
   console.error(
-    "[registry] startup registry check failed; the board is starting anyway and the next pickup " +
-      `will stop the board if this stands: ${reachability.reason ?? "registry check failed"}`,
+    // ADR 0553 決定2: 届かないだけなら次の pickup は盤面を止めず待つので、起動の時点で停止を予告しない
+    "[registry] startup registry check failed; the board is starting anyway and reads the registry again " +
+      `before it starts a task: ${reachability.reason ?? "registry check failed"}`,
   );
 }
 
@@ -502,12 +504,12 @@ function remoteBackedRegistryDir(board: BoardComposition): string | undefined {
 /** `registryUnreadable` の判定 —— pickup の門と回答の受理が撃つ(ADR 0403 決定5)。remote 正本を宣言した盤面は先に ADR 0052 決定2 の
  *  refresh 点(ADR 0377 決定7 の default branch の検査も載る)を撃ち、どの盤面でも読み込みの1点で読み込みと検査が通るかを見る。
  *  registry の無い盤面には読むものが無いので、口ごと不在になる(ADR 0041)。 */
-function registryAvailabilityCheck(board: BoardComposition, db: Db): (() => Promise<RegistryAvailability>) | undefined {
+function registryAvailabilityCheck(board: BoardComposition, db: Db, refreshed?: () => void): (() => Promise<RegistryAvailability>) | undefined {
   if (!board.registryDir) return undefined;
   const remote = remoteBackedRegistryDir(board);
   return async () => {
     if (remote) {
-      const reachability = await checkRegistryAvailability(remote, board.githubAuth);
+      const reachability = await checkRegistryAvailability(remote, board.githubAuth, refreshed);
       if (!reachability.available) return reachability;
     }
     const loaded = tryRead("registryAvailability", () => loadBoardRegistry(board, db));
@@ -847,7 +849,9 @@ function boardCallers(board: BoardComposition, call: BoardCall, db: Db): BoardCa
 export async function buildServerOptions(board: BoardComposition, db: Db): Promise<ServerOptions> {
   // ADR 0052 決定2: **registry を読む前に**起動時 refresh を撃つ。下の resolver
   // 群のうち `workspace` はその場で読むので、順序が要件。
-  const registry = registrySource(board);
+  const remoteDir = remoteBackedRegistryDir(board);
+  const registryRemote = remoteDir === undefined ? undefined : createRegistryRemote(remoteDir, board.githubAuth);
+  const registry = registrySource(board, registryRemote?.refreshed);
   await bootRegistryCheck(board);
   // ADR 0024 / issue #50: token が無ければ識別情報も無く、GitHub 機能は
   // すべて fail-closed で off(以下の `github` が undefined になる)。
@@ -910,7 +914,8 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
     proxiedEndpoints: board.proxiedEndpoints,
     // ADR 0452 決定3・5: 台帳は hook が盤面の Codex home と worker-logs の下に書く —— spawn が宣言する場所と同じ path から読む
     subagentLedgers: { codex: codexSubagents(board.codexHome), "claude-code": claudeSubagents(board.logDir) },
-    registryAvailability: withoutBootWorkspace(registryAvailabilityCheck(board, db), workspace),
+    registryAvailability: withoutBootWorkspace(registryAvailabilityCheck(board, db, registryRemote?.refreshed), workspace),
+    registryRemote,
     // ADR 0402 決定3: 「gh の版」の回答の受理は版の門と同じ読み(本体と同じ env と上限)で読み直す
     readGhVersion: github?.readGhVersion,
     cliAuthExpiresAt: board.cliAuthExpiresAt,

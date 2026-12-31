@@ -556,14 +556,16 @@ export function authedClone(auth: GitHubAuth | undefined, source: string, dir: s
   runAuthedGit({ env, boardRepo: undefined, where: dir, timeoutMs, origin: source, repo: comparedRepo(destination) }, ["clone", "--quiet", "--", destination.url, dir]);
 }
 
-/** ADR 0553 決定4: whether `workspace`'s `remote` answers —— the token, then an `ls-remote`. It writes no ref and no object, and the board goes on
- *  while the remote is silent. Like `clone` it runs from the board-owned HOME. */
-export async function probeRemote(auth: GitHubAuth | undefined, workspace: WorkspaceConfig, remote: GitRemote, timeoutMs = GIT_NETWORK_TIMEOUT_MS): Promise<void> {
-  const destination = remote === HEAD_REPO_REMOTE ? landingHeadRepo(workspace) : workspaceNetworkDestination(workspace);
-  if (destination === undefined) throw new Error(`workspace ${workspace.name} has no declared repo to reach`);
+/** ADR 0553 決定4: whether `source`'s `remote` answers —— the token, then an `ls-remote`. It writes no ref and no object, and the board goes on
+ *  while the remote is silent. Like `clone` it runs from the board-owned HOME. A registry checkout (a string source) has only its origin. */
+export async function probeRemote(auth: GitHubAuth | undefined, source: GitSource, remote: GitRemote, timeoutMs = GIT_NETWORK_TIMEOUT_MS): Promise<void> {
+  const checkout = sourceCheckout(source);
+  const destination = typeof source === "string" ? networkDestination(checkoutOrigin(source, "ls-remote"), source)
+    : remote === HEAD_REPO_REMOTE ? landingHeadRepo(source) : workspaceNetworkDestination(source);
+  if (destination === undefined) throw new Error(`\`git ls-remote\` has no declared repo to reach (in ${checkout})`);
   await auth?.ensureToken(destination.key);
   const env = auth ? auth.env(destination.key) : githubChildEnv();
-  const call = { env, boardRepo: undefined, where: workspace.path, timeoutMs, origin: destination.source, repo: comparedRepo(destination), remote };
+  const call = { env, boardRepo: undefined, where: checkout, timeoutMs, origin: destination.source, repo: comparedRepo(destination), remote };
   const args = ["ls-remote", "--", destination.url, "HEAD"];
   try {
     await networkGitAsync(env.HOME!, authedArgs(call, args), env, timeoutMs);

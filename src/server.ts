@@ -64,6 +64,7 @@ import {
   type RegistryCandidates,
   type RosterAgent,} from "./registry.js";
 import { RegistryUnreadableError } from "./registry-unreadable.js";
+import type { RegistryRemote } from "./registry-wait.js";
 import type { AttributionClient, BehaviorDraftClient, RetrospectiveCallDeps } from "./retrospective.js";
 import { type Scheduler, startScheduler, type TaskExecutionCandidates } from "./scheduler.js";
 import { closeSessionFromRecord, closeUnclosedSessions } from "./session-close.js";
@@ -275,6 +276,8 @@ export interface ServerOptions {
   modelProbes?: Partial<Record<Provider, ModelProbe>>;
   /** ADR 0052: remote-backed registry availability check for boot and pickup. */
   registryAvailability?: RegistryAvailabilityCheck;
+  /** ADR 0553 決定4: the registry's remote, asked again while it gives no answer. Absent → the registry has no remote. */
+  registryRemote?: RegistryRemote;
   /** ADR 0402 決定3: このホストの `gh --version` の読み。「gh の版」の Quarantine の回答の受理が読み直す。Absent → その回答は拒まれる。 */
   readGhVersion?: () => Promise<string>;
   /** ADR 0070: live Claude authentication probe. */
@@ -619,7 +622,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     interviewerName,
   });
   // 着地と pickup が同じ1つに数える(ADR 0553 決定8・9)。確かめ直しの持ち主は後で組まれる
-  const remoteFailures = createRemoteFailures({ db, clock: options.clock, github: options.github, rechecks: () => [landing.recheckPrReads, scheduler.recheckIssueReads, scheduler.workspaceFetches.recheck] });
+  const remoteFailures = createRemoteFailures({ db, clock: options.clock, github: options.github, rechecks: () => [landing.recheckPrReads, scheduler.recheckIssueReads, scheduler.workspaceFetches.recheck, ...(scheduler.registryWait ? [scheduler.registryWait.recheck] : [])] });
   const landing = createLanding({
     db,
     remoteFailures,
@@ -776,6 +779,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       return `task ${owed.taskId} still has a teardown to finish from before the restart`;
     },
     registryAvailability,
+    registryRemote: options.registryRemote,
     cliAuth: options.cliAuth,
     githubAuth: options.githubAuth,
     boardState: placeBoardState,
@@ -837,6 +841,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     rerunPoll: () => scheduler.rerunPoll(),
     recheckRemote: async (repo) => {
       await remoteFailures.recheck(repo);
+      scheduler.registryWait?.answered(repo);
       scheduler.workspaceFetches.humanAnswered(repo);
     },
     readGhVersion: options.readGhVersion,
@@ -913,7 +918,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   // 落ちている issue の読みと workspace の fetch も同じ口で —— 載っている間は、GitHub を読む行と、その場所を開く行がそれを待つと見える(ADR 0328 決定7 / ADR 0553 決定3)
   const queueFailuresJson = () => {
     const lastPollFailure = scheduler.lastPollFailure();
-    return { ...(lastPollFailure && { lastPollFailure }), issueReads: remoteFailures.issueReadWaits(), workspaceFetches: scheduler.workspaceFetches.stops() };
+    return { ...(lastPollFailure && { lastPollFailure }), issueReads: remoteFailures.issueReadWaits(), workspaceFetches: scheduler.workspaceFetches.stops(), registryWait: scheduler.registryWait?.waiting() };
   };
   const humanSurface: HumanSurfaceDeps = {
     db,

@@ -5042,6 +5042,7 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
   }
   const running = board.find((t) => t.status === "in_progress" && t.id !== teardown?.taskId);
   const halt = (slot2, kind, msg, detail) => ({ slot: slot2, toast: { kind, msg, detail } });
+  const registryWait = halts.find((h) => h.kind === "registryRemoteWait");
   const HALT_COPY = {
     triage: () => halt(
       { color: "var(--sun-4)", line: "triage in progress \xB7 nothing starts", meta: "close triage session to resume", taskId: null },
@@ -5095,6 +5096,18 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
       "warn",
       "moved to front \u2014 pickup blocked",
       "a worker session or Board call reached its limit"
+    ),
+    // ADR 0553 決定3: 盤面が自分で再開する待ち。question を指さず、理由と始まりをここで言う
+    registryRemoteWait: () => halt(
+      {
+        color: "var(--sun-4)",
+        line: "waiting for the registry remote \xB7 nothing new starts",
+        taskId: null,
+        meta: registryWait ? `no answer since ${fmtTime(registryWait.since)}: ${registryWait.cause.split("\n")[0]}` : ""
+      },
+      "warn",
+      "moved to front \u2014 pickup is waiting",
+      "the registry remote gives no answer \u2014 the board keeps trying"
     )
     // 門そのもの (ADR 0133 決定3 / #749 User Story 8): HALT_KINDS に1つ足して
     // ここを更新しないと typecheck が落ちる。これがあるので下の引きに `?.` は要らない

@@ -28,10 +28,11 @@ export type AllowlistRefusalSummary = {
   [floor in "command" | "domain"]?: { refused: { subject: string; count: number }[]; unobserved: boolean };
 };
 
-/** 盤面全体の停止の entry。 */
-export interface BoardHalt {
-  kind: HaltKind;
-}
+/** registry の remote が答えない間の待ち(ADR 0553 決定3): 最初の失敗の時刻と、最新の原因。 */
+export type RegistryRemoteWait = { since: string; cause: string };
+
+/** 盤面全体の停止の entry。question を持たない `registryRemoteWait` だけが、待ちを自分で言う。 */
+export type BoardHalt = { kind: Exclude<HaltKind, "registryRemoteWait"> } | ({ kind: "registryRemoteWait" } & RegistryRemoteWait);
 
 /** 後始末中の session(ADR 0109 決定2)。経路は `settlement` が言う(ADR 0113 決定3)。 */
 export interface Teardown {

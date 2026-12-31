@@ -78,7 +78,7 @@ it("次の pickup は spawn の手前で registry を refresh する(ADR 0052)",
   scheduler.stop();
 });
 
-it("registry に到達できない間は盤面全体の pickup を止め、確認 question を1枚だけ立てる(ADR 0052)", async () => {
+it("registry を読めない間は盤面全体の pickup を止め、確認 question を1枚だけ立てる(ADR 0052)", async () => {
   const db = openDb(":memory:");
   const clock = new FakeClock();
   const worker = new ScriptedWorker(clock);
@@ -97,7 +97,7 @@ it("registry に到達できない間は盤面全体の pickup を止め、確�
     taskExecutionCandidates: implicitTaskExecutionCandidates(db),
     registryAvailability: async () => ({
       available: false,
-      reason: "origin is unreachable",
+      reason: "the registry clone is broken",
     }),
   });
   registerTask(

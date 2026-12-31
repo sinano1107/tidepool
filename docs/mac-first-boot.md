@@ -510,8 +510,8 @@ To add a repository later, go to https://github.com/settings/installations, find
 **The registry one is not optional**: once the board is logged in, it reads the registry through the App as well, and a
 registry without the App shows up at the next start as
 `the GitHub token broker refused a token for …/tidepool-registry (HTTP 404: repo_unreachable)`
-— the board starts, then stops picking up until you install the App and answer the question it
-raises.
+— the board starts, but starts no task until you install the App. It then goes on by itself, and closes the question it
+raises after ten minutes.
 
 Stop the board and start it again with the command in "Start the board" so it picks up the new
 environment file. The settings tab now shows "GitHub: logged in".

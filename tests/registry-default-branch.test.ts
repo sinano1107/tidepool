@@ -70,6 +70,12 @@ describe("registry clone の default branch はレジストリ可用性の検査
 });
 
 describe("registry の refresh の失敗は、投げずに「使えない」という答えで返る(ADR 0052 決定5)", () => {
+  it("remote が無くなっていれば、答えを得られなかった印を持つ(ADR 0553 決定2)", async () => {
+    const { registryDir } = await makeRemoteBackedRegistry();
+    git(registryDir, "remote", "set-url", "origin", "/nonexistent/registry-remote");
+    expect(await check(registryDir)).toEqual({ available: false, unanswered: true, reason: expect.stringContaining("/nonexistent/registry-remote") });
+  });
+
   it("clone が無ければ、git の道具の失敗の文が理由に入る", async () => {
     const { registryDir } = await makeRemoteBackedRegistry();
     rmSync(registryDir, { recursive: true });
