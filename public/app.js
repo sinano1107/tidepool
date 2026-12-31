@@ -4531,6 +4531,7 @@ const SETTLED_BY_OBSERVATION_COPY = {
   auto_merge_requeued: "observed \xB7 the reason to ask went away, so the PR went back to the auto-merge queue",
   pr_promotion_observed: "observed \xB7 PR promoted",
   landing_failure_over: "observed \xB7 the PR no longer fails, or the board no longer handles it",
+  landing_failure_replaced: "observed \xB7 replaced by a question about another failure",
   conflict_settled_outside_observed: "observed \xB7 conflict settled outside the board",
   task_branch_lost_observed: "observed \xB7 task branch lost",
   pair_retired_observed: "observed \xB7 this branch no longer waits for this content",
@@ -4691,11 +4692,12 @@ const QUEUE_FAILURE_COPY = {
   step_failed: "the board hit an error while handling the PR, and tries again every minute"
 };
 const queueReasonText = (reason) => "waiting" in reason ? QUEUE_WAIT_COPY[reason.waiting] : `failing: ${QUEUE_FAILURE_COPY[reason.failing]}`;
-const landingWaitText = ({ ci_repair, ci_protected_branch_wait: wait, content_left_behind, queue_reason }) => [
+const landingWaitText = ({ ci_repair, ci_protected_branch_wait: wait, content_left_behind, queue_reason, remote }) => [
   ci_repair && CI_REPAIR_WAIT_COPY,
   wait && `waits for the protected branch, ${PROTECTED_BRANCH_WAIT_COPY[wait.result]}`,
   content_left_behind && CONTENT_LEFT_BEHIND_COPY,
-  queue_reason && queueReasonText(queue_reason)
+  queue_reason && queueReasonText(queue_reason),
+  remote && `waits for the remote, which has not let the landing through since ${usageTime(remote.since)}: ${remote.cause.split("\n")[0]}`
 ].filter(Boolean).join(" \xB7 ");
 const waitedDependencyText = (waited) => {
   const from = waited.inherited_from;

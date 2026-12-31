@@ -1,4 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { BOARD_ACTOR_ID } from "../src/actor-id.js";
+import { appendEvent } from "../src/events.js";
 import { GitToolError } from "../src/git.js";
 import { GhProcessError, GitHubCallError, RunRerunRefusedError } from "../src/github.js";
 import { editThroughHumanDoor } from "../src/human-verbs.js";
@@ -415,7 +417,7 @@ it("走査が GitHub を待つ間に着地を終えた `external` の根には�
   await scan;
 
   // 立てた question は同じ走査の終わりに閉じるので、立てた記録を数える
-  expect(boardEvents(pr.db, pr.work.id, "landing_failure_asked").map(({ payload }) => payload)).toEqual([{ kind: "landing_failure_asked", question_id: question!.id }]);
+  expect(boardEvents(pr.db, pr.work.id, "landing_failure_asked").map(({ payload }) => payload)).toEqual([{ kind: "landing_failure_asked", question_id: question!.id, by: "auto_merge" }]);
 });
 
 /** 保護ブランチとの conflict の解き手を待つ、`external` の PR #1 の根。 */
@@ -470,4 +472,30 @@ it("question を立てられなくても、tick は落ちずに理由を log に
   pr.db.exec("DROP TRIGGER fail_mark");
   await pr.landing.tick("auto_merge");
   expect(asked(pr)).toHaveLength(1);
+});
+
+// ADR 0553 決定7: 閉じるのは立てた側だけ
+it("着地が通っても、tick が立てた question は閉じない", async () => {
+  const pr = await failedPr("root-failure-landing-passes");
+  registerPrPromotionFailureQuestion(pr.db, pr.work, "push failed", pr.clock.now());
+  const other = asked(pr).find(({ id }) => id !== pr.question.id)!;
+
+  await answerPromotion(pr.db, pr.clock, pr.landing, pr.workspace, other, "retry");
+
+  expect(asked(pr).map(({ id }) => id)).toEqual([pr.question.id]);
+});
+
+it("立てた側を言わない古い印の question は、無人 merge が立てたものとして、PR を処理し終えた tick が閉じる", async () => {
+  const pr = await queuedPr("root-failure-old-mark");
+  registerPrPromotionFailureQuestion(pr.db, pr.work, "a board bug", pr.clock.now());
+  const payload = { kind: "landing_failure_asked" as const, question_id: asked(pr)[0]!.id };
+  appendEvent(pr.db, { taskId: pr.work.id, actorId: BOARD_ACTOR_ID, origin: "board", payload, at: pr.clock.now() });
+  await pr.landing.converge();
+  expect(asked(pr)).toHaveLength(1);
+
+  pr.github.scriptUnreadable(1, null);
+  pr.github.scriptCiStatus("pending");
+  await pr.landing.tick("auto_merge");
+
+  expect(asked(pr)).toEqual([]);
 });

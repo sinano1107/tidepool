@@ -5,7 +5,8 @@ import type { Readable } from "node:stream";
 import { onTestFinished, vi } from "vitest";
 import { tempDir } from "./temp-dir.js";
 
-/** A separate process keeps HTTP moving while the board runs synchronous git (ADR 0334). */
+/** A separate process keeps HTTP moving while the board runs synchronous git (ADR 0334). While `<remote>.silent` exists it answers nothing, and
+ *  says each request it left unanswered by creating `<remote>.asked`. */
 export async function startGitHttpRemote(
   remote: string,
   mode: "stall-info" | "stall-push" | "slow-clone" | "record",
@@ -21,7 +22,7 @@ export async function startGitHttpRemote(
   const server = spawn(process.execPath, ["--input-type=module", "-e", `
     import { createServer } from 'node:http';
     import { spawn } from 'node:child_process';
-    import { appendFileSync } from 'node:fs';
+    import { appendFileSync, existsSync } from 'node:fs';
     const [root, name, mode, log] = process.argv.slice(1);
     const children = new Set();
     const server = createServer((req, res) => {
@@ -33,6 +34,7 @@ export async function startGitHttpRemote(
       // Slow CI pack/hook startup must not let this bound beat the push's 1 s idle timeout (#2986).
       const watchdog = mode === 'slow-clone' ? undefined : setTimeout(() => res.destroy(), mode === 'stall-push' ? 30_000 : 8000);
       res.on('close', () => clearTimeout(watchdog));
+      if (existsSync(root + '/' + name + '.silent')) return appendFileSync(root + '/' + name + '.asked', '.');
       if (mode === 'stall-info' && url.pathname.endsWith('/info/refs')) return;
       const child = spawn('git', ['http-backend'], {
         env: { ...process.env, GIT_PROJECT_ROOT: root, GIT_HTTP_EXPORT_ALL: '1',

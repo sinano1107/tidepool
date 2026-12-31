@@ -1,5 +1,5 @@
 /** 続く失敗の計測と10分の線(ADR 0553 決定8)と、remote の側の失敗を repo ごとに1枚の question にまとめて閉じる手(同 決定9)。計測は memory だけ。
- *  続く poll の失敗・issue の読み・PR の読み・PR の処理が、同じ計測と線を使う。 */
+ *  続く poll の失敗・issue の読み・PR の読み・PR の処理・着地が、同じ計測と線を使う。 */
 import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import type { GitHubClient } from "./github.js";
@@ -10,7 +10,7 @@ import { loggedAs, settleFailure, tryRead } from "./unattended-failure.js";
 import type { WaitedFor } from "./wire-contract.js";
 
 /** 失敗が成功を挟まずこれだけ続いたら question を立てる(ADR 0294 決定2)。 */
-const FAILURE_QUESTION_AFTER = 10 * 60 * 1000;
+export const FAILURE_QUESTION_AFTER = 10 * 60 * 1000;
 
 /** 投げられたものの本文。`String()` で文字にできない値(null prototype の object など)でも投げない —— 失敗の後始末は投げない(ADR 0294 決定1)。 */
 export const causeMessage = (cause: unknown): string => {

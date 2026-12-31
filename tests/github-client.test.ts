@@ -1464,6 +1464,39 @@ const unansweredCalls: Array<[string, (client: GhCliClient, workspace: Workspace
   ["forkPrCredentialSettings", (c, workspace) => c.forkPrCredentialSettings({ workspace })],
 ];
 
+// ADR 0553 決定2・7: 着地が撃つ GitHub の往復の失敗は remote の側の失敗で、収束が撃ち直す
+it.each([
+  ["findPullRequestByHead", "#!/bin/sh\nexit 1\n"],
+  ["findPullRequestByHead", "#!/bin/sh\necho '<html>502</html>'\n"],
+  ["forkPrCredentialSettings", "#!/bin/sh\nexit 1\n"],
+  ["forkPrCredentialSettings", "#!/bin/sh\necho '<html>502</html>'\n"],
+] as const)("%s は gh が落ちるか読めない応答を返せば、remote の側の失敗になる(%s)", async (name, gh) => {
+  const dir = await tempDir("tidepool-fakebin-");
+  writeFileSync(join(dir, "gh"), gh, { mode: 0o755 });
+  originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+  const call = unansweredCalls.find(([candidate]) => candidate === name)![1];
+
+  await expect(call(ghClient(await makeAuth()), await githubCheckout())).rejects.toBeInstanceOf(RemoteSideError);
+});
+
+it.each<[string, Parameters<typeof fakeGitHubApi>[0]]>([
+  ["断られて", { status: 422, body: { message: "Validation Failed" } }],
+  ["読めない応答が返って", { status: 201, body: {} }],
+  ["応答が無くて", { hang: true }],
+])("PR の作成が%s落ちれば、remote の側の失敗になる", async (_, answer) => {
+  const api = await fakeGitHubApi(answer);
+
+  await expect(ghClient(await makeAuth(), { apiUrl: api.url, timeoutMs: 200 }).createPullRequest(createInput(await githubCheckout()))).rejects.toBeInstanceOf(RemoteSideError);
+});
+
+it("fork PR の設定を GitHub が答えなければ、push を断る理由も remote の側の失敗のままでいる", async () => {
+  const github = new FakeGitHubClient();
+  github.scriptForkPrCredentialSettings(new RemoteSideError("HTTP 502"));
+
+  expect(await forkPrCredentialRefusal(github, workspaceAt("/widget", "acme/widget"), "reef-org/widget")).toBeInstanceOf(RemoteSideError);
+});
+
 // ADR 0395 決定2 / #3558: fork の親は出元 repo 自身の token で読む —— base の token は private の fork を見られない。ADR 0422 決定4: 同じ読みで repo id も読む
 it("repositoryIdAndParent は出元 repo の token で gh api を撃ち、repo id と、親を owner/name に、fork でなければ null にする", async () => {
   const dir = await tempDir("tidepool-fakebin-");
@@ -1584,7 +1617,7 @@ it.each(["drift", "registryStop", "remoteMismatch", "bug"] as const)("fork PR �
   const github = new FakeGitHubClient();
   github.scriptForkPrCredentialSettings(DECLARATION_FAILURES[failure]);
 
-  expect(await forkPrCredentialRefusal(github, workspaceAt("/widget", "acme/widget"), "reef-org/widget")).toBe(
+  expect((await forkPrCredentialRefusal(github, workspaceAt("/widget", "acme/widget"), "reef-org/widget"))?.message).toBe(
     `could not read declared repo acme/widget's fork pull request workflow settings (${DECLARATION_FAILURES[failure].message}), so the board did not push to head repo reef-org/widget.`,
   );
 });

@@ -49,6 +49,7 @@ import {
   promotionFailures,
   pushOutsideBoard,
   readOnNextTick,
+  recheckFor,
   recordPushedHeadRepo,
   resolversOf,
   settleRepairNotMergedBack,
@@ -2612,7 +2613,7 @@ it("作業台へ倒れた根に食い違いの question も開いていれば、
   expect(settledByObservation(c.db, getTask(c.db, workbench!.id)!)).toBe("conflict_settled_outside_observed");
 });
 
-it("external の merge を観測した根は、保護ブランチの写しを読めるようになった次の収束で着地を終える", async () => {
+it("external の merge を観測した根は、保護ブランチの写しを読めるようになった次の確かめ直しで着地を終える", async () => {
   const c = await prOnMovedProtected("external-merged-recovers", "external", { moved: false });
   await mergeOnGitHub(c.workspace, c.work.id);
   c.github.scriptMergedOutside(1);
@@ -2622,12 +2623,11 @@ it("external の merge を観測した根は、保護ブランチの写しを読
   try {
     expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "failed" });
     expect(boardEvents(c.db, c.work.id, "landing_finished")).toEqual([]);
-    expect(promotionFailures(c.db, c.work.id).map(({ status }) => status)).toEqual(["todo"]);
   } finally {
     renameSync(`${repo}.away`, repo);
   }
 
-  expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "nothing_to_land" });
+  await recheckFor(c, 1);
 
   expect(boardEvents(c.db, c.work.id, "pr_merge_observed")).toHaveLength(1);
   expect(boardEvents(c.db, c.work.id, "landing_finished").map(({ payload }) => payload)).toEqual([

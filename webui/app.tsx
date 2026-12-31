@@ -20,6 +20,7 @@ const SETTLED_BY_OBSERVATION_COPY = {
   auto_merge_requeued: 'observed · the reason to ask went away, so the PR went back to the auto-merge queue',
   pr_promotion_observed: 'observed · PR promoted',
   landing_failure_over: 'observed · the PR no longer fails, or the board no longer handles it',
+  landing_failure_replaced: 'observed · replaced by a question about another failure',
   conflict_settled_outside_observed: 'observed · conflict settled outside the board',
   task_branch_lost_observed: 'observed · task branch lost',
   pair_retired_observed: 'observed · this branch no longer waits for this content',
@@ -188,12 +189,13 @@ const QUEUE_FAILURE_COPY = {
 const queueReasonText = (reason: QueueReason): string => 'waiting' in reason ? QUEUE_WAIT_COPY[reason.waiting] : `failing: ${QUEUE_FAILURE_COPY[reason.failing]}`;
 /** 着地が動いていない理由の文 —— 盤面の札と task の詳細と triage の merge 判断が同じ文を出す。`ci_repair` は修理の担当を選ぶ question のこともあるので、
  *  修理が走っているとは言わない(CI 修理と保護ブランチの待ちは ADR 0516 決定3・5)。積み残し(門ではない別の待ち —— ADR 0231 決定3)は、昇格を abandon した後は盤面が運ばないので、運んでいる途中とは言わない。 */
-const landingWaitText = ({ ci_repair, ci_protected_branch_wait: wait, content_left_behind, queue_reason }: import('../src/wire-contract').RootLandingWait): string =>
+const landingWaitText = ({ ci_repair, ci_protected_branch_wait: wait, content_left_behind, queue_reason, remote }: import('../src/wire-contract').RootLandingWait): string =>
   [
     ci_repair && CI_REPAIR_WAIT_COPY,
     wait && `waits for the protected branch, ${PROTECTED_BRANCH_WAIT_COPY[wait.result]}`,
     content_left_behind && CONTENT_LEFT_BEHIND_COPY,
     queue_reason && queueReasonText(queue_reason),
+    remote && `waits for the remote, which has not let the landing through since ${usageTime(remote.since)}: ${remote.cause.split('\n')[0]}`,
   ].filter(Boolean).join(' · ');
 /** 待っている依存の1件の文(ADR 0528 決定8)。相手の issue を持つ task の状態と、祖先から下った待ちならその祖先の issue までを言い、task の id は詳細だけが添える。 */
 const waitedDependencyText = (waited: WaitedIssue): string => {

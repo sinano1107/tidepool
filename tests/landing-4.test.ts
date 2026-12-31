@@ -2143,12 +2143,12 @@ async function mergedOutsideFoundPr(name: string, quarantine = false) {
 it.each([
   ["開いている PR が盤面の外で merge された", mergedOutsideOpenPr],
   ["同じ head の merge 済み PR が見つかった", mergedOutsideFoundPr],
-])("%s根の保護ブランチの読み直しが失敗すれば、promotion_failed を返し失敗 question を1枚立て、回のログに逃がさない", async (_, setup) => {
+])("%s根の保護ブランチの読み直しが失敗すれば、promotion_failed を返して撃ち直しを待ち、回のログに逃がさない", async (_, setup) => {
   const { db, work, landing } = await setup("merged-refresh-fails");
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 
   await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "failed", reason: "promotion_failed" });
-  expect(promotionFailures(db, work.id)).toHaveLength(1);
+  expect(promotionFailures(db, work.id)).toEqual([]);
   expect(logged).not.toHaveBeenCalled();
 });
 
@@ -2167,8 +2167,9 @@ it.each([
 
 // 同じ head で見つけた形は、最初の回で PR の番号を記録するので、retry の回は開いている PR の形を通る
 it("merge 済みの根の保護ブランチの読み直しの失敗に retry を答える回の verdict は、その失敗であって not_a_root ではなく、失敗 question を立て直さない", async () => {
-  const { db, work, landing } = await mergedOutsideOpenPr("merged-refresh-fails-retry");
-  const first = await convergeOn(landing, work.id);
+  const { db, clock, work, landing } = await mergedOutsideOpenPr("merged-refresh-fails-retry");
+  registerPrPromotionFailureQuestion(db, work, "push failed", clock.now());
+  const first = { kind: "failed", reason: "promotion_failed", error: expect.stringContaining("`git ls-remote` failed") };
   const failures = promotionFailures(db, work.id);
 
   await expect(convergeOn(landing, work.id, failures[0]!.id)).resolves.toEqual(first);

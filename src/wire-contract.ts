@@ -92,6 +92,7 @@ export type SettledByObservation =
   | "auto_merge_requeued"
   | "pr_promotion_observed"
   | "landing_failure_over"
+  | "landing_failure_replaced"
   | "conflict_settled_outside_observed"
   | "task_branch_lost_observed"
   | "pair_retired_observed"
@@ -369,9 +370,10 @@ export type QueueFailure =
 export type QueueReason = { waiting: QueueWait } | { failing: QueueFailure };
 
 /** 根の行の着地の待ち。`queue_reason` は無人 merge のキューにいる PR を最後の tick が残した理由(ADR 0549 決定2)—— 盤面が起動してから最初の tick までと、
- *  ほかの欄が同じ理由を言うときは無い。 */
+ *  ほかの欄が同じ理由を言うときは無い。`remote` は、着地が remote から答えを得られずに撃ち直している間の、いつからかと最新の原因(ADR 0553 決定2)。 */
 export interface RootLandingWait extends LandingWait {
   queue_reason?: QueueReason;
+  remote?: { since: string; cause: string };
 }
 
 /** 着地 question の注釈(ADR 0092 決定4, src/landing.ts の landingAnnotation)。question 行にだけ載り、着地 question なら非 null で

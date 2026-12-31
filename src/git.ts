@@ -1,7 +1,8 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { type ExecFileException, execFile, execFileSync, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { currentIngestLimit, showAmount } from "./allotments.js";
 import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
 import type { InstructionTree, InstructionVersion, ReviewInstructionPlan } from "./instruction-files.js";
@@ -1292,6 +1293,21 @@ export function networkGit(cwd: string, args: string[], env: NodeJS.ProcessEnv):
   return startGit(cwd, args, env, { network: true });
 }
 
+const execFileAsync = promisify(execFile);
+
+/** ADR 0553 決定4: `networkGit` without stopping the board while the remote answers —— for a call that writes nothing. It is bounded as
+ *  `networkGit` is, by the stall limit in the caller's arguments. */
+export async function networkGitAsync(cwd: string, args: string[], env: NodeJS.ProcessEnv): Promise<Buffer> {
+  try {
+    return (await execFileAsync("git", args, { cwd, env, encoding: "buffer" })).stdout;
+  } catch (err) {
+    // the asynchronous call says the exit code in `code`, where the synchronous one has `status`
+    const { code, stderr } = err as ExecFileException & { stderr?: Buffer };
+    if (typeof code === "number") Object.assign(err as Error, { status: code, code: undefined });
+    throwFailure(cwd, args, err as Error & GitToolFields, undefined, stderr, { network: true });
+  }
+}
+
 type Launch = {
   input?: string | Buffer;
   timeout?: number;
@@ -1305,7 +1321,7 @@ type Launch = {
   maxBuffer?: number;
 };
 
-/** ADR 0441 決定1: `startGit` and `gitReporting` are the git module's launch points —— every board git child starts at one of them, with
+/** ADR 0441 決定1: `startGit`, `gitReporting` and `networkGitAsync` are the git module's launch points —— every board git child starts at one of them, with
  *  `env` built by the caller, and its failure is typed once (`throwFailure`). */
 function startGit(cwd: string, args: string[], env: NodeJS.ProcessEnv, launch: Launch): Buffer {
   try {

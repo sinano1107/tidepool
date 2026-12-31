@@ -890,6 +890,8 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
           void landing.tick("outside_merge").finally(() => (db.open ? protectedBranchCi?.tick() : undefined));
         }, 10 * 60 * 1000)
       : undefined;
+  // ADR 0553 決定4: the remotes that landings got no answer from, asked again without holding the board
+  const stopRemoteRecheck = landingPollingEnabled ? options.clock.setInterval(() => void landing.recheckRemote(), 60 * 1000) : undefined;
   // ADR 0546 決定5: its own interval, not the landing's 60s poll, so that a slow or failing label write never holds a landing back.
   const issueStateLabels = landingWorkspaces && options.github
     ? createIssueStateLabelSync({ db, clock: options.clock, github: options.github, resolveWorkspace: landingWorkspaces, registryCandidates: options.registryCandidates })
@@ -1075,6 +1077,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       stopAreaWatch();
       stopAutoMergePoll?.();
       stopOutsideMergeScan?.();
+      stopRemoteRecheck?.();
       stopIssueStateLabels?.();
       stopNotificationPoll();
       stopCliAuthExpiryWarning?.();

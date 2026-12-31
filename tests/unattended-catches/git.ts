@@ -25,6 +25,7 @@ export default [
   { fn: "boardHiddenGitignores", sites: ["catch reads WorkerTreeGitTimeoutError; rewraps; rethrows"], kind: "typesAtSource", reason: "puts the unreadable checkout's type on the listing; the time limit keeps its own" },
   { fn: "boardViewStatus", sites: ["catch reads WorkerTreeGitTimeoutError; rewraps; rethrows"], kind: "typesAtSource", reason: "puts the unreadable status's type on the view; the time limit keeps its own (ADR 0357 決定3)" },
   { fn: "startGit", sites: ["catch rewraps"], kind: "typesAtSource", reason: "the one place a failed git child is typed" },
+  { fn: "networkGitAsync", sites: ["catch rewraps"], kind: "typesAtSource", reason: "as `startGit`, for the one git child the board does not wait for" },
   { fn: "readingRefs", sites: ["catch reads GitToolError; rethrows"], kind: "typesAtSource", reason: "puts the unreadable ref's type on a git that ended with an exit code, to name the ref and the place; the rest is rethrown (ADR 0526 決定1)" },
   { fn: "namingUnreadableRef", sites: ["catch reads GitToolError; rewraps; rethrows"], kind: "typesAtSource", reason: "puts the unreadable ref's type on a git that failed on a ref, when the place holds one it cannot read; the rest is rethrown (ADR 0427 決定2)" },
   { fn: "unreadableRefIn", sites: ["catch reads UnreadableRefError; folds"], kind: "typesAtSource", reason: "`namingUnreadableRef` and `orHumanWorkRefusal` ask it which ref a failed git met; without one, the failure they hold goes on" },

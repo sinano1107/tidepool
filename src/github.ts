@@ -1,7 +1,7 @@
 import { type ExecFileException, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { assertGhVersion, GH_CLI_VERSION } from "./gh-cli-version.js";
-import { authedPush, comparedRepo, GIT_NETWORK_TIMEOUT_MS, type GitHubAuth, githubKey, HEAD_REPO_REMOTE, landingHeadRepo, RemoteSideError, recordMatches, workspaceNetworkDestination } from "./github-auth.js";
+import { authedPush, comparedRepo, GIT_NETWORK_TIMEOUT_MS, type GitHubAuth, githubKey, HEAD_REPO_REMOTE, landingHeadRepo, RemoteSideError, recordMatches, retold, workspaceNetworkDestination } from "./github-auth.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
 import { parseGitHubRepo, repositoryLabel } from "./repo-access.js";
 import { QUIETLY, settleFailure, tryReadAsync } from "./unattended-failure.js";
@@ -564,8 +564,9 @@ const FORK_PR_CREDENTIAL_LABELS: Record<ForkPrCredentialSetting, string> = {
 /** ADR 0395 決定6 and its 2026-11-22 Status line (#3564): why the board must not push to the head repo of `workspace`, or null.
  *  A private declared repo that sends write tokens or secrets to fork PRs' workflows would hand the pushed content its
  *  credentials; an unreadable setting refuses too (fail-closed). Landing's push and the declaration's task-branch send both ask
- *  this. A declaration that changed under the read, or a gh the board refuses to run, is that stop, not a failed read, and is rethrown. */
-export async function forkPrCredentialRefusal(github: GitHubClient, workspace: WorkspaceConfig, headRepoLabel: string): Promise<string | null> {
+ *  this. A declaration that changed under the read, or a gh the board refuses to run, is that stop, not a failed read, and is rethrown. A refusal
+ *  because GitHub gave no answer keeps the remote side's type (ADR 0553 決定2). */
+export async function forkPrCredentialRefusal(github: GitHubClient, workspace: WorkspaceConfig, headRepoLabel: string): Promise<Error | null> {
   const repo = repositoryLabel(workspace.repo ?? workspace.name);
   const where = `${repo}'s Settings → Actions → General → "Fork pull request workflows in private repositories"`;
   const read = await tryReadAsync("forkPrCredentials", () => github.forkPrCredentialSettings({ workspace }));
@@ -575,11 +576,16 @@ export async function forkPrCredentialRefusal(github: GitHubClient, workspace: W
     const permission = /HTTP 403|Resource not accessible by integration/.test(cause)
       ? ` The ${GITHUB_APP_SLUG} App needs the Administration: read repository permission to read them (${where}).`
       : "";
-    return `could not read declared repo ${repo}'s fork pull request workflow settings (${cause}), so the board did not push to head repo ${headRepoLabel}.${permission}`;
+    return retold(
+      `could not read declared repo ${repo}'s fork pull request workflow settings (${cause}), so the board did not push to head repo ${headRepoLabel}.${permission}`,
+      read.reason,
+    );
   }
   if (read.value.length === 0) return null;
-  return `declared repo ${repo} sends credentials to workflows from fork pull requests (${read.value.map((key) => FORK_PR_CREDENTIAL_LABELS[key]).join("; ")}), ` +
-    `so the board did not push to head repo ${headRepoLabel}. Turn them off in ${where}.`;
+  return new Error(
+    `declared repo ${repo} sends credentials to workflows from fork pull requests (${read.value.map((key) => FORK_PR_CREDENTIAL_LABELS[key]).join("; ")}), ` +
+      `so the board did not push to head repo ${headRepoLabel}. Turn them off in ${where}.`,
+  );
 }
 
 /** Which repository, as GitHub's own `owner/name` (ADR 0067). */
@@ -897,16 +903,20 @@ export class GhCliClient implements GitHubClient {
 
   async forkPrCredentialSettings({ workspace }: RepoRef): Promise<ForkPrCredentialSetting[]> {
     const repo = await this.warmDeclaredRepo(workspace, "gh api");
-    const visibility = (await this.run(["api", `repos/${repo}`, "--jq", ".private"], repo, workspace)).trim();
     // ADR 0395 決定6 / 2026-11-22 Status line (#3564): a public repo has no such setting and answers its read with 422 —
     // decide by visibility, and read nothing else as public
-    if (visibility === "false") return [];
-    if (visibility !== "true") throw new Error(`\`gh api repos/${repo}\` returned no visibility: ${excerpt(visibility) || "empty output"}`);
+    const isPrivate = await decodedAnswer(this.run(["api", `repos/${repo}`, "--jq", ".private"], repo, workspace), (text) => {
+      const visibility = text.trim();
+      if (visibility !== "true" && visibility !== "false") throw new Error(`\`gh api repos/${repo}\` returned no visibility: ${excerpt(visibility) || "empty output"}`);
+      return visibility === "true";
+    });
+    if (!isPrivate) return [];
     const path = `repos/${repo}/actions/permissions/fork-pr-workflows-private-repos`;
-    const text = await this.run(["api", path], repo, workspace);
-    const settings = parseJson(text) as Record<string, unknown> | undefined;
-    if (FORK_PR_CREDENTIAL_SETTINGS.some((key) => typeof settings?.[key] !== "boolean")) throw new Error(`\`gh api ${path}\` returned an unexpected response: ${excerpt(text)}`);
-    return FORK_PR_CREDENTIAL_SETTINGS.filter((key) => settings![key]);
+    return decodedAnswer(this.run(["api", path], repo, workspace), (text) => {
+      const settings = parseJson(text) as Record<string, unknown> | undefined;
+      if (FORK_PR_CREDENTIAL_SETTINGS.some((key) => typeof settings?.[key] !== "boolean")) throw new Error(`\`gh api ${path}\` returned an unexpected response: ${excerpt(text)}`);
+      return FORK_PR_CREDENTIAL_SETTINGS.filter((key) => settings![key]);
+    });
   }
 
   async preparePush(input: PreparePushInput): Promise<(sha: string) => void> {
@@ -949,15 +959,15 @@ export class GhCliClient implements GitHubClient {
       status = response.status;
       text = await response.text();
     } catch (err) {
-      if ((err as { name?: string }).name === "TimeoutError") throw new Error(`${target} timed out after ${this.timeoutMs} ms`, { cause: err });
-      throw new Error(`${target} could not reach GitHub: ${String(err)}`, { cause: err });
+      if ((err as { name?: string }).name === "TimeoutError") throw new RemoteSideError(`${target} timed out after ${this.timeoutMs} ms`, { cause: err });
+      throw new RemoteSideError(`${target} could not reach GitHub: ${String(err)}`, { cause: err });
     }
     const parsed = parseJson(text) as { html_url?: unknown; number?: unknown; message?: unknown; errors?: Array<{ message?: unknown; code?: unknown }> } | undefined;
     if (status < 200 || status >= 300) {
       const detail = parsed ? [parsed.message, ...(parsed.errors ?? []).map((e) => e.message ?? e.code)].filter(Boolean).join("; ") : excerpt(text);
-      throw new Error(`${target} was refused for head ${prHead} (HTTP ${status}: ${detail || "no error text"})`);
+      throw new RemoteSideError(`${target} was refused for head ${prHead} (HTTP ${status}: ${detail || "no error text"})`);
     }
-    if (typeof parsed?.html_url !== "string" || typeof parsed.number !== "number") throw new Error(`${target} returned an unexpected response: ${excerpt(text)}`);
+    if (typeof parsed?.html_url !== "string" || typeof parsed.number !== "number") throw new RemoteSideError(`${target} returned an unexpected response: ${excerpt(text)}`);
     return { url: parsed.html_url, number: parsed.number };
   }
 
@@ -1068,13 +1078,9 @@ export class GhCliClient implements GitHubClient {
     // ADR 0330 決定1: the head repo is read after the await, from the rechecked declaration
     const headRepo = headRepoOf(workspace, call);
     const headRepoKey = githubKey(headRepo);
-    const output = await this.run(
-      ["api", `repos/${repo}/pulls`, "--method", "GET", "-f", `head=${headRepo.owner}:${branch}`, "-f", "state=all"],
-      repo,
-      workspace,
-    );
+    const args = ["api", `repos/${repo}/pulls`, "--method", "GET", "-f", `head=${headRepo.owner}:${branch}`, "-f", "state=all"];
     // a PR from another fork's same-named branch is not the board's; a deleted fork leaves `head.repo` null
-    const prs = (
+    const prs = await decodedAnswer(this.run(args, repo, workspace), (output) => (
       JSON.parse(output) as Array<{ number: number; state: string; merged_at: string | null; head: { ref: string; sha: string; repo: { full_name: string } | null }; base?: { ref: string; sha: string } }>
     )
       .filter((p) => (number === undefined || p.number === number) && p.head.ref === branch && p.head.repo?.full_name.toLowerCase() === headRepoKey)
@@ -1082,7 +1088,7 @@ export class GhCliClient implements GitHubClient {
         number: p.number, state: p.merged_at ? "MERGED" : p.state === "open" ? "OPEN" : "CLOSED", head: p.head.sha,
         headRef: { branch: p.head.ref, repo: p.head.repo!.full_name },
         ...(p.base && { base: { branch: p.base.ref, sha: p.base.sha } }),
-      }));
+      })));
     // an open PR wins, then a merged one, over closed ones on the same branch
     return prs.find((p) => p.state === "OPEN") ?? prs.find((p) => p.state === "MERGED") ?? prs[0] ?? null;
   }

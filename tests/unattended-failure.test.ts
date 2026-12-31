@@ -431,7 +431,7 @@ it.each<[Stage, string, string, Record<string, string>]>([
     "どの族にも属さない失敗": "passOn(決定 0433 決定2)",
   }],
   ["rootLanding", "根の失敗の境界", "promotionFailure", {
-    "remote の側の失敗": "promotionFailure(決定 0443 決定6)",
+    "remote の側の失敗": "remoteWaits(決定 0553 決定2)",
     "名前の場所の側の失敗": "promotionFailure(決定 0545 決定1)",
     "git の道具の失敗": "promotionFailure(決定 0545 決定1)",
     "host の失敗": "promotionFailure(写し #5073)",
@@ -444,6 +444,10 @@ it.each<[Stage, string, string, Record<string, string>]>([
     "宣言と実態のずれ": "promotionFailure(決定 0545 決定1)",
     "読めない checkout": "promotionFailure(決定 0545 決定1)",
     "どの族にも属さない失敗": "promotionFailure(決定 0403 決定2)",
+  }],
+  ["landingRemoteRecheck", "着地が待つ remote の確かめ直し", "landAgain", {
+    "remote の側の失敗": "remoteWaits(決定 0553 決定4)",
+    "どの族にも属さない失敗": "landAgain(決定 0553 決定4)",
   }],
   ["rootPass", "根ごとの catch", "promotionFailure", { "どの族にも属さない失敗": "promotionFailure(決定 0403 決定3)" }],
   ["laterWorkComment", "PR へのコメント", "failureRecorded", {

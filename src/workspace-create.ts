@@ -647,7 +647,7 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
   const workspace = { name: input.name, path, repo: entry.repo, head_repo: entry.head_repo };
   writeHeadRepo(deps.db, workspace, head && { repo: next.head_repo!, id: head.id }, now, commit);
   if (next.head_repo === undefined) return;
-  if (withheld) throw new HeadRepoTaskBranchesNotSentError(input.name, next.head_repo, `no task branch was sent to it: ${withheld}`);
+  if (withheld) throw new HeadRepoTaskBranchesNotSentError(input.name, next.head_repo, `no task branch was sent to it: ${withheld.message}`);
   // the send names its records under the id the door just read and folded (ADR 0422 決定2・4)
   const nextWorkspace = { ...workspace, head_repo: next.head_repo };
   sendTaskBranches(deps.db, { ...nextWorkspace, checkRememberedRepo: () => ({ ...nextWorkspace, head_repo_id: head!.id }) }, next.head_repo, deps.githubAuth, now());

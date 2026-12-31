@@ -13,7 +13,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
-import { type AuditVerdict, appendEvent, type CiPursuitStop, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, type EventRow, type EventRowOf, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type PickupProviderUsage, passedCompletionId, RESOLVER_COUNTERPART_REF, type ReadCheckout, type RefWriteReason, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, type ReviewOutcome, sessionRan, sessionTurnObservationsBySpawn, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
+import { type AuditVerdict, appendEvent, type CiPursuitStop, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, type EventRow, type EventRowOf, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LandingFailureAsker, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type PickupProviderUsage, passedCompletionId, RESOLVER_COUNTERPART_REF, type ReadCheckout, type RefWriteReason, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, type ReviewOutcome, sessionRan, sessionTurnObservationsBySpawn, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
 import { fenced } from "./fence.js";
 import { shortRef } from "./git.js";
@@ -1134,12 +1134,20 @@ export function openPrPromotionQuestionIds(db: Db, taskId: string): string[] {
   return db.prepare("SELECT id FROM tasks WHERE question_pending_pr_promotion_task_id = ? AND status = 'todo'").pluck().all(taskId) as string[];
 }
 
-/** 盤面が回答なしで閉じてよい、開いている昇格失敗の question —— 無人 merge の tick か走査が立てた印(`landing_failure_asked`)が根にあるもの(ADR 0549 決定4)。 */
-export function openAskedLandingFailures(db: Db): Array<{ id: string; root: string }> {
+/** 盤面が回答なしで閉じてよい、開いている昇格失敗の question のうち、`by` が立てたもの(ADR 0549 決定4 / ADR 0553 決定7)。 */
+export function openAskedLandingFailures(db: Db, by: LandingFailureAsker): Array<{ id: string; root: string }> {
   return db.prepare(`
     SELECT q.id, e.task_id AS root FROM tasks q CROSS JOIN events e ON e.task_id = q.question_pending_pr_promotion_task_id
        AND e.kind = 'landing_failure_asked' AND json_extract(e.payload, '$.question_id') = q.id
-     WHERE q.status = 'todo'`).all() as Array<{ id: string; root: string }>;
+       AND COALESCE(json_extract(e.payload, '$.by'), 'auto_merge') = ?
+     WHERE q.status = 'todo'`).all(by) as Array<{ id: string; root: string }>;
+}
+
+/** 根 `taskId` の開いている昇格失敗の question のうち、答えるまで着地が止まるもの。収束が remote を待って立てたものは、開いていても盤面が撃ち続ける
+ *  (ADR 0553 決定7)。 */
+export function stoppingPrPromotionQuestionIds(db: Db, taskId: string): string[] {
+  const retried = new Set(openAskedLandingFailures(db, "convergence").map(({ id }) => id));
+  return openPrPromotionQuestionIds(db, taskId).filter((id) => !retried.has(id));
 }
 
 /** ADR 0503 決定2・3: 追いつきの作業台と根の解き手が託した question だけが書く先を専有する。 */

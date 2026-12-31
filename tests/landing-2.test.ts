@@ -721,7 +721,7 @@ it("PR も 出元 repo のタスクブランチも無い根を収束は「読め
 });
 
 // ADR 0376 決定2 / spec #3273 pin D3: 「読めなかった」は「読めて、無い」と違い、push を撃たない(text D4)
-it("出元 repo のタスクブランチを読めなければ、収束は push も PR の作成もせず、昇格の失敗が text D4 を言う", async () => {
+it("出元 repo のタスクブランチを読めなければ、収束は push も PR の作成もせず、text D4 を言って撃ち直しを待つ", async () => {
   const c = await pushedRoot("outside-head-unreadable");
   renameSync(c.workspace.head_repo!, `${c.workspace.head_repo}.unreachable`);
 
@@ -729,7 +729,7 @@ it("出元 repo のタスクブランチを読めなければ、収束は push �
 
   const error = expect.stringMatching(new RegExp(`^could not read head repo ${c.workspace.head_repo}'s ${c.target} \\(.+\\), so the board did not push\\.$`, "s"));
   expect(verdict).toEqual({ kind: "failed", reason: "promotion_failed", error });
-  expect(promotionFailures(c.db, c.work.id).map(({ purpose }) => purpose)).toEqual([`Landing completed task "ship" failed: ${(verdict as { error: string }).error}`]);
+  expect(promotionFailures(c.db, c.work.id)).toEqual([]);
   expect(git(c.workspace.repo!, "for-each-ref", "refs/heads/task/")).toBe("");
   c.expectNothingCarried();
 });

@@ -57,6 +57,7 @@ const bringsEnv = 'import { networkGit } from "./git.js";\nexport const fetch = 
 
 it.each([
   ["名前のまま", bringsEnv],
+  ["非同期の起動口", 'import { networkGitAsync } from "./git.js";\nexport const probe = () => networkGitAsync("/repo", ["ls-remote"], {});\n'],
   ["別名", 'import { networkGit as run } from "./git.js";\nexport const fetch = () => run("/repo", ["fetch"], {});\n'],
   ["namespace 越し", 'import * as gitModule from "./git.js";\nexport const fetch = () => gitModule.networkGit("/repo", ["fetch"], {});\n'],
 ])("env を持ち込む起動口を github-auth の外から%sで呼ぶと、plugin が落とす", (_how, source) => {

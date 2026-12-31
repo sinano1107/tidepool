@@ -736,6 +736,14 @@ export async function failForTenMinutes({ landing, clock }: { landing: Landing; 
   await landing.tick(kind);
 }
 
+/** remote を待つ根の確かめ直し(ADR 0553 決定4)を、1分ごとに `minutes` 回。 */
+export async function recheckFor({ clock, landing }: { clock: FakeClock; landing: Landing }, minutes: number) {
+  for (let n = 0; n < minutes; n++) {
+    await clock.advance(MINUTE);
+    await landing.recheckRemote();
+  }
+}
+
 /** 修理(`parentId` の付帯子)を盤面の経路で done にする: 拾い(lineage の帰り先から fork し、名前の場所は保護ブランチに休む)、
  *  task の checkout で `repair.txt` を commit し、完了の門が tip を名前の場所へ引く(ADR 0356 決定3)。後始末(解放の merge back)は
  *  まだ走っていない —— 走らせるのは `tearDownRepair`。着地の門は開いている。`ungated` なら完了の門を通さずに tip を置く —— `file` が門の拒む path のとき(ADR 0539 決定1)。 */

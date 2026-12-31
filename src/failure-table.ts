@@ -692,10 +692,11 @@ const CONVERGENCE = {
     unresolvableAgent: decided("agentQuarantine", "0217 決定3"),
   },
   /** The boundary of one root's landing. `promotionFailure` and `repoMismatch` ask on that root, unless an open stop or an answer on its way has the
-   *  signal already; the two differ in the question's text and mark. `rootWaits` asks nothing. A root that the convergence itself stopped
+   *  signal already; the two differ in the question's text and mark. `remoteWaits` counts the failure, and the board lands the root again; it asks on the
+   *  root once the failure has lasted ten minutes. `rootWaits` asks nothing. A root that the convergence itself stopped
    *  (`RootStopped`) never gets here. */
   rootLanding: {
-    remoteSide: decided("promotionFailure", "0443 決定6"),
+    remoteSide: decided("remoteWaits", "0553 決定2"),
     // The check or the read that throws these two raised a stop, which the hand finds open
     rememberedRepo: decided("promotionFailure", "0378 決定8"),
     stopRaised: decided("promotionFailure", "0403 決定5"),
@@ -709,6 +710,11 @@ const CONVERGENCE = {
       unreached("promotionFailure"),
       "copyOverLimit", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "belongingMark",
     ),
+  },
+  /** The recheck of the remote a root's landing got no answer from. `landAgain` lets the landing itself meet any other failure and send it on. */
+  landingRemoteRecheck: {
+    ...allButUnclassified(unreached("landAgain"), decided("landAgain", "0553 決定4")),
+    remoteSide: decided("remoteWaits", "0553 決定4"),
   },
   /** One root of the pass, around that boundary: deriving the root, and what the boundary's own hands throw. */
   rootPass: allButUnclassified(unreached("promotionFailure"), decided("promotionFailure", "0403 決定3")),
@@ -1171,8 +1177,8 @@ const CONVERGENCE_READS = {
     ...untypedOnly({ kind: "copied", issue: 5078 }),
     ...counted({ kind: "copied", issue: 5112 }, "gitTool", "host"),
   },
-  /** The head on GitHub before a push: the branch, then its commit. Unreadable fails the root with a text of its own, which leaves the type behind;
-   *  the two disagreements about the repo pass, so that they keep theirs (ADR 0419 決定2, ADR 0378 決定8). */
+  /** The head on GitHub before a push: the branch, then its commit. Unreadable fails the root with a text of its own, which leaves every type but the
+   *  remote side's behind (ADR 0553 決定2); the two disagreements about the repo pass, so that they keep theirs (ADR 0419 決定2, ADR 0378 決定8). */
   headBeforePush: {
     ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
     ...counted({ kind: "unreached" }, ...notMetByHeadReads),
