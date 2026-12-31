@@ -1,5 +1,7 @@
 # 盤面の GitHub 身元は単一の GitHub App で、仲介が repo 単位の installation token を発行する
 
+**Status 追記: 決定7 の行き先が変わる —— 仲介に届かないことと user token の失効は registry の Quarantine にならず、remote の側の失敗として10分続いたら repo ごとの question になる。再ログインのコマンドはその文面に載せる([ADR 0553](0553-when-the-board-got-no-answer-from-a-remote-it-keeps-trying-and-closes-its-own-question-and-only-a-known-fault-waits-for-a-human.md) 決定2・3・9、2026-12-31、issue #2727)。**
+
 **Status 追記: 1つの workspace に鍵が2つ要る —— 出元 repo(fork)への push と、宣言 `repo` の PR の操作。installer は出元 repo の所有者にも App を install する。base 限定の token で cross-repo の PR を作れるかは未測定で、broker の形はその結果で決まる([ADR 0395](0395-worker-content-reaches-github-only-through-a-fork-and-a-pr-touching-human-merge-paths-never-lands-unattended.md) 決定1・6、2026-11-21、issue #3482)。**
 
 **Status 追記: 出元 repo からの PR の作成だけは、盤面にログインした人間の user token で行い、PR の作者はその人間になる —— private の宣言の repo では、両方の repo を読める installation token が作れない。作成の後の操作と merge は bot の名義のまま([ADR 0396](0396-the-board-opens-a-pr-from-the-head-repo-with-the-logged-in-humans-user-token-and-does-everything-else-with-the-declared-repos-installation-token.md)、2026-11-21、issue #3569)。**

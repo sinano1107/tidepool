@@ -1,5 +1,7 @@
 # repo アクセスは、到達に失敗した瞬間に招待1枚を受諾して直す
 
+**Status 追記: 決定2 の「ループは作らない」と、人間の承認なしに再開する経路を作らないことは、remote の側の失敗では外れる —— 失敗が続く間だけ盤面が到達を確かめ直し、通れば回答なしで再開する。正常時のネットワーク呼び出しが増えないことは変わらない。修復案内は Quarantine でなく、10分続いた後の question に載る([ADR 0553](0553-when-the-board-got-no-answer-from-a-remote-it-keeps-trying-and-closes-its-own-question-and-only-a-known-fault-waits-for-a-human.md) 決定2〜4、2026-12-31、issue #2727)。**
+
 **Status 追記: 修復の形は [ADR 0093](0093-the-boards-github-identity-is-one-app-and-a-token-broker-mints-per-repo-tokens.md) で「招待1枚の受諾」から「App を repo に install する」に置き換わった(2026-08-21)。** 決定2(ループは作らない・3つの扉)、決定3(「書けるか」)、決定5〜8 の線は生きている。受諾の seam(決定1)と `viewerPermission` の probe・`gh api user` の観測(決定4)は installation token では動かず、仲介の発行成否に代わる。
 
 **Status 追記: 決定2 の解除の扉(回答時に無条件に仲介へ訊く)は、解除が pickup と同じ fetch を fresh な token で撃ち、失敗経路に案内を連ねる形に畳んだ(ADR 0329 追記 決定14、2026-11-01、issue #2730)。**
