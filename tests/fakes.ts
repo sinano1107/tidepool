@@ -127,6 +127,8 @@ export const unusedLanding: Landing = {
   reviewMergePaths() { return undefined; },
   async tick() {},
   queueReasonOf() { return undefined; },
+  remoteWaitOf() { return undefined; },
+  async recheckRemote() {},
   protectedBranchRerunSpent() { return undefined; },
   recheckPrReads: async () => {},
   async cancelResolverBeforePickup() {
@@ -964,7 +966,7 @@ export class FakeGitHubClient implements GitHubClient {
   }
 
   /** head で探す読みを失敗させる。 */
-  scriptFindFailure(err: Error): void {
+  scriptFindFailure(err: Error | null): void {
     this.findFailure = err;
   }
 

@@ -1,11 +1,12 @@
 import { expect, it, vi } from "vitest";
 import type { AssigneeDeps } from "../src/assignee.js";
+import { RemoteSideError } from "../src/github-auth.js";
 import { createLanding, registerPrPromotionFailureQuestion, resolverPickupAwaits } from "../src/landing.js";
 import type { MergeDial } from "../src/registry.js";
 import { getTask, pickupTask, recordPrOpened, registerResolver, type Task } from "../src/tasks.js";
 import { FakeGitHubClient } from "./fakes.js";
 import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, headRepoRecord, makeLandingWorkspace } from "./harness.js";
-import { AWAITING_APPROVAL, finish, landingWork, mergeQuestions, openBoard, profile, promotionFailures, pushPrHead, recordPushedHeadRepo } from "./landing-fixture.js";
+import { AWAITING_APPROVAL, finish, landingWork, mergeQuestions, openBoard, profile, promotionFailures, pushPrHead, recheckFor, recordPushedHeadRepo } from "./landing-fixture.js";
 
 // ADR 0482 決定7 / ADR 0492 決定2: 根の解き手の pickup は、path が重なり人間を待たずに着地へ進む根と、path が重なる先の解き手を待つ。
 // 重なりは各根の `task/<root>` が保護ブランチに対して変える path で読む。
@@ -148,4 +149,20 @@ it("根の解き手は先の merge back の解き手を待たず、merge back �
   b.openPr(b.root("shared.txt"), 2, "auto_if_ci_green");
   const mergeBack = b.resolverOf(b.root("shared.txt"), "refs/heads/task/carried");
   expect(b.awaits(mergeBack)).toBeUndefined();
+});
+
+// ADR 0553 決定7
+it("path が重なるキューの根は、収束が remote を待って立てた question が開いていても、盤面が撃ち続けるので待つ", async () => {
+  const b = await overlapBoard("resolver-overlap-remote");
+  const resolver = b.resolverOf(b.root("shared.txt"));
+  const retried = b.root("shared.txt");
+  b.openPr(retried, 2, "auto_if_ci_green");
+  b.publish("direct.txt", "advanced\n", "commit on main");
+  b.github.scriptMergeable(2, "CONFLICTING");
+  b.github.scriptFindFailure(new RemoteSideError("HTTP 502: Bad Gateway"));
+  await b.landing.tick("auto_merge");
+  await recheckFor(b, 11);
+  expect(promotionFailures(b.db, retried.id)).toHaveLength(1);
+
+  expect(b.awaits(resolver)).toBe(retried.id);
 });

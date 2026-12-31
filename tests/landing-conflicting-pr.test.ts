@@ -7,6 +7,7 @@ import { AGENT_EMAIL_DOMAIN } from "../src/commit-references.js";
 import { appendEvent, listEvents, listEventsOfKinds } from "../src/events.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
 import { GhProcessError, type PrCheck } from "../src/github.js";
+import { RemoteSideError } from "../src/github-auth.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { blockingRootOf, createLanding, landingAnnotation, landingState, lastPushedHead, registerPrPromotionFailureQuestion, resolverPickupAwaits, rootPrOutcome, settledByObservation } from "../src/landing.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
@@ -49,6 +50,7 @@ import {
   promotionFailures,
   pushOutsideBoard,
   readOnNextTick,
+  recheckFor,
   recordPushedHeadRepo,
   resolversOf,
   settleRepairNotMergedBack,
@@ -238,6 +240,22 @@ it("人間の merge 回答の追いつきの push が落ちれば、拒否は落
   expect(again).toContain(failure!.id);
   expect(again).not.toContain("retesting");
   expect(boardEvents(c.db, c.work.id, "ci_pair_stale")).toHaveLength(1);
+});
+
+// ADR 0553 決定4: 人間の操作は、盤面の撃ち直しの待ちに関係なくその場で通信する
+it("人間の merge 回答の追いつきに remote が答えなければ、拒否は理由だけを言って question を立てず、答え直しは確かめ直しを待たずに撃つ", async () => {
+  const c = await prOnMovedProtected("stale-answer-remote-down", "escalate", { conflict: false });
+  c.github.scriptFindFailure(new RemoteSideError("the broker is down"));
+  const searches = vi.spyOn(c.github, "findPullRequestByHead");
+  const refused = "The board did not retest the PR: the broker is down";
+
+  expect(await mergeRefusal(c)).toContain(refused);
+  await c.landing.converge();
+  expect(searches).toHaveBeenCalledTimes(1);
+  expect(await mergeRefusal(c)).toContain(refused);
+
+  expect(searches).toHaveBeenCalledTimes(2);
+  expect(promotionFailures(c.db, c.work.id)).toEqual([]);
 });
 
 it("workspace の Quarantine が開いている間の人間の merge 回答は、古い組の走らせ直しを止めた Quarantine を名指す", async () => {
@@ -2612,7 +2630,7 @@ it("作業台へ倒れた根に食い違いの question も開いていれば、
   expect(settledByObservation(c.db, getTask(c.db, workbench!.id)!)).toBe("conflict_settled_outside_observed");
 });
 
-it("external の merge を観測した根は、保護ブランチの写しを読めるようになった次の収束で着地を終える", async () => {
+it("external の merge を観測した根は、保護ブランチの写しを読めるようになった次の確かめ直しで着地を終える", async () => {
   const c = await prOnMovedProtected("external-merged-recovers", "external", { moved: false });
   await mergeOnGitHub(c.workspace, c.work.id);
   c.github.scriptMergedOutside(1);
@@ -2622,12 +2640,11 @@ it("external の merge を観測した根は、保護ブランチの写しを読
   try {
     expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "failed" });
     expect(boardEvents(c.db, c.work.id, "landing_finished")).toEqual([]);
-    expect(promotionFailures(c.db, c.work.id).map(({ status }) => status)).toEqual(["todo"]);
   } finally {
     renameSync(`${repo}.away`, repo);
   }
 
-  expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "nothing_to_land" });
+  await recheckFor(c, 1);
 
   expect(boardEvents(c.db, c.work.id, "pr_merge_observed")).toHaveLength(1);
   expect(boardEvents(c.db, c.work.id, "landing_finished").map(({ payload }) => payload)).toEqual([

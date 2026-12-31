@@ -30,6 +30,7 @@ import {
   profile,
   promotionFailures,
   pushOutsideBoard,
+  recheckFor,
   resolversOf,
   settleRepairNotMergedBack,
   tearDownRepair,
@@ -250,7 +251,7 @@ it.each([
   ["保護ブランチの写しを読み直せない", "refresh"],
   ["merge された head の commit を取り込めない", "fetch"],
 ] as const)("%s回は、決着の記録を残して着地を終える記録を書かず、次の回が書いて失敗 question を閉じる", async (_, broken) => {
-  const { workspace, db, github, landing, root } = await escalatedRoot(`landed-tip-unfinished-${broken}`);
+  const { workspace, db, clock, github, landing, root } = await escalatedRoot(`landed-tip-unfinished-${broken}`);
   // GitHub が merge した head は、出元 repo にだけある(盤面の外の push)
   const head = await pushOutsideBoard(workspace, root.id);
   await mergeOutside(workspace, github, root.id, "squash");
@@ -260,15 +261,15 @@ it.each([
   renameSync(unreachable, `${unreachable}.away`);
 
   await expect(landing.converge()).resolves.toMatchObject([{ taskId: root.id, verdict: { kind: "failed" } }]);
-  await landing.converge();
+  await recheckFor({ clock, landing }, 11);
   expect(boardEvents(db, root.id, "landing_finished")).toEqual([]);
-  // 2回落ちても、失敗 question は1つ —— merge を記録した根の着地は断念に依らないので、出口は retry と end landing だけ(ADR 0500 決定9)
+  // 10分落ち続けても、失敗 question は1つ —— merge を記録した根の着地は断念に依らないので、出口は retry と end landing だけ(ADR 0500 決定9)
   const open = promotionFailures(db, root.id).filter(({ status }) => status === "todo");
   expect(open.map(({ question_items }) => question_items?.[0]?.options)).toEqual([["retry", "end landing"]]);
   expect(mergedPrRootIdsWithUnfinishedLandingInWorkspace(db, workspace.name)).toEqual([root.id]);
 
   renameSync(`${unreachable}.away`, unreachable);
-  await landing.converge();
+  await recheckFor({ clock, landing }, 1);
 
   expect(boardEvents(db, root.id, "landing_finished").map(({ payload }) => payload)).toEqual([
     { kind: "landing_finished", pr_number: 1, basis: "merge", landed_tip: head },

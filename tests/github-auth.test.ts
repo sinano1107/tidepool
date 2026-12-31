@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, existsSync, openSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GitToolError } from "../src/git.js";
@@ -16,6 +16,7 @@ import {
   landingHeadRepo,
   loadGitHubAuth,
   originRepo,
+  probeRemote,
   RemoteLacksObjectError,
   RemoteSideError,
   tokenAcquisitionFailure,
@@ -25,8 +26,8 @@ import { failureFamilyOf } from "../src/unattended-failure.js";
 import { NamedPlaceSideError } from "../src/workspace.js";
 import { FORMS } from "./broken-refs.js";
 import { type FakeBroker, issuedToken, startFakeBroker } from "./fake-broker.js";
-import { startDenyingHttpRemote, startRecordingHttpRemote, tripwire } from "./git-http-remote.js";
-import { git, shimGit } from "./harness.js";
+import { stallLocalRemote, startDenyingHttpRemote, startGitHttpRemote, startRecordingHttpRemote, tripwire } from "./git-http-remote.js";
+import { git, makeLandingWorkspace, shimGit } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 const brokers: FakeBroker[] = [];
@@ -841,4 +842,80 @@ describe("盤面の網に出る git(ADR 0024 の唯一の注入経路、ADR 0339
 
     expect(() => authedFetch(undefined, missing, GIT_NETWORK_TIMEOUT_MS, "main")).toThrow(expected);
   });
+});
+
+// ADR 0553 決定4: 確かめ直しが撃つ、書き込まない非同期の到達確認
+describe("probeRemote: 宛先への到達確認", () => {
+  it("token を取って宛先に届けば解け、checkout にも宛先にも ref も object も書かない", async () => {
+    const { workspace } = await makeLandingWorkspace("probe-reached");
+    const refs = () => [workspace.path, workspace.repo!, workspace.head_repo].map((repo) => git(repo, "for-each-ref"));
+    const objects = () => git(workspace.path, "count-objects", "-v");
+    const before = [refs(), objects()];
+
+    await probeRemote(undefined, workspace, "origin");
+    await probeRemote(undefined, workspace, "head-repo");
+
+    expect([refs(), objects()]).toEqual(before);
+  });
+
+  it("名指した宛先が無ければ、その宛先だけが remote の側の失敗になる", async () => {
+    const { workspace } = await makeLandingWorkspace("probe-gone");
+    rmSync(workspace.head_repo, { recursive: true });
+
+    await probeRemote(undefined, workspace, "origin");
+    await expect(probeRemote(undefined, workspace, "head-repo")).rejects.toMatchObject({ constructor: RemoteSideError, repo: workspace.head_repo });
+  });
+
+  it("仲介が token を断れば、git を撃たずに remote の側の失敗になる", async () => {
+    const { workspace } = await makeLandingWorkspace("probe-refused");
+    const broker = await openBroker(() => ({ status: 403, body: { error: "repo_unreachable" } }));
+    const auth = new GitHubAuth(await makeTokenFile("user-token", 0o600), broker.url);
+    const calls = await shimGit();
+
+    await expect(probeRemote(auth, { ...workspace, repo: "https://github.com/acme/widget.git" }, "origin")).rejects.toMatchObject({ constructor: RemoteSideError, repo: "acme/widget" });
+    expect(calls()).toEqual([]);
+  });
+
+  it("答えない宛先を待つ間も盤面の実行は止まらない", async () => {
+    const { workspace } = await makeLandingWorkspace("probe-stalled");
+    const repo = await startGitHttpRemote(workspace.repo!, "stall-info");
+    let answered = false;
+    const probing = probeRemote(undefined, { ...workspace, repo }, "origin", 1000).finally(() => { answered = true; });
+    const rejected = expect(probing).rejects.toThrow(/`git ls-remote` got no answer within 1 s/);
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(answered).toBe(false);
+    await rejected;
+  });
+
+  it("手元の path の宛先が答えずに止まっても、同じ上限で remote の側の失敗になり、git の子を残さない", async () => {
+    const { workspace } = await makeLandingWorkspace("probe-local-stalled");
+    const { pipe } = stallLocalRemote(workspace.head_repo);
+
+    await expect(probeRemote(undefined, workspace, "head-repo", 1000)).rejects.toMatchObject({
+      constructor: RemoteSideError, repo: workspace.head_repo, message: expect.stringContaining("`git ls-remote` got no answer within 1 s"),
+    });
+
+    // 読み手が残っていなければ、待たずに書くための open が ENXIO になる
+    await vi.waitFor(() => expect(() => openSync(pipe, constants.O_WRONLY | constants.O_NONBLOCK)).toThrow(/ENXIO/));
+  });
+});
+
+// ADR 0553: 原因の文は question と根の行に出る
+it.each([
+  ["https の userinfo", "fatal: could not read Password for 'https://s3cret@git.example.com'", "fatal: could not read Password for 'https://git.example.com/'"],
+  ["引用符を含む password", "unable to access 'https://bob:s3'cret@git.example.com/o/r.git/': 403", "unable to access 'https://git.example.com/o/r.git/': 403"],
+  ["query", "GET https://git.example.com/o/r.git?token=s3cret failed", "GET https://git.example.com/o/r.git failed"],
+  ["fragment", "GET https://example.org/repo#s3cret failed", "GET https://example.org/repo failed"],
+  ["ssh の password", "the origin `ssh://git:s3cret@git.example.com/o/r`", "the origin `ssh://git@git.example.com/o/r`"],
+])("remote の側の失敗の文は、URL の資格情報(%s)を持たない", (_, said, shown) => {
+  expect(new RemoteSideError(said).message).toBe(shown);
+});
+
+it("資格情報を持つ scp 形の ssh の origin で止まった文も、password を持たない", async () => {
+  const repo = await tempDir("tidepool-scp-");
+  git(repo, "init", "--quiet");
+  git(repo, "remote", "add", "origin", "git:s3cret@example.com:o/r");
+
+  expect(() => authedLsRemote(undefined, repo, GIT_NETWORK_TIMEOUT_MS, "HEAD")).toThrow(expect.objectContaining({ message: expect.not.stringContaining("s3cret") }));
 });

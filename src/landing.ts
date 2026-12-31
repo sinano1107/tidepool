@@ -11,7 +11,7 @@ import { commitsWithUnwrappedReferences, type MergeReferenceWarning } from "./co
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import {
-  appendEvent, type CiPursuitStop, type EventOrigin, type EventRowOf,
+  appendEvent, type CiPursuitStop, type EventOrigin, type EventRowOf, type LandingFailureAsker,
   latestEventId, latestEventOfTask, listEvents, listEventsOfKinds, type PrOutsideChange, parseEventRow, type ResolverBoardCancel, type ResourceStop,
   type TaskScopedPayload, type UncheckedProtectedBranch,
 } from "./events.js";
@@ -20,13 +20,13 @@ import {
   type CommitChecks, cancelledChecks, ciRepairVerdict, ciStatusOf, codeFailures, commitCiVerdict, type FoundPr, forkPrCredentialRefusal, GhProcessError, type GitHubClient, gitHubSide, isPursuedCiRed, type PrCheck, type PrHeadRef, 
   type ProtectedBranchWaitReason, type PrStateRead, RunRerunRefusedError, UnreadCommentIdError,
 } from "./github.js";
-import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, RemoteSideError, workspaceNetworkDestination } from "./github-auth.js";
+import { type GitHubAuth, type GitRemote, headRepoId, headRepoRecordRef, landingHeadRepo, probeRemote, RemoteSideError, retold, unansweredRemote, workspaceNetworkDestination } from "./github-auth.js";
 import { composeGitHubBody, GITHUB_BODY_MAX, GITHUB_PR_TITLE_MAX, wrapReferencesInBackticks } from "./github-body.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
 import { attribution, type VerbAuthor } from "./github-verbs.js";
 import { type HumanMergePathReview, humanMergePathChanges } from "./human-merge-paths.js";
 import { changedInstructionFiles, judgedTip } from "./instruction-stop.js";
-import { createRemoteFailures, describeStreak, extendStreak, type FailureStreak, isPastQuestionLine, type RemoteFailures, type RemoteRecheck } from "./lasting-failures.js";
+import { causeMessage, createRemoteFailures, describeStreak, extendStreak, FAILURE_QUESTION_AFTER, type FailureStreak, isPastQuestionLine, type RemoteFailures, type RemoteRecheck } from "./lasting-failures.js";
 import { declaredProtectedBranchRef, exactProtectedBranchRef, isRemoteBacked, taskIdOfBranch } from "./pickup-predicates.js";
 import { renderPrBody, renderPrTaskLog } from "./pr-text.js";
 import { openQuarantineQuestion, openQuarantineValues, parseWorkspaceContainmentValue, type QuarantineKind, quarantineAgent } from "./quarantine.js";
@@ -93,6 +93,7 @@ import {
   resolverSql,
   rootResolversAhead,
   settleQuestionAsObserved,
+  stoppingPrPromotionQuestionIds,
   subtreeSql,
   type Task,
   type TaskType,
@@ -744,15 +745,18 @@ function landingWaitOf(db: Db, resolve: WorkspaceResolver | undefined, rootId: s
 }
 
 /** PR を開いた根の行が運ぶ、PR が動いていない理由 —— merge question の無い PR(無人 merge のキュー、`external`)でも読める。待ちの記録は PR の決着では
- *  消えないので、着地が終わった根は null。理由が無い PR と、PR を持たない行も null。`landing` が無ければ、tick が残した理由は読まない。 */
+ *  消えないので、着地が終わった根は null。理由が無い PR も null。PR を持たない根は、着地が remote を待つ間だけ値を持つ(ADR 0553 決定3)。`landing` が無ければ、
+ *  tick が残した理由も remote の待ちも読まない。 */
 export function landingWait(
-  db: Db, task: Pick<Task, "id" | "pr_number">, resolve?: WorkspaceResolver, landing?: Pick<Landing, "queueReasonOf">,
+  db: Db, task: Pick<Task, "id" | "pr_number">, resolve?: WorkspaceResolver, landing?: Pick<Landing, "queueReasonOf" | "remoteWaitOf">,
 ): RootLandingWait | null {
-  if (task.pr_number === null || !yetToLand(db, task.id)) return null;
+  const remote = landing?.remoteWaitOf(task.id);
+  const waited = remote && { remote };
+  if (task.pr_number === null || !yetToLand(db, task.id)) return waited ?? null;
   const wait = landingWaitOf(db, resolve, task.id, task.pr_number);
   const reason = landing?.queueReasonOf(task.id);
   const derived = reason && "waiting" in reason ? DERIVED_WAITS[reason.waiting] : undefined;
-  const shown = { ...wait, ...(reason && !(derived && wait[derived]) && { queue_reason: reason }) };
+  const shown = { ...waited, ...wait, ...(reason && !(derived && wait[derived]) && { queue_reason: reason }) };
   return Object.keys(shown).length > 0 ? shown : null;
 }
 
@@ -760,7 +764,7 @@ export function landingWait(
  *  (ADR 0225)。 */
 const catchUpWaitsForHuman = (db: Db, rootId: string): boolean => catchUpWaitsForAnswer(db, rootId) || promotionAbandoned(db, rootId);
 const catchUpWaitsForAnswer = (db: Db, rootId: string): boolean =>
-  openWorkbenchQuestionIds(db, rootId).length > 0 || openPrPromotionQuestionIds(db, rootId).length > 0;
+  openWorkbenchQuestionIds(db, rootId).length > 0 || stoppingPrPromotionQuestionIds(db, rootId).length > 0;
 
 /** 根の PR の `head` への人間の `merge` の回答が、古い組に当たって拒まれたことがあるか(ADR 0529 決定5)。 */
 const mergeAnsweredOn = (db: Db, rootId: string, head: string): boolean =>
@@ -886,8 +890,8 @@ function rootBlocking(db: Db, root: Pick<Task, "id" | "pr_number">): Omit<Blocki
   return outcome?.state === "CLOSED" ? { pr_number: outcome.prNumber, kind: "pr_closed" } : endedLanding(db, root);
 }
 
-/** 着地を終えた根が GitHub に残したもの —— 番号の無い根は PR が在るか分からないので、push したブランチを名指す(ADR 0431 決定4)。 */
-export const leftOnGitHub = ({ task_id, pr_number }: BlockingRoot) => (pr_number === null ? `its pushed branch ${taskBranch(task_id)}` : `PR #${pr_number}`);
+/** 着地を終えた根が GitHub に残したもの —— 番号の無い根は PR が在るか分からず、push が一度も届いていないこともある(ADR 0553 決定7)ので、ブランチを名指す(ADR 0431 決定4)。 */
+export const leftOnGitHub = ({ task_id, pr_number }: BlockingRoot) => (pr_number === null ? `its branch ${taskBranch(task_id)}` : `PR #${pr_number}`);
 
 const BLOCKING_ROOT_NOTICE: Record<BlockingRoot["kind"], (root: BlockingRoot) => string> = {
   pr_closed: ({ pr_number }) =>
@@ -973,7 +977,7 @@ export function* resolverPickupAwaits(db: Db, named: WorkspaceConfig, resolver: 
     if (
       landingBlock(db, task_id) === null &&
       liveCatchUpWorkbench(db, task_id, protectedRef) === undefined &&
-      openPrPromotionQuestionIds(db, task_id).length === 0 &&
+      stoppingPrPromotionQuestionIds(db, task_id).length === 0 &&
       rootOverlaps(task_id)
     ) yield { kind: "root", reason: "overlap_landing", task_id, pr_number };
   }
@@ -987,6 +991,7 @@ const QUESTION_RECORDED_SQL = Object.keys({
   auto_merge_requeued: true,
   pr_promotion_observed: true,
   landing_failure_over: true,
+  landing_failure_replaced: true,
   conflict_settled_outside_observed: true,
   task_branch_lost_observed: true,
   pair_retired_observed: true,
@@ -1171,7 +1176,7 @@ function openPrRootAbove(db: Db, id: string): { id: string; prNumber: number } |
     (ancestor) =>
       rootPrOutcome(db, ancestor.id) === null &&
       !declineInForce(db, ancestor.id, "pr_promotion_retry") &&
-      openPrPromotionQuestionIds(db, ancestor.id).length === 0,
+      stoppingPrPromotionQuestionIds(db, ancestor.id).length === 0,
   );
 }
 
@@ -1225,6 +1230,11 @@ export interface Landing {
   tick(kind: "auto_merge" | "outside_merge"): Promise<void>;
   /** ADR 0549 決定2: 最後の tick が根の PR を無人 merge のキューに残した理由。起動してから最初の tick までと、キューにいない根は undefined。 */
   queueReasonOf(rootId: string): QueueReason | undefined;
+  /** ADR 0553 決定2・3: 根の着地が remote から答えを得られずに撃ち直している間の、いつからかと最新の原因。 */
+  remoteWaitOf(rootId: string): { since: string; cause: string } | undefined;
+  /** ADR 0553 決定4: 着地が remote から答えを得られなかった根の宛先へ、書き込まない到達確認を撃つ。通った根があれば収束を1回撃つ。前の呼び出しが終わるまで重ねない。
+   *  投げない。 */
+  recheckRemote(): Promise<void>;
   /** remote の側の失敗の question(ADR 0553 決定9)の確かめ直しのうち、PR の読み —— tick と走査が読む、宣言の repo が `repo` の PR を読み直す。workspace か dial を
    *  引けずに読めない PR も `fell` へ渡す。計測に足すのは GitHub の側の失敗だけ。 */
   recheckPrReads: RemoteRecheck;
@@ -1387,16 +1397,17 @@ export function registerPrPromotionFailureQuestion(
   })();
 }
 
-/** ADR 0549 決定3〜5: 無人 merge の tick か10分ごとの走査で、GitHub の側でない失敗が続く PR の根に昇格失敗の question を立て、盤面が閉じてよい印を同じ
- *  transaction で根に刻む。断念した根では、受理された `retry` が断念を終えて無人の merge に戻す(ADR 0225 の Status 追記)ので、そう言い、推奨しない。 */
-function registerLandingFailureQuestion(db: Db, task: Task, purpose: string, now: Date): void {
-  const abandoned = promotionAbandoned(db, task.id);
+/** 続く失敗を問う昇格失敗の question を立て、盤面が閉じてよい印を同じ transaction で根に刻む —— 無人 merge の tick か10分ごとの走査で GitHub の側でない失敗が
+ *  続く PR の根(ADR 0549 決定3〜5)と、収束が remote から答えを得られない根(ADR 0553 決定7)。断念した根では、受理された `retry` が断念を終えて無人の merge に戻す(ADR 0225 の Status 追記)ので、そう言い、推奨しない。 */
+function registerLandingFailureQuestion(db: Db, task: Task, purpose: string, now: Date, by: LandingFailureAsker): void {
+  // 収束は、断念した根を merge の記録があるときだけ撃つ —— そのときの `retry` は push も merge もしない
+  const abandoned = by === "auto_merge" && promotionAbandoned(db, task.id);
   const warning = "\n\nPromotion of this task was abandoned. `retry` ends that, so the board may push to the PR again, and merge it on its own if it is in the auto-merge queue.";
   db.transaction(() => {
     const { id } = registerPrPromotionQuestion(
-      db, task, `PR promotion failed: ${task.title}`, abandoned ? purpose + warning : purpose, now, null, "keeps_failing", abandoned ? END_LANDING_OPTION : "retry",
+      db, task, `PR promotion failed: ${task.title}`, abandoned ? purpose + warning : purpose, now, null, by === "convergence" ? "remote_unanswered" : "keeps_failing", abandoned ? END_LANDING_OPTION : "retry",
     );
-    appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "landing_failure_asked", question_id: id }, at: now });
+    appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "landing_failure_asked", question_id: id, by }, at: now });
   })();
 }
 
@@ -1434,7 +1445,7 @@ function registerPrPromotionQuestion(
   now: Date,
   tip: string | null,
   /** 立った理由。question の列に残るのは、repo の食い違い(ADR 0456 決定3)と積み残し(ADR 0492 決定4)だけ。 */
-  cause?: "repo_mismatch" | "left_behind" | "keeps_failing",
+  cause?: "repo_mismatch" | "left_behind" | "keeps_failing" | "remote_unanswered",
   recommendation = "retry",
 ): Task {
   return registerTask(
@@ -1447,7 +1458,10 @@ function registerPrPromotionQuestion(
       question: [
         {
           title,
-          options: promotionFailureOptions(db, task.id, cause === "repo_mismatch" || cause === "keeps_failing"),
+          // ADR 0553 決定7: 中身を理由に断られ続ける push は、まだ何も届いていない根でも起きる —— PR を持ちうるかに依らず、着地を終える手を出す
+          options: cause === "remote_unanswered"
+            ? [PR_PROMOTION_FAILURE_OPTIONS[0], END_LANDING_OPTION]
+            : promotionFailureOptions(db, task.id, cause === "repo_mismatch" || cause === "keeps_failing"),
           recommendation,
         },
       ],
@@ -2290,18 +2304,27 @@ export function createLanding(deps: LandingDeps): Landing {
     /** 人間の `merge` がその上に書くと答えた、書き換えられた PR の head(ADR 0376 決定7)—— 今答えている `merge` か、その中で倒れた追いつきの作業台の
      *  question が運ぶ(ADR 0503 決定4)。 */
     agreedHead?: string;
+    /** 読みの await の後、効果の前に読む: この回が動き出した後に人間が着地を終えたか、収束の question に答え始めたなら、退く verdict。 */
+    withdrawn: () => LandingVerdict | undefined;
     /** 根の workspace の名前 —— 解決済みならその名前、まだなら静かな解決。解決できない根は Quarantine の名前を持たない。 */
     workspaceName: () => string | undefined;
   };
   const readQuestionTip = (task: Task) => resolvedQuestionTip(task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
-  const retireFailures = (taskId: string, ctx: RootContext) =>
-    settlePrPromotionQuestionsAsObserved(deps.db, taskId, deps.clock.now(), ctx.answering);
+  /** 着地が成立した根の昇格失敗の question を閉じる。`ended` は根の着地が終わったこと —— まだなら、無人 merge が立てたもの(push が通っても PR の処理が直った証拠に
+   *  ならない、ADR 0553 決定7)と、人間が答えている途中のものを残す。 */
+  const retireFailures = (taskId: string, ctx: RootContext, { ended = false } = {}) => {
+    const byAutoMerge = new Set(ended ? [] : openAskedLandingFailures(deps.db, "auto_merge", taskId).map(({ id }) => id));
+    const keeps = (id: string) => ctx.answering.has(id) || (!ended && (byAutoMerge.has(id) || isBeingAnswered(id)));
+    settlePrPromotionQuestionsAsObserved(deps.db, taskId, deps.clock.now(), { has: keeps });
+  };
   const failed = (task: Task, reason: LandingFailureReason, error: unknown, ctx: RootContext, repoMismatch = false): LandingVerdict => {
     const message = error instanceof Error ? error.message : String(error);
     const conflict = error instanceof CatchUpConflictStop;
     const attended = conflict
       ? liveCatchUpWorkbench(deps.db, task.id, error.protectedRef) !== undefined
-      : ctx.intake !== undefined || openPrPromotionQuestionIds(deps.db, task.id).length > 0;
+      : ctx.intake !== undefined || stoppingPrPromotionQuestionIds(deps.db, task.id).length > 0;
+    // 人間が見るべき失敗に変わった —— もう remote を待っていない
+    remoteWaits.delete(task.id);
     const catchUpQuestion = () => conflict
       ? receiversAndPairQuestions(deps.db).find(({ resolver, target, carried }) => !resolver && target === taskBranch(task.id) && carried === error.protectedRef)?.id
       : undefined;
@@ -2384,12 +2407,12 @@ export function createLanding(deps: LandingDeps): Landing {
     if (registryUnreadableOpen(deps.db) || quarantinedRoot(quietlyResolved(task)?.name)) return;
     const purpose = `${describeStreak(`The board's handling of PR #${prNumber} of completed task "${task.title}" has failed`, streak)}\n\n` +
       "The board keeps trying, and closes this question without an answer once it succeeds.";
-    registerLandingFailureQuestion(deps.db, task, purpose, streak.latest.at);
+    registerLandingFailureQuestion(deps.db, task, purpose, streak.latest.at, "auto_merge");
   });
-  /** 盤面が閉じてよい question(`openAskedLandingFailures`)のうち、根が `over` のものを観測で閉じる(ADR 0549 決定4)。人間が答えている途中のものは閉じない。
+  /** 無人 merge が立てた question(`openAskedLandingFailures`)のうち、根が `over` のものを観測で閉じる(ADR 0549 決定4)。人間が答えている途中のものは閉じない。
    *  閉じたら、止まっていた push を撃つために収束を頼む。 */
-  const closeLandingFailures = (requestConvergence: () => void, over: (root: string) => boolean) => quietly(() => {
-    for (const { id, root } of openAskedLandingFailures(deps.db)) {
+  const closeLandingFailures = (requestConvergence: () => void, over: (root: string) => boolean, only?: string) => quietly(() => {
+    for (const { id, root } of openAskedLandingFailures(deps.db, "auto_merge", only)) {
       if (!over(root) || isBeingAnswered(id)) continue;
       settleQuestionAsObserved(deps.db, id, { kind: "landing_failure_over" }, deps.clock.now());
       requestConvergence();
@@ -2398,8 +2421,39 @@ export function createLanding(deps: LandingDeps): Landing {
   /** 根 `root` の PR を、失敗せずに処理し終えた。 */
   const handled = (root: string, requestConvergence: () => void) => {
     landingFailures.delete(root);
-    closeLandingFailures(requestConvergence, (asked) => asked === root);
+    closeLandingFailures(requestConvergence, () => true, root);
   };
+  /** ADR 0553 決定2〜4・7: 着地が remote から答えを得られず、盤面が撃ち直す根。`streak` は続く失敗 —— 到達確認が通ったのに盤面の都合で撃てなければ数え直すので無い。
+   *  `remote` は最後に答えなかった宛先。`cleared` は、到達確認が通って次の本番を1回撃ってよいこと —— 無い間は、人間の操作のほかはどの契機でも撃たない。
+   *  `heldUntil` までは、到達確認が通っても撃たない。DB には書かない(同 決定10)。 */
+  type RemoteWait = { streak?: FailureStreak; remote: GitRemote; cleared?: true; heldUntil?: number };
+  const remoteWaits = new Map<string, RemoteWait>();
+  const remoteQuestionIds = (root: string) => openAskedLandingFailures(deps.db, "convergence", root).map(({ id }) => id);
+  /** 失敗を1回数え、10分続いていれば問う(`askIfLasting`)。 */
+  const countRemoteFailure = (root: string, cause: unknown, wait: Omit<RemoteWait, "streak">, attended = false): LandingVerdict | undefined => {
+    const streak = extendStreak(remoteWaits.get(root)?.streak, cause, deps.clock.now());
+    remoteWaits.set(root, { ...wait, streak });
+    return askIfLasting(root, streak, streak.latest.at, attended);
+  };
+  /** 失敗が `at` で10分続いていて、根に昇格失敗の question が開いていなければ立てる。根の止まりがあれば立てずに、その verdict を返す。 */
+  const askIfLasting = (root: string, streak: FailureStreak, at: Date, attended = false): LandingVerdict | undefined => {
+    if (!isPastQuestionLine(streak, at) || openPrPromotionQuestionIds(deps.db, root).length > 0) return undefined;
+    const task = getTask(deps.db, root)!;
+    const purpose = `${describeStreak(`The board's tries to land completed task "${task.title}" have got no answer from its remote`, streak)}\n\n` +
+      "The board keeps trying, and closes this question without an answer once the landing gets through.";
+    return stopOrAsk(root, quietlyResolved(task)?.name, attended, () => registerLandingFailureQuestion(deps.db, task, purpose, at, "convergence"));
+  };
+  /** 根がもう remote を待っていない: 計測から外し、収束が立てた question を閉じる。人間が答えている途中のものは残す。 */
+  const remoteWaitOver = (root: string, answering?: AnsweringQuestions) => quietly(() => {
+    remoteWaits.delete(root);
+    for (const id of remoteQuestionIds(root)) {
+      if (!answering?.has(id) && !isBeingAnswered(id)) settleQuestionAsObserved(deps.db, id, { kind: "landing_failure_over" }, deps.clock.now());
+    }
+  });
+  /** 根の着地が、要る通信を全部通して出した verdict か。 */
+  const gotThrough = (verdict: LandingVerdict): boolean =>
+    verdict.kind === "failed" ? verdict.reason === "pull_request_closed" || verdict.reason === "content_left_behind"
+      : !["deferred", "excluded", "quarantined"].includes(verdict.kind);
   /** The execution of the `outsideScan` stage, shared by the scans' catches: `scan` names the one that failed, or is null for a failure that is not
    *  logged here, `open` says whether the record it scans is still open, and `asks` whether a failure that lasts asks on the root (ADR 0549 決定6). */
   const outsideScan = (pass: GitHubPass, root: string, prNumber: number, scan: string | null, { open, asks }: { open?: () => boolean; asks?: () => boolean } = {}) => {
@@ -2460,15 +2514,24 @@ export function createLanding(deps: LandingDeps): Landing {
     }
     return quarantine ? quarantinedRoot(workspaceName) : undefined;
   };
-  /** ADR 0429 決定1: 収束が根に question を書く1つの口 —— 書く直前に根の止まりを読み、止まっていれば書かずにその verdict を返す(答えている回答は
+  /** ADR 0399 決定6: 収束の await の間に、人間が根の着地を終えた(`end landing`)か —— 終えていれば、この回は push も記録も question も書かずに退く。 */
+  const endedMeanwhile = (taskId: string): LandingVerdict | undefined =>
+    landingEnded(deps.db, taskId) ? failedAnswer("the landing of this task was ended while the board was handling it, so the board did not go on with it") : undefined;
+  /** ADR 0429 決定1: 収束が根に question を書く1つの口 —— 書く直前に根の終わりと止まりを読み、止まっていれば書かずにその verdict を返す(答えている回答は
    *  その verdict で拒まれる、ADR 0241 決定5)。 */
   const writeUnlessStopped = <T>(taskId: string, workspaceName: string | undefined, write: () => T): { written: T } | LandingVerdict =>
-    rootStop(taskId, workspaceName, { record: true, quarantine: true }) ?? { written: write() };
+    endedMeanwhile(taskId) ?? rootStop(taskId, workspaceName, { record: true, quarantine: true }) ?? { written: write() };
   /** 昇格の question を立てる。registry の止まりがすでに信号を持っていれば重ねず、verdict は変えない(ADR 0403 決定5)。回答が答えている回(`attended`)も
-   *  立てない —— 回答は拒否文で知る(ADR 0403 決定3)。根の止まりが無ければ undefined を返し、呼び手は自分の verdict を返す。 */
+   *  立てない —— 回答は拒否文で知る(ADR 0403 決定3)。根の止まりが無ければ undefined を返し、呼び手は自分の verdict を返す。
+   *  収束が remote を待って立てた question は、新しい question が置き換える(ADR 0553)。人間がそれに答えている途中なら立てない —— 次の収束がまた当たる。 */
   const stopOrAsk = (taskId: string, workspaceName: string | undefined, attended: boolean, ask: () => void): LandingVerdict | undefined => {
     const asked = writeUnlessStopped(taskId, workspaceName, () => {
-      if (!attended && !registryUnreadableOpen(deps.db)) ask();
+      const waiting = remoteQuestionIds(taskId);
+      if (attended || registryUnreadableOpen(deps.db) || waiting.some(isBeingAnswered)) return;
+      deps.db.transaction(() => {
+        for (const id of waiting) settleQuestionAsObserved(deps.db, id, { kind: "landing_failure_replaced" }, deps.clock.now());
+        ask();
+      })();
     });
     return "written" in asked ? undefined : asked;
   };
@@ -2805,18 +2868,20 @@ export function createLanding(deps: LandingDeps): Landing {
     // ADR 0405 決定5: 記録の後、根は候補から外れる —— 割れると閉じ直す機会の無い失敗 question が残るので、同じ transaction で
     deps.db.transaction(() => {
       recordBoardFact(task.id, { kind: "landing_finished", pr_number: prNumber, basis, landed_tip: landedTip });
-      retireFailures(task.id, ctx);
+      retireFailures(task.id, ctx, { ended: true });
     })();
     return { kind: "nothing_to_land", base: protectedBranchRef(workspace) };
   };
   /** ADR 0500 決定4・5: merge された PR の根は、内容を比べずに着地を終える —— 保護ブランチの写しを読み直し、GitHub が merge した head `head` の commit を
    *  手元に取り込めてから、それを着地した tip として刻む。以後の読み手は写しの鮮度を気にしない。読み直しか取り込みか keep-around の書き込み(ADR 0508 決定3)が
    *  落ちれば刻まずに投げ、根の失敗の出口(ADR 0403 決定2)が受け、次の回が書き直す。 */
-  const finishMerged = async (task: Task, workspace: WorkspaceConfig, { prNumber, head }: Pick<RecordedMerge, "prNumber" | "head">, ctx: RootContext) => {
+  const finishMerged = async (task: Task, workspace: WorkspaceConfig, { prNumber, head }: Pick<RecordedMerge, "prNumber" | "head">, ctx: RootContext): Promise<LandingVerdict> => {
     await refreshProtectedBranch(deps.db, workspace, deps.githubAuth, now, task.id);
     const fetching = prepareFetchCommitIfMissing(deps.db, workspace, head, deps.githubAuth, now);
     const fetch = fetching && (await fetching);
     // token の await の後、fetch が交渉用の ref を読む前(ADR 0370 決定1)
+    const withdrawn = ctx.withdrawn();
+    if (withdrawn) return withdrawn;
     stopRootIfRefsMoved(workspace);
     fetch?.();
     // ADR 0508 決定1・3: 刻む前に盤面の ref の口で tip を持つ —— sha の fetch は `refs/` に書かず、どの ref も持たない head は gc で消えうる
@@ -2948,7 +3013,7 @@ export function createLanding(deps: LandingDeps): Landing {
   const settleUnwatchedPrs = (requestConvergence: () => void) => {
     quietly(() => remoteFailures.dropUnwatched("prRead", () => new Set(watchedPrs().keys())), REMOTE_QUESTION);
     quietly(() => {
-      if (landingFailures.size === 0 && openAskedLandingFailures(deps.db).length === 0) return;
+      if (landingFailures.size === 0 && openAskedLandingFailures(deps.db, "auto_merge").length === 0) return;
       const asks = rootsAskedOnFailure();
       for (const root of [...landingFailures.keys()]) if (!asks.has(root)) landingFailures.delete(root);
       closeLandingFailures(requestConvergence, (root) => !asks.has(root));
@@ -2984,7 +3049,13 @@ export function createLanding(deps: LandingDeps): Landing {
     { task, outlivedForkSource, lineageError, landedTip }: LandingRoot,
     answering: AnsweringQuestions,
     outcome: IntakeOutcome,
+    humanAsked: boolean,
   ): Promise<LandingVerdict | undefined> => {
+    // ADR 0553 決定4・7: 到達確認が通るまで、どの契機でも撃たない。人間が答えている途中の question の根も撃たない。この根への回答はその場で撃つ
+    const answered = [...answering.keys()].some((id) => answeredRootOf(deps.db, id) === task.id);
+    const beingAnswered = () => !answered && remoteQuestionIds(task.id).some(isBeingAnswered);
+    const waited = remoteWaits.get(task.id);
+    if ((!answered && !humanAsked && waited && !waited.cleared) || beingAnswered()) return undefined;
     const catchUpReason = catchUpRequested.get(task.id);
     catchUpRequested.delete(task.id);
     const open = openPrPromotionQuestionIds(deps.db, task.id);
@@ -3008,6 +3079,13 @@ export function createLanding(deps: LandingDeps): Landing {
         : retrying && catchUpPairOf(deps.db, retrying)?.agreedHead) || undefined,
       intake: question === undefined ? undefined : { workbenchBase, entry, answerer: answering.get(question)!.answerer, now },
       outcome,
+      withdrawn: () => {
+        const ended = endedMeanwhile(task.id);
+        if (ended || !beingAnswered()) return ended;
+        // 回答の後の回が、同じ追いつきを撃つ
+        if (catchUpReason && !catchUpRequested.has(task.id)) catchUpRequested.set(task.id, catchUpReason);
+        return failedAnswer("a human is answering this task's question, so the board did not go on with its landing");
+      },
       workspaceName: () => resolvedWorkspace ?? quietlyResolved(task)?.name,
     };
     // ADR 0394 決定2: 収束の列で待つ間に取り替えられた回答では作業台に触れない。ADR 0225: 待つ間に断念が受けられて閉じた question への
@@ -3018,7 +3096,7 @@ export function createLanding(deps: LandingDeps): Landing {
       if (question !== undefined && getTask(deps.db, question)?.status !== "todo") return failedAnswer(new QuestionClosedError().message);
       const abandoned = declineInForce(deps.db, task.id, "pr_promotion_retry");
       return abandoned && abandoned.id > since
-        ? failedAnswer("promotion of this task was abandoned while the board was handling it, so the board did not push") : undefined;
+        ? failedAnswer("promotion of this task was abandoned while the board was handling it, so the board did not push") : ctx.withdrawn();
     };
     const closed = supersededByAnswer();
     if (closed) return closed;
@@ -3031,7 +3109,7 @@ export function createLanding(deps: LandingDeps): Landing {
       if (workspace) stopRootIfRefsMoved(workspace);
     };
     // ADR 0240 決定2: 人間がまだ答えていない失敗 question を、盤面が先回りして潰さない
-    if (open.length > 0 && !ctx.intake && !merged) return undefined;
+    if (stoppingPrPromotionQuestionIds(deps.db, task.id).length > 0 && !ctx.intake && !merged) return undefined;
     // 後始末が未了の木は、その merge back がまだ帰っていない(ADR 0240 決定2)。回の途中で後始末に入ることがあるので、撃つ直前に読む。merge を記録した根は
     // 待たない —— 着地した tip に無い子孫の内容は子孫が運ぶ(ADR 0500 決定3)
     if (!merged && teardownUnfinishedUnder(deps.db, task.id) !== undefined) {
@@ -3170,7 +3248,7 @@ export function createLanding(deps: LandingDeps): Landing {
         // ADR 0405 決定5: 着地の終わりの記録と、それで閉じる失敗 question を1つの transaction で。ADR 0500 決定1: 着地した tip はそのときの根の tip
         deps.db.transaction(() => {
           recordBoardFact(task.id, { kind: "nothing_to_land", base, landed_tip: tip });
-          retireFailures(task.id, ctx);
+          retireFailures(task.id, ctx, { ended: true });
         })();
         return { kind: "nothing_to_land", base };
       };
@@ -3287,7 +3365,7 @@ export function createLanding(deps: LandingDeps): Landing {
         // ADR 0376 決定2: 読めなかった head には push を撃たない(text D4)
         const readable = <T>(read: ReadResult<T>): T => {
           if (read.ok) return read.value;
-          throw new Error(`could not read head repo ${headRepoLabel}'s ${branch} (${read.reason instanceof Error ? read.reason.message : String(read.reason)}), so the board did not push.`);
+          throw retold(`could not read head repo ${headRepoLabel}'s ${branch} (${read.reason instanceof Error ? read.reason.message : String(read.reason)}), so the board did not push.`, read.reason);
         };
         const head = pr?.head ?? readable(await tryReadAsync("headBeforePush", () => readTaskBranchHead(deps.db, workspace, deps.githubAuth, branch, now)));
         const fetchingHead = head === undefined ? undefined : readable(tryRead("headBeforePush", () => prepareFetchCommitIfMissing(deps.db, workspace, head, deps.githubAuth, now)));
@@ -3392,7 +3470,7 @@ export function createLanding(deps: LandingDeps): Landing {
       const push = async (contentToPush: () => string | LandingVerdict, expected: string) => {
         let sha: string;
         const withheld = await forkPrCredentialRefusal(github, workspace, headRepoLabel);
-        if (withheld) throw new Error(`${withheld} Then retry.`);
+        if (withheld) throw retold(`${withheld.message} Then retry.`, withheld);
         const pushBranch = await github.preparePush({ workspace, branch: taskBranch(task.id), expected });
         return actIfGateOpen<null, LandingVerdict>(() => {
           const closed = supersededByAnswer();
@@ -3435,6 +3513,8 @@ export function createLanding(deps: LandingDeps): Landing {
         const pr = await deps.github.getPullRequestState({ workspace, number: prNumber });
         // ADR 0399 決定3: merge 回答の寄り道でも、読みを待つ間に登録し直せば、その読みで決着させない。
         workspaceNetworkDestination(workspace);
+        const withdrawn = ctx.withdrawn();
+        if (withdrawn) return withdrawn;
         const { state } = pr;
         // 決着した PR は1回だけ刻み、キューからも外す —— tick が同じ観測を重ねない。盤面の外の決着は観測、落ちた盤面
         // 自身の merge は執行(ADR 0265 決定5)。
@@ -3627,6 +3707,23 @@ export function createLanding(deps: LandingDeps): Landing {
         rootWaits: ({ cause }) => {
           throw new RootStopped({ kind: "quarantined", error: (cause as Error).message });
         },
+        remoteWaits: ({ cause }) => {
+          const ended = endedMeanwhile(task.id);
+          if (ended) return ended;
+          const known = remoteWaits.get(task.id);
+          // 根の止まりがあれば、それを名乗る(ADR 0241 決定6)
+          const verdict: LandingVerdict = rootStop(task.id, ctx.workspaceName(), { record: true, quarantine: true }) ?? { kind: "failed", reason: "promotion_failed", error: causeMessage(cause) };
+          // 撃ち直しで、同じ追いつきを撃つ
+          if (catchUpReason && !catchUpRequested.has(task.id)) catchUpRequested.set(task.id, catchUpReason);
+          // 待っていなかった根への回答は、拒否文が失敗を言う
+          if (ctx.intake && !known) return verdict;
+          const place = quietlyResolved(task);
+          return countRemoteFailure(task.id, cause, {
+            remote: place ? unansweredRemote(place, cause) : "origin",
+            // 到達確認の直後の本番も落ちた —— 宛先は答えるのに通らない
+            heldUntil: known?.cleared ? deps.clock.now().getTime() + FAILURE_QUESTION_AFTER : known?.heldUntil,
+          }, ctx.intake !== undefined) ?? verdict;
+        },
         repoMismatch: () => stopUnlessHeld(error),
         promotionFailure: () => failed(task, "promotion_failed", error, ctx),
       });
@@ -3687,7 +3784,7 @@ export function createLanding(deps: LandingDeps): Landing {
   };
   /** 収束の1回(ADR 0241 決定1): 根を導き、根ごとに撃つ。根ごとの失敗はその根に閉じ込め、回は残りの根へ進む。
    *  候補の読み取りそのものの失敗はログに出して回を終え、次の突きで走り直す。 */
-  const pass = async (answering: AnsweringQuestions): Promise<RootVerdict[]> => {
+  const pass = async (answering: AnsweringQuestions, humanAsked: ReadonlySet<string>): Promise<RootVerdict[]> => {
     try {
       deliverToWriteTargets();
     } catch (error) {
@@ -3725,10 +3822,11 @@ export function createLanding(deps: LandingDeps): Landing {
         if (landingWorkspace) landingIn.set(landingWorkspace, id);
         let verdict: LandingVerdict | undefined;
         try {
-          verdict = root && (await landRoot(root, answering, outcome));
+          verdict = root && (await landRoot(root, answering, outcome, humanAsked.has(id)));
         } finally {
           if (landingWorkspace) landingIn.delete(landingWorkspace);
         }
+        if (verdict && gotThrough(verdict)) remoteWaitOver(id, answering);
         // #4152: 開いている PR の根にだけ、印も着地中の印も放した後に —— コメントの await が人間の merge 回答を拒ませない
         if (root && openPrVerdict(verdict)) await commentLaterWork(root.task, verdict.prNumber);
         if (verdict) record(verdict);
@@ -3748,7 +3846,8 @@ export function createLanding(deps: LandingDeps): Landing {
             try {
               const task = getTask(deps.db, id);
               const attended = [...answering.keys()].some((question) => answeredRootOf(deps.db, question) === id);
-              if (task && openPrPromotionQuestionIds(deps.db, id).length === 0) {
+              remoteWaits.delete(id);
+              if (task && stoppingPrPromotionQuestionIds(deps.db, id).length === 0) {
                 verdict =
                   stopOrAsk(id, quietlyResolved(task)?.name, attended, () => registerPrPromotionFailureQuestion(deps.db, task, message, deps.clock.now())) ?? verdict;
               }
@@ -3772,7 +3871,8 @@ export function createLanding(deps: LandingDeps): Landing {
   // ADR 0241 決定2: 着地の書き込みの列。プロセス内の状態として持つ(ADR 0236 の印と同じ理由で DB には持たない)。
   // 走っている間の突きは捨てず、まだ始まっていない次の1回に束ねる —— 呼び手は自分の呼び出しより後に始まる回の結果を受け取る
   let tail: Promise<unknown> = Promise.resolve();
-  let queued: { answering: AnsweringQuestions; run: Promise<RootVerdict[]> } | undefined;
+  // `humanAsked` は、人間の操作がその回に頼んだ根 —— 到達確認を待たずに撃つ(ADR 0553 決定4)
+  let queued: { answering: AnsweringQuestions; humanAsked: Set<string>; run: Promise<RootVerdict[]> } | undefined;
   let stopped = false;
   /** ADR 0529 決定3・ADR 0482 決定9・ADR 0516 決定3: tick の1回が conflict と読んだ根と、保護ブランチ待ちの後に PR の CI を走らせ直す根に追いつきの印を付け(`mark`)、
    *  tick の終わりに収束を1回だけ突く(`run`)—— 印をすべて
@@ -3785,7 +3885,9 @@ export function createLanding(deps: LandingDeps): Landing {
         if (catchUpWaitsForHuman(deps.db, root)) return false;
         // conflict の追いつきは CI の赤を追うのを止めても撃つので、走らせ直しの印で置き換えない
         if (catchUpRequested.get(root) !== "conflict") catchUpRequested.set(root, reason);
-        marked = true;
+        // remote を待つ根は、到達確認が通ったときの収束が撃つ
+        const waited = remoteWaits.get(root);
+        if (!waited || waited.cleared) marked = true;
         return true;
       },
       /** 印を付けずに、tick の終わりの収束だけを頼む。 */
@@ -3836,9 +3938,61 @@ export function createLanding(deps: LandingDeps): Landing {
     waiting(catchUpWaitsForAnswer(deps.db, root) || pushQuarantined(workspace) || teardownFailedUnder(root) ? "question" : wait);
   /** 盤面の記録が、根の追いつきの push を止めているか —— 着地の門と、`landRoot` が push の前に退く理由。 */
   const catchUpStopped = (id: string): boolean =>
-    landingBlock(deps.db, id) !== null || openPrPromotionQuestionIds(deps.db, id).length > 0 || teardownUnfinishedUnder(deps.db, id) !== undefined || promotionAbandoned(deps.db, id);
+    landingBlock(deps.db, id) !== null || stoppingPrPromotionQuestionIds(deps.db, id).length > 0 || teardownUnfinishedUnder(deps.db, id) !== undefined || promotionAbandoned(deps.db, id);
   // 無人 merge の tick が古いと読んだ組、根ごとに最新の1つ —— 追いつきを push できない間、ジョブのログを tick ごとに読み直さない。再起動の後は1度読み直す
   const staleRead = new Map<string, StalePair>();
+
+  let rechecking = false;
+  /** ADR 0553 決定4: 待っている根の宛先を1回ずつ確かめ、通った根があれば収束を1回撃つ。撃てる根を盤面の都合で撃たなかったら、続いた時間を数え直す。 */
+  const recheckWaitingRoots = async () => {
+    const candidates = new Set(landingCandidateIds(deps.db));
+    // 同じ宛先を待つ根は、1回の到達確認を分け合う
+    const probes = new Map<string, Promise<void>>();
+    const cleared: string[] = [];
+    await Promise.all([...remoteWaits].map(async ([root, wait]) => {
+      // 着地が終わったか、盤面が着地させない根
+      if (!candidates.has(root) || (promotionAbandoned(deps.db, root) && rootPrOutcome(deps.db, root)?.state !== "MERGED")) return remoteWaitOver(root);
+      try {
+        const workspace = resolvedRoot(getTask(deps.db, root)!);
+        if (!workspace.ok) throw workspace.reason;
+        if (!workspace.value) return;
+        const place = checked(workspace.value);
+        const destination = `${place.name} ${wait.remote}`;
+        if (!probes.has(destination)) probes.set(destination, probeRemote(deps.githubAuth, place, wait.remote));
+        await probes.get(destination);
+      } catch (error) {
+        const answered = settleFailure("landingRemoteRecheck", error, {
+          remoteWaits: ({ cause }) => {
+            // 確かめる間に収束が撃った根は、その結果が新しい
+            if (!stopped && remoteWaits.get(root) === wait) quietly(() => void countRemoteFailure(root, cause, { remote: wait.remote, heldUntil: wait.heldUntil }));
+            return false;
+          },
+          landAgain: () => true,
+        });
+        if (!answered) return;
+      }
+      if (stopped || remoteWaits.get(root) !== wait) return;
+      const at = deps.clock.now();
+      if (at.getTime() < (wait.heldUntil ?? 0)) {
+        // 次の本番を待つのは盤面が選んだ間隔で、失敗はまだ続いている —— 知らせるのは遅らせない
+        const { streak } = wait;
+        if (streak) quietly(() => void askIfLasting(root, streak, at));
+        return;
+      }
+      wait.cleared = true;
+      cleared.push(root);
+    }));
+    if (cleared.length === 0 || stopped) return;
+    try {
+      await landing.converge();
+    } finally {
+      // 撃てなかった根: 許しは1回限りで、次の到達確認が取り直す
+      for (const root of cleared) {
+        const wait = remoteWaits.get(root);
+        if (wait?.cleared) Object.assign(wait, { streak: undefined, cleared: undefined });
+      }
+    }
+  };
 
   const landing: Landing = {
     reviewMergePaths,
@@ -3852,18 +4006,20 @@ export function createLanding(deps: LandingDeps): Landing {
       if (!queued) {
         if (stopped) return Promise.resolve([]);
         const answering: AnsweringQuestions = new Map();
+        const humanAsked = new Set<string>();
         const run = tail.then(async () => {
           try {
             await deps.pickupIdle?.();
           } finally {
             queued = undefined;
           }
-          return pass(answering);
+          return pass(answering, humanAsked);
         });
-        queued = { answering, run };
+        queued = { answering, humanAsked, run };
         // 回の rejection はその回の呼び手だけが受け取る —— 列には持ち越さない(#2400)
         tail = run.catch(() => undefined);
       }
+      if (options?.staleAnswer) queued.humanAsked.add(options.staleAnswer.root);
       if (options?.answering !== undefined) {
         queued.answering.set(options.answering.question, { answerer: options.answering.answerer, since: latestEventId(deps.db) });
       }
@@ -4146,7 +4302,7 @@ export function createLanding(deps: LandingDeps): Landing {
               if (!isQueuedForAutoMerge(deps.db, task_id)) return offQueue();
               stopForRepoMismatch(task_id, cause as DeclaredRepoMismatchError, deps.clock.now());
               // question を立てられなければ、答えるものが無い
-              return openPrPromotionQuestionIds(deps.db, task_id).length > 0 ? stoppedAt("question") : failing("step_failed");
+              return stoppingPrPromotionQuestionIds(deps.db, task_id).length > 0 ? stoppedAt("question") : failing("step_failed");
             },
             nextTick: () => stoppedAt("question"),
             gitHubFailure: ({ cause }) => {
@@ -4529,6 +4685,21 @@ export function createLanding(deps: LandingDeps): Landing {
           }
         }
         quietly(() => remoteFailures.over("prRead", root), REMOTE_QUESTION);
+      }
+    },
+    remoteWaitOf(rootId) {
+      const streak = remoteWaits.get(rootId)?.streak;
+      return streak && { since: streak.first.at.toISOString(), cause: streak.latest.message };
+    },
+    async recheckRemote() {
+      if (rechecking || stopped) return;
+      rechecking = true;
+      try {
+        await recheckWaitingRoots();
+      } catch (error) {
+        settleFailure("convergenceHand", error, loggedAs("could not check again the remotes that landings wait for"));
+      } finally {
+        rechecking = false;
       }
     },
     queueReasonOf: (rootId) => (isQueuedForAutoMerge(deps.db, rootId) ? queueReasons.get(rootId) : undefined),

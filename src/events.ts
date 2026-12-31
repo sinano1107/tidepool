@@ -25,6 +25,9 @@ import type { ProviderUsageObservation } from "./throttle.js";
 import type { TierId } from "./tier.js";
 import type { AllowlistRefusalSummary } from "./wire-contract.js";
 
+/** 盤面が閉じてよい昇格失敗の question を立てた側(ADR 0553 決定7)。 */
+export type LandingFailureAsker = "auto_merge" | "convergence";
+
 /** 行の拒否の証拠の種類: Provider が id を 404 で断った(ADR 0184 決定3)/ CLI の版が model の最低版に
  *  届かない(result 行の `api_error_code: claude_code_version_too_old`、ADR 0187 決定1)。 */
 export type RowRefusalCause = "api_404" | "cli_version_too_old";
@@ -424,11 +427,13 @@ export type EventPayload =
   // 着地そのもの(`pr_opened` / `nothing_to_land`)は question が指すタスクの側に
   // 残っているので、この行は payload を持たない
   | { kind: "pr_promotion_observed" }
-  // ADR 0549 決定4: 無人 merge の tick か10分ごとの走査が、続く失敗を問う昇格失敗の question `question_id` を根に立てた —— 盤面が回答なしで閉じてよいのは、
-  // この印のある question だけ。根に刻む
-  | { kind: "landing_failure_asked"; question_id: string }
+  // ADR 0549 決定4 / ADR 0553 決定7: 続く失敗を問う昇格失敗の question `question_id` を、`by` が根に立てた —— 盤面が回答なしで閉じてよいのは、この印のある
+  // question だけで、閉じるのは立てた側だけ。値の無い古い印は無人 merge(tick か10分ごとの走査)が立てた。根に刻む
+  | { kind: "landing_failure_asked"; question_id: string; by?: LandingFailureAsker }
   // その question を回答なしで閉じた —— PR を失敗せずに処理し終えたか、PR が無人 merge のキューと走査から外れた(ADR 0549 決定4)。question 自身に刻む
   | { kind: "landing_failure_over" }
+  // 収束が立てたその question を、同じ根の着地の別の失敗を問う question が置き換えた(ADR 0553)。question 自身に刻む
+  | { kind: "landing_failure_replaced" }
   // ADR 0482 決定5: 作業台へ倒れた根の開いている作業台の question を、人間が conflict を外で扱ったという観測(外の merge・close、外で動いて conflict の
   // 無くなった head)で閉じた —— `task/<root>` の専有が解ける(ADR 0503 決定2)。question 自身に刻む
   | { kind: "conflict_settled_outside_observed"; observed: PrOutsideChange }

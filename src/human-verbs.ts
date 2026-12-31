@@ -174,6 +174,7 @@ import {
   runningInCiRepairOf,
   runningResolverFallingWith,
   settleQuestionAsObserved,
+  stoppingPrPromotionQuestionIds,
   type Task,
   type TaskType,
   type TitledTask,
@@ -1612,7 +1613,8 @@ function convergenceRefusal(db: Db, taskId: string, verdict: LandingVerdict | un
  *  昇格を断念した根には盤面がもう push しないので、それだけが残る。 */
 function retestStop(db: Db, taskId: string, verdict: LandingVerdict | undefined, ownMerge: string): string {
   const failure = verdict && convergenceRefusal(db, taskId, verdict);
-  const question = openPrPromotionQuestionIds(db, taskId)[0];
+  // ADR 0553 決定7: 収束が remote を待って立てた question は、追いつきを止めない
+  const question = stoppingPrPromotionQuestionIds(db, taskId)[0];
   if (question) {
     return `The board did not retest the PR${failure ? `: ${failure.replace(/\.$/, "")}` : ""}. ` +
       `The open PR promotion failure question (${question}) stops it; answer that question first, then answer \`merge\` again.`;

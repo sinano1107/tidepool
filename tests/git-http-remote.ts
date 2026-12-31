@@ -1,11 +1,32 @@
 import { type ChildProcessByStdio, execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { onTestFinished, vi } from "vitest";
 import { tempDir } from "./temp-dir.js";
 
-/** A separate process keeps HTTP moving while the board runs synchronous git (ADR 0334). */
+/** A remote on a local path that takes the call and never answers: its `upload-pack` blocks opening a FIFO nobody writes. `restore` puts the file
+ *  back; `answer` does too, and lets the blocked reader go on (it waits for one). */
+export function stallLocalRemote(repo: string) {
+  const pipe = join(repo, "packed-refs");
+  const packed = existsSync(pipe);
+  if (packed) renameSync(pipe, `${pipe}.kept`);
+  execFileSync("mkfifo", [pipe]);
+  const restore = () => (packed ? renameSync(`${pipe}.kept`, pipe) : rmSync(pipe));
+  return {
+    pipe,
+    restore,
+    async answer() {
+      // ENXIO until a reader has opened it; an open that waits would hold the whole test process
+      const writer = await vi.waitFor(() => openSync(pipe, constants.O_WRONLY | constants.O_NONBLOCK));
+      restore();
+      closeSync(writer);
+    },
+  };
+}
+
+/** A separate process keeps HTTP moving while the board runs synchronous git (ADR 0334). While `<remote>.silent` exists it answers nothing, and
+ *  says each request it left unanswered by creating `<remote>.asked`. */
 export async function startGitHttpRemote(
   remote: string,
   mode: "stall-info" | "stall-push" | "slow-clone" | "record",
@@ -21,7 +42,7 @@ export async function startGitHttpRemote(
   const server = spawn(process.execPath, ["--input-type=module", "-e", `
     import { createServer } from 'node:http';
     import { spawn } from 'node:child_process';
-    import { appendFileSync } from 'node:fs';
+    import { appendFileSync, existsSync } from 'node:fs';
     const [root, name, mode, log] = process.argv.slice(1);
     const children = new Set();
     const server = createServer((req, res) => {
@@ -33,6 +54,7 @@ export async function startGitHttpRemote(
       // Slow CI pack/hook startup must not let this bound beat the push's 1 s idle timeout (#2986).
       const watchdog = mode === 'slow-clone' ? undefined : setTimeout(() => res.destroy(), mode === 'stall-push' ? 30_000 : 8000);
       res.on('close', () => clearTimeout(watchdog));
+      if (existsSync(root + '/' + name + '.silent')) return appendFileSync(root + '/' + name + '.asked', '.');
       if (mode === 'stall-info' && url.pathname.endsWith('/info/refs')) return;
       const child = spawn('git', ['http-backend'], {
         env: { ...process.env, GIT_PROJECT_ROOT: root, GIT_HTTP_EXPORT_ALL: '1',
