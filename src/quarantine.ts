@@ -28,8 +28,6 @@ import type { WorkspaceConfig } from "./workspace.js";
 export const FAILED_TEARDOWN_QUESTION_TITLE = "the board's own teardown failed — pickup is stopped";
 export const UNCLOSED_SESSION_QUESTION_TITLE = "the board could not close a worker session — pickup is stopped";
 export const POLL_FAILURE_QUESTION_TITLE = "the board's poll keeps throwing";
-/** 成功を挟まず続く poll の失敗・issue 展開の一時的失敗・PR の読みの失敗・PR の処理の続く失敗が question になるまで(ADR 0294 決定2 / ADR 0328 決定3 / ADR 0549 決定3): 一過性は秒〜1分で消える。 */
-export const FAILURE_QUESTION_AFTER = 10 * 60 * 1000;
 export const RESTORE_THE_BASELINE = "restore the baseline";
 /** ADR 0373 決定5: 戻す先の object が無い ref だけを今の値で基準に入れ、ほかは `restore the baseline` と同じ。 */
 export const GIVE_UP_THE_LOST_REFS = "give up the lost refs and restore the baseline";
@@ -412,34 +410,19 @@ export const QUARANTINES = [
     }),
   },
   {
-    // 続く issue 展開の一時的失敗(ADR 0328 決定3): 機構だけを借り、何も止めない —— 除外が機構で、question は信号。
-    // 断言するのは いつから・何回・最初と最新の例外の本文・最後に止めた task だけで(呼び出し側が reason に畳む)
-    kind: "issueExpansion",
-    scope: "none",
-    prose: (_value: string | null, reason: string): QuarantineProse => ({
-      title: "the board keeps failing to read GitHub issues at pickup",
-      purpose:
-        `${reason}\n\n` +
-        "Each poll in which an issue read fails leaves out the tasks that read GitHub at pickup (issue-backed tasks and " +
-        "the children of an issue-backed parent); other tasks are still picked up. Answering re-reads the last issue " +
-        "that failed: if it still fails the answer is refused, this question stays open, and the refusal carries that " +
-        "exception body. An issue read that succeeds settles this question without an answer.",
-      completion_criteria: "the board reads GitHub issues at pickup again",
-    }),
-  },
-  {
-    // 続く PR の読みの失敗(ADR 0549 決定3): 機構だけを借り、何も止めない。値は宣言の repo(`issueRepoOf` の綴り)。
-    // 断言するのは repo・いつから・何回・最初と最新の原因・最後に失敗した PR だけで(呼び出し側が reason に畳む)、原因の所在は言わない
-    kind: "prReadFailure",
+    // 続く remote の側の失敗(ADR 0553 決定9): 機構だけを借り、何も止めない。値は repo(`issueRepoOf` の綴り)。断言するのは、落ちている用途ごとの
+    // いつから・何回・最初と最新の原因だけで(呼び出し側が reason に畳む)、原因の所在は言わない
+    kind: "remoteFailure",
     scope: "none",
     prose: (repo: string | null, reason: string): QuarantineProse => ({
-      title: `the board's GitHub calls for the PRs of ${repo} keep failing`,
+      title: `the board keeps getting no answer from GitHub for ${repo}`,
       purpose:
         `${reason}\n\n` +
-        "The board keeps trying, and nothing else stops. Answering reads the repo's PRs again: if one still fails the answer is refused, this " +
-        "question stays open, and the refusal carries that failure. This question closes without an answer once the board reads a PR of this repo " +
-        "and knows of no other that fails.",
-      completion_criteria: `the board reads the PRs of ${repo} on GitHub again`,
+        "The board keeps trying, and this question stops nothing by itself. While an issue read fails, the tasks that read GitHub at pickup " +
+        "wait; other tasks are still picked up. Answering tries what the board uses this repo for again: if anything still fails the answer is " +
+        "refused, this question stays open, and the refusal carries that failure. This question closes without an answer once nothing fails " +
+        "for this repo.",
+      completion_criteria: `the board gets answers from GitHub for ${repo} again`,
     }),
   },
   {
@@ -767,7 +750,7 @@ export const QUARANTINES = [
    *  表の行(selector が表から外す。タスクも entry も止めないので `quarantineStops` に入らない)/
    *  (Harness, workspace) の組(その workspace の task の候補から、その Harness の行だけを外す)/
    *  行でない Interview の対象(鍵に当たる pin の子の候補を外す。資源ではない)/ 何も止めない(続く poll の失敗、ADR 0294 決定2 ・
-   *  続く issue 展開の一時的失敗、ADR 0328 決定3・続く PR の読みの失敗、ADR 0549 決定3・gh の版、ADR 0402 決定3・保護ブランチの CI の赤、ADR 0535 決定1)。 */
+   *  続く remote の側の失敗、ADR 0553 決定9・gh の版、ADR 0402 決定3・保護ブランチの CI の赤、ADR 0535 決定1)。 */
   scope: "board" | "workspace" | "assignees" | "row" | "pair" | "target" | "none";
   /** entry 経路(ADR 0110 決定3)で値が外す Provider —— 「その Provider では走れない」
    *  種類だけが持つ。agent 名ではなく entry を外すので `QuarantineResolvers` とは別の写像。 */
@@ -1016,11 +999,22 @@ export function registerQuarantine(
   })();
 }
 
-/** 開いている保護ブランチの CI の question の本文を、今の `reason` で書き直す —— 値(commit と理由)が同じまま、待つ PR が変わったとき。立て直さないので、
- *  通知は送り直されない(ADR 0535 決定5)。 */
-export function rewriteProtectedBranchCiQuestion(db: Db, { id, value }: { id: string; value: string }, reason: string): void {
-  const { purpose } = QUARANTINES.find((r) => r.kind === "protectedBranchCi")!.prose(value, reason);
-  db.prepare("UPDATE tasks SET purpose = ? WHERE id = ?").run(purpose, id);
+/** `remoteFailure` の本文の末尾に足す修復案内の書き出し。本文を書き直しても、ここから後ろは残る。 */
+const REPAIR_GUIDANCE = "\n\nWhen the board raised this question, the token broker gave it no token for this repo: ";
+
+/** 開いている question の本文を、今の `reason` で書き直す —— 保護ブランチの CI を待つ PR か、remote の側で落ちている用途が変わったとき。立て直さないので、
+ *  通知は送り直されない(ADR 0535 決定5 / ADR 0553 決定9)。 */
+export function rewriteQuarantineQuestion(db: Db, kind: "protectedBranchCi" | "remoteFailure", { id, value }: { id: string; value: string }, reason: string): void {
+  const { purpose } = QUARANTINES.find((r) => r.kind === kind)!.prose(value, reason, undefined, db);
+  const written = getTask(db, id)!.purpose;
+  const guidance = kind === "remoteFailure" ? written.indexOf(REPAIR_GUIDANCE) : -1;
+  db.prepare("UPDATE tasks SET purpose = ? WHERE id = ?").run(guidance < 0 ? purpose : purpose + written.slice(guidance), id);
+}
+
+/** 立てた `remoteFailure` の question に、仲介が token を出せなかった理由つきの案内と、再ログインのコマンドを足す(ADR 0093 決定7・8)。閉じていれば足さない。 */
+export function addRemoteFailureRepair(db: Db, id: string, guidance: string): void {
+  const repair = `${REPAIR_GUIDANCE}${guidance}\n\nIf the board's GitHub login expired or was revoked, run \`npm run github-login\` on the board host.`;
+  db.prepare("UPDATE tasks SET purpose = purpose || ? WHERE id = ? AND status = 'todo'").run(repair, id);
 }
 
 /** 検査を撃って立てる種類の共有の手続き: 開いていれば検査を撃たずに止まったと答え

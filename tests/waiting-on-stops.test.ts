@@ -149,14 +149,16 @@ it("issue の展開が失敗し続ける間、GitHub を読む行は GitHub を�
   const [backed, ordinary] = [issueBacked(49), work()];
   github.scriptWaitingOn(49, [{ kind: "issue", repo: "acme/widget", number: 1 }]);
   await queued(backed);
-  deps.queueFailuresJson = () => ({ lastIssueExpansionFailure: { at: clock.now().toISOString(), message: "down", taskId: backed.id } });
+  let question_id: string | null = null;
+  const waited = () => ({ kind: "github" as const, repo: "acme/widget", since: clock.now().toISOString(), cause: "down", question_id });
+  deps.queueFailuresJson = () => ({ issueReads: [waited()] });
   const dependency = expect.objectContaining({ kind: "issue", number: 1 });
 
-  expect(await queued(backed)).toEqual({ status: "skipped", waiting_on: [{ kind: "github", question_id: null }, dependency] });
+  expect(await queued(backed)).toEqual({ status: "skipped", waiting_on: [waited(), dependency] });
   expect(await queued(ordinary)).toEqual(RUNS);
 
-  const question_id = stop("issueExpansion", null);
-  expect(await queued(backed)).toEqual({ status: "skipped", waiting_on: [{ kind: "github", question_id }, dependency] });
+  question_id = stop("remoteFailure", "acme/widget");
+  expect(await queued(backed)).toEqual({ status: "skipped", waiting_on: [waited(), dependency] });
 
   // 失敗が続いていなければ、question が開いているだけでは外れない
   deps.queueFailuresJson = () => ({});

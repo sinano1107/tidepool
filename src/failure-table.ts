@@ -451,8 +451,9 @@ const BOARD_CALL = {
   },
   /** A process that could not be started, or could not be given its input. The caller gets null, as from a call that ran out of time. */
   boardCallProcess: allButUnclassified(unreached("noAnswer"), copied("noAnswer", 5129)),
-  /** A hand whose failure is only said in the log: removing a Board call's directory, raising or settling the question about gh's version or about
-   *  failing GitHub calls for PRs, raising the registry's stop again after the caller's transaction. */
+  /** A hand whose failure is only said in the log: removing a Board call's directory, raising or settling the question about gh's version, adding the
+   *  repair guidance to the question about a repo that gives no answer or checking that repo again after a restart, raising the registry's stop again after
+   *  the caller's transaction. */
   loggedHand: allButUnclassified(unreached("logged"), copied("logged", 5129)),
 } satisfies Record<string, Column>;
 

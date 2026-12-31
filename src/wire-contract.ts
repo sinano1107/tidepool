@@ -48,11 +48,6 @@ export interface PollFailure {
   message: string;
 }
 
-/** 最後の issue 展開の一時的失敗(ADR 0328 決定7): `PollFailure` の兄弟。展開が1つ通るまで残る。 */
-export interface IssueExpansionFailure extends PollFailure {
-  taskId: string;
-}
-
 /** サーバ側の正本は src/throttle.ts の DisplayProviderUsage(値集合の移送は issue #352)。 */
 export interface ProviderUsage {
   provider: string;
@@ -155,12 +150,13 @@ export type WaitedProxiedServer = { kind: "mcp_server"; server: string } & ({ re
  *  成果か依存の成果か、`question_id` はその配達を止めた question(ADR 0492 決定9)。`issue` は依存で、`task` は相手の issue を持つ最も新しい task で、null なら
  *  盤面に無い。`yet_to_land` は完了した成果がまだ着地していないこと(src/landing.ts の yetToLand)—— done で false なら、着地は終わって issue だけが開いている。読めない相手は名前が分からないので件数だけを持つ。
  *  `inherited_from` は祖先から下った待ちだけが持つ、その祖先の task の id と issue(決定4)。`question` は答えるべき question と、それが止める資源の名前。`github` は
- *  pickup での GitHub の読みが失敗し続けていることで、`question_id` は失敗が10分続いて立った question(ADR 0328 決定3)、まだ無ければ null。 */
+ *  pickup での `repo` の issue の読みが失敗し続けていることで、`since` は最初の失敗、`cause` は最新の失敗の本文、`question_id` は失敗が10分続いて立った
+ *  question(ADR 0553 決定9)、まだ無ければ null。1つの repo が読めなければ、ほかの repo の issue を読む行も待つ(ADR 0328 決定2)。 */
 export type WaitedFor =
   | WaitedQuestion
   | WaitedExecution
   | WaitedProxiedServer
-  | { kind: "github"; question_id: string | null }
+  | { kind: "github"; repo: string; since: string; cause: string; question_id: string | null }
   | { kind: "root"; reason: "pr_closed" | "landing_ended" | "overlap_landing"; task_id: string; pr_number: number | null }
   | { kind: "root"; reason: "overlap_resolver"; task_id: string }
   | { kind: "undelivered"; reason: "below" | "dependency"; task_id: string | null; question_id: string | null }
@@ -424,7 +420,6 @@ export interface WireContract {
     /** まだ空を観測できていない容器を名乗る一句。pickup の門が読むものと同じ(ADR 0347 決定3)。 */
     pendingReclaim?: string;
     lastPollFailure?: PollFailure;
-    lastIssueExpansionFailure?: IssueExpansionFailure;
     providerUsage?: ProviderUsage[];
     tasks: QueueTask[];
   };

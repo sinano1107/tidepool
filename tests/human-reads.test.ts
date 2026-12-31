@@ -173,7 +173,6 @@ it.each<[string, (db: Db) => Partial<Parameters<typeof readQueue>[0]> | void]>([
   ["teardown", (db) => markTeardown(db, refusedWork(db).id, at)],
   ["pendingReclaim", () => ({ reclaim: { pendingReclaim: () => "the container for task 42" } })],
   ["lastPollFailure", () => ({ queueFailuresJson: () => ({ lastPollFailure: { at: at.toISOString(), message: "broken" } }) })],
-  ["lastIssueExpansionFailure", () => ({ queueFailuresJson: () => ({ lastIssueExpansionFailure: { at: at.toISOString(), message: "down", taskId: "42" } }) })],
   ["providerUsage", (db) => void reportProviderUsage(db, { provider: "openai", status: "observed", plan: null, cliVersion: null, observedAt: at, windows: [] })],
 ])("queue の枠の %s は、その事実があるときだけ載る。停止の列挙は空でも載る", async (field, occur) => {
   const db = openDb(":memory:");
@@ -284,7 +283,7 @@ it("list_queue は GET /api/queue と同じ枠と行を返し、差は宣言し�
     const { next: _next, remaining: _remaining, ...mcp } = { ...responses[0], tasks: responses.flatMap(({ tasks }) => tasks) };
 
     // 比べる盤面が欄と理由を持つこと: 行は、当たる入力の全部を並べる
-    expect(Object.keys(http).sort()).toEqual(["halts", "lastIssueExpansionFailure", "lastPollFailure", "pendingReclaim", "providerUsage", "tasks", "teardown"]);
+    expect(Object.keys(http).sort()).toEqual(["halts", "lastPollFailure", "pendingReclaim", "providerUsage", "tasks", "teardown"]);
     expect(http.halts).toHaveLength(1);
     expect(Object.fromEntries(http.tasks.map((row: any) => [row.title, [row.status, ...["awaiting_issue_version"].filter((field) => row[field]), ...(row.waiting_on ?? []).map(({ kind }: any) => kind)]]))).toEqual({
       "#49": ["skipped", "github"],
@@ -315,10 +314,10 @@ it("list_queue は GET /api/queue と同じ枠と行を返し、差は宣言し�
   }
 });
 
-it("GET /api/pause は、GET /api/queue と同じ枠から2つの失敗の欄を除いたものと spendDown・humanShares を返す", async () => {
+it("GET /api/pause は、GET /api/queue と同じ枠から最後の poll の失敗の欄を除いたものと spendDown・humanShares を返す", async () => {
   t = await stalledQueue();
-  const { tasks: _tasks, lastPollFailure, lastIssueExpansionFailure, ...frame } = (await api(t.baseUrl, "GET", "/api/queue")).json;
-  expect([lastPollFailure, lastIssueExpansionFailure]).not.toContain(undefined);
+  const { tasks: _tasks, lastPollFailure, ...frame } = (await api(t.baseUrl, "GET", "/api/queue")).json;
+  expect(lastPollFailure).toBeDefined();
 
   expect((await api(t.baseUrl, "GET", "/api/pause")).json).toEqual({ ...frame, spendDown: expect.anything(), humanShares: expect.anything() });
 });

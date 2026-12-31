@@ -186,8 +186,6 @@ interface QueueScreenProps {
     slot: AppSlot;
     /** 最後の poll の失敗の meta(本文 · いつ)。行の文言は固定。 */
     pollFailureMeta?: string;
-    /** 最後の issue 展開の一時的失敗の meta(本文 · task · いつ)。行の文言は固定。 */
-    issueExpansionFailureMeta?: string;
     queue: QueueScreenTask[];
     humanTasks: Array<{ id: string; title: string; blocking: string | null; waiting?: string }>;
     providerUsage?: import('../src/wire-contract').ProviderUsage[];
@@ -392,9 +390,6 @@ function QueueScreen({ data, paused, onTogglePause, spendDown, humanShares, onSp
           : slot.color,
       }}></div>
       {data.pollFailureMeta && <FailureRow label="poll" line="last poll failed · the next poll retries" meta={data.pollFailureMeta} />}
-      {data.issueExpansionFailureMeta && (
-        <FailureRow label="issues" line="last issue read failed · tasks that read GitHub sit out until one succeeds" meta={data.issueExpansionFailureMeta} />
-      )}
 
       <ProviderUsageCard providerUsage={data.providerUsage ?? []} spendDown={spendDown} humanShares={humanShares} onSpendDown={onSpendDown} />
 

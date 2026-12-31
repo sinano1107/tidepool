@@ -228,7 +228,7 @@ const waitedForText = (waited: WaitedFor): string => {
     case 'question': return `${stoppedResourceText(waited)} ${needsAnswer(waited.question_id)}`;
     case 'execution': return waitedExecutionText(waited);
     case 'mcp_server': return waitedServerText(waited);
-    case 'github': return `GitHub cannot be read${waited.question_id ? ` (question ${shortId(waited.question_id)})` : ''}`;
+    case 'github': return `GitHub cannot be read since ${usageTime(waited.since)}: ${waited.cause.split('\n')[0]}${waited.question_id ? ` (question ${shortId(waited.question_id)})` : ''}`;
     case 'root': return waitedRootText(waited);
     case 'undelivered': return waitedWorkText(waited);
     case 'issue': return waitedDependencyText(waited);
@@ -250,7 +250,7 @@ const waitedForDetail = (waiting: WaitedFor[], i: number, chip: (id: string) => 
     case 'question': return <>Waits for an answer to {chip(waited.question_id)}: {stoppedResourceText(waited)}.</>;
     case 'execution': return waitedExecutionDetail(waited, chip);
     case 'mcp_server': return waitedServerDetail(waited, chip);
-    case 'github': return <>Waits for GitHub: the board keeps failing to read it, and tries again by itself.{waited.question_id && <> {chip(waited.question_id)} says since when.</>}</>;
+    case 'github': return <>Waits for GitHub: the board has failed to read the issues of {waited.repo} since {usageTime(waited.since)}, and tries again every minute. Latest failure: {waited.cause}{waited.question_id && <> {chip(waited.question_id)}</>}</>;
     case 'root': return waitedRootDetail(waited, chip(waited.task_id));
     case 'undelivered': return waitedWorkDetail(waited, chip, waiting.slice(0, i).some((earlier) => stoppedBy(earlier, waited.question_id)));
     case 'issue': return <>
@@ -724,11 +724,6 @@ function mapData(
   // (決定5)の回に走っている行に隠れるので、欄があれば別の1行で、後始末の行と同じ「行 + いつ」の形で報せる
   const failure = queueEnvelope.lastPollFailure;
   const pollFailureMeta = failure && `${failure.message} · at ${fmtTime(failure.at)}`;
-  // ADR 0328 決定7: その兄弟 —— issue 展開の一時的失敗。展開が1つ通るまで GitHub を読む task は skipped に見える
-  const expansion = queueEnvelope.lastIssueExpansionFailure;
-  const expansionTask = expansion && board.find((t) => t.id === expansion.taskId);
-  const issueExpansionFailureMeta = expansion &&
-    `${expansion.message} · ${expansionTask ? liveTitle(expansionTask) : expansion.taskId} · at ${fmtTime(expansion.at)}`;
   return {
     questions, log: logEntries, queue, board: cols, icons,
     scratchpad: triage.scratchpad.map((line): TpScratchLine => ({ id: line.id, text: line.line })),
@@ -736,7 +731,7 @@ function mapData(
     // 同じく行集合の出所はサーバ1箇所で、blocking(この行が塞いでいる親)も
     // ADR 0049 の述語をサーバが当てた答えをそのまま運ぶ
     humanTasks: yourTasks.map((t) => ({ id: t.id, title: liveTitle(t), blocking: t.blocking, waiting: waitingOnText(t.waiting_on) })),
-    slot, pollFailureMeta, issueExpansionFailureMeta, pickupHalt, running: !!running, paused: !!paused,
+    slot, pollFailureMeta, pickupHalt, running: !!running, paused: !!paused,
     triageActive: halts.some((h) => h.kind === 'triage'),
     // Spend-down (ADR 0143 / 0260) — Provider × 窓ごとの盤面状態応答から素通し
     spendDown: pause.spendDown,

@@ -7,6 +7,7 @@ import { listEvents } from "../src/events.js";
 import { GhCliClient, type GitHubClient, type IssueReadRef } from "../src/github.js";
 import { type GitHubAuth, workspaceNetworkDestination } from "../src/github-auth.js";
 import { submitAnswer } from "../src/human-verbs.js";
+import { createRemoteFailures } from "../src/lasting-failures.js";
 import { checkoutPickupPredicates } from "../src/pickup-predicates.js";
 import { openQuarantineQuestion } from "../src/quarantine.js";
 import { questionKindOf } from "../src/question-kind.js";
@@ -29,8 +30,9 @@ function schedulerOn(db: Db, clock: FakeClock, workspace: WorkspaceConfig, resol
   const slot = new Slot();
   const containers = fakeContainers();
   const teardown = { db, clock, slot, resolve, pollNow: () => scheduler.pollNow() };
+  const remoteFailures = createRemoteFailures({ db, clock, github: github.github, rechecks: () => [] });
   const scheduler = startScheduler({
-    db, clock, slot, worker, containers, workspace, ...github,
+    db, clock, slot, worker, containers, workspace, ...github, remoteFailures,
     retrospectiveCalls: noRetrospectiveCalls,
     converge: async () => [],
     onSpawnFailed: spawnFailureHandler(teardown, containers),
@@ -42,7 +44,7 @@ function schedulerOn(db: Db, clock: FakeClock, workspace: WorkspaceConfig, resol
     taskExecutionCandidates: implicitTaskExecutionCandidates(db),
   });
   onTestFinished(() => scheduler.stop());
-  return { scheduler, worker, slot };
+  return { scheduler, worker, slot, remoteFailures };
 }
 
 const openQuestions = (db: Db, task: Task) => listChildren(db, task.id).filter(({ type, status }) => type === "question" && status === "todo");
@@ -147,13 +149,13 @@ it.each(["own", "parent"] as const)("再 pickup の repo の食い違いは %s i
   const github = new DestinationCheckingGitHub();
   github.scriptIssue(49, { title: "wrong issue", body: "different work", comments: [], state: "closed" });
   vi.spyOn(console, "error").mockImplementation(() => {});
-  const { scheduler, worker } = schedulerOn(db, clock, reef.resolve("reef"), reef.resolve, reef.admin.workspacesBaseDir, { github });
+  const { scheduler, worker, remoteFailures } = schedulerOn(db, clock, reef.resolve("reef"), reef.resolve, reef.admin.workspacesBaseDir, { github });
 
   await scheduler.rerunPoll();
 
   expect(github.issueFetches).toEqual([]);
   expectRepoFailure(db, task, old.repo!, moved.repo!, worker);
-  expect(scheduler.lastIssueExpansionFailure()).toBeUndefined();
+  expect(remoteFailures.issueReadWaits()).toEqual([]);
 });
 
 it("issue の token を待つ間に別の repo へ登録し直すと、gh を撃たず task の失敗になる (ADR 0399 決定3・5)", async () => {
@@ -407,7 +409,7 @@ it.each([
   const task = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49, issue_repo: record }, clock.now(), ...HUMAN_WEBUI);
   const github = new FakeGitHubClient();
   github.scriptIssue(49, { title: "the new repo's unrelated issue", body: "b", comments: [] });
-  const { scheduler, worker } = schedulerOn(db, clock, reef.resolve("reef"), reef.resolve, reef.admin.workspacesBaseDir, { github });
+  const { scheduler, worker, remoteFailures } = schedulerOn(db, clock, reef.resolve("reef"), reef.resolve, reef.admin.workspacesBaseDir, { github });
 
   await scheduler.rerunPoll();
 
@@ -419,7 +421,7 @@ it.each([
   expect(question!.question_items?.[0]).toMatchObject({ options: ["retry", "abandon"], recommendation });
   for (const text of says) expect(question!.purpose).toContain(text);
   if (record) expect(question!.purpose).toContain(issueRepoOf(old)!);
-  expect(scheduler.lastIssueExpansionFailure()).toBeUndefined();
+  expect(remoteFailures.issueReadWaits()).toEqual([]);
 });
 
 // ADR 0430 決定2・3 / #3885 の実測(#3922): 分解元の issue の workspace だけを別の repo へ宣言し直しても、再 pickup は新しい repo の

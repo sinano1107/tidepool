@@ -44,10 +44,10 @@ const ghVersionQuestions = async () => (await questions(t)).filter((q: any) => q
 const otherQuestions = async () => (await questions(t)).filter((q: any) => q.question_quarantine_kind !== "ghVersion" && q.status === "todo");
 
 // 読めない版も同じ型付きの失敗であることは domain 層(tests/github-client.test.ts)が釘を打つ —— ここは不一致の1形だけ
-it("宣言と違う版を答える gh では gh 本体を撃たず「gh の版」の question を1枚だけ立て、10分を越えて繰り返しても1枚のまま issueExpansion も立てない", async () => {
+it("宣言と違う版を答える gh では gh 本体を撃たず「gh の版」の question を1枚だけ立て、10分を越えて繰り返しても1枚のまま、issue の読みの失敗には数えない", async () => {
   const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
   t = await bootTidepool({ workspace });
-  issueBacked(49, issue_repo);
+  const task = issueBacked(49, issue_repo);
   t.github.scriptGhVersion(OLD_GH);
 
   await t.clock.advance(HOUR);
@@ -62,8 +62,9 @@ it("宣言と違う版を答える gh では gh 本体を撃たず「gh の版�
   expect(question.purpose).toContain("found gh 2.46.0");
   expect(question.purpose).toContain(`the board runs only gh ${GH_CLI_VERSION} (pinned in gh-cli-version)`);
   expect(question.purpose).toContain(`restart the Lima VM so its provision installs gh ${GH_CLI_VERSION}`);
-  expect(await servedQuarantineQuestion(t, "issueExpansion", null)).toBeUndefined();
-  expect((await api(t.baseUrl, "GET", "/api/queue")).json.lastIssueExpansionFailure).toBeUndefined();
+  expect(await servedQuarantineQuestion(t, "remoteFailure", issue_repo)).toBeUndefined();
+  const row = (await api(t.baseUrl, "GET", "/api/queue")).json.tasks.find((row: any) => row.id === task.id);
+  expect(row.waiting_on).toEqual([{ kind: "question", question_id: question.id, quarantine: "ghVersion" }]);
 });
 
 it("版が不一致の間、GitHub を読む task は pickup されず、通常の task は pickup される", async () => {

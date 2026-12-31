@@ -299,7 +299,7 @@ async function readableRegistryBoard(depsOf: (registry: { db: Db; clock: FakeClo
   return { db, clock, scheduler, poll };
 }
 
-it("issue の展開の中で registry が読めなくても展開の失敗に数えず、止まりの受理の後に GitHub が落ち続けたときの issueExpansion の question は GitHub の失敗から数える(ADR 0444 決定1・4)", async () => {
+it("issue の展開の中で registry が読めなくても展開の失敗に数えず、止まりの受理の後に GitHub が落ち続けたときの question は GitHub の失敗から数える(ADR 0444 決定1・4)", async () => {
   const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
   const github = new FakeGitHubClient();
   const b = await readableRegistryBoard(({ failOneRead }) => {
@@ -314,7 +314,6 @@ it("issue の展開の中で registry が読めなくても展開の失敗に数
   await b.poll();
 
   expect(openQuarantineValues(b.db, "registryUnreadable")).toEqual([null]);
-  expect(b.scheduler.lastIssueExpansionFailure()).toBeUndefined();
   expect(b.scheduler.lastPollFailure()).toBeUndefined();
 
   await submitAnswer(
@@ -329,11 +328,11 @@ it("issue の展開の中で registry が読めなくても展開の失敗に数
     throw new Error("GitHub is down");
   };
   await b.poll();
-  expect(openQuarantineValues(b.db, "issueExpansion")).toEqual([]);
+  expect(openQuarantineValues(b.db, "remoteFailure")).toEqual([]);
   await b.poll();
 
-  const question = getTask(b.db, openQuarantineQuestion(b.db, "issueExpansion", null)!.id)!;
-  expect(question.purpose).toContain("First exception: GitHub is down");
+  const question = getTask(b.db, openQuarantineQuestion(b.db, "remoteFailure", issue_repo)!.id)!;
+  expect(question.purpose).toContain("First failure: GitHub is down");
 });
 
 it("pickup の門の述語の中で registry が読めなくても workspace の Quarantine は立たず、task は spawn の失敗にならず todo へ戻る(ADR 0444 決定3・4)", async () => {

@@ -26,8 +26,8 @@ import { GITHUB_APP_SLUG } from "./github-login.js";
 import { attribution, type VerbAuthor } from "./github-verbs.js";
 import { type HumanMergePathReview, humanMergePathChanges } from "./human-merge-paths.js";
 import { changedInstructionFiles, judgedTip } from "./instruction-stop.js";
+import { createRemoteFailures, describeStreak, extendStreak, type FailureStreak, isPastQuestionLine, type RemoteFailures, type RemoteRecheck } from "./lasting-failures.js";
 import { declaredProtectedBranchRef, exactProtectedBranchRef, isRemoteBacked, taskIdOfBranch } from "./pickup-predicates.js";
-import { createPrReadFailures, describeStreak, extendStreak, type FailureStreak, isPastQuestionLine } from "./pr-read-failures.js";
 import { renderPrBody, renderPrTaskLog } from "./pr-text.js";
 import { openQuarantineQuestion, openQuarantineValues, parseWorkspaceContainmentValue, type QuarantineKind, quarantineAgent } from "./quarantine.js";
 import { type PrMergeQuestionContent, type PrMergeReason, type QuestionColumns, type QuestionKind, questionKindOf } from "./question-kind.js";
@@ -1225,9 +1225,9 @@ export interface Landing {
   tick(kind: "auto_merge" | "outside_merge"): Promise<void>;
   /** ADR 0549 決定2: 最後の tick が根の PR を無人 merge のキューに残した理由。起動してから最初の tick までと、キューにいない根は undefined。 */
   queueReasonOf(rootId: string): QueueReason | undefined;
-  /** ADR 0549 決定3: 宣言の repo `repo` の「続く PR の読みの失敗」の question への回答の検査 —— tick と走査が読むその repo の PR を読み直し、1つでも読めなければ
-   *  原因つきで投げる。workspace か dial を引けずに読めない PR もそれに数える。読む PR がもう無ければ通す。 */
-  recheckPrReads(repo: string): Promise<void>;
+  /** remote の側の失敗の question(ADR 0553 決定9)の確かめ直しのうち、PR の読み —— tick と走査が読む、宣言の repo が `repo` の PR を読み直す。workspace か dial を
+   *  引けずに読めない PR も、落ちたものに数える。 */
+  recheckPrReads: RemoteRecheck;
   /** ADR 0535 決定4: cancel された保護ブランチの run `runId` に、盤面の再実行がもう残っていないか —— 着地の1回の再実行(ADR 0516 決定3)が済んで結果が
    *  出る猶予を過ぎたか、GitHub が断ったか、ほかの誰かが再実行した。後の2つは記録に無く、この盤面が起動してからの tick の答えだけを覚えるので、
    *  どれも知らなければ undefined —— 呼び手は run の attempt を読む。 */
@@ -1288,6 +1288,8 @@ export interface LandingDeps {
   /** 走っている session を止める watchdog の口 —— 外の変化を観測した走っている解き手を止めて cancel する(ADR 0482 決定4)。Absent → 走っている
    *  解き手は止めず、観測は次の tick が読み直す。 */
   stopSession?: StopSession;
+  /** 続く remote の側の失敗の計測と question。pickup と同じ1つを渡す —— 同じ repo の question が1枚にまとまる(ADR 0553 決定9)。Absent → pickup を持たない盤面。 */
+  remoteFailures?: RemoteFailures;
 }
 
 type LandingFailureReason = Extract<LandingVerdict, { kind: "failed" }>["reason"];
@@ -2334,9 +2336,10 @@ export function createLanding(deps: LandingDeps): Landing {
   };
   /** The execution of the `convergenceHand` stage, shared by its catches: `failure` says which hand failed. */
   const loggedAs = (failure: string) => ({ logged: ({ error }: Failure) => console.error(`[landing] ${failure}:`, error) });
-  /** ADR 0549 決定3・4: how long the board has been unable to read a PR, and the question about it. */
-  const prReads = createPrReadFailures(deps.db, deps.clock);
-  /** The declared repo of a root's PR, the key of that question: the root's record while its workspace does not resolve. */
+  /** ADR 0553 決定9: measured by PR root, because the other PRs of the repo that can be read would hide the one that cannot (ADR 0549 決定3). */
+  const remoteFailures = deps.remoteFailures ??
+    createRemoteFailures({ db: deps.db, clock: deps.clock, github: deps.github, rechecks: () => [(repo, fell) => landing.recheckPrReads(repo, fell)] });
+  /** The declared repo of a root's PR, the key of the question: the root's record while its workspace does not resolve. */
   const repoOfRoot = (root: string): string | undefined => {
     const workspace = resolvedRoot(getTask(deps.db, root)!);
     return workspace.ok ? workspace.value && issueRepoOf(workspace.value) : recordedDeclaredRepo(deps.db, root) ?? undefined;
@@ -2348,24 +2351,27 @@ export function createLanding(deps: LandingDeps): Landing {
   const gitHubFailed = (pass: GitHubPass, root: string, prNumber: number, cause: unknown) => {
     pass.failed.add(root);
     const repo = repoOfRoot(root);
-    if (repo !== undefined) prReads.failed(root, prNumber, repo, cause);
+    if (repo !== undefined) prReadFailed(root, prNumber, repo, cause);
   };
+  const prReadFailed = (root: string, prNumber: number, repo: string, cause: unknown) =>
+    quietly(() => remoteFailures.failed("prRead", root, repo, `The board's GitHub calls for PR #${prNumber} of ${repo} have failed`, cause), REMOTE_QUESTION);
   /** ADR 0549 決定3: judged once the pass is over, because a later call for the same PR can fail after its state was read. A failure outweighs a read, a
    *  read ends the streak, and a stop only starts its time again. */
   const settleGitHubPass = ({ failed, read, stopped }: GitHubPass) => {
-    for (const root of stopped) if (!failed.has(root)) prReads.reset(root);
-    for (const root of read) if (!failed.has(root)) prReads.read(root, repoOfRoot(root));
+    for (const root of stopped) if (!failed.has(root)) remoteFailures.reset("prRead", root);
+    for (const root of read) if (!failed.has(root)) quietly(() => remoteFailures.over("prRead", root), REMOTE_QUESTION);
   };
   // ADR 0549 決定3: GitHub の側でない失敗の計測、根ごと。`since` は最初の失敗の時の最新の event —— その後に受理された `retry` は計測を戻す
   const landingFailures = new Map<string, FailureStreak & { since: number }>();
   /** 計測と question の手は投げない —— 落ちても tick を落とさない(ADR 0229 決定1)。 */
-  const quietly = (hand: () => void) => {
+  const quietly = (hand: () => void, question = "a PR that keeps failing") => {
     try {
       hand();
     } catch (error) {
-      settleFailure("convergenceHand", error, loggedAs("could not raise or settle the question about a PR that keeps failing"));
+      settleFailure("convergenceHand", error, loggedAs(`could not raise or settle the question about ${question}`));
     }
   };
+  const REMOTE_QUESTION = "failing GitHub calls";
   /** ADR 0549 決定3: 根 `root` の PR の処理が、GitHub の側でない失敗で落ちた。最初の失敗から10分以上で、その根に昇格失敗の question も、同じ原因を持ちうる
    *  registry か workspace の止まりの question も開いていなければ、question を立てる。着地の門は読まない —— 走査は門が閉じていても PR を読む。 */
   const countLandingFailure = (root: string, prNumber: number, cause: unknown) => quietly(() => {
@@ -2940,7 +2946,7 @@ export function createLanding(deps: LandingDeps): Landing {
   ]);
   /** tick の終わりに、もう読まれないか問わなくなった PR の計測を捨て、question を閉じる。 */
   const settleUnwatchedPrs = (requestConvergence: () => void) => {
-    prReads.dropUnwatched(() => new Set(watchedPrs().keys()));
+    quietly(() => remoteFailures.dropUnwatched("prRead", () => new Set(watchedPrs().keys())), REMOTE_QUESTION);
     quietly(() => {
       if (landingFailures.size === 0 && openAskedLandingFailures(deps.db).length === 0) return;
       const asks = rootsAskedOnFailure();
@@ -4476,10 +4482,9 @@ export function createLanding(deps: LandingDeps): Landing {
       // conflict した PR は他の PR の merge を待たせない —— 収束はすべての PR の後に1回。merge された根の突きは決着の口が撃つ(ADR 0482 決定7)
       await catchUps.run();
     },
-    async recheckPrReads(repo) {
+    async recheckPrReads(repo, fell) {
       const { github } = deps;
       if (!github) return;
-      const readable: string[] = [];
       for (const [root, { prNumber, undecided }] of watchedPrs()) {
         const resolved = resolvedRoot(getTask(deps.db, root)!);
         const declared = repoOfRoot(root);
@@ -4511,12 +4516,13 @@ export function createLanding(deps: LandingDeps): Landing {
           if (error instanceof DeclaredRepoMismatchError || error instanceof WorkspaceRepoMismatchError) continue;
           // 断られたのは GitHub が答えたこと
           if (!(error instanceof RunRerunRefusedError)) {
-            throw new Error(`the board still cannot read PR #${prNumber} of ${repo}: ${error instanceof Error ? error.message : String(error)}`);
+            prReadFailed(root, prNumber, repo, error);
+            fell(new Error(`the board still cannot read PR #${prNumber} of ${repo}: ${error instanceof Error ? error.message : String(error)}`));
+            continue;
           }
         }
-        readable.push(root);
+        quietly(() => remoteFailures.over("prRead", root), REMOTE_QUESTION);
       }
-      for (const root of readable) prReads.read(root, repo);
     },
     queueReasonOf: (rootId) => (isQueuedForAutoMerge(deps.db, rootId) ? queueReasons.get(rootId) : undefined),
     protectedBranchRerunSpent(runId) {

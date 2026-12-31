@@ -8,5 +8,5 @@ export default [
   { fn: "startScheduler>loggedEnd", sites: [".then folds"], kind: "outsideStages", reason: "the poll's trigger waits for a poll to end, not for its result (#3711)" },
   { fn: "startScheduler>pollNow", sites: [".catch folds"], kind: "outsideStages", reason: "the poll's trigger, called from an interval (#4029)" },
   { fn: "startScheduler>watchDependencies", sites: ["catch folds"], kind: "outsideStages", reason: "only the 60-second interval checks waiting tasks and retries failed reads on the next tick (ADR 0528 決定7)" },
-  { fn: "startScheduler", sites: [".catch folds"], kind: "outsideStages", reason: "the dependency watch interval logs a failed tick before it can trigger pickup (ADR 0522 決定1)" },
+  { fn: "startScheduler>everyMinute", sites: [".catch folds"], kind: "outsideStages", reason: "the intervals of the dependency watch and of the recheck of failed GitHub reads log a failed tick, and the next one tries again (ADR 0522 決定1)" },
 ] satisfies Exception[];
