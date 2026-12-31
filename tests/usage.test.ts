@@ -181,6 +181,30 @@ it("30分単位のタイムゾーンオフセット(Asia/Kolkata, GMT+5:30)の s
   });
 });
 
+// 2026-12-31 の実画面(claude 2.1.358)。CLI はリセットが翌年のときだけ年を描く。
+const yearScreen = (percent: number, reset = "Jan 7, 2027 at 1pm") =>
+  "  Current session · 2x\n  7% used\n  Resets 4:20pm (Asia/Tokyo) · 2h 21m of 5h\n\n" +
+  `  Current week (all models) · Up to 2x\n  ${percent}% used\n  Resets ${reset} (Asia/Tokyo)\n\n` +
+  `  Current week (Fable)\n  0% used\n  Resets ${reset} (Asia/Tokyo)`;
+
+it.each([0, 1])("年つきの week の Resets は、使用率 %i でも idle や観測不能にせず、書かれた年で読む", (percent) => {
+  const resetsAt = new Date("2027-01-07T04:00:00.000Z");
+  expect(parseUsage(yearScreen(percent), new Date("2026-12-31T04:41:00.000Z"))).toEqual({
+    session: { percent: 7, resetsAt: new Date("2026-12-31T07:20:00.000Z") },
+    week: { percent, resetsAt },
+    fable: { percent: 0, resetsAt },
+  });
+});
+
+it("Resets 行が描かれているのに読めない 0% の week は、idle でなく観測不能にし、その行を理由に載せる(ADR 0076)", () => {
+  const snapshot = parseUsage(yearScreen(0, "2027-01-07 13:00"), new Date("2026-12-31T04:41:00.000Z"));
+  expect(snapshot.week).toBeNull();
+  expect(claudeUsageObservation(snapshot)).toMatchObject({
+    status: "unobservable",
+    reason: 'Claude usage windows are unobservable: could not read "Resets 2027-01-07 13:00 (Asia/Tokyo)"',
+  });
+});
+
 it("week の年境界をまたぐ reset(12月末の now → 1月の resets)は常に未来側の年に丸める", () => {
   const resultText =
     "Current session\r10%used\rResets 9:00am (Asia/Tokyo)\rCurrent week (all models)\r15%used\rResets Jan 3 at 9:00am (Asia/Tokyo)";
