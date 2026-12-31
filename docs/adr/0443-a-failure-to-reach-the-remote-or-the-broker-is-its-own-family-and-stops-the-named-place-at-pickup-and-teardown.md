@@ -1,5 +1,7 @@
 # remote か仲介に届かない失敗は1つの族として型を持ち、pickup と後始末では名前の場所を止める
 
+**Status 追記: 決定2 の pickup と後始末の行き先、決定6 の着地の行き先が変わる —— pickup は Quarantine にせず範囲を外して確かめ直し、後始末は先へ進み、着地の昇格失敗 question は10分続いてから立って、通れば盤面が閉じる([ADR 0553](0553-when-the-board-got-no-answer-from-a-remote-it-keeps-trying-and-closes-its-own-question-and-only-a-known-fault-waits-for-a-human.md) 決定2・3・6・7、2026-12-31、issue #2727)。**
+
 **Status 追記: 決定3 の「catch は包みの中身の型で行き先を分ける」は、分ける手が表に移る —— 門の包みは残り、表が中身の型を読む。挙動は変わらない([ADR 0522](0522-the-destination-of-a-failure-caught-by-an-unattended-process-lives-in-one-table-of-family-by-stage-catches-hand-failures-to-it-and-a-failed-read-declares-what-it-folds.md) 決定5、2026-12-23、issue #5042)。**
 
 2026-11-28 の triage → grilling(issue #3999、#3943 の実装レビューの派生)で決定。ADR 0433 決定2 で、無人の過程の catch の型の無い

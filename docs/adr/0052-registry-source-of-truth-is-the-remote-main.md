@@ -1,5 +1,7 @@
 # 盤面が読む正本はリモートの保護ブランチであり、ホスト上の clone はキャッシュである
 
+**Status 追記: 決定4・5 と根拠4 の「時間で自己回復しない」は外れる —— registry と workspace の fetch の失敗は Quarantine にせず、範囲を外して確かめ直し、10分続けば知らせ、通れば盤面が閉じる。refresh が3点だけで、タイマーを置かないこと(決定2)は変わらない([ADR 0553](0553-when-the-board-got-no-answer-from-a-remote-it-keeps-trying-and-closes-its-own-question-and-only-a-known-fault-waits-for-a-human.md) 決定2〜5、2026-12-31、issue #2727)。**
+
 **Status 追記: registry の到達性の Quarantine は「読めるか」(到達に読み込みと検査を足す)へ広がり、kind は `registryUnreadable` になる。remote の無い盤面にも置き、収束も止める。立てるのは registry の読み込みの1点である([ADR 0403](0403-a-landing-roots-failure-always-reaches-a-human-and-an-unreadable-resource-stops-once-on-its-own-axis.md) 決定5、2026-11-23、issue #3554)。**
 
 **Status 追記: 決定3 の「registry clone は…2つの宣言を持ち、その食い違いも…quarantine する」は消える —— registry clone は workspace にならず、宣言は1つである([ADR 0377](0377-the-registry-clone-is-not-a-workspace-it-is-a-fixed-point-no-workspace-may-overlap-and-the-registry-floor-is-keyed-by-repository-identity.md) 決定1)。同じ決定3 の「宣言と実態のずれ」には、checkout の origin が宣言と別の repo を指すことと、宣言が基準の行を作ったときに覚えた repo と違うことが足され、workspace の網の行き先は宣言 `repo` から決まる([ADR 0378](0378-the-boards-network-destination-for-a-workspace-comes-from-the-declared-repo-and-an-origin-or-a-declaration-that-points-elsewhere-is-a-workspace-quarantine.md) 決定1・3・6)。決定5 のレジストリ到達性の検査には、registry の default branch の検査が加わる(ADR 0377 決定7、2026-11-15、issue #3178)。**

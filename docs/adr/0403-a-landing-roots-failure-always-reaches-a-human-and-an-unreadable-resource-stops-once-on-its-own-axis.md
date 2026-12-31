@@ -1,5 +1,7 @@
 # 着地の根の失敗は必ず人間に届き、読めない資源はその資源の軸で1回だけ止まる
 
+**Status 追記: 決定5 の registry の止まりから、正本に届かない失敗が外れる —— Quarantine を立てず、収束と無人 merge は最後に取れた写しで続ける。読めたが壊れている registry と手元の git の失敗は変わらない([ADR 0553](0553-when-the-board-got-no-answer-from-a-remote-it-keeps-trying-and-closes-its-own-question-and-only-a-known-fault-waits-for-a-human.md) 決定3・5、2026-12-31、issue #2727)。**
+
 **Status 追記: 決定2・4 の境界が決まった —— 着地で名前の場所を止めるのは ref の確認だけで、根の着地のほかの失敗は、名前の場所を指す族でもその根の昇格失敗 question になる。ref の確認で起きた host の失敗と盤面のバグは、どの根の話かが決まる前の確認を除き、どの場所も止めない([ADR 0545](0545-a-landing-stops-a-named-place-only-at-its-ref-check-and-any-other-failure-of-a-roots-landing-asks-on-that-root.md) 決定1・2・5、2026-12-28、issue #3946)。**
 
 **Status 追記: 決定5 の「重複を避ける判定は収束の失敗の境界と poll の catch だけに置く」は、列挙をやめる —— 止まりを立て済みの型を受けた無人の catch はすべて自分の question を足さず、判定は型で行う。後始末はその止まりの受理を待ち、枠を握った後の pickup は todo へ戻す([ADR 0444](0444-an-unattended-catch-adds-no-question-of-its-own-to-a-failure-that-already-stopped-its-resource-and-teardown-waits-for-that-stop.md) 決定1〜4、2026-11-28、issue #4017)。**
