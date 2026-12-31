@@ -411,7 +411,7 @@ export const QUARANTINES = [
     }),
   },
   {
-    // 続く remote の側の失敗(ADR 0553 決定9): 機構だけを借り、何も止めない。値は repo(`issueRepoOf` の綴り)。断言するのは、落ちている用途ごとの
+    // 続く remote の側の失敗(ADR 0553 決定9): 機構だけを借り、何も止めない。値は repo(`issueRepoOf` の綴りから資格情報を除いたもの)。断言するのは、落ちている用途ごとの
     // いつから・何回・最初と最新の原因だけで(呼び出し側が reason に畳む)、原因の所在は言わない
     kind: "remoteFailure",
     scope: "none",
@@ -421,7 +421,8 @@ export const QUARANTINES = [
       purpose:
         `${reason}\n\n` +
         "The board keeps trying, and this question stops nothing by itself. While an issue read fails, the tasks that read GitHub at pickup " +
-        "wait; other tasks are still picked up. While the registry's remote gives no answer, no agent task starts, and completed tasks still land. Answering tries what the board uses this repo for again: if anything still fails the answer is " +
+        "wait, and while a workspace cannot be fetched, the tasks that open it wait; other tasks are still picked up. While the registry's remote " +
+        "gives no answer, no agent task starts, and completed tasks still land. Answering tries what the board uses this repo for again: if anything still fails the answer is " +
         "refused, this question stays open, and the refusal carries that failure. This question closes without an answer once nothing fails " +
         "for this repo.",
       completion_criteria: `the board gets answers from the remote ${repo} again`,

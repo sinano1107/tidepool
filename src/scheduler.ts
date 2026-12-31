@@ -13,7 +13,7 @@ import type { Db } from "./db.js";
 import { releaseMayCarry } from "./declarations.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { getDisplayLanguage } from "./display-language.js";
-import { appendEvent, type EventPayload, latestEventOfTask, type PickupProviderUsage, type ResourceStop, rcaMaterialAnchors } from "./events.js";
+import { appendEvent, type EventPayload, latestEventOfTask, type PickupProviderUsage, type RemoteStop, type ResourceStop, rcaMaterialAnchors } from "./events.js";
 import {
   type EntryExclusion,
   type ExecutionSetting,
@@ -152,6 +152,7 @@ import {
   type WorkspaceConfig,
   type WorkspaceResolver,
 } from "./workspace.js";
+import { createWorkspaceFetchWaits, type WorkspaceFetchWaits } from "./workspace-fetch-waits.js";
 
 export const HOURLY = 60 * 60 * 1000;
 
@@ -365,6 +366,8 @@ export interface Scheduler {
   recheckIssueReads: RemoteRecheck;
   /** registry の remote を待つこと(ADR 0553)。Absent → registry の無い盤面。 */
   registryWait?: RegistryWait;
+  /** pickup の workspace の fetch が remote を待つ場所(ADR 0553 決定2)。 */
+  workspaceFetches: WorkspaceFetchWaits;
 }
 
 /** 読めなかった issue の読み。`head` は読みが止めた task、`owner` は issue を持つ task(head 自身か、その親・レビュー対象・依存の相手の側)。 */
@@ -377,6 +380,7 @@ type HeadSkip =
   | "waits_for_overlapping_root"
   | "waits_for_undelivered_work"
   | "waits_for_dependency"
+  | "waits_for_remote"
   /** A question on the head, or on the task whose text or dependency it needs. */
   | "question_raised"
   /** A stop of the place, or of the task whose repo disagrees. */
@@ -393,8 +397,8 @@ type HeadSkip =
 type GateVerdict<T> = { pass: T } | { skip: "head"; because: HeadSkip } | { skip: "gitHub"; ref: FailedIssueRef; error: unknown } | { skip: "repo"; error: DeclaredRepoMismatchError };
 /** A gate that reads the head's named place. undefined: it lets the head through. */
 type PlaceGate = (named: WorkspaceConfig) => HeadSkip | undefined | Promise<HeadSkip | undefined>;
-/** What stopping a place answers: the stop, or undefined when the session is over. */
-type PlaceStop = ResourceStop | undefined | Promise<ResourceStop | undefined>;
+/** What stopping a place, or waiting for its remote, answers: the stop, or undefined when the session is over. */
+type PlaceStop = ResourceStop | RemoteStop | undefined | Promise<ResourceStop | RemoteStop | undefined>;
 /** 門を通った head が spawn へ運ぶもの。 */
 type TaskGated = { content: Partial<TaskContent>; parentBriefing: ParentBriefing | undefined; entered: EnteredPlace | undefined };
 
@@ -493,7 +497,7 @@ export function startScheduler(deps: {
   /** ADR 0024 / issue #211: 盤面の GitHub 身元。remote 正本を宣言した workspace の
    *  pickup 直前の fetch(ADR 0052 決定2)がこの名義で撃つ。Absent → 盤面が GitHub
    *  身元を持たない宣言なので fetch は匿名で撃つ(ADR 0339 決定2)—— private な remote なら
-   *  そこで失敗し、その workspace の quarantine が人間を呼ぶ。 */
+   *  そこで失敗し、続けば repo の question が人間を呼ぶ(ADR 0553 決定2)。 */
   githubAuth?: GitHubAuth;
   /** ADR 0377 決定4: 盤面の固定点(ADR 0040 の状態パスと registry clone)。pickup の述語が名前の場所との交差を拒み、家の識別子で所属の印を照らす(ADR 0436 決定3)。
    *  Absent → 守る固定点を持たない盤面(テスト盤面の既定形)。 */
@@ -596,9 +600,20 @@ export function startScheduler(deps: {
       settleFailure("pollFailureQuestion", settleErr, { logged: loggedAs("could not settle the poll failure question") });
     }
   };
-  const remoteFailures: RemoteFailures = deps.remoteFailures ?? createRemoteFailures({ db, clock, github, rechecks: () => [recheckIssueReads, ...(registryWait ? [registryWait.recheck] : [])] });
-  /** 候補の最初の1つ: 開いた quarantine が外さない、始められる task。代理サーバの停止は見ない。`blockingRoot` は git を読むので、poll の頭は渡さない。 */
-  const startableHead = (blockingRoot?: BlockingRootOf) => nextSlotTask(db, workspace?.name, worker.id, auditorName, quarantineStops(db), undefined, blockingRoot, interviewerName);
+  const remoteFailures: RemoteFailures = deps.remoteFailures ?? createRemoteFailures({ db, clock, github, rechecks: () => [recheckIssueReads, workspaceFetches.recheck, ...(registryWait ? [registryWait.recheck] : [])] });
+  /** pickup を1回撃つ。走っている poll は、待ちが解ける前の停止を読んでいることがあるので、その終わりの後に自分の1回を撃つ。 */
+  const ownPoll = async () => {
+    while ((await rerunPoll()) === IN_FLIGHT);
+  };
+  const workspaceFetches = createWorkspaceFetchWaits({
+    db, clock, githubAuth, remoteFailures, defaultWorkspaceName: workspace?.name, pollNow,
+    resolve: () => buildWorkspaceResolver(resolveWorkspace, workspace),
+    polling: () => inFlight,
+    poll: ownPoll,
+    stopped: () => stopped,
+  });
+  /** 候補の最初の1つ: 開いた quarantine も、remote を待つ workspace の fetch も外さない、始められる task。代理サーバの停止は見ない。`blockingRoot` は git を読むので、poll の頭は渡さない。 */
+  const startableHead = (blockingRoot?: BlockingRootOf) => nextSlotTask(db, workspace?.name, worker.id, auditorName, placeStops(), undefined, blockingRoot, interviewerName);
   const registryWait = registryAvailability && createRegistryWait({
     db,
     clock,
@@ -607,10 +622,7 @@ export function startScheduler(deps: {
     remoteFailures,
     // 閉じた根に塞がれた子は始められない(ADR 0265 決定6)ので、registry を待つものに数えない
     startable: () => startableHead(blockingRootOf(db, buildWorkspaceResolver(resolveWorkspace, workspace))) !== undefined,
-    // 走っている poll は待ちの間に門で返るので、その終わりの後に自分の1回を撃つ
-    poll: async () => {
-      while ((await rerunPoll()) === IN_FLIGHT);
-    },
+    poll: ownPoll,
     pollNow,
     stopped: () => stopped,
   });
@@ -646,9 +658,11 @@ export function startScheduler(deps: {
     return read;
   }
   const resumeTimer = createResumeTimers(clock, pollNow);
-  /** task を外す停止の全部: 開いた quarantine と、代理サーバ。 */
+  /** 代理サーバのほかの、task を外す停止: 開いた quarantine と、remote を待つ workspace の fetch。 */
+  const placeStops = () => [...quarantineStops(db), ...workspaceFetches.stops()];
+  /** task を外す停止の全部。 */
   const taskStops = () => [
-    ...quarantineStops(db),
+    ...placeStops(),
     ...proxiedServerStops(db, proxied, { defaultWorkspaceName: workspace?.name, defaultAgentName: worker.id, auditorName, interviewerName }),
   ];
 
@@ -722,9 +736,9 @@ export function startScheduler(deps: {
     return taskIssueRef(db, task.id, number, place);
   }
 
-  /** The executions of `placeQuarantine` and `guidedPlaceQuarantine`, for every stage of the pickup that names them. They stop the place the
-   *  gate's wrapper carries, else `at`; with neither, no place failed and the failure goes on to the next catch. Neither writes once the
-   *  session is over (`live`, #1973). */
+  /** The executions of `placeQuarantine`, `guidedPlaceQuarantine` and `waitForRemote`, for every stage of the pickup that names them. They stop the
+   *  place the gate's wrapper carries, else `at`, or wait for its remote; with neither, no place failed and the failure goes on to the next catch.
+   *  None of them writes once the session is over (`live`, #1973). */
   const stopPlace = (at?: WorkspaceConfig, live: () => boolean = () => true) => {
     const failed = ({ error, place = at }: Failure): WorkspaceConfig => {
       if (!place) throw error;
@@ -736,8 +750,15 @@ export function startScheduler(deps: {
         return live() ? quarantineWorkspace(db, place.name, failure.error, clock.now()) : undefined;
       },
       guidedPlaceQuarantine: (failure: Failure): PlaceStop => quarantineWithRepoAccessGuidance(db, github, failed(failure), failure.error, () => clock.now(), live),
+      waitForRemote: (failure: Failure): PlaceStop => {
+        const place = failed(failure);
+        return live() ? workspaceFetches.failed(place, failure.cause) : undefined;
+      },
     };
   };
+
+  /** Before the slot: why the head is passed over once `stop` is in place. */
+  const skipFor = (stop: ResourceStop | RemoteStop | undefined): HeadSkip => (stop && "waits_for" in stop ? "waits_for_remote" : "stop_recorded");
 
   /** `setting` は selector が pickup の瞬間に選んだ実行設定(ADR 0110 決定3)。
    *  adapter へそのまま運ぶ —— spawn 側で解決し直すと、除外の文脈を持たない再解決が
@@ -779,9 +800,9 @@ export function startScheduler(deps: {
     const sessionId = latestEventOfTask(db, picked.id, "task_picked_up")!.id;
     // slot を握った後の一撃は後始末の手 —— 投げれば落ちた後始末(ADR 0294 決定3 / ADR 0342 決定6)
     const oneShot = (...steps: TeardownAction[]) => () => void runTeardownSteps({ db, clock, slot }, picked.id, ...steps);
-    // ADR 0274: 資源の Quarantine が止めた pickup は失敗にせず、`todo` へ戻して後始末を通す
+    // ADR 0274 / ADR 0553 決定2: 資源の Quarantine か remote の待ちが止めた pickup は失敗にせず、`todo` へ戻して後始末を通す
     // 停止が無い(準備の失敗が session の終わった後に届いた、#1973)なら一撃も無い
-    const stopped = (stop: ResourceStop | undefined) => stop && oneShot(() => onPickupStopped(picked.id, sessionId, { kind: "pickup_stopped", ...stop }));
+    const stopped = (stop: ResourceStop | RemoteStop | undefined) => stop && oneShot(() => onPickupStopped(picked.id, sessionId, { kind: "pickup_stopped", ...stop }));
     let line: { checkout: string; tip: string; passed: Omit<Extract<EventPayload, { kind: "instruction_line_passed" }>, "kind"> } | undefined;
     try {
       // 呼び手には pickupTask が書いた task_picked_up の id を渡す —— shadow 行はこの event に乗る(ADR 0319 決定1)
@@ -808,8 +829,8 @@ export function startScheduler(deps: {
         // actionable repair question and no other task aimed at this workspace
         // gets picked up meanwhile; the picked task returns to todo the same
         // way (ADR 0274).
-        // ADR 0052 / issue #211: remote 正本の宣言と実態のずれ、そしてその refresh の
-        // 失敗も同じ行き先 —— どれも特定 workspace の性質なので資源単位で止まる
+        // ADR 0052 / issue #211: remote 正本の宣言と実態のずれも同じ行き先 —— 特定 workspace の性質なので資源単位で止まる。
+        // refresh が remote から答えを得られないだけなら止めず、その場所を開く task が待つ(ADR 0553 決定2)
         // ADR 0067 決定2: 失敗した**瞬間**だけが repo アクセスの修復の契機である ——
         // 通れば quarantine すら立たず、直せなければ案内込みで quarantine に落ちる
         // ADR 0329 追記 決定7・8: 走る場所を開く前に、task が開く場所すべての一覧を撃つ。落ちた場所の名前で止まる。
@@ -1031,8 +1052,7 @@ export function startScheduler(deps: {
       return { skip: "head", because: "waits_for_dependency" };
     } catch (err) {
       if (state.ref) return { skip: "gitHub", ref: state.ref, error: err };
-      await settleFailure("pickupPlaceRead", err, stopPlace(state.place));
-      return { skip: "head", because: "stop_recorded" };
+      return { skip: "head", because: skipFor(await settleFailure("pickupPlaceRead", err, stopPlace(state.place))) };
     }
   }
 
@@ -1121,7 +1141,7 @@ export function startScheduler(deps: {
 
   /** 入口を通った head の名前の場所で `read` を読み、head を外すならその理由を返す。名前が registry から消えていればその名前を Quarantine にして外す。
    *  読めなければ、入口の他の項と同じく修復案内つきの workspace の Quarantine にして外す —— 内容を比べられないのは名前の場所の資源の故障で
-   *  (ADR 0492 決定1)、盤面全体の pickup を止めない。どの失敗がそうなるかは表の `pickupPlaceRead`。 */
+   *  (ADR 0492 決定1)、盤面全体の pickup を止めない。remote の側の失敗なら、Quarantine にせずその場所を待つ(ADR 0553 決定2)。どの失敗がそうなるかは表の `pickupPlaceRead`。 */
   async function skipAtPickupPlace(head: Task, entered: EnteredPlace | undefined, read: PlaceGate): Promise<HeadSkip | undefined> {
     const resolve = buildWorkspaceResolver(resolveWorkspace, workspace);
     if (!resolve) return undefined;
@@ -1130,8 +1150,7 @@ export function startScheduler(deps: {
     try {
       return await read(entered ? enteredAt(entered, named) : named);
     } catch (err) {
-      await settleFailure("pickupPlaceRead", err, stopPlace(named));
-      return "stop_recorded";
+      return skipFor(await settleFailure("pickupPlaceRead", err, stopPlace(named)));
     }
   }
 
@@ -1413,7 +1432,7 @@ export function startScheduler(deps: {
         nextSlotTask(db, workspace?.name, worker.id, auditorName, stops, excludedTasks, blockingRoot, interviewerName, gitHubUnreadable);
       /** この poll で head を進める1手。走れる行が尽きても registry が未検査なら、代理サーバだけが外す行を歩かせる —— 停止の元の付与は、検査が
        *  fetch するまで古い。普通の head と同じ順(Throttle の観測 → registry)で着き、検査の後にまだ外れていれば拾わない。 */
-      const nextHead = () => headUnder(stopped) ?? (registryWait && !registryChecked ? headUnder(quarantineStops(db)) : undefined);
+      const nextHead = () => headUnder(stopped) ?? (registryWait && !registryChecked ? headUnder(placeStops()) : undefined);
       let head = nextHead();
       const observedProviders = new Map<Provider, ProviderUsageObservation>();
       // Provider ごとの、この poll の最後の判定(ADR 0550 決定3)。選んだ Provider の最後の判定は、通した判定になる
@@ -1745,6 +1764,8 @@ export function startScheduler(deps: {
   const cancelWatch = everyMinute("dependency watch", watchDependencies);
   const cancelRecheck = everyMinute("recheck of failed GitHub reads", recheckRemoteFailures);
   const cancelRegistryRecheck = everyMinute("recheck of the registry remote", recheckRegistry);
+  // issue の読みと別の間隔にする —— 答えない remote を待つ間も、読み直しは遅れない
+  const cancelFetchRecheck = everyMinute("recheck of failed workspace fetches", workspaceFetches.recheckAll);
   const cancel = clock.setInterval(pollNow, HOURLY);
   return {
     stop: () => {
@@ -1753,6 +1774,7 @@ export function startScheduler(deps: {
       cancelRegistryRecheck();
       cancelWatch();
       cancelRecheck();
+      cancelFetchRecheck();
       resumeTimer.cancel();
     },
     pollNow,
@@ -1761,5 +1783,6 @@ export function startScheduler(deps: {
     rerunPoll,
     recheckIssueReads,
     registryWait,
+    workspaceFetches,
   };
 }

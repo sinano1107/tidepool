@@ -1,4 +1,4 @@
-import { renameSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { GitHubAuth } from "../src/github-auth.js";
@@ -83,21 +83,19 @@ it("保護ブランチが無い停止は落ちた項を名指し、修復回答�
 });
 
 // 旧: 名前の場所の main を手で戻してから答えた。ADR 0373 決定1 の後は手の reset も動いた ref で、出口は自分の clone から origin へ push すること(text A12 の H9)
-it.each(["ahead", "diverged", "unreachable"])("remote 正本の %s は停止と回答で同じ項が拒み、復元後の回答だけが次の pickup を通す(ADR 0329 決定10・14、ADR 0373 決定16)", async (fault) => {
+// remote に届かない失敗は止まりにならず、盤面が確かめ直す(ADR 0553 決定2、workspace-fetch-wait.test.ts)
+it.each(["ahead", "diverged"])("remote 正本の %s は停止と回答で同じ項が拒み、復元後の回答だけが次の pickup を通す(ADR 0329 決定10・14、ADR 0373 決定16)", async (fault) => {
   const { workspace, publish } = await makeRemoteBackedWorkspace("sandbox");
   t = await bootTidepool({ workspace });
-  if (fault === "unreachable") renameSync(workspace.repo!, `${workspace.repo}-saved`);
-  else {
-    commitOn(workspace.path, "local.txt", "local only\n", "unpublished local commit");
-    if (fault === "diverged") publish("remote.txt", "remote only\n", "remote commit");
-  }
+  commitOn(workspace.path, "local.txt", "local only\n", "unpublished local commit");
+  if (fault === "diverged") publish("remote.txt", "remote only\n", "remote commit");
   const task = await registerWork(t, `repair ${fault}`);
   await t.clock.advance(HOUR);
   const stops = async () => (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json.filter((e: any) => e.kind === "pickup_stopped");
   await vi.waitFor(async () => expect(await stops()).toHaveLength(1));
   const reason = (await stops())[0].payload.reason;
   const check = reason.split("The check that failed: ")[1];
-  expect(check).toContain(fault === "unreachable" ? "can be fetched" : "can be checked out");
+  expect(check).toContain("can be checked out");
   const question = await servedQuarantineQuestion(t, "workspace", workspace.name);
   const answer = () => api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["repaired"] });
   const refused = await answer();
@@ -105,15 +103,12 @@ it.each(["ahead", "diverged", "unreachable"])("remote 正本の %s は停止と�
   expect(refused.json.error).toContain(`The check that failed: ${check}`);
   expect(t.worker.started.map((s) => s.id)).not.toContain(task.id);
 
-  if (fault === "unreachable") renameSync(`${workspace.repo}-saved`, workspace.repo!);
-  else {
-    // 名前の場所の ref は動かさず、自分の clone で名前の場所の commit を origin の main に入れて push する
-    const clone = await tempDir("tidepool-own-clone-");
-    git(clone, "clone", "--quiet", workspace.repo!, ".");
-    git(clone, "fetch", "--quiet", workspace.path, "main:named-main");
-    git(clone, "merge", "--quiet", "--no-edit", "named-main");
-    git(clone, "push", "--quiet", "origin", "main");
-  }
+  // 名前の場所の ref は動かさず、自分の clone で名前の場所の commit を origin の main に入れて push する
+  const clone = await tempDir("tidepool-own-clone-");
+  git(clone, "clone", "--quiet", workspace.repo!, ".");
+  git(clone, "fetch", "--quiet", workspace.path, "main:named-main");
+  git(clone, "merge", "--quiet", "--no-edit", "named-main");
+  git(clone, "push", "--quiet", "origin", "main");
   expect((await answer()).status).toBe(200);
   await runNow(t, task.id);
   await vi.waitFor(() => expect(t.worker.started.map((s) => s.id)).toContain(task.id));

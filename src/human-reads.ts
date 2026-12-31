@@ -23,7 +23,7 @@ import { getProviderUsage } from "./throttle.js";
 import { listLog } from "./triage.js";
 import { tryRead } from "./unattended-failure.js";
 import type { PendingReclaim } from "./watchdog.js";
-import type { AllowlistRefusalSummary, WaitedFor, WireContract } from "./wire-contract.js";
+import type { AllowlistRefusalSummary, WaitedFor, WaitedQuestion, WaitedRemote, WireContract } from "./wire-contract.js";
 import { arrivedAtForkSource, buildWorkspaceResolver, dependencyWorkOnItsWay, humanWorkbenchDisplay, resolveWorkspacesBaseDir, undeliveredAtStart, type WorkspaceConfig } from "./workspace.js";
 
 /** 口が欄を返さないこと(ADR 0525 決定1)か、返す欄に説明が無いこと(決定8)の出所: そう決めた ADR の番号か、どうするかを決める issue の番号。 */
@@ -54,7 +54,7 @@ export type WaitReadDeps = Pick<
 /** 行ごとでなく盤面で1つの、一覧の入力: pickup の候補になりうる行、開いている停止、実行設定の判定、pickup で GitHub を読む行の全部が待つもの。 */
 interface PickupWaits {
   candidates: ReadonlySet<string>;
-  stops: TaskStop[];
+  stops: TaskStop<WaitedQuestion | WaitedRemote>[];
   /** 代理サーバの停止。registry を読むので、要る行が現れるまで読まない。 */
   proxied: () => ReturnType<typeof proxiedServerStops>;
   execution: ReturnType<typeof executionWaits>;
@@ -65,20 +65,21 @@ const NO_PICKUP_WAITS: PickupWaits = { candidates: new Set(), stops: [], proxied
 /** 停止を行に当てる式が、空の workspace と assignee を解く既定。 */
 const stopDefaults = ({ workspace, defaultAgentName, auditorName, interviewerName }: WaitReadDeps) => ({ defaultWorkspaceName: workspace?.name, defaultAgentName, auditorName, interviewerName });
 
-/** issue の読みが落ちている間(ADR 0328 決定7 / ADR 0553 決定3)と「gh の版」の question が開いている間、pickup は GitHub を読む task を拾えない。どちらの question も pickup の門ではなく、
+/** 落ちている workspace の fetch は、その場所を開く行を外す(ADR 0553 決定3)。issue の読みが落ちている間(ADR 0328 決定7 / ADR 0553 決定3)と「gh の版」の question が開いている間、pickup は GitHub を読む task を拾えない。どちらの question も pickup の門ではなく、
  *  次の poll は1度は試す(ADR 0328 決定3・ADR 0402 決定3)—— 読むのは表示と Pickable head だけである。 */
 function pickupWaits(deps: WaitReadDeps, now = deps.clock.now()): PickupWaits {
-  const { db, workspace, taskExecutionCandidates, queueFailuresJson } = deps;
+  const { db, workspace, taskExecutionCandidates } = deps;
+  const { issueReads = [], workspaceFetches = [] } = deps.queueFailuresJson();
   let proxied: ReturnType<typeof proxiedServerStops> | undefined;
   const ghVersion = openQuarantineQuestion(db, "ghVersion", null);
   return {
     candidates: pickupCandidateIds(db),
-    stops: quarantineStops(db),
+    stops: [...quarantineStops(db), ...workspaceFetches],
     proxied: () => (proxied ??= proxiedServerStops(db, deps, stopDefaults(deps))),
     execution: executionWaits(db, taskExecutionCandidates, workspace?.name, now),
     gitHub: [
       ...(ghVersion ? [{ kind: "question" as const, question_id: ghVersion.id, quarantine: "ghVersion" as const }] : []),
-      ...(queueFailuresJson().issueReads ?? []),
+      ...issueReads,
     ],
   };
 }
@@ -145,7 +146,7 @@ function rankOf(waited: WaitedFor): number {
     case "execution":
       return EXECUTION;
     case "undelivered":
-    case "github":
+    case "remote":
       return waited.question_id !== null ? NEEDS_HUMAN : PASSES;
     case "issue":
       return PASSES;

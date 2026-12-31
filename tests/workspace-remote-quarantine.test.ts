@@ -38,26 +38,6 @@ async function quarantineReason(board: Tidepool, workspace: string): Promise<str
   return (await servedQuarantineQuestion(board, "workspace", workspace))?.purpose;
 }
 
-// ADR 0052 決定5: 一般 workspace の fetch 失敗は**既存の workspace quarantine に乗る**
-// —— その workspace のタスクだけが止まればよく、資源単位の原則がそのまま適用できる。
-// 狭められないのは registry の側だけである(あらゆる spawn の入力だから)。
-it("remote 正本を宣言した workspace の refresh が失敗すると、その workspace が quarantine に落ちる", async () => {
-  const { workspace } = await makeRemoteBackedWorkspace("sandbox");
-  // remote は宣言どおり張られているが届かない = credential の失効やホスティング障害
-  workspace.repo = "/nonexistent/workspace-remote";
-  git(workspace.path, "remote", "set-url", "origin", workspace.repo);
-
-  t = await bootTidepool({ workspace });
-  await registerWork(t, "needs the remote");
-  await t.clock.advance(HOUR);
-
-  // spawn はされていない: 古いままの checkout で走らせるより止まるほうを選ぶ
-  expect(t.worker.started).toEqual([]);
-  expect(await questionTitles(t)).toEqual([
-    expect.stringContaining("workspace sandbox needs human attention"),
-  ]);
-});
-
 // ADR 0052 決定3 の対偶: 宣言は clone を覗いた推測ではないので、宣言と実態がずれた
 // ときに**どこかが赤くならなければならない**。推測(remote の有無で毎回切り替える)
 // なら remote が失われた瞬間に古い挙動へ静かに戻り、どこも赤くならない —— それが
@@ -108,8 +88,8 @@ it("repo を宣言していないのに clone に remote がある workspace は
 
 // ADR 0093 決定7: 仲介が token を出せない(不達 / user token 失効 / 5xx)ことは
 // 「GitHub が遠い」の一形態であって、盤面側に新しい失敗の資源も語彙も作らない ——
-// fetch できない workspace として、上と**同じ** quarantine に落ちる。
-it("仲介が installation token を出せない workspace は、fetch 失敗と同じ quarantine に落ちる", async () => {
+// fetch できない workspace と**同じ**に remote を待つ(ADR 0553 決定2)。
+it("仲介が installation token を出せない workspace は、fetch の失敗と同じく question を立てずに remote を待つ", async () => {
   const { workspace } = await makeRemoteBackedWorkspace("sandbox");
   // 宣言も remote も正しく github.com を指す = token が要る形。仲介が断るので
   // fetch は撃たれる前に止まる(実ネットワークへは出ない)
@@ -127,15 +107,13 @@ it("仲介が installation token を出せない workspace は、fetch 失敗と
 
   t = await bootTidepool({ workspace, githubAuth: new GitHubAuth(tokenFile, broker.url) });
   await registerWork(t, "needs a token for the remote");
-  await t.clock.advance(HOUR);
 
+  // 人間が読む理由に仲介の断り方が残る
+  await vi.waitFor(async () => expect((await api(t.baseUrl, "GET", "/api/queue")).json.tasks[0].waiting_on).toEqual([
+    expect.objectContaining({ kind: "remote", repo: "acme/sandbox", cause: expect.stringContaining("invalid_user_token") }),
+  ]));
   expect(t.worker.started).toEqual([]);
-  expect(await questionTitles(t)).toEqual([
-    expect.stringContaining("workspace sandbox needs human attention"),
-  ]);
-  // 人間が読む理由に仲介の断り方が残る —— #423 が案内文(再ログインのコマンド)を
-  // 足すまでの間、診断できる材料はこれである
-  expect(await quarantineReason(t, "sandbox")).toContain("invalid_user_token");
+  expect(await questionTitles(t)).toEqual([]);
 });
 
 // ADR 0093 決定7 の完了側: token の取得は `releaseWorkspace` の手前で await されるが、

@@ -1,5 +1,5 @@
 /** 続く失敗の計測と10分の線(ADR 0553 決定8)と、remote の側の失敗を repo ごとに1枚の question にまとめて閉じる手(同 決定9)。計測は memory だけ。
- *  続く poll の失敗・issue の読み・PR の読み・PR の処理・着地・registry の読み直しが、同じ計測と線を使う。 */
+ *  続く poll の失敗・issue の読み・workspace の fetch・PR の読み・PR の処理・着地・registry の読み直しが、同じ計測と線を使う。 */
 import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import type { GitHubClient } from "./github.js";
@@ -7,7 +7,7 @@ import { addRemoteFailureRepair, openQuarantineQuestion, openQuarantineValues, r
 import { parseGitHubRepo, repairRepoAccess } from "./repo-access.js";
 import { settleQuestionAsObserved } from "./tasks.js";
 import { loggedAs, settleFailure, tryRead } from "./unattended-failure.js";
-import type { WaitedFor } from "./wire-contract.js";
+import type { WaitedRemote } from "./wire-contract.js";
 
 /** 失敗が成功を挟まずこれだけ続いたら question を立てる(ADR 0294 決定2)。 */
 export const FAILURE_QUESTION_AFTER = 10 * 60 * 1000;
@@ -33,8 +33,8 @@ export const isPastQuestionLine = ({ first, latest }: FailureStreak, at = latest
 export const describeStreak = (failed: string, { first, latest, count }: FailureStreak): string =>
   `${failed} ${count} times since ${first.at.toISOString()} with no success in between.\n\nFirst failure: ${first.message}\n\nLatest failure: ${latest.message}`;
 
-/** remote を使う用途。対象は、issue の読みなら repo、PR の読みなら PR の根。registry の対象は1つだけ。 */
-type RemoteUse = "issueRead" | "prRead" | "registry";
+/** remote を使う用途。対象は、issue の読みなら repo、pickup の workspace の fetch なら workspace の名前、PR の読みなら PR の根。registry の対象は1つだけ。 */
+type RemoteUse = "issueRead" | "workspaceFetch" | "prRead" | "registry";
 
 /** `repo` の用途を全部確かめ直す。落ちたものを1つずつ `fell` へ渡す —— `fell` が投げれば、残りは確かめない。最後まで確かめられなければ(盤面の停止など)投げる。 */
 export type RemoteRecheck = (repo: string, fell: (failure: Error) => void) => Promise<void>;
@@ -43,18 +43,20 @@ export type RemoteRecheck = (repo: string, fell: (failure: Error) => void) => Pr
 export interface RemoteFailures {
   /** 用途が remote の側で落ちた。10分続けば、`repo` の question に載せる。`failed` は、本文で「何回」の前に置く句。 */
   failed(use: RemoteUse, target: string, repo: string, failed: string, cause: unknown): void;
+  /** 盤面が選んだ間隔で次の本番を待つ用途は、まだ落ちている(ADR 0553 決定4)。失敗に数えず、今10分続いていれば question に載せる。 */
+  stillFailing(use: RemoteUse, target: string): void;
   /** 本物の通信が通ったか、対象が無くなった: 計測から外す。`repo` に落ちている用途が残っていなければ、question を回答なしで閉じる。 */
   over(use: RemoteUse, target: string): void;
   /** 用途を試さなかった: 時間と回数だけを戻す。通るまで、落ちている用途には数えたまま。 */
   reset(use: RemoteUse, target: string): void;
-  /** 盤面が選んだ間隔だけ本番を待っている: 失敗は数えず、今で10分続いていれば question に載せる。 */
-  stillFailing(use: RemoteUse, target: string): void;
   /** 用途がいつから落ちているかと、最新の原因。続いた時間が無ければ undefined。 */
   waitOf(use: RemoteUse, target: string): { since: string; cause: string } | undefined;
   /** 落ちている用途のうち `watched` に無い対象は、もう使われない。落ちている用途が無ければ `watched` を呼ばない。 */
   dropUnwatched(use: RemoteUse, watched: () => ReadonlySet<string>): void;
   /** 落ちている issue の読みを、待つ行に載せる形で。 */
-  issueReadWaits(): Extract<WaitedFor, { kind: "github" }>[];
+  issueReadWaits(): WaitedRemote[];
+  /** 落ちている workspace の fetch を、待つ行に載せる形で。落ちていないか、数え直しの途中なら無い。 */
+  workspaceFetchWait(workspace: string): WaitedRemote | undefined;
   /** `repo` の question への回答の検査: 1つでも落ちれば、その原因で投げる。 */
   recheck(repo: string): Promise<void>;
   /** 起動の前から開いている question の repo を確かめ直し、落ちた用途が無ければ閉じる(ADR 0553 決定10)。確かめられなかった repo は次の呼び出しに残す。投げない。 */
@@ -64,7 +66,8 @@ export interface RemoteFailures {
 /** 計測1つに、`rechecks` は用途の持ち主の確かめ直しを全部並べる(呼ぶのは確かめ直す時)。 */
 export function createRemoteFailures({ db, clock, github, rechecks }: { db: Db; clock: Clock; github?: GitHubClient | null; rechecks: () => RemoteRecheck[] }): RemoteFailures {
   /** 落ちている用途。`streak` の無いものは、試さずに待った後でまだ通っていない。`listed` は、開いている question の本文に載っていること。 */
-  const failing = new Map<string, { use: RemoteUse; target: string; repo: string; failed: string; streak?: FailureStreak; listed: boolean }>();
+  type Failing = { use: RemoteUse; target: string; repo: string; failed: string; streak?: FailureStreak; listed: boolean };
+  const failing = new Map<string, Failing>();
   /** question が開いていて、確かめ直しが済んでいない repo: 起動の前から開いているか、回答の検査が途中で切れた。計測が空でも、通っているとは言えない。 */
   const unchecked = new Set(openQuarantineValues(db, "remoteFailure") as string[]);
   /** 回答の検査が走っている repo —— 答えている途中の question を盤面が閉じない。 */
@@ -129,6 +132,9 @@ export function createRemoteFailures({ db, clock, github, rechecks }: { db: Db; 
     }
   };
   let resuming: Promise<void> | undefined;
+  const isListed = (known: Failing) => known.listed && openQuarantineQuestion(db, "remoteFailure", known.repo) !== undefined;
+  const waited = ({ repo }: Failing, streak: FailureStreak, reason: WaitedRemote["reason"]): WaitedRemote =>
+    ({ kind: "remote", reason, repo, since: streak.first.at.toISOString(), cause: streak.latest.message, question_id: openQuarantineQuestion(db, "remoteFailure", repo)?.id ?? null });
 
   return {
     failed(use, target, repo, failed, cause) {
@@ -137,18 +143,18 @@ export function createRemoteFailures({ db, clock, github, rechecks }: { db: Db; 
       if (failing.has(key) && failing.get(key)!.repo !== repo) forget(key);
       const known = failing.get(key);
       const streak = extendStreak(known?.streak, cause, clock.now());
-      const listed = known?.listed === true && openQuarantineQuestion(db, "remoteFailure", repo) !== undefined;
+      const listed = known !== undefined && isListed(known);
       failing.set(key, { use, target, repo, failed, streak, listed });
       if (!listed && isPastQuestionLine(streak)) write(repo);
+    },
+    stillFailing(use, target) {
+      const known = failing.get(keyOf(use, target));
+      if (known?.streak && !isListed(known) && isPastQuestionLine(known.streak, clock.now())) write(known.repo);
     },
     over: (use, target) => forget(keyOf(use, target)),
     reset(use, target) {
       const known = failing.get(keyOf(use, target));
       if (known) Object.assign(known, { streak: undefined, listed: false });
-    },
-    stillFailing(use, target) {
-      const known = failing.get(keyOf(use, target));
-      if (known?.streak && !known.listed && isPastQuestionLine(known.streak, clock.now())) write(known.repo);
     },
     waitOf(use, target) {
       const streak = failing.get(keyOf(use, target))?.streak;
@@ -160,12 +166,11 @@ export function createRemoteFailures({ db, clock, github, rechecks }: { db: Db; 
       const targets = watched();
       for (const [key, { target }] of known) if (!targets.has(target)) forget(key);
     },
-    issueReadWaits: () =>
-      [...failing.values()].flatMap(({ use, repo, streak }) =>
-        use === "issueRead" && streak
-          ? [{ kind: "github" as const, repo, since: streak.first.at.toISOString(), cause: streak.latest.message, question_id: openQuarantineQuestion(db, "remoteFailure", repo)?.id ?? null }]
-          : [],
-      ),
+    issueReadWaits: () => [...failing.values()].flatMap((known) => (known.use === "issueRead" && known.streak ? [waited(known, known.streak, "issue_read")] : [])),
+    workspaceFetchWait(workspace) {
+      const known = failing.get(keyOf("workspaceFetch", workspace));
+      return known?.streak && waited(known, known.streak, "workspace_fetch");
+    },
     async recheck(repo) {
       answering.add(repo);
       let passed = false;

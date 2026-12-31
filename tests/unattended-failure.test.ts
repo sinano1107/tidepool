@@ -81,7 +81,7 @@ it("slot を握った後の pickup の門が受けた失敗の行き先と出所
   expect(column("pickupGate")).toEqual([
     "名前の場所の側の失敗: placeQuarantine(決定 0433 決定4)",
     "git の道具の失敗: guidedPlaceQuarantine(決定 0433 決定3)",
-    "remote の側の失敗: guidedPlaceQuarantine(決定 0443 決定2)",
+    "remote の側の失敗: waitForRemote(決定 0553 決定2)",
     "host の失敗: passOn(決定 0433 決定5)",
     "上限を超える写し: passOn(決定 0477 決定3)",
     "止まりを立て済みの失敗: passOn(決定 0444 決定3)",
@@ -115,7 +115,7 @@ it("準備が受けた失敗の行き先と出所", () => {
   expect(column("pickupPreparation")).toEqual([
     "名前の場所の側の失敗: placeQuarantine(決定 0443)",
     "git の道具の失敗: guidedPlaceQuarantine(決定 0433 決定3)",
-    "remote の側の失敗: guidedPlaceQuarantine(決定 0443 決定2)",
+    "remote の側の失敗: waitForRemote(決定 0553 決定2)",
     "host の失敗: passOn(決定 0433 決定5)",
     "上限を超える写し: passOn(決定 0477 決定3)",
     "止まりを立て済みの失敗: passOn(決定 0444 決定3)",
@@ -179,7 +179,7 @@ it.each<[Stage, string, Record<string, string>, string]>([
     "どの族にも属さない失敗": "guidedPlaceQuarantine(写し #5081)",
   }, "guidedPlaceQuarantine"],
   ["pickupPlaceRead", "入口を通った head の名前の場所の読み", {
-    "remote の側の失敗": "guidedPlaceQuarantine(決定 0443 決定2)",
+    "remote の側の失敗": "waitForRemote(決定 0553 決定2)",
     "git の道具の失敗": "guidedPlaceQuarantine(写し #5081)",
     "host の失敗": "guidedPlaceQuarantine(写し #5081)",
     "止まりを立て済みの失敗": "passOn(決定 0444 決定4)",
@@ -220,6 +220,10 @@ it.each<[Stage, string, Record<string, string>, string]>([
     "宣言と実態のずれ": "countFailure(写し #4091)",
     "どの族にも属さない失敗": "countFailure(決定 0328 決定3)",
   }, "countFailure"],
+  ["workspaceFetchRecheck", "pickup の fetch が待つ remote の確かめ直し", {
+    "remote の側の失敗": "countFailure(決定 0553 決定4)",
+    "どの族にも属さない失敗": "pickUpAgain(決定 0553 決定4)",
+  }, "pickUpAgain"],
   ["poll", "poll の catch", {
     "host の失敗": "pollFailure(決定 0294 決定1)",
     "止まりを立て済みの失敗": "pollFailure(決定 0403 決定5)",
@@ -632,6 +636,7 @@ it("門の包みは中身の族で行き先が決まり、行き先の実行は�
   const settled = settleFailure("pickupPreparation", wrapped, {
     raisedStop: () => "raisedStop",
     guidedPlaceQuarantine: () => "guided",
+    waitForRemote: () => "waits",
     placeQuarantine: (failure) => failure,
   });
 

@@ -173,8 +173,8 @@ function registerRowRefusal(db: Db, task: Task, refusal: RowRefusal, now: Date):
   return { kind: "row_refused", ...refusal };
 }
 
-/** 資源の停止で worker が1度も走らなかった pickup を、位置を変えずに `todo` へ戻す一撃(ADR 0274 決定3・4 / ADR 0333 決定1)。
- *  呼び手が Quarantine を登録し、停止の門がその資源で task を外せなければ、列挙の不整合を failure question にする(ADR 0368 決定1・2)。
+/** 資源の停止か remote の待ちで worker が1度も走らなかった pickup を、位置を変えずに `todo` へ戻す一撃(ADR 0274 決定3・4 / ADR 0333 決定1)。
+ *  呼び手が Quarantine を登録するか、Quarantine を立てずに remote の待ちを始め(ADR 0553 決定3)、停止の門がその停止か待ちで task を外せなければ、列挙の不整合を failure question にする(ADR 0368 決定1・2)。
  *  形は行の拒否(ADR 0184 決定4)と同じ: `todo` への復帰と後始末の印を1 transaction に置き、後始末中の status は `todo` なので
  *  経路は process を1つも持たなかった session の決着(`never_ran`)に読まれる(ADR 0113 決定3 / ADR 0274 決定3)—— 開いていない
  *  task の checkout に触れないのは後始末の走る場所の解決で(再起動を跨ぐ)、drift で解決できない workspace の開いた Quarantine に
@@ -189,7 +189,8 @@ export function queueReturnHandler(
   const { db } = deps;
   return (taskId, sessionId, payload) => settleAndReclaim(deps, containers, taskId, sessionId, (task, now) => {
     if (!pickupStopApplies(db, task, payload, defaults)) {
-      const failure = { error_code: null, message: `the stop gate does not exclude this task for ${payload.quarantine} ${JSON.stringify(payload.value)}` };
+      const stop = "waits_for" in payload ? `the remote of workspace ${payload.workspace}` : `${payload.quarantine} ${JSON.stringify(payload.value)}`;
+      const failure = { error_code: null, message: `the stop gate does not exclude this task for ${stop}` };
       appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "spawn_failed", ...failure }, at: now });
       registerSpawnFailureQuestion(db, task, failure, now);
       return;
@@ -199,6 +200,8 @@ export function queueReturnHandler(
 }
 
 function pickupStopApplies(db: Db, task: Task, stop: PickupStopped, defaults: ResourceStopDefaults): boolean {
+  // ADR 0553 決定2: 盤面が remote を確かめ直す間、pickup はその場所を開く task を外す
+  if ("waits_for" in stop) return stopsHolding(db, task.id, [{ scope: "place", name: stop.workspace, by: stop }], defaults).length > 0;
   switch (stop.quarantine) {
     case "workspace":
     case "agent":
