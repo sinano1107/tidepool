@@ -1,5 +1,6 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import { parseDocument } from "yaml";
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import { claimBelongingMark } from "./belonging-mark.js";
@@ -8,7 +9,7 @@ import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import type { EventOrigin } from "./events.js";
 import { GhVersionError } from "./gh-cli-version.js";
-import { git, readCheckoutRemote, refsOrAbsent, refsUnder, requiredRef, shortRef, symrefTargetOf, UnreadableRefError } from "./git.js";
+import { git, readCheckoutRemote, refsOrAbsent, refsUnder, requiredRef, resolvedCommit, shortRef, symrefTargetOf, UnreadableRefError } from "./git.js";
 import { forkPrCredentialRefusal, type GitHubClient, type RepoSlug } from "./github.js";
 import {
   authedClone,
@@ -31,8 +32,11 @@ import {
   assertOwnGitDirectory,
   conventionCheckoutPath,
   exactProtectedBranchRef,
+  GitDirNotADirectoryError,
+  NoOwnGitDirError,
   originUrl,
   protectedBranch,
+  ShallowRepositoryError,
   taskIdOfBranch,
 } from "./pickup-predicates.js";
 import { openProtectedBranchCiQuestion, openQuarantineQuestion, openQuarantineQuestions, parseWorkspaceContainmentValue, type QuarantineKind } from "./quarantine.js";
@@ -69,6 +73,7 @@ import {
 } from "./repo-access.js";
 import { recordedSettingsDisposition } from "./sandbox.js";
 import { doneTaskIdsInWorkspace, endLandingOnWorkspaceDeletion, settleQuestionAsObserved, tasksLandingEndsOnDeletion, type UnsettledCountOptions } from "./tasks.js";
+import { QUIETLY, settleFailure } from "./unattended-failure.js";
 import type { LiveCheckoutSignal, WireContract } from "./wire-contract.js";
 import { BOARD_BRANCHES } from "./workbench.js";
 import {
@@ -1051,16 +1056,15 @@ async function buildEntry(
   return createLocalCheckout(input.name, deps);
 }
 
-/** ADR 0087 決定5: 規約パスに既にある checkout が、この作成の要求と整合しない。
+/** ADR 0087 決定5: 規約パスに既にあるものが、完成した checkout でないか、この作成の要求と整合しない。
  *  流用は「前回失敗の孤児」を済んだ手順として引き継ぐためのものであって、中身を
  *  見ない流用は削除済み workspace の残骸を同名の別 repo として静かに採用する。
- *  拒否は場所を名指しする —— 人間は register モードで拾うか、帯域外で片付ける。 */
+ *  拒否は場所を名指しする —— 人間は帯域外で片付けるか、register モードも通る形(`registrable`)なら register モードで拾う。 */
 export class OrphanCheckoutMismatchError extends Error {
   static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
-  constructor(path: string, reason: string) {
-    super(
-      `${path} already holds a checkout that does not match this creation (${reason}) — register it with the register mode, or move it aside by hand`,
-    );
+  constructor(path: string, reason: string, registrable = false) {
+    const register = registrable ? "register it with the register mode, or " : "";
+    super(`${path} cannot be reused for this creation (${reason}) — ${register}move it aside by hand, then try again`);
     this.name = "OrphanCheckoutMismatchError";
   }
 }
@@ -1074,19 +1078,106 @@ export class RelativeClonePathError extends Error {
   }
 }
 
+/** clone 元の default branch を決められない —— clone の HEAD が、commit に解けるブランチの上に無い。直すのは clone 元である。 */
+export class CloneDefaultBranchError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
+  constructor(repo: string, reason: string) {
+    super(`clone source ${repositoryLabel(repo)} ${reason}, then try again`);
+    this.name = "CloneDefaultBranchError";
+  }
+}
+
+/** `dir` の HEAD がいるブランチの完全な名前。detached なら undefined。 */
+function headBranch(dir: string): string | undefined {
+  const target = symrefTargetOf(dir, "HEAD");
+  return target?.startsWith("refs/heads/") ? target : undefined;
+}
+
+function assertDefaultBranchCloned(dir: string, repo: string): void {
+  const setIt = "set its default branch to a branch that exists";
+  const branch = headBranch(dir);
+  if (branch === undefined) throw new CloneDefaultBranchError(repo, `has a HEAD that is not on a branch, so it names no default branch — ${setIt}`);
+  if (resolvedCommit({ path: dir }, branch) !== undefined) return;
+  throw new CloneDefaultBranchError(
+    repo,
+    refsUnder(dir, "refs/remotes/").size > 0
+      ? `has commits, but its default branch does not exist — ${setIt}`
+      : "has no commit on any branch — push a first commit to its default branch",
+  );
+}
+
 /** 既存ディレクトリを流用してよいかの1箇所の判定(ADR 0087 決定5)。`wanted` は
  *  clone モードの要求 repo、create モードでは undefined(= origin を持たないこと
  *  が整合の条件)。盤面の clone の `origin` は盤面が組んだ URL(ADR 0339 決定4)で、GitHub は入力の綴りに依らず
  *  https になる —— 両方が GitHub に解けるときは repo key で、解けないときは綴りのまま比べる(ADR 0052 の「綴りで
  *  repo を区別しない」)。同じ入力の再送はここを通る。読む origin は insteadOf を当てる前の値 —— 盤面の網に出る git が
- *  読むのと同じ1つの読み方(ADR 0339 決定4)。 */
+ *  読むのと同じ1つの読み方(ADR 0339 決定4)。
+ *  origin より前に、完成した checkout であることを見る(issue #2773)—— 在ることも origin の一致も完成を示さない。 */
 function assertReusableOrphan(dir: string, wanted: string | undefined): void {
+  const reason = whyUnfinished(dir, wanted === undefined ? "refs/heads/main" : undefined);
+  if (reason !== undefined) throw new OrphanCheckoutMismatchError(dir, reason);
   const origin = originValue(dir);
   if (sameRepository(origin, wanted)) return;
+  const registered = originUrl(dir); // the origin the register mode reads
   throw new OrphanCheckoutMismatchError(
     dir,
     `its 'origin' is ${origin === undefined ? "absent" : repositoryLabel(origin)}, expected ${wanted === undefined ? "none" : repositoryLabel(wanted)}`,
+    registered === undefined || !carriesCredential(registered),
   );
+}
+
+/** 規約パスに何かあるか —— 指す先の無い symlink も在る。無いと読めば、作った checkout の rename がその link の上で落ちる。 */
+function isOccupied(dir: string): boolean {
+  return lstatSync(dir, { throwIfNoEntry: false }) !== undefined;
+}
+
+/** `dir` が完成した checkout でない理由。完成していれば undefined。`implied` は、entry が `branch` を持たないので保護ブランチになる ref。
+ *  register モードも拒む形は、その検査の拒否を理由として返す。 */
+function whyUnfinished(dir: string, implied: string | undefined): string | undefined {
+  if (!existsSync(dir)) return "it is a symbolic link whose target cannot be reached";
+  if (!statSync(dir).isDirectory()) return "it is not a directory";
+  try {
+    assertUsableRepository(dir);
+    const [bare, prefix] = git(dir, "rev-parse", "--is-bare-repository", "--show-prefix").split("\n");
+    if (bare === "true") return "it is a bare repository";
+    if (prefix) return "its .git is not a complete git directory"; // git passed over it and answered from an outer repository
+    const branch = headBranch(dir);
+    if (branch === undefined) return "its HEAD is not on a branch";
+    if (resolvedCommit({ path: dir }, branch) === undefined) return `its branch ${shortRef(branch)} has no commit`;
+    if (implied !== undefined && resolvedCommit({ path: dir }, implied) === undefined) {
+      return `it has no branch ${shortRef(implied)}, which would be the protected branch`;
+    }
+  } catch (err) {
+    // its own text offers `git fetch --unshallow`, which has nothing to fetch from in a checkout without an origin
+    if (err instanceof ShallowRepositoryError) return "it is a shallow clone, which does not hold its branch's whole history";
+    if (
+      err instanceof NotAGitRepositoryError ||
+      err instanceof NoOwnGitDirError ||
+      err instanceof GitDirNotADirectoryError ||
+      err instanceof UnreadableRefError
+    ) return err.message;
+    throw err;
+  }
+  return undefined;
+}
+
+/** 盤面が作る checkout を規約パス `dir` に置く1つの手(ADR 0401 決定1): 隣の一時ディレクトリで `make` が完成させてから rename する
+ *  ので、どこで止まっても途中の checkout は規約パスに現れない。一時ディレクトリの名前は試行ごとに別 —— 盤面だけが死ぬと子の git が
+ *  書き続けうる。`@` は workspace 名の規則が拒むので、規約パスとぶつからない。落ちたら消し、文は規約パスを名指す。 */
+function placeFinishedCheckout(dir: string, make: (unfinished: string) => void): void {
+  const unfinished = `${resolve(dir)}@${randomUUID()}`;
+  try {
+    make(unfinished);
+    renameSync(unfinished, dir);
+  } catch (err) {
+    try {
+      removeTree(unfinished, { maxRetries: 3 });
+    } catch (removal) {
+      settleFailure("quietHand", removal, QUIETLY); // 作成が落ちた理由を消さない
+    }
+    if (err instanceof Error) err.message = err.message.replaceAll(basename(unfinished), basename(dir));
+    throw err;
+  }
 }
 
 /** ADR 0066 決定1 の create モードの外部半分: GitHub に一切出ず、規約由来の場所
@@ -1099,15 +1190,17 @@ function assertReusableOrphan(dir: string, wanted: string | undefined): void {
  *  workspace は構造的に purely-local である(ADR 0052 決定3)。 */
 function createLocalCheckout(name: string, deps: WorkspaceGitHubDeps): WorkspaceEntry {
   const dir = conventionCheckoutPath(name, deps.workspacesBaseDir);
-  // idempotent retry (issue #57): 規約どおりの場所に既にある checkout は、前回
-  // registry コミット直前で失敗した孤児 —— 済んだ手順として流用する(clone
-  // モードの cloneAndDescribe と同じ形)
+  // idempotent retry (issue #57 / ADR 0087 決定5): 規約パスに既にあるものは、完成した checkout で要求と整合するときだけ、前回
+  // registry コミット直前で失敗した孤児として流用する(clone モードの cloneAndDescribe と同じ形)。
   // create が作る checkout は purely-local なので、`origin` を持つ残骸は別物である
-  if (existsSync(dir)) assertReusableOrphan(dir, undefined);
+  if (isOccupied(dir)) assertReusableOrphan(dir, undefined);
   else {
-    // git init creates any missing directories itself, mkdir first is redundant
-    git(deps.workspacesBaseDir, "init", "-b", "main", dir);
-    git(dir, "commit", "--allow-empty", "-m", "initial commit");
+    placeFinishedCheckout(dir, (unfinished) => {
+      // git init creates any missing directories itself, mkdir first is redundant
+      git(deps.workspacesBaseDir, "init", "-b", "main", unfinished);
+      git(unfinished, "commit", "--allow-empty", "-m", "initial commit");
+      requiredRef(unfinished, "HEAD^{commit}");
+    });
   }
   return {};
 }
@@ -1275,6 +1368,19 @@ export class LiveCheckoutSignalsError extends Error implements AsksConfirmation 
   }
 }
 
+/** What the register mode and the reuse of an orphan both ask of a path the board did not just make. */
+function assertUsableRepository(path: string): void {
+  // ADR 0146: rev-parse より前 —— gitdir の指し先が無ければ rev-parse が先に落ち、
+  // 「git リポジトリでない」という違う理由が人間に届く
+  assertOwnGitDirectory(path);
+  try {
+    git(path, "rev-parse", "--git-dir");
+  } catch {
+    throw new NotAGitRepositoryError(path);
+  }
+  assertNotShallow(path);
+}
+
 /** The register mode's half: the entry records the explicit host path, plus the
  *  checkout's own `origin` URL as its **remote-source-of-truth declaration**
  *  (ADR 0052 決定3 / issue #211). Reading it here is what makes the declaration a
@@ -1295,15 +1401,7 @@ export class LiveCheckoutSignalsError extends Error implements AsksConfirmation 
  *  placing a remote-backed clone there later would make declaration and
  *  reality disagree, the exact mismatch pickup quarantines. */
 function registerExistingCheckout(path: string): WorkspaceEntry {
-  // ADR 0146: rev-parse より前 —— gitdir の指し先が無ければ rev-parse が先に落ち、
-  // 「git リポジトリでない」という違う理由が人間に届く
-  assertOwnGitDirectory(path);
-  try {
-    git(path, "rev-parse", "--git-dir");
-  } catch {
-    throw new NotAGitRepositoryError(path);
-  }
-  assertNotShallow(path);
+  assertUsableRepository(path);
   const repo = originUrl(path);
   if (repo !== undefined && carriesCredential(repo)) {
     throw new RepoCredentialError(
@@ -1319,21 +1417,25 @@ function registerExistingCheckout(path: string): WorkspaceEntry {
 function cloneAndDescribe(name: string, repo: string, deps: WorkspaceGitHubDeps): WorkspaceEntry {
   if (isRelativeLocalPath(repo)) throw new RelativeClonePathError(repo);
   const dir = conventionCheckoutPath(name, deps.workspacesBaseDir);
-  // idempotent retry (issue #57): a checkout already at the convention-derived
-  // location is a completed step — the orphan a previous attempt left when it
-  // failed before the registry commit — not a conflict
-  // a private repo's clone needs the App's installation token too (ADR 0093) —
-  // same injection path as every other board-driven git network call. clone に
-  // はまだ checkout が無いので、宛先は clone する URL そのものが名指す(token は
-  // `buildEntry` が先に温めてある)。
-  // 流用してよいのは `origin` が要求 repo と一致するときだけ(ADR 0087 決定5)
-  if (existsSync(dir)) assertReusableOrphan(dir, repo);
-  else authedClone(deps.githubAuth, repo, resolve(dir), GIT_NETWORK_TIMEOUT_MS);
+  // idempotent retry (issue #57 / ADR 0087 決定5): what is already at the
+  // convention-derived location is reused only when it is a finished checkout
+  // whose `origin` is the requested repo — the orphan a previous attempt left
+  // when it failed before the registry commit
+  if (isOccupied(dir)) assertReusableOrphan(dir, repo);
+  else {
+    placeFinishedCheckout(dir, (unfinished) => {
+      // a private repo's clone needs the App's installation token too (ADR 0093) —
+      // same injection path as every other board-driven git network call. clone に
+      // はまだ checkout が無いので、宛先は clone する URL そのものが名指す(token は
+      // `buildEntry` が先に温めてある)。
+      authedClone(deps.githubAuth, repo, unfinished, GIT_NETWORK_TIMEOUT_MS);
+      assertDefaultBranchCloned(unfinished, repo);
+    });
+  }
   // a fresh clone's HEAD is the upstream default branch — recorded when it
   // isn't "main" so branch discipline and the PR base start out right
   // (issue #27); "main" stays implicit (protectedBranch's default)
-  requiredRef(dir, "HEAD"); // an upstream with no commit leaves no branch to protect
-  const defaultBranch = shortRef(symrefTargetOf(dir, "HEAD") ?? "HEAD");
+  const defaultBranch = shortRef(headBranch(dir)!); // both arms refuse a HEAD that is not on a branch
   return defaultBranch === "main" ? { repo } : { repo, branch: defaultBranch };
 }
 
