@@ -15,7 +15,7 @@ import { buildMemoryInjection, buildMetaReviewMaterial } from "../src/memory.js"
 import { loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
 import type { AttributionInput, StopAttributionInput } from "../src/retrospective.js";
 import { ITEMS_TO_ANSWER } from "../src/task-log.js";
-import { BASE_BOARD_VERBS, type BoardVerb, type BoardVerbs, boardVerbsOf } from "../src/task-verbs.js";
+import { BASE_BOARD_VERBS, type BoardVerbs, boardVerbsOf } from "../src/task-verbs.js";
 import {
   CHILD_TAKES_NO_WORKSPACE,
   completeTask,
@@ -30,6 +30,7 @@ import {
   type Task,
 } from "../src/tasks.js";
 import { NO_WORKBENCH } from "../src/workspace.js";
+import type { Verb } from "./base-verbs.js";
 import { boardReaders, leaks, once, variantSet } from "./board-term-check.js";
 import { declared } from "./declared.js";
 import { definitionPart, noUsageReread, recordPrompt } from "./fakes.js";
@@ -314,7 +315,7 @@ it("起動時の文(doctrine・規則・注入の節・task prompt)が名指す�
   const named = readings.map(({ reader, verbs, texts }) => ({ reader, verbs, names: names.filter((name) => texts.some((text) => new RegExp(`(?<![a-z_])${name}(?![a-z_])`).test(text))) }));
   expect(named.flatMap(({ reader, verbs, names }) => names.filter((name) => !verbs.has(name)).map((name) => `${reader}: ${name}`))).toEqual([]);
   // 記憶の節と指針の節が描かれ、それぞれの読み口を名指している(#2303 / #2342 が起きた節)
-  const naming = (verb: BoardVerb) => named.filter(({ names }) => names.includes(verb)).map(({ reader }) => reader);
+  const naming = (verb: Verb) => named.filter(({ names }) => names.includes(verb)).map(({ reader }) => reader);
   expect(naming("read_memory")).toEqual(expect.arrayContaining(["work", "examinee", "work memory_repair"]));
   expect(naming("read_memory_entries")).toEqual(expect.arrayContaining(["memory meta-review", "routing_repair", "meta-review rca", "write-row memory_repair"]));
 });

@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { afterAll, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
 import { workerSpawnEnv } from "../src/claude-worker.js";
@@ -6,6 +5,7 @@ import type { AuthorityProfile } from "../src/registry.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { boardReaders, leaks, once, variantSet } from "./board-term-check.js";
 import { bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeWorkspace, managementMcpClient, mcpClient, queueWork, type Tidepool } from "./harness.js";
+import { finalVerbNames, registeredNames } from "./registered-names.js";
 
 /** 盤面の語の守り(ADR 0438 決定6)のうち tool の説明: buildMcpServer は private で読み手ごとに登録を変えるので、tools/list でしか描けない。
  *  Codex は同じ文を描く(ADR 0157)ので描画は1系統。読み手は #3977 の棚卸しの fixture で作る。 */
@@ -27,18 +27,6 @@ function toolText(tool: Listed): string {
   };
   walk(tool.inputSchema);
   return [tool.description ?? "", ...descriptions].join("\n");
-}
-
-/** 最終 verb の登録口: 完了などの1つと、完了のほかに作業記録を書いて終える verb のもの(ADR 0551 決定3)と、そのうち分解の2つのもの。 */
-const finalVerbNames = () => ["registerFinalVerb", "registerEndingVerb", "registerSplitVerb"].flatMap((registrar) => registeredNames("mcp.ts", registrar));
-
-/** source の登録名 —— 描画と独立した分母(テスト3)。最終 verb の登録口が受けた名前を次の口へ渡す箇所を除き、名前は literal で書く。 */
-function registeredNames(file: string, registrar = "registerTool"): string[] {
-  let source = readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
-  if (file === "mcp.ts") source = source.replace(/\b(registerTool|registerFinalVerb|registerEndingVerb)\(\s*name,/g, "");
-  const names = [...source.matchAll(new RegExp(`\\b${registrar}\\(\\s*"([a-z_]+)"`, "g"))].map((m) => m[1]!);
-  expect(names).toHaveLength(source.match(new RegExp(`\\b${registrar}\\(`, "g"))?.length ?? 0);
-  return names;
 }
 
 const { variants, rendered, add } = variantSet();
@@ -108,9 +96,8 @@ async function renderVerbResponses(slotTaskId: string) {
 
 afterAll(() => t?.stop());
 
-it("テスト3: 描画した tool の和は、worker MCP と management MCP に登録されたすべての tool を含む —— worker の盤面 verb はどれも少なくとも1つの task の集合(boardVerbsOf)に入る", async () => {
+it("テスト3: 描画した tool の和は、worker MCP と management MCP に登録されたすべての tool を含む", async () => {
   await renderAll();
-  // MCP の登録と Codex の宣言は同じ集合を読むので、集合に書き忘れた verb は両方から消え、両者の一致のテスト(ADR 0125 決定2)では捕まらない
   expect([...registeredNames("mcp.ts"), ...finalVerbNames()].filter((name) => !worker.has(name))).toEqual([]);
   expect(registeredNames("management-mcp.ts").filter((name) => !management.has(name))).toEqual([]);
 });

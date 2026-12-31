@@ -780,13 +780,11 @@ it("task ごとの verb の差し替えは、meta-review の下の RCA(self / au
   }
 });
 
-it("task ごとの verb の差し替えは、routing_repair で基本の面(get_current_task / log_decision / escalate / complete_task)の外を伏せ、祖先の cancel の下でも同じ —— routing の verb は後続(ADR 0279 決定4)", () => {
+it("task ごとの verb の差し替えは、判断の行を運ばない routing_repair で、祖先の cancel の下でも基本の面(get_current_task / log_decision / escalate / complete_task)の外を伏せる(ADR 0279 決定4)", () => {
   db = openDb(":memory:");
   const { target, child } = doneChildrenWithAttachments(db);
   const routingRepair = registerTask(db, { type: "routing_repair", title: "routing repair", purpose: "p", completion_criteria: "c", parent_id: child.id }, NOW, ...HUMAN_WEBUI);
-  const verbs = new Set(["get_current_task", "log_decision", "escalate", "complete_task"]);
-  expect(boardVerbsOf(db, routingRepair.id)).toEqual(verbs);
 
   cancelTaskDirectly(db, target, null, NOW, {}, "webui");
-  expect(boardVerbsOf(db, routingRepair.id)).toEqual(verbs);
+  expect(boardVerbsOf(db, routingRepair.id)).toEqual(new Set(["get_current_task", "log_decision", "escalate", "complete_task"]));
 });

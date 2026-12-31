@@ -1,4 +1,5 @@
-/** task の session が持つ盤面 verb の集合の正本。worker MCP の登録・Codex の宣言・spawn の文面は、ここが返す完成した集合だけを読む。
+/** task の session が持つ盤面 verb の集合の正本。worker MCP の登録・Codex の宣言・spawn の文面が読む verb は、ここが返す完成した集合だけ。
+ *  例外は記憶の節と指針の節の選び分け(memory.ts の buildMemoryInjection / injectsMemoryIndex)で、行の主題を読む(ADR 0283 決定1)。
  *  記憶・meta-review の module の述語を読むので、それらに import される tasks.ts には置けない。GitHub の verb と代理 MCP の tool は含まない。 */
 import type { Db } from "./db.js";
 import { memoryRepairKinds } from "./memory.js";
@@ -38,7 +39,7 @@ export const BASE_BOARD_VERBS = [
   "propose_from_material",
 ] as const;
 
-export type BoardVerb =
+type BoardVerb =
   | (typeof BASE_BOARD_VERBS)[number]
   | (typeof MEMORY_META_REVIEW_VERBS)[number]
   | (typeof MEMORY_REPAIR_VERBS)[number]
@@ -60,8 +61,8 @@ interface VerbSwap {
   added: readonly BoardVerb[];
 }
 
-/** `taskId` の task が今持つ盤面 verb(ADR 0122 決定2)。null は task の無い接続。session の途中で変わる(出題の受理など)ので、worker MCP は要求の
- *  たびに引く。 */
+/** `taskId` の task が今持つ盤面 verb(ADR 0122 決定2)。null は task の無い接続。session の途中で変わりうる(祖先の cancel が分解の verb を取り上げるなど
+ *  —— whyNoReturnDestination)ので、worker MCP は要求のたびに引く。 */
 export function boardVerbsOf(db: Db, taskId: string | null): BoardVerbs {
   if (taskId === null) return new Set(BASE_BOARD_VERBS);
   const { withheld, added } = verbSwapOf(db, taskId);

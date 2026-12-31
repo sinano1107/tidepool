@@ -1996,7 +1996,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       }),
   );
 
-  // 主題の verb は組ごとに登録し、組が集合にあるかは代表の1本で見る。meta-review の呼び出しは主題の門を持ち、ほかの読み手(interview の root・修理子・行の主題を持つ RCA)の門は domain が持つ
+  // 主題の verb は組ごとに登録し、組が集合にあるかは代表の1本で見る。meta-review の呼び出しは主題の門を持ち(ADR 0122 決定2)、ほかの読み手(slotRun)の門は domain が持つ
   const subject = attributed?.meta_review_subject ?? null; // 自身の列: 問いは「この task は meta-review か」で、行の主題ではない(ADR 0283 決定1)
   const run = subject === null ? slotRun(deps, attributedTaskId) : metaReviewRun(deps, attributedTaskId, subject);
   const side = attributed?.type === "memory_repair" ? memoryRepairSide(verbs) : META_REVIEW_SIDE;
@@ -2201,7 +2201,7 @@ function registeredScope(deps: McpDeps, scope: string | null): string | null {
 }
 
 type MetaReviewRun = (name: string, verb: (reader: { taskId: string; agent: string }, now: Date) => unknown) => ReturnType<typeof runVerb>;
-/** 主題の門を持たない読み手(interview の root・修理子)の run: slot の task と走る agent で verb を呼ぶ。 */
+/** 主題の門を持たない読み手(interview の root・主題の修理子・行の主題を持つ RCA)の run: slot の task と走る agent で verb を呼ぶ。 */
 const slotRun =
   (deps: McpDeps, taskId: string | null): MetaReviewRun =>
   (name, verb) =>
