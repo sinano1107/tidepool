@@ -1028,7 +1028,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
       description: withDefinitions(
         "Move a task in the board order, which list_queue follows. Its unsettled descendants move with it and keep their order among themselves; when `after` is one of its own descendants, only the task itself moves. " +
         "A move only reorders, except when it is a move to the top and the first task that could start now is the same before and after it, and is the moved task or one of its descendants: " +
-        "then the board is also asked to start a task right away. So moving a task that was not next to start only reorders, and moving it to the top once more asks for the start. " +
+        "then the board is also asked to start a task right away. " +
         `${TASK_ACK_DESCRIPTION} The ack also carries \`poll_fired\`: true means the board was asked to start a task, not that one started; list_queue says why none did.`, "settled"),
       inputSchema: {
         task_id: z.string(),
