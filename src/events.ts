@@ -48,6 +48,14 @@ export interface ResourceStop {
   reason: string;
 }
 
+/** pickup の workspace `workspace` の fetch が、remote `repo` から答えを得られなかった(ADR 0553 決定2)。Quarantine は立っていない —— 盤面が確かめ直す。 */
+export interface RemoteStop {
+  waits_for: "remote";
+  workspace: string;
+  repo: string;
+  reason: string;
+}
+
 /** spawn 前に Codex の model 一覧が断った行でない Interview の対象(ADR 0184 決定3 / ADR 0218 決定2 / issue #1410):
  *  一覧に model が無い / その model に effort が広告されない。session が無いので worker_spawned は null。 */
 export interface ListedRefusal {
@@ -286,8 +294,8 @@ export type EventPayload =
   // reason は fs の例外の本文。盤面全体の停止(recordContainer)が開いている間は pickup されない
   | { kind: "record_container_unwritable"; path: string; reason: string }
   // ADR 0274: worker を起動する前に資源の Quarantine が pickup を止め、タスクが失敗にされず、位置を変えないまま `todo` へ戻された。
-  // failure question は無い —— 資源の question がもう開いている
-  | ({ kind: "pickup_stopped" } & ResourceStop)
+  // failure question は無い —— 資源の question がもう開いているか、盤面が remote を確かめ直している(ADR 0553 決定3)
+  | ({ kind: "pickup_stopped" } & (ResourceStop | RemoteStop))
   // ADR 0419 決定1・2 / ADR 0118 決定5: 入口の後の await で登録し直され、worker を起動する前に止まった pickup —— process の無い証拠。
   // question は入口と同じ食い違いの failure question で、spawn_failed は書かない(spawn の失敗ではない)
   | { kind: "pickup_stopped_by_repo_disagreement" }

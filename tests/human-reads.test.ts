@@ -286,10 +286,10 @@ it("list_queue は GET /api/queue と同じ枠と行を返し、差は宣言し�
     expect(Object.keys(http).sort()).toEqual(["halts", "lastPollFailure", "pendingReclaim", "providerUsage", "tasks", "teardown"]);
     expect(http.halts).toHaveLength(1);
     expect(Object.fromEntries(http.tasks.map((row: any) => [row.title, [row.status, ...["awaiting_issue_version"].filter((field) => row[field]), ...(row.waiting_on ?? []).map(({ kind }: any) => kind)]]))).toEqual({
-      "#49": ["skipped", "github"],
-      "#51": ["skipped", "github", "issue", "issue"],
+      "#49": ["skipped", "remote"],
+      "#51": ["skipped", "remote", "issue", "issue"],
       "#52": ["blocked", "issue"],
-      "below a waiting issue": ["skipped", "github", "issue"],
+      "below a waiting issue": ["skipped", "remote", "issue"],
       "names no workspace": ["skipped", "question"],
       "names no agent": ["skipped", "question"],
       "names no reviewer": ["skipped", "question"],

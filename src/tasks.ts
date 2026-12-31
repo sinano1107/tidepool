@@ -46,7 +46,7 @@ import {
   whyReviewDesignationIsInert,
   whyReviewFlagIsInert,
 } from "./webui-rules.js";
-import type { WaitedProxiedServer, WaitedQuestion } from "./wire-contract.js";
+import type { WaitedProxiedServer, WaitedQuestion, WaitedRemote } from "./wire-contract.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
 /** The one roster entry `human` gets (issue #43 / ADR 0014): human carries
@@ -2262,7 +2262,7 @@ export type QueueReturnPayload = Extract<EventPayload, { kind: (typeof QUEUE_RET
 const QUEUE_RETURN_KINDS = ["cap_interrupted", "row_refused", "target_refused", "record_container_unwritable", "pickup_stopped", "session_stopped_by_resource"] as const;
 const isQueueReturn = (payload: EventRow["payload"]): payload is QueueReturnPayload => (QUEUE_RETURN_KINDS as readonly string[]).includes(payload.kind);
 
-/** 資源の Quarantine が worker の起動前に pickup を止めた todo への復帰(ADR 0274)。 */
+/** 資源の Quarantine か remote の待ちが、worker の起動前に pickup を止めた todo への復帰(ADR 0274 / ADR 0553 決定2)。 */
 export type PickupStopped = Extract<QueueReturnPayload, { kind: "pickup_stopped" }>;
 
 /** 0ターンで終わった session の、資源の署名による todo への復帰(ADR 0331 決定2・9)と、取り分に当たった session の復帰(ADR 0477 決定6)。 */
@@ -2621,11 +2621,11 @@ function cancelTask(
 }
 
 /** 資源の停止の1件(ADR 0137 決定6)。`by` はそれを立てた停止 —— 行を外す理由なので、無しには作れない(ADR 0543 決定1)。`scope` は止める範囲:
- *  その場所を開く task(と、その名前が待たせる最初の撮り)/ 最初の撮りを待つ task だけ(組の封じ込め、ADR 0373 決定13 追記)/ その agent の task /
+ *  その場所を開く task(と、その名前が待たせる最初の撮り)/ その場所を開く task だけ(remote の待ち、ADR 0553 決定2)/ 最初の撮りを待つ task だけ(組の封じ込め、ADR 0373 決定13 追記)/ その agent の task /
  *  agent と workspace の組の task / 注入が走る組の task(面接室の木を除く、ADR 0448 決定7・8)/ その task だけ(取り分の停止が握るもの、ADR 0477 決定6)。Passed in because the dependency runs
  *  quarantine.ts → this module, never back (ADR 0137 決定1). */
 export type TaskStop<By extends object = WaitedQuestion> = { by: By } & (
-  | { scope: "workspace" | "first_capture" | "agent" | "task"; name: string }
+  | { scope: "workspace" | "place" | "first_capture" | "agent" | "task"; name: string }
   | { scope: "pair" | "injection_pair"; agent: string; workspace: string }
 );
 
@@ -6117,6 +6117,8 @@ function stoppingSql(taskRef: string, stop: string): string {
   return `CASE ${field("scope")}
            WHEN 'workspace' THEN ${field("name")} IN (${openedPlaceNamesSql(taskRef, "stop")})
              OR (@defaultWorkspaceName IS NOT NULL AND ${firstCaptureWaitSql(taskRef, field("name"))})
+           -- ADR 0553 決定2: remote の待ちは名前の場所の ref を疑わないので、ほかの場所の最初の撮りは待たせない
+           WHEN 'place' THEN ${field("name")} IN (${openedPlaceNamesSql(taskRef, "stop")})
            -- ADR 0373 決定13 追記: 組の封じ込めの停止も、最初の撮りを待つ task は Harness を問わず外す(ADR 0368 決定4 の組の線と違う)
            WHEN 'first_capture' THEN ${firstCaptureWaitSql(taskRef, field("name"))}
            -- ADR 0448 決定7・8: 注入は走る組だけを止め、面接室の根・受験者・監査は組に含めない。
@@ -7210,9 +7212,9 @@ export function nextSlotTask(
   defaultAgentName?: string,
   auditorName?: string,
   /** 資源単位の skip で候補から外すもの —— 開いた quarantine の停止(`quarantineStops`、
-   *  ADR 0137 決定6)と、代理サーバの停止(`proxiedServerStops`)。該当タスクだけが候補から外れ、他のタスクは流れ続ける。
+   *  ADR 0137 決定6)と、代理サーバの停止(`proxiedServerStops`)と、remote の待ち(ADR 0553 決定2)。該当タスクだけが候補から外れ、他のタスクは流れ続ける。
    *  Absent → 何も外さない。 */
-  stopped?: readonly TaskStop<{ question_id: string } | WaitedProxiedServer>[],
+  stopped?: readonly TaskStop<{ question_id: string } | WaitedProxiedServer | WaitedRemote>[],
   /** モデル固有の窓が超過中のタスクそのもの(ADR 0110 決定3)。要求ティアが
    *  task ごとに違う以上、**agent 単位の除外では広すぎる** —— 同じ agent の
    *  要求なしタスクは別のモデルで走るのに、先頭の1本が窓に当たっただけで

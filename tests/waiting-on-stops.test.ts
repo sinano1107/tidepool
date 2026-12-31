@@ -150,7 +150,7 @@ it("issue の展開が失敗し続ける間、GitHub を読む行は GitHub を�
   github.scriptWaitingOn(49, [{ kind: "issue", repo: "acme/widget", number: 1 }]);
   await queued(backed);
   let question_id: string | null = null;
-  const waited = () => ({ kind: "github" as const, repo: "acme/widget", since: clock.now().toISOString(), cause: "down", question_id });
+  const waited = () => ({ kind: "remote" as const, reason: "issue_read" as const, repo: "acme/widget", since: clock.now().toISOString(), cause: "down", question_id });
   deps.queueFailuresJson = () => ({ issueReads: [waited()] });
   const dependency = expect.objectContaining({ kind: "issue", number: 1 });
 

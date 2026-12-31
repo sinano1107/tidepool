@@ -189,7 +189,8 @@ export function queueReturnHandler(
   const { db } = deps;
   return (taskId, sessionId, payload) => settleAndReclaim(deps, containers, taskId, sessionId, (task, now) => {
     if (!pickupStopApplies(db, task, payload, defaults)) {
-      const failure = { error_code: null, message: `the stop gate does not exclude this task for ${payload.quarantine} ${JSON.stringify(payload.value)}` };
+      const stop = "waits_for" in payload ? `the remote of workspace ${payload.workspace}` : `${payload.quarantine} ${JSON.stringify(payload.value)}`;
+      const failure = { error_code: null, message: `the stop gate does not exclude this task for ${stop}` };
       appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "spawn_failed", ...failure }, at: now });
       registerSpawnFailureQuestion(db, task, failure, now);
       return;
@@ -199,6 +200,8 @@ export function queueReturnHandler(
 }
 
 function pickupStopApplies(db: Db, task: Task, stop: PickupStopped, defaults: ResourceStopDefaults): boolean {
+  // ADR 0553 決定2: 盤面が remote を確かめ直す間、pickup はその場所を開く task を外す
+  if ("waits_for" in stop) return stopsHolding(db, task.id, [{ scope: "place", name: stop.workspace, by: stop }], defaults).length > 0;
   switch (stop.quarantine) {
     case "workspace":
     case "agent":

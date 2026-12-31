@@ -319,9 +319,10 @@ class HeldRefusalGitHub extends FakeGitHubClient {
 it("準備の失敗の修復の問い合わせの間に止めた session は、その問い合わせが落ちても spawn_failed も quarantine も書かない", async () => {
   const workspace = { ...(await makeWorkspace("sandbox")), repo: "https://github.com/acme/sandbox.git" };
   git(workspace.path, "remote", "add", "origin", workspace.repo);
-  await shimGit({ route: [workspace.repo, "/nonexistent/sandbox-remote"] });
   const github = new HeldRefusalGitHub();
   t = await bootTidepool({ workspace, resolveWorkspace: () => workspace, github, watchdog: WATCHDOG });
+  // 修復案内を引くのは、remote でなく名前の場所の git が落ちたとき
+  await shimGit({ fails: ["for-each-ref", "fatal: the ref store cannot be read", workspace.path] });
   const task = queueWork(t, "stopped while repairing");
   await t.clock.advance(HOUR);
   expect(github.hold.calls()).toBe(1);

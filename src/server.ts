@@ -619,7 +619,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     interviewerName,
   });
   // 着地と pickup が同じ1つに数える(ADR 0553 決定8・9)。確かめ直しの持ち主は後で組まれる
-  const remoteFailures = createRemoteFailures({ db, clock: options.clock, github: options.github, rechecks: () => [landing.recheckPrReads, scheduler.recheckIssueReads] });
+  const remoteFailures = createRemoteFailures({ db, clock: options.clock, github: options.github, rechecks: () => [landing.recheckPrReads, scheduler.recheckIssueReads, scheduler.workspaceFetches.recheck] });
   const landing = createLanding({
     db,
     remoteFailures,
@@ -835,7 +835,10 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     teardownQuarantine,
     closeUnclosedSession,
     rerunPoll: () => scheduler.rerunPoll(),
-    recheckRemote: remoteFailures.recheck,
+    recheckRemote: async (repo) => {
+      await remoteFailures.recheck(repo);
+      scheduler.workspaceFetches.humanAnswered(repo);
+    },
     readGhVersion: options.readGhVersion,
     recheckProtectedBranchCi: protectedBranchCi?.recheck,
     providerCliAuth,
@@ -907,10 +910,10 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     void notificationTick.run();
   }, 60 * 1000);
   // ADR 0294 決定1: 最後の poll の失敗は queue の2つの読み口(`GET /api/queue`・`list_queue`)へ同じ1つを配る。
-  // 落ちている issue の読みも同じ口で —— 載っている間は、GitHub を読む行がそれを待つと見える(ADR 0328 決定7 / ADR 0553 決定3)
+  // 落ちている issue の読みと workspace の fetch も同じ口で —— 載っている間は、GitHub を読む行と、その場所を開く行がそれを待つと見える(ADR 0328 決定7 / ADR 0553 決定3)
   const queueFailuresJson = () => {
     const lastPollFailure = scheduler.lastPollFailure();
-    return { ...(lastPollFailure && { lastPollFailure }), issueReads: remoteFailures.issueReadWaits() };
+    return { ...(lastPollFailure && { lastPollFailure }), issueReads: remoteFailures.issueReadWaits(), workspaceFetches: scheduler.workspaceFetches.stops() };
   };
   const humanSurface: HumanSurfaceDeps = {
     db,

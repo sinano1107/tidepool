@@ -753,7 +753,7 @@ it("実環境の quarantine は Interview の root と受験者を止め、面�
   expect(await queueStatus(second!)).toBe("skipped");
 });
 
-it("root の pickup で読む実環境の refresh が落ちると実環境の quarantine に落ち、root は failure question 無しに todo へ戻り、受験者の pickup も止まる(issue #2223 / ADR 0368 決定3 / ADR 0274 決定1)", async () => {
+it("root の pickup で読む実環境の refresh が remote に届かなければ、root は question 無しに todo へ戻って実環境の remote を待ち、受験者の pickup も待つ(issue #2223 / ADR 0368 決定3 / ADR 0553 決定2)", async () => {
   const { workspace } = await makeRemoteBackedWorkspace("reef");
   t = await boot({ workspace });
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46, sonnet55] })).json;
@@ -773,9 +773,9 @@ it("root の pickup で読む実環境の refresh が落ちると実環境の qu
   expect(t.worker.started.map((s) => s.id)).not.toContain(waiting.id);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${waiting.id}`)).json.status).toBe("todo");
   expect((await api(t.baseUrl, "GET", `/api/tasks/${waiting.id}/events`)).json.filter((e: any) => e.kind === "pickup_stopped").map((e: any) => e.payload)).toEqual([
-    { kind: "pickup_stopped", quarantine: "workspace", value: "reef", reason: expect.stringContaining("/nonexistent/workspace-remote") },
+    { kind: "pickup_stopped", waits_for: "remote", workspace: "reef", repo: workspace.repo, reason: expect.stringContaining("/nonexistent/workspace-remote") },
   ]);
-  expect((await questions(t)).filter((q) => q.status !== "done" && q.parent_id === waiting.id)).toEqual([]);
+  expect((await questions(t)).filter((q) => q.status !== "done")).toEqual([]);
 });
 
 it("監査の pickup は読む面接室を remote へ追従させない —— 面接室の quarantine は監査の pickup の門に掛かるが、監査の pickup が面接室を準備して quarantine を立てることはない(issue #2223 / issue #2265)", async () => {

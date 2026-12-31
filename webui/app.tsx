@@ -224,13 +224,25 @@ const waitedServerDetail = (waited: WaitedServer, chip: (id: string) => React.Re
     case 'in_use': return <>Waits for {chip(waited.task_id)}: it is using MCP server {waited.server}, which takes one task at a time.</>;
   }
 };
+type WaitedRemote = Extract<WaitedFor, { kind: 'remote' }>;
+/** remote の用途ごとの、行と詳細の文の書き出し(ADR 0553 決定3)。用途を足して文を足さないと typecheck が落ちる。 */
+const WAITED_REMOTE_COPY: Record<WaitedRemote['reason'], Record<'text' | 'detail', (repo: string) => string>> = {
+  issue_read: {
+    text: () => 'GitHub cannot be read',
+    detail: (repo) => `Waits for GitHub: the board has failed to read the issues of ${repo}`,
+  },
+  workspace_fetch: {
+    text: (repo) => `the workspace cannot be fetched from ${repo}`,
+    detail: (repo) => `Waits for the workspace's remote: the board has failed to fetch from ${repo}`,
+  },
+};
 /** 待っている相手の1件の行の文。相手の種類を足して文を足さないと typecheck が落ちる。 */
 const waitedForText = (waited: WaitedFor): string => {
   switch (waited.kind) {
     case 'question': return `${stoppedResourceText(waited)} ${needsAnswer(waited.question_id)}`;
     case 'execution': return waitedExecutionText(waited);
     case 'mcp_server': return waitedServerText(waited);
-    case 'github': return `GitHub cannot be read since ${usageTime(waited.since)}: ${waited.cause.split('\n')[0]}${waited.question_id ? ` (question ${shortId(waited.question_id)})` : ''}`;
+    case 'remote': return `${WAITED_REMOTE_COPY[waited.reason].text(waited.repo)} since ${usageTime(waited.since)}: ${waited.cause.split('\n')[0]}${waited.question_id ? ` (question ${shortId(waited.question_id)})` : ''}`;
     case 'root': return waitedRootText(waited);
     case 'undelivered': return waitedWorkText(waited);
     case 'issue': return waitedDependencyText(waited);
@@ -252,7 +264,7 @@ const waitedForDetail = (waiting: WaitedFor[], i: number, chip: (id: string) => 
     case 'question': return <>Waits for an answer to {chip(waited.question_id)}: {stoppedResourceText(waited)}.</>;
     case 'execution': return waitedExecutionDetail(waited, chip);
     case 'mcp_server': return waitedServerDetail(waited, chip);
-    case 'github': return <>Waits for GitHub: the board has failed to read the issues of {waited.repo} since {usageTime(waited.since)}, and tries again every minute. Latest failure: {waited.cause}{waited.question_id && <> {chip(waited.question_id)}</>}</>;
+    case 'remote': return <>{WAITED_REMOTE_COPY[waited.reason].detail(waited.repo)} since {usageTime(waited.since)}, and tries again every minute. Latest failure: {waited.cause}{waited.question_id && <> {chip(waited.question_id)}</>}</>;
     case 'root': return waitedRootDetail(waited, chip(waited.task_id));
     case 'undelivered': return waitedWorkDetail(waited, chip, waiting.slice(0, i).some((earlier) => stoppedBy(earlier, waited.question_id)));
     case 'issue': return <>

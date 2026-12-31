@@ -4727,6 +4727,16 @@ const waitedServerDetail = (waited, chip) => {
       return /* @__PURE__ */ React.createElement(React.Fragment, null, "Waits for ", chip(waited.task_id), ": it is using MCP server ", waited.server, ", which takes one task at a time.");
   }
 };
+const WAITED_REMOTE_COPY = {
+  issue_read: {
+    text: () => "GitHub cannot be read",
+    detail: (repo) => `Waits for GitHub: the board has failed to read the issues of ${repo}`
+  },
+  workspace_fetch: {
+    text: (repo) => `the workspace cannot be fetched from ${repo}`,
+    detail: (repo) => `Waits for the workspace's remote: the board has failed to fetch from ${repo}`
+  }
+};
 const waitedForText = (waited) => {
   switch (waited.kind) {
     case "question":
@@ -4735,8 +4745,8 @@ const waitedForText = (waited) => {
       return waitedExecutionText(waited);
     case "mcp_server":
       return waitedServerText(waited);
-    case "github":
-      return `GitHub cannot be read since ${usageTime(waited.since)}: ${waited.cause.split("\n")[0]}${waited.question_id ? ` (question ${shortId(waited.question_id)})` : ""}`;
+    case "remote":
+      return `${WAITED_REMOTE_COPY[waited.reason].text(waited.repo)} since ${usageTime(waited.since)}: ${waited.cause.split("\n")[0]}${waited.question_id ? ` (question ${shortId(waited.question_id)})` : ""}`;
     case "root":
       return waitedRootText(waited);
     case "undelivered":
@@ -4760,8 +4770,8 @@ const waitedForDetail = (waiting, i, chip) => {
       return waitedExecutionDetail(waited, chip);
     case "mcp_server":
       return waitedServerDetail(waited, chip);
-    case "github":
-      return /* @__PURE__ */ React.createElement(React.Fragment, null, "Waits for GitHub: the board has failed to read the issues of ", waited.repo, " since ", usageTime(waited.since), ", and tries again every minute. Latest failure: ", waited.cause, waited.question_id && /* @__PURE__ */ React.createElement(React.Fragment, null, " ", chip(waited.question_id)));
+    case "remote":
+      return /* @__PURE__ */ React.createElement(React.Fragment, null, WAITED_REMOTE_COPY[waited.reason].detail(waited.repo), " since ", usageTime(waited.since), ", and tries again every minute. Latest failure: ", waited.cause, waited.question_id && /* @__PURE__ */ React.createElement(React.Fragment, null, " ", chip(waited.question_id)));
     case "root":
       return waitedRootDetail(waited, chip(waited.task_id));
     case "undelivered":

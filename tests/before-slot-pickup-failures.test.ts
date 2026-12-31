@@ -5,6 +5,7 @@ import { type Db, openDb } from "../src/db.js";
 import { standingCommit } from "../src/declarations.js";
 import { listEvents } from "../src/events.js";
 import { git as boardGit, CheckoutHostError, GitOutOfSpaceError, GitToolError } from "../src/git.js";
+import { RemoteSideError } from "../src/github-auth.js";
 import { createRemoteFailures } from "../src/lasting-failures.js";
 import { assertOwnGitDirectory, RemoteRepositoryMismatchError, safeRealpath } from "../src/pickup-predicates.js";
 import { openQuarantineValues, registerResourceStop } from "../src/quarantine.js";
@@ -161,6 +162,18 @@ it.each([
   const b = await board({ at: "place", failures: [failure] });
 
   expect(await b.pickUp(b.branchedHead())).toEqual(outcome);
+});
+
+it("入口を通った head の名前の場所の読みが remote に届かなければ、場所を止めず、その場所を開く task は拾われずに remote を待つ(ADR 0553 決定2)", async () => {
+  const b = await board({ at: "place", failures: [new RemoteSideError("HTTP 502")] });
+  const head = b.branchedHead();
+  const other = b.register();
+
+  expect(await b.pickUp(head)).toEqual(skipped);
+  expect(await b.pickUp(other)).toEqual(skipped);
+  expect(b.scheduler.workspaceFetches.stops()).toEqual([
+    { scope: "place", name: "reef", by: { kind: "remote", reason: "workspace_fetch", repo: "acme/widget", since: b.clock.now().toISOString(), cause: "HTTP 502", question_id: null } },
+  ]);
 });
 
 it.each(["entrance", "place"] as const)("%s で workspace の名前が registry から消えていれば、修復案内の行き先も引けず、名前の Quarantine でなく poll の失敗になる", async (at) => {

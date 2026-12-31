@@ -44,7 +44,8 @@ const allButUnclassified = <T>(rest: T, unclassified: T): Record<FailureFamily, 
 });
 
 /** The pickup's stages before it holds the slot. Destinations: `passOn` rethrows, in the end to the poll's catch; `placeQuarantine` stops the
- *  place that failed; `guidedPlaceQuarantine` also asks whether the board can reach its repo, and adds the repair guidance when it cannot. */
+ *  place that failed; `guidedPlaceQuarantine` also asks whether the board can reach its repo, and adds the repair guidance when it cannot;
+ *  `waitForRemote` stops nothing: the tasks that open the place wait while the board asks its remote again. */
 const BEFORE_SLOT_PICKUP = {
   /** The entrance's gate, on the places the head opens. `copied` is what its catch does with a failure it does not look at (#5081). */
   pickupEntrance: {
@@ -64,7 +65,7 @@ const BEFORE_SLOT_PICKUP = {
   /** The reads of the head's named place after the entrance: a resolver's overlap and clean merge, the content floor, and what met dependencies require. `copied` as above. */
   pickupPlaceRead: {
     // The protected branch's copy is fetched before the clean merge of a root's resolver, and before a closed dependency pins its tip
-    remoteSide: decided("guidedPlaceQuarantine", "0443 決定2"),
+    remoteSide: decided("waitForRemote", "0553 決定2"),
     ...cells(copied("guidedPlaceQuarantine", 5081), "gitTool", "host", "refsMoved", "drift", "unclassified"),
     stopRaised: decided("passOn", "0444 決定4"),
     declaredRepo: decided("passOn", "0419 決定2"),
@@ -112,6 +113,11 @@ const BEFORE_SLOT_PICKUP = {
       "namedPlaceSide", "gitTool", "host", "copyOverLimit", "stopRaised", "refsMoved", "declaredRepo", "rememberedRepo", "firstCaptureRefused",
       "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage", "belongingMark", "checkoutUnreadable",
     ),
+  },
+  /** The recheck of the remote a pickup's fetch got no answer from. `pickUpAgain` lets the pickup itself meet any other failure and send it on. */
+  workspaceFetchRecheck: {
+    ...allButUnclassified(unreached("pickUpAgain"), decided("pickUpAgain", "0553 決定4")),
+    remoteSide: decided("countFailure", "0553 決定4"),
   },
   /** The poll's own catches. `pollFailure` keeps the last failure and asks when they go on, unless the registry's stop is open. */
   poll: {
@@ -182,7 +188,7 @@ const SLOT_HELD_PICKUP = {
     gitTool: decided("guidedPlaceQuarantine", "0433 決定3"),
     // Not known to reach here, as `refsMoved` below: no check before the open fetches or compares refs. Not `unreached`, because ADR 0443 決定3 names
     // both for the gate, and they do not go where the rest goes
-    remoteSide: decided("guidedPlaceQuarantine", "0443 決定2"),
+    remoteSide: decided("waitForRemote", "0553 決定2"),
     host: decided("passOn", "0433 決定5"),
     copyOverLimit: decided("passOn", "0477 決定3"),
     stopRaised: decided("passOn", "0444 決定3"),
@@ -229,7 +235,7 @@ const SLOT_HELD_PICKUP = {
     // ADR 0443 (rejected options): this family takes no repair guidance
     namedPlaceSide: decided("placeQuarantine", "0443"),
     gitTool: decided("guidedPlaceQuarantine", "0433 決定3"),
-    remoteSide: decided("guidedPlaceQuarantine", "0443 決定2"),
+    remoteSide: decided("waitForRemote", "0553 決定2"),
     host: decided("passOn", "0433 決定5"),
     copyOverLimit: decided("passOn", "0477 決定3"),
     stopRaised: decided("passOn", "0444 決定3"),
