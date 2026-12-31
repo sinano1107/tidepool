@@ -160,10 +160,10 @@ it.each(["gate", "preparation"] as const)("slot を握った後の %s で worksp
   expect(await b.pickUp(b.register())).toEqual(spawnFailed);
 });
 
-it("準備の fetch が remote に届かなければ、修復案内付きの名前の場所の Quarantine になる(ADR 0443 決定2)", async () => {
+it("準備の fetch が remote に届かなければ、名前の場所を止めず、修復案内も引かずに todo へ戻る(ADR 0553 決定2)", async () => {
   const b = await board(await gitHubWorkspace("/no/such/origin.git"));
 
-  expect(await b.pickUp(b.register())).toEqual(placeStopped(true));
+  expect(await b.pickUp(b.register())).toEqual({ ...placeStopped(false), stopped: [] });
 });
 
 it("休止中の名前の場所に未 commit の変更があれば、修復案内の無い名前の場所の Quarantine になる", async () => {

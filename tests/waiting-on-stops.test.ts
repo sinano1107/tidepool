@@ -150,7 +150,7 @@ it("issue の展開が失敗し続ける間、GitHub を読む行は GitHub を�
   github.scriptWaitingOn(49, [{ kind: "issue", repo: "acme/widget", number: 1 }]);
   await queued(backed);
   let question_id: string | null = null;
-  const waited = () => ({ kind: "github" as const, repo: "acme/widget", since: clock.now().toISOString(), cause: "down", question_id });
+  const waited = () => ({ kind: "remote" as const, reason: "issue_read" as const, repo: "acme/widget", since: clock.now().toISOString(), cause: "down", question_id });
   deps.queueFailuresJson = () => ({ issueReads: [waited()] });
   const dependency = expect.objectContaining({ kind: "issue", number: 1 });
 
@@ -163,6 +163,21 @@ it("issue の展開が失敗し続ける間、GitHub を読む行は GitHub を�
   // 失敗が続いていなければ、question が開いているだけでは外れない
   deps.queueFailuresJson = () => ({});
   expect(await queued(backed)).toEqual({ status: "skipped", waiting_on: [dependency] });
+});
+
+it("workspace の fetch が remote を待つ間、その場所を開く行は、既定に落ちる行も、その待ちをキューでも詳細でも言う。question が立てばそれも言う。別の workspace の行は todo のまま(ADR 0553 決定3)", async () => {
+  const [named, unnamed, elsewhere] = [work({ workspace: "reef" }), work(), work({ workspace: "lagoon" })];
+  const wait = (question_id: string | null) =>
+    ({ kind: "remote" as const, reason: "workspace_fetch" as const, repo: "acme/widget", since: clock.now().toISOString(), cause: "down", question_id });
+
+  for (const question_id of [null, stop("remoteFailure", "acme/widget")]) {
+    deps.queueFailuresJson = () => ({ workspaceFetches: [{ scope: "place", name: "reef", by: wait(question_id) }] });
+    for (const row of [named, unnamed]) {
+      expect(await queued(row)).toEqual({ status: "skipped", waiting_on: [wait(question_id)] });
+      expect(await detail(row)).toEqual({ status: "todo", waiting_on: [wait(question_id)] });
+    }
+    for (const read of [queued, detail]) expect(await read(elsewhere)).toEqual(RUNS);
+  }
 });
 
 it("gh の版の question が開いている間、GitHub を読む行だけがその question を言う。同じ行に当たる停止も全部並ぶ", async () => {

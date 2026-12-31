@@ -4,7 +4,7 @@ import { executionSettingsFor } from "../src/execution-setting.js";
 import { openQuarantineQuestion, registerQuarantine } from "../src/quarantine.js";
 import { getTask, recordPrOpened, registerResolver, registerTask, type Task } from "../src/tasks.js";
 import { reportProviderUsage } from "../src/throttle.js";
-import { commitWork, completeOnTaskBranch, git, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, recordTaskBranchCreated, seedTaskBranch, settleReviews, type Tidepool } from "../tests/harness.js";
+import { commitWork, completeOnTaskBranch, git, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, recordTaskBranchCreated, registerWork, seedTaskBranch, settleReviews, type Tidepool } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
 /** ADR 0528 決定8: 待っている行は、何を待っているかと、その相手が盤面に task として載っているかを言う。 */
@@ -35,6 +35,23 @@ test("依存を待つ根の行と詳細に、待っている相手が見える",
   await page.getByTitle(waiting.id).first().click();
   await expect(page.getByTestId("waiting-on")).toHaveCount(3);
   await expect(page.getByTestId("waiting-on").first()).toContainText("waits for acme/widget#1 (todo)");
+});
+
+/** ADR 0553 決定3: workspace の fetch が remote を待つ行と詳細は、いつから・なぜ待つかを言う。いつ待ちになるかは vitest が言う。 */
+test("workspace の remote を待つ行と詳細に、いつからかと最新の原因が見える", async ({ boot, page, workspace }) => {
+  const local = await workspace("reef");
+  const repo = "/nonexistent/reef.git";
+  git(local.path, "remote", "add", "origin", repo);
+  const t = await boot({ workspace: { ...local, repo } });
+  const { id } = await registerWork(t, "ship");
+
+  await page.goto(t.baseUrl);
+  await page.getByRole("button", { name: "Queue" }).click();
+  await expect(page.getByText(/^skipped · the workspace cannot be fetched from \/nonexistent\/reef\.git since .+: `git ls-remote` failed/)).toBeVisible();
+
+  await page.getByRole("button", { name: "Board" }).click();
+  await page.getByTitle(id).first().click();
+  await expect(page.getByTestId("waiting-on")).toContainText("Waits for the workspace's remote: the board has failed to fetch from /nonexistent/reef.git since");
 });
 
 /** ADR 0528 決定4: 祖先から下った待ちは、どの祖先の issue から来たかまで言う。 */

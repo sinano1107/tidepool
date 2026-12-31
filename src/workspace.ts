@@ -4414,9 +4414,17 @@ export async function refreshProtectedBranch(db: Db, workspace: WorkspaceConfig,
   fetchProtectedCopy(db, workspace, auth, { taskId, at: now() });
 }
 
+const protectedCopyListeners = new WeakMap<Db, (workspace: string) => void>();
+
+/** ADR 0553 決定4: 保護ブランチの写しの fetch が通るたびに、どの経路でも、workspace の名前を `heard` へ渡す。盤面に1つ。 */
+export function onProtectedCopyFetched(db: Db, heard: (workspace: string) => void): void {
+  protectedCopyListeners.set(db, heard);
+}
+
 /** 保護ブランチの写しを原本へ進める盤面の書き込み(ADR 0243 決定3)—— 口を通し、書き込みの記録を残す(ADR 0478 決定2〜4)。 */
 function fetchProtectedCopy(db: Db, workspace: WorkspaceConfig, auth: GitHubAuth | undefined, by: RefWriteBy): void {
   fetchBranchCopy(workspace, auth, protectedBranch(workspace), boardRefWriter(db, workspace, { reason: "protected_copy_fetch", ...by }));
+  protectedCopyListeners.get(db)?.(workspace.name);
 }
 
 async function ensureHeadRepoToken(workspace: WorkspaceConfig, auth: GitHubAuth | undefined, options: { fresh?: boolean } = {}): Promise<void> {

@@ -182,7 +182,7 @@ it("再起動の後もまだ落ちていれば question は開いたままで、
 
   await vi.waitFor(async () => {
     const row = (await api(t.baseUrl, "GET", "/api/queue")).json.tasks.find((row: any) => row.id === task.id);
-    expect(row.waiting_on).toEqual([expect.objectContaining({ kind: "github", since: t.clock.now().toISOString(), question_id: question.id })]);
+    expect(row.waiting_on).toEqual([expect.objectContaining({ kind: "remote", reason: "issue_read", since: t.clock.now().toISOString(), question_id: question.id })]);
   });
   await t.clock.advance(2 * MINUTE);
   expect(await statusOf(question.id)).toBe("todo");

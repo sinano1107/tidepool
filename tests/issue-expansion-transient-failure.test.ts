@@ -213,7 +213,7 @@ it("自分の issue の展開が一時的に失敗しても、同じ poll で後
   const queue = (await api(t.baseUrl, "GET", "/api/queue")).json;
   expect(queue.lastPollFailure).toBeUndefined();
   expect(queue.tasks.find((row: any) => row.id === failing.id).waiting_on).toEqual([
-    { kind: "github", repo: issue_repo, since: t.clock.now().toISOString(), cause: "GitHub is down", question_id: null },
+    { kind: "remote", reason: "issue_read", repo: issue_repo, since: t.clock.now().toISOString(), cause: "GitHub is down", question_id: null },
   ]);
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   expect(board.filter((task: any) => task.type === "question" && task.status === "todo")).toEqual([]);
@@ -236,7 +236,7 @@ it("issue-backed の親の文面の読みで投げても、同じ poll で後ろ
   expect(t.github.issueFetches.map((ref) => ref.number)).toEqual([49]);
 
   expect(t.worker.started.map((task) => task.id)).toEqual([ordinary.id]);
-  expect((await rowOf(child!.id)).waiting_on).toEqual([expect.objectContaining({ kind: "github", cause: "GitHub is down" })]);
+  expect((await rowOf(child!.id)).waiting_on).toEqual([expect.objectContaining({ kind: "remote", reason: "issue_read", cause: "GitHub is down" })]);
 });
 
 it("registry drift で門が止めた head はその head だけを外し、同じ poll で次の head を拾う", async () => {
@@ -302,7 +302,7 @@ it("1分ごとの読み直しも失敗に数え、10分に届けばその repo �
   expect(question.purpose).toContain(`The board's reads of the GitHub issues of ${issue_repo} have failed 11 times since ${firstAt} with no success in between.`);
   expect(question.purpose).toContain("First failure: down 1");
   expect(question.purpose).toContain("Latest failure: down 3");
-  expect((await rowOf(task.id)).waiting_on).toEqual([{ kind: "github", repo: issue_repo, since: firstAt, cause: "down 3", question_id: question.id }]);
+  expect((await rowOf(task.id)).waiting_on).toEqual([{ kind: "remote", reason: "issue_read", repo: issue_repo, since: firstAt, cause: "down 3", question_id: question.id }]);
 
   await t.clock.advance(MINUTE);
   await nextPoll(t);
@@ -434,7 +434,7 @@ it("IssueGoneError は連続を戻す —— その後の失敗から10分未満
   await t.clock.advance(6 * MINUTE);
   await nextPoll(t);
 
-  expect((await rowOf(again.id)).waiting_on).toEqual([expect.objectContaining({ kind: "github", cause: "GitHub is down again" })]);
+  expect((await rowOf(again.id)).waiting_on).toEqual([expect.objectContaining({ kind: "remote", reason: "issue_read", cause: "GitHub is down again" })]);
   expect(await remoteQuestion()).toBeUndefined();
 });
 
