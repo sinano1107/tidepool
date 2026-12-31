@@ -42,6 +42,8 @@ export interface UsageSnapshot {
    *  にはしない。書式変更で誤って null に化ける残リスクは全体線と100%キャップ
    *  が被害上限を抑え、UI の観測状態表示で人間が気づける(ADR 0030)。 */
   fable: ObservedUsageWindow | null;
+  /** session / week の、描かれているのに読めなかった Resets 行。観測不能の理由に載せる。 */
+  unreadReset?: string;
 }
 
 // PTY capture of the interactive TUI's /usage panel (ADR 0028) — replaces the
@@ -58,6 +60,8 @@ const WEEK_LABEL = "Current week (all models)";
 const FABLE_LABEL = "Current week (Fable)";
 
 const PERCENT_USED_PATTERN = /(\d+)%\s*used/;
+// 使用率のすぐ下に描かれた Resets 行。idle は「行が無い」であって「行を読めない」ではない(ADR 0076)。
+const RESETS_LINE_PATTERN = /\d+%\s*used\s*(Resets[^\n]*)/;
 
 // Session resets carry no date ("Resets 1:30pm (Asia/Tokyo)") — only week
 // does ("Resets Jul 23 at 1pm (Asia/Tokyo)"), confirmed against real PTY
@@ -66,12 +70,14 @@ const PERCENT_USED_PATTERN = /(\d+)%\s*used/;
 // resolveTz for the fallback.
 const SESSION_RESETS_PATTERN = /Resets\s+(?<hour>\d{1,2})(?::(?<minute>\d{2}))?(?<meridiem>am|pm)(?:\s*\((?<tz>[^)]+)\))?/;
 const WEEK_RESETS_PATTERN =
-  /Resets\s+(?<month>\w+)\s+(?<day>\d+)(?:\s+at\s+|,\s*)(?<hour>\d{1,2})(?::(?<minute>\d{2}))?(?<meridiem>am|pm)(?:\s*\((?<tz>[^)]+)\))?/;
+  /Resets\s+(?<month>\w+)\s+(?<day>\d+)(?:,\s*(?<year>\d{4}))?(?:\s+at\s+|,\s*)(?<hour>\d{1,2})(?::(?<minute>\d{2}))?(?<meridiem>am|pm)(?:\s*\((?<tz>[^)]+)\))?/;
 
 /** The reset half of a parsed `/usage` line — the month/day/hour/minute/tz
  *  fields that only ever travel together, bundled so parseResetsAt takes one
  *  value instead of a clump of loose strings. */
 interface ParsedResetTime {
+  /** CLI は、リセットが今年でないときだけ年を描く(「Resets Jan 7, 2027 at 1pm」)。 */
+  year: number | undefined;
   month: string;
   day: number;
   hour: number;
@@ -122,16 +128,16 @@ function roundToFutureUtc(
   return new Date(Date.UTC(next.year, next.month - 1, next.day, 0, asUtcMinutes));
 }
 
-/** No year in the source text (issue #22 grill) — always rounds to the
- *  soonest future occurrence of month/day relative to `now`, so a Dec→Jan
- *  reset correctly lands in the following year. */
+/** A year in the source text is taken as written. Without one (issue #22
+ *  grill), rounds to the soonest future occurrence of month/day relative to
+ *  `now`, so a Dec→Jan reset correctly lands in the following year. */
 function parseResetsAt(reset: ParsedResetTime, now: Date): Date {
   const monthIndex = MONTHS.indexOf(reset.month);
   return roundToFutureUtc(
     now,
     reset,
-    { year: now.getUTCFullYear(), month: monthIndex + 1, day: reset.day },
-    (base) => ({ ...base, year: base.year + 1 }),
+    { year: reset.year ?? now.getUTCFullYear(), month: monthIndex + 1, day: reset.day },
+    (base) => (reset.year === undefined ? { ...base, year: base.year + 1 } : base),
   );
 }
 
@@ -171,7 +177,7 @@ export function claudeUsageObservation(
   const observable = snapshot.session !== null && snapshot.week !== null;
   return {
     status: observable ? "observed" : "unobservable",
-    ...(!observable && { reason: "Claude usage windows are unobservable" }),
+    ...(!observable && { reason: `Claude usage windows are unobservable${snapshot.unreadReset ? `: could not read "${snapshot.unreadReset}"` : ""}` }),
     windows: definitions.flatMap(([window, model, value, durationMs]) =>
       value && value !== "idle"
         ? [{ window, model, usedPercent: value.percent, durationMs, resetsAt: value.resetsAt }]
@@ -196,7 +202,7 @@ function parseSessionWindow(block: string, now: Date): ObservedUsageWindow | nul
   const percent = PERCENT_USED_PATTERN.exec(block);
   const resets = SESSION_RESETS_PATTERN.exec(block)?.groups;
   if (!percent) return null;
-  if (!resets) return Number(percent[1]) === 0 ? "idle" : null;
+  if (!resets) return Number(percent[1]) === 0 && !RESETS_LINE_PATTERN.test(block) ? "idle" : null;
   return {
     percent: Number(percent[1]),
     resetsAt: parseSessionResetsAt(
@@ -214,11 +220,12 @@ function parseWeekWindow(block: string, now: Date): ObservedUsageWindow | null {
   const percent = PERCENT_USED_PATTERN.exec(block);
   const resets = WEEK_RESETS_PATTERN.exec(block)?.groups;
   if (!percent) return null;
-  if (!resets) return Number(percent[1]) === 0 ? "idle" : null;
+  if (!resets) return Number(percent[1]) === 0 && !RESETS_LINE_PATTERN.test(block) ? "idle" : null;
   return {
     percent: Number(percent[1]),
     resetsAt: parseResetsAt(
       {
+        year: resets.year === undefined ? undefined : Number(resets.year),
         month: resets.month!,
         day: Number(resets.day),
         hour: to24Hour(Number(resets.hour), resets.meridiem as "am" | "pm"),
@@ -251,9 +258,14 @@ export function parseUsage(resultText: string, now: Date): UsageSnapshot {
   // fable は per-model 行 (ADR 0030): 書式は week と同形。行が無い(Pro プラン)
   // 場合は null — session/week と違い fail-closed の入力ではない。
   const fableBlock = extractBlock(stripped, FABLE_LABEL, null);
+  const session = sessionBlock === null ? null : parseSessionWindow(sessionBlock, now);
+  const week = weekBlock === null ? null : parseWeekWindow(weekBlock, now);
+  const unreadBlock = session === null ? sessionBlock : week === null ? weekBlock : null;
+  const unreadReset = unreadBlock === null ? undefined : RESETS_LINE_PATTERN.exec(unreadBlock)?.[1]?.trim();
   return {
-    session: sessionBlock === null ? null : parseSessionWindow(sessionBlock, now),
-    week: weekBlock === null ? null : parseWeekWindow(weekBlock, now),
+    session,
+    week,
     fable: fableBlock === null ? null : parseWeekWindow(fableBlock, now),
+    ...(unreadReset !== undefined && { unreadReset }),
   };
 }
