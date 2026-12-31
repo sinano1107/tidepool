@@ -36,6 +36,7 @@ export async function refreshRegistryForWrite(
   if (!reachability.available) {
     throw new RegistryFetchFailedError(reachability.reason ?? "registry remote is unreachable");
   }
+  registry.refreshed?.();
 }
 
 /** ADR 0087 の削除の扉が、確認なしの要求に返す拒否。3つの admin モジュール

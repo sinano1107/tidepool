@@ -65,8 +65,9 @@ import {
   prBodyFormFor,
   type RegistryAvailabilityCheck,
 } from "./registry.js";
-import { registryUnreadableOpen, registryUnreadablePickupBlocked } from "./registry-unreadable.js";
+import { registryUnreadableOpen } from "./registry-unreadable.js";
 import { RegistryUnreadableError } from "./registry-unreadable-error.js";
+import { createRegistryWait, type RegistryRemote, type RegistryWait } from "./registry-wait.js";
 import { type RetrospectiveCallDeps, refireRetrospectiveCalls } from "./retrospective.js";
 import { assertCheckoutInjectionSkills, assertNoSkillNameOverlap, MissingInjectionSkillsError, SkillNameOverlapError, SpawnSkillNameOverlapError } from "./skill-injection.js";
 import { type ParentBriefing, REVIEWED_TASK_REQUEST_ABOUT, type Slot, type TaskText } from "./slot.js";
@@ -361,6 +362,8 @@ export interface Scheduler {
   rerunPoll: () => Promise<PollOutcome>;
   /** remote の側の失敗の question(ADR 0553 決定9)の確かめ直しのうち、issue の読み。 */
   recheckIssueReads: RemoteRecheck;
+  /** registry の remote を待つこと(ADR 0553)。Absent → registry の無い盤面。 */
+  registryWait?: RegistryWait;
 }
 
 /** 読めなかった issue の読み。`head` は読みが止めた task、`owner` は issue を持つ task(head 自身か、その親・レビュー対象・依存の相手の側)。 */
@@ -482,6 +485,8 @@ export function startScheduler(deps: {
   resumeOwedTeardown?: () => string | undefined;
   /** ADR 0052: refreshes remote main only when a pickup candidate exists. */
   registryAvailability?: RegistryAvailabilityCheck;
+  /** ADR 0553 決定4: the registry's remote, asked again while it gives no answer. Absent → the registry has no remote. */
+  registryRemote?: RegistryRemote;
   /** ADR 0070: disambiguates a failed usage observation with a live auth probe. */
   cliAuth?: CliAuthCheck;
   /** ADR 0024 / issue #211: 盤面の GitHub 身元。remote 正本を宣言した workspace の
@@ -538,6 +543,7 @@ export function startScheduler(deps: {
     pendingReclaim,
     resumeOwedTeardown,
     registryAvailability,
+    registryRemote,
     cliAuth,
     githubAuth,
     boardState,
@@ -589,7 +595,23 @@ export function startScheduler(deps: {
       settleFailure("pollFailureQuestion", settleErr, { logged: loggedAs("could not settle the poll failure question") });
     }
   };
-  const remoteFailures = deps.remoteFailures ?? createRemoteFailures({ db, clock, github, rechecks: () => [recheckIssueReads] });
+  const remoteFailures: RemoteFailures = deps.remoteFailures ?? createRemoteFailures({ db, clock, github, rechecks: () => [recheckIssueReads, ...(registryWait ? [registryWait.recheck] : [])] });
+  /** 候補の最初の1つ: 開いた quarantine が外さない、始められる task。代理サーバの停止は見ない。 */
+  const startableHead = () => nextSlotTask(db, workspace?.name, worker.id, auditorName, quarantineStops(db), undefined, undefined, interviewerName);
+  const registryWait = registryAvailability && createRegistryWait({
+    db,
+    clock,
+    availability: registryAvailability,
+    remote: registryRemote,
+    remoteFailures,
+    startable: () => startableHead() !== undefined,
+    // 走っている poll は待ちの間に門で返るので、その終わりの後に自分の1回を撃つ
+    poll: async () => {
+      while ((await rerunPoll()) === IN_FLIGHT);
+    },
+    pollNow,
+    stopped: () => stopped,
+  });
   /** 続く issue の読みの失敗の、読み直す相手。repo ごと(ADR 0553 決定9)。計測は `remoteFailures` が持つ。 */
   const failedIssueReads = new Map<string, FailedIssueRead>();
   /** 計測に数える。本文の失敗を含む連続では、依存の読みの失敗で相手を置き換えない(依存が読めても展開は通っていない)。 */
@@ -644,8 +666,8 @@ export function startScheduler(deps: {
     if (owed !== undefined) return owed;
     // ADR 0068 決定5: 同期の短絡は列挙から導出する — triage セッション (issue #6)・
     // Pause (issue #34)・封じ込め能力とレジストリ可用性の**開いている確認
-    // question**。停止が1つ増えたとき、増えるのは配線ではなく列挙の1行になる。
-    const halts = boardHalts(db);
+    // question**と、registry の remote が答えない間の待ち(ADR 0553)。停止が1つ増えたとき、増えるのは配線ではなく列挙の1行になる。
+    const halts = boardHalts(db, registryWait?.holding());
     if (halts.length > 0) return `pickup is stopped: ${halts.map((halt) => halt.kind).join(", ")}`;
     // ADR 0033 / ADR 0036: a worker whose containment is not established is not
     // run at all. Unlike the workspace/agent quarantines below this halts the
@@ -1368,7 +1390,7 @@ export function startScheduler(deps: {
       // pickup such a quarantine stopped before its worker ran returns to todo
       // through teardown and frees the slot (ADR 0274).
       // 代理サーバの停止は見ない: 下の歩きが registry の検査まで連れて行く行で、行が無い盤面では付与(registry)も読まない
-      if (!nextSlotTask(db, workspace?.name, worker.id, auditorName, quarantineStops(db), undefined, undefined, interviewerName)) return SUCCEEDED;
+      if (!startableHead()) return SUCCEEDED;
       // agent 名で外れるのは、定義が成立しない agent(quarantineAgent、ADR 0110 決定3 / issue #544)と、使えない代理サーバを付与された
       // agent(proxiedServerStops、ADR 0327 決定7)である。
       let stopped = taskStops();
@@ -1389,7 +1411,7 @@ export function startScheduler(deps: {
         nextSlotTask(db, workspace?.name, worker.id, auditorName, stops, excludedTasks, blockingRoot, interviewerName, gitHubUnreadable);
       /** この poll で head を進める1手。走れる行が尽きても registry が未検査なら、代理サーバだけが外す行を歩かせる —— 停止の元の付与は、検査が
        *  fetch するまで古い。普通の head と同じ順(Throttle の観測 → registry)で着き、検査の後にまだ外れていれば拾わない。 */
-      const nextHead = () => headUnder(stopped) ?? (registryAvailability && !registryChecked ? headUnder(quarantineStops(db)) : undefined);
+      const nextHead = () => headUnder(stopped) ?? (registryWait && !registryChecked ? headUnder(quarantineStops(db)) : undefined);
       let head = nextHead();
       const observedProviders = new Map<Provider, ProviderUsageObservation>();
       // Provider ごとの、この poll の最後の判定(ADR 0550 決定3)。選んだ Provider の最後の判定は、通した判定になる
@@ -1518,9 +1540,9 @@ export function startScheduler(deps: {
         }
         // 盤面全体の資源の門だけが poll 全体で返り、task の性質の門はこの head だけを外す(ADR 0328 決定5)。
         // 順序は Throttle の観測 → registry → issue のまま(GLOSSARY.md「Registry availability」)
-        if (registryAvailability && !registryChecked) {
+        if (registryWait && !registryChecked) {
           registryChecked = true;
-          if (await registryUnreadablePickupBlocked(db, registryAvailability, () => clock.now())) return SUCCEEDED;
+          if (await registryWait.stopsPickup()) return SUCCEEDED;
           // 検査が fetch した付与で、代理サーバの question と停止を引き直す。この head が外れたか、前の行が戻れば、そちらへ移る
           await releaseRecoveredProxiedServers(db, proxied, () => clock.now());
           stopped = taskStops();
@@ -1606,6 +1628,17 @@ export function startScheduler(deps: {
     });
   }
 
+  async function rerunPoll(): Promise<PollOutcome> {
+    await converge();
+    await polling;
+    if (stopped) return { outcome: "blocked", reason: "the board is stopping" };
+    // 待つ間に契機の poll が走り出していれば、その promise を置き換えない —— `idle` が走っている poll を見失う(`pollNow` と同じ判定)
+    if (inFlight) return IN_FLIGHT;
+    const rerun = poll();
+    polling = loggedEnd(rerun);
+    return rerun;
+  }
+
   /** ADR 0553 決定4: `repo` の issue の読みを poll の外でやり直し、通れば計測から外す。相手は最後に落ちた読み。その task がもう待っていないか、今の宣言の下で
    *  読まれなければ、今待つ候補が読む別の issue。どれも無ければ、待つものが無いので計測から外す(同 決定10)。 */
   const recheckIssueReads: RemoteRecheck = async (repo, fell) => {
@@ -1662,6 +1695,17 @@ export function startScheduler(deps: {
     }
   }
 
+  let askingRegistry = false;
+  async function recheckRegistry() {
+    if (askingRegistry) return;
+    askingRegistry = true;
+    try {
+      await registryWait?.tick();
+    } finally {
+      askingRegistry = false;
+    }
+  }
+
   let watching = false;
   async function watchDependencies() {
     if (!github || watching || inFlight || !waiting.size) return;
@@ -1698,11 +1742,13 @@ export function startScheduler(deps: {
     clock.setInterval(() => void run().catch((err) => console.error(`[scheduler] ${name} failed:`, err)), 60_000);
   const cancelWatch = everyMinute("dependency watch", watchDependencies);
   const cancelRecheck = everyMinute("recheck of failed GitHub reads", recheckRemoteFailures);
+  const cancelRegistryRecheck = everyMinute("recheck of the registry remote", recheckRegistry);
   const cancel = clock.setInterval(pollNow, HOURLY);
   return {
     stop: () => {
       stopped = true;
       cancel();
+      cancelRegistryRecheck();
       cancelWatch();
       cancelRecheck();
       resumeTimer.cancel();
@@ -1710,16 +1756,8 @@ export function startScheduler(deps: {
     pollNow,
     idle: async () => void (await polling),
     lastPollFailure: () => pollStreak && { at: pollStreak.latest.at.toISOString(), message: pollStreak.latest.message },
-    async rerunPoll() {
-      await converge();
-      await polling;
-      if (stopped) return { outcome: "blocked", reason: "the board is stopping" };
-      // 待つ間に契機の poll が走り出していれば、その promise を置き換えない —— `idle` が走っている poll を見失う(`pollNow` と同じ判定)
-      if (inFlight) return IN_FLIGHT;
-      const rerun = poll();
-      polling = loggedEnd(rerun);
-      return rerun;
-    },
+    rerunPoll,
     recheckIssueReads,
+    registryWait,
   };
 }

@@ -17,5 +17,7 @@ export const HALT_KINDS = [
   "registryUnreadable",
   "recordContainer",
   "workerAllotment",
+  // ADR 0553 決定3: 盤面が自分で再開する待ちなので、人間が直す停止の後ろ
+  "registryRemoteWait",
 ] as const;
 export type HaltKind = (typeof HALT_KINDS)[number];

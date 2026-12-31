@@ -35,12 +35,30 @@ test("容器機構が不成立なら slot と queue ↑ の toast が同じ停�
   await expect(page.getByText("worker containment is not established")).toBeVisible();
 });
 
-test("registry remote に到達できなければ slot と queue ↑ の toast が同じ停止理由を示す(ADR 0058)", async ({
+test("registry の remote が答えない間は、slot がいつから・なぜ待つかを言い、queue ↑ の toast が同じ待ちを示す(ADR 0553)", async ({
   boot,
   page,
 }) => {
   const t = await boot({
-    registryAvailability: async () => ({ available: false, reason: "origin unreachable" }),
+    registryAvailability: async () => ({ available: false, unanswered: true, reason: "HTTP 502: Bad Gateway" }),
+    registryRemote: { repo: () => "acme/registry", probe: async () => {}, onRefreshed: () => {} },
+  });
+  await registerWork(t, "waits for the registry remote");
+
+  await page.goto(t.baseUrl);
+  await page.getByRole("button", { name: "Queue" }).click();
+  await expect(page.getByText("waiting for the registry remote · nothing new starts")).toBeVisible();
+  await expect(page.getByText(/^no answer since \d\d:\d\d: HTTP 502: Bad Gateway$/)).toBeVisible();
+  await page.getByRole("button", { name: "↑", exact: true }).click();
+  await expect(page.getByText("the registry remote gives no answer — the board keeps trying")).toBeVisible();
+});
+
+test("registry を読めなければ slot と queue ↑ の toast が同じ停止理由を示す(ADR 0058)", async ({
+  boot,
+  page,
+}) => {
+  const t = await boot({
+    registryAvailability: async () => ({ available: false, reason: "workspaces.yaml does not parse" }),
   });
   await registerWork(t, "waits for registry repair");
   await t.clock.advance(HOUR);

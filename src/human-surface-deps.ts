@@ -15,7 +15,7 @@ import type { QuarantineChecks, QuarantineResolvers } from "./quarantine.js";
 import type { RegistryCandidates } from "./registry.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
 import type { PendingReclaim, StopSession } from "./watchdog.js";
-import type { WaitedFor, WireContract } from "./wire-contract.js";
+import type { RegistryRemoteWait, WaitedFor, WireContract } from "./wire-contract.js";
 import type { WorkspaceConfig } from "./workspace.js";
 import type { WorkspaceAdmin } from "./workspace-create.js";
 
@@ -25,8 +25,8 @@ export interface HumanSurfaceDeps {
   db: Db;
   clock: Clock;
   pollNow: () => void;
-  /** 最後の poll の失敗の欄(ADR 0294 決定1)と、GitHub を読む行が待つ、落ちている issue の読み(ADR 0553 決定3)。 */
-  queueFailuresJson: () => Pick<WireContract["GET /api/queue"], "lastPollFailure"> & { issueReads?: Extract<WaitedFor, { kind: "github" }>[] };
+  /** 最後の poll の失敗の欄(ADR 0294 決定1)と、GitHub を読む行が待つ、落ちている issue の読みと、盤面全体が待つ registry の remote(ADR 0553 決定3)。 */
+  queueFailuresJson: () => Pick<WireContract["GET /api/queue"], "lastPollFailure"> & { issueReads?: Extract<WaitedFor, { kind: "github" }>[]; registryWait?: RegistryRemoteWait };
   /** The board's workspace path — where `gh` runs for the merge dial's live
    *  CI check (issue #11). Absent → a merge-decision "merge" answer can't
    *  check CI and is rejected. */

@@ -337,7 +337,7 @@ type QueueFrameDeps = Pick<HumanSurfaceDeps, "db" | "clock" | "queueFailuresJson
 const QUEUE_FRAME: { [Field in keyof QueueFrame]-?: (deps: QueueFrameDeps, now: Date) => QueueFrame[Field] } = {
   // 盤面全体の停止は列挙が1回で答える(ADR 0068 決定3)。throttle は資源単位なので
   // 列挙に居ず、Provider ごとの使用量(providerUsage)が言う(ADR 0140 決定4)
-  halts: ({ db }) => boardHalts(db),
+  halts: ({ db, queueFailuresJson }) => boardHalts(db, queueFailuresJson().registryWait),
   // ADR 0109 決定2 / GLOSSARY.md「後始末」: 「今なぜ pickup が起きないか」に答える
   // 読み口は、盤面全体の停止の列挙と**並べて**後始末を報せる。想定どおり走っている
   // 後始末は停止ではなく slot がまだ空いていないだけなので、列挙には入らない —— 人間から

@@ -422,6 +422,8 @@ export interface BootOptions {
   modelProbes?: Partial<Record<Provider, ModelProbe>>;
   /** ADR 0052: remote-backed registry availability seam. */
   registryAvailability?: RegistryAvailabilityCheck;
+  /** ADR 0553 決定4: the registry's remote, asked again while it gives no answer. */
+  registryRemote?: ServerOptions["registryRemote"];
   /** ADR 0070: Claude CLI authentication probe. */
   cliAuth?: CliAuthCheck;
   /** ADR 0075: optional token expiry used only for advance warning. */
@@ -550,6 +552,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     providerCliAuth: options.providerCliAuth,
     modelProbes: options.modelProbes,
     registryAvailability: options.registryAvailability,
+    registryRemote: options.registryRemote,
     cliAuth: options.cliAuth,
     cliAuthExpiresAt: options.cliAuthExpiresAt,
     claudeLoginExpiry: options.claudeLoginExpiry,

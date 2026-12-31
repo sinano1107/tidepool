@@ -647,6 +647,7 @@ function mapData(
   // ADR 0068 決定1/決定7: the display priority now lives in the server's ordered
   // enumeration, not in a ternary chain here — this is a plain kind → copy map
   // over its head. A new board-wide halt adds one entry, not a new arm.
+  const registryWait = halts.find((h) => h.kind === 'registryRemoteWait');
   const HALT_COPY = {
     triage: () => halt(
       { color: 'var(--sun-4)', line: 'triage in progress · nothing starts', meta: 'close triage session to resume', taskId: null },
@@ -677,6 +678,11 @@ function mapData(
     workerAllotment: () => halt(
       { color: 'var(--coral-4)', line: 'a session reached its limit · nothing starts', meta: 'see the repair question', taskId: null },
       'warn', 'moved to front — pickup blocked', 'a worker session or Board call reached its limit'),
+    // ADR 0553 決定3: 盤面が自分で再開する待ち。question を指さず、理由と始まりをここで言う
+    registryRemoteWait: () => halt(
+      { color: 'var(--sun-4)', line: 'waiting for the registry remote · nothing new starts', taskId: null,
+        meta: registryWait ? `no answer since ${fmtTime(registryWait.since)}: ${registryWait.cause.split('\n')[0]}` : '' },
+      'warn', 'moved to front — pickup is waiting', 'the registry remote gives no answer — the board keeps trying'),
     // 門そのもの (ADR 0133 決定3 / #749 User Story 8): HALT_KINDS に1つ足して
     // ここを更新しないと typecheck が落ちる。これがあるので下の引きに `?.` は要らない
   } satisfies Record<HaltKind, () => { slot: AppSlot; toast: AppToast }>;

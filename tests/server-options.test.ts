@@ -209,7 +209,7 @@ it("origin/main がまだ無い remote-backed 盤面でも、起動時 refresh �
 
 // 決定4 の fail-open。remote へ届かないこと自体は起動を拒む理由にならない —— 床は
 // pickup ゲートの1枚だけで、ここは騒ぐだけである。
-it("起動時 refresh が失敗しても合成は落ちず、理由を1度だけ警告する(ADR 0052)", async () => {
+it("起動時 refresh が失敗しても合成は落ちず、理由を1度だけ警告し、盤面が止まるとは予告しない(ADR 0052 / ADR 0553)", async () => {
   const { registryDir } = await makeRemoteBackedRegistry();
   execFileSync("git", ["remote", "set-url", "origin", "/nonexistent/registry-remote"], {
     cwd: registryDir,
@@ -230,7 +230,7 @@ it("起動時 refresh が失敗しても合成は落ちず、理由を1度だけ
   }).toMatchObject({
     composed: ["deckhand"],
     warnings: 1,
-    warning: expect.stringContaining("[registry] startup registry check failed"),
+    warning: expect.stringMatching(/^\[registry\] startup registry check failed; the board is starting anyway and reads the registry again before it starts a task: the registry remote main could not be refreshed/),
   });
   error.mockRestore();
 });

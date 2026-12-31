@@ -320,7 +320,8 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
       description:
         withDefinitions("List the execution queue and pickup state: `halts` (plus `teardown` while a session is being torn down, " +
         "`pendingReclaim` while a force-reclaimed container has not been observed empty, and " +
-        "`lastPollFailure` while the last poll that got past the gates threw) say why pickup is waiting, `tasks` " +
+        "`lastPollFailure` while the last poll that got past the gates threw) say why pickup is waiting. The halt `registryRemoteWait` has no question to answer: the registry's remote has given no answer since `since`, `cause` is what the latest try said, " +
+        "and pickup resumes by itself once the remote answers. `tasks` " +
         "lists the queue in board order. A task shows as skipped when a reason of its own keeps it from starting while others run, and `waiting_on` lists every such reason: a question to answer, " +
         "no provider and model to run on, an MCP server that is not set up or is in use, unreadable GitHub, a task above it or another task that lands first, finished work yet to arrive, or an open issue. " +
         "A task shows as held while an open question on another task, or a premise breach still to be judged, keeps it from starting; when that question asks to approve an issue's text or is about kept work, " +
