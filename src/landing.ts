@@ -890,8 +890,8 @@ function rootBlocking(db: Db, root: Pick<Task, "id" | "pr_number">): Omit<Blocki
   return outcome?.state === "CLOSED" ? { pr_number: outcome.prNumber, kind: "pr_closed" } : endedLanding(db, root);
 }
 
-/** 着地を終えた根が GitHub に残したもの —— 番号の無い根は PR が在るか分からないので、push したブランチを名指す(ADR 0431 決定4)。 */
-export const leftOnGitHub = ({ task_id, pr_number }: BlockingRoot) => (pr_number === null ? `its pushed branch ${taskBranch(task_id)}` : `PR #${pr_number}`);
+/** 着地を終えた根が GitHub に残したもの —— 番号の無い根は PR が在るか分からず、push が一度も届いていないこともある(ADR 0553 決定7)ので、ブランチを名指す(ADR 0431 決定4)。 */
+export const leftOnGitHub = ({ task_id, pr_number }: BlockingRoot) => (pr_number === null ? `its branch ${taskBranch(task_id)}` : `PR #${pr_number}`);
 
 const BLOCKING_ROOT_NOTICE: Record<BlockingRoot["kind"], (root: BlockingRoot) => string> = {
   pr_closed: ({ pr_number }) =>

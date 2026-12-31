@@ -625,7 +625,7 @@ it("PR 番号の無い根の「end landing」も下の子を塞ぎ、番号の�
   expect(landingState(db, getTask(db, root.id)!)).toBe("pr_left");
   expect(blockingRootOf(db, resolve)(child)).toEqual({ task_id: root.id, pr_number: null, kind: "landing_ended" });
   const line =
-    `Landing of this task was ended with its pushed branch task/${root.id} left as it was. Tasks under it that return to its branch will not run ` +
+    `Landing of this task was ended with its branch task/${root.id} left as it was. Tasks under it that return to its branch will not run ` +
     "— the queue marks them skipped. Cancel them; register the work again if it is still wanted.";
   expect(boardEvents(db, root.id, "decision_logged").map(({ payload }) => payload)).toEqual([{ kind: "decision_logged", line }]);
 });
