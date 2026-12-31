@@ -185,7 +185,10 @@ print_next_steps() {
   echo
   log "Ctrl-C in the same terminal also stops it, the same as stop: running sessions are not"
   log "wound down and come back as a retry question. If the board falls over, type the start"
-  log "line again; the reason is in: limactl shell $VM -- journalctl --user -u tidepool-board"
+  log "line again; the reason is at the end of the board's log:"
+  echo
+  echo "  limactl shell $VM -- bash -lc 'tail -n 100 ~/.tidepool/board.log'"
+  echo
   log "To update Tidepool later (your decision, never automatic):"
   echo
   echo "  limactl shell $VM -- bash -lc '~/tidepool/scripts/vm-update.sh'"

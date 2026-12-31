@@ -96,11 +96,15 @@ container — and the `limactl shell` and `caffeinate` on the Mac end with it. C
 terminal the board runs in does the same as stop: running sessions are not wound down, and each
 comes back as a retry question.
 
-If the board falls over, type the start line again. The reason it fell over is in its journal:
+If the board falls over, type the start line again. The reason it fell over is at the end
+of the board's log:
 
 ```bash
-limactl shell tidepool -- journalctl --user -u tidepool-board
+limactl shell tidepool -- bash -lc 'tail -n 100 ~/.tidepool/board.log'
 ```
+
+The start line appends everything the board prints in the terminal to that file, with the board
+token redacted.
 
 If the board stops picking up with `the registry clone's origin/HEAD does not point at origin/main`,
 point it back from the Mac and then answer the question the board raised:
@@ -275,7 +279,7 @@ limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && echo "context7: np
 
 Then stop the board and start it again. The board reaches the server at `http://127.0.0.1:4592/<name>`. To use another
 port, add `export HOST_RELAY_PORT=<port>` to the VM's `~/.tidepool/env`. If the relay does not start, the board runs without
-it and says why in its journal. A token file for such a server goes in the VM.
+it and says why in [its log](#start-the-board). A token file for such a server goes in the VM.
 
 These servers run in the 1 GiB of the VM's memory that is kept for the board itself, so one that needs a lot of memory can
 leave the board too little. Run a heavy server on the Mac.
@@ -321,7 +325,7 @@ reach no session yet.
 Every task of an agent waits while one of the agent's servers cannot be used, and its row in the queue says which:
 
 - The server has no address on this board. Add it, and the next pickup sees it. If one of the two board files cannot be used, no
-  server has an address, and the journal says why.
+  server has an address, and [the board's log](#start-the-board) says why.
 - The board cannot reach the server, or the server does not offer a tool you named. The board asks one question about the server.
   It closes by itself once the server works again, or answer it to have the board check right away.
 - Another running task is using the server. A server takes one task at a time unless its definition says `shared: true`; say so only
@@ -392,7 +396,8 @@ What you should see: the task is picked up, the worker finishes, and a merge que
 `land completed task: Create the trial README` appears for you to answer. The worker runs in a
 bubblewrap sandbox inside a container the board makes per worker session in the VM — the installer
 put both there, nothing more to do. If nothing is picked up, the WebUI shows which Provider is
-holding the board back; the reason it is stuck is printed in the terminal running `vm-board.sh`.
+holding the board back; the reason it is stuck is printed in the terminal running `vm-board.sh`
+and kept in [the board's log](#start-the-board).
 
 ## Keeping the VM's login alive
 

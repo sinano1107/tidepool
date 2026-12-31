@@ -1,11 +1,14 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { bootstrapNotice, rotateToken } from "../src/auth.js";
 import { resolveBoardPlaces } from "../src/board-home.js";
 import { BOARD_NODE_DIR } from "../src/board-node.js";
 import { BOARD_RELAY_PORT } from "../src/board-relay.js";
 import { workerArea } from "../src/worker-area.js";
+import { tempDir } from "./temp-dir.js";
 
 const ROOT = join(import.meta.dirname, "..");
 
@@ -129,6 +132,40 @@ describe("VM の起動の一行", () => {
     expect(start).toMatch(/^node /);
     expect(script).toContain(`exec ${BOARD_NODE_DIR}/bin/${start}'`);
     expect(script).not.toContain("npm start");
+  });
+
+  // `script` は util-linux と macOS で引数が違うので stub にする。端末に出たものを最後の引数(写し先)へ書く
+  it.each([false, true])("端末の出力を token を伏せて board.log に追記し、終了コードを返す(rotated: %s)", async (rotated) => {
+    const home = await tempDir("tidepool-vm-board-");
+    const token = rotateToken(join(home, "api-token"));
+    const notice = bootstrapNotice({
+      token,
+      tokenFile: "/home/me/.tidepool/board/api-token",
+      origins: ["http://127.0.0.1:4589", "https://board.example.ts.net:8443"],
+      rotated,
+    });
+    expect(notice).toContain(token);
+    writeFileSync(join(home, "terminal"), `${notice}\n\x1b[1;31mboard error\x1b[0m\n`.replaceAll("\n", "\r\n"));
+    mkdirSync(join(home, "bin"));
+    writeFileSync(join(home, "bin/script"), '#!/bin/bash\nfor log; do :; done\ncat "$HOME/terminal" > "$log"\nexit 7\n', { mode: 0o755 });
+    mkdirSync(join(home, ".tidepool"));
+    const log = join(home, ".tidepool/board.log");
+    const run = () =>
+      spawnSync("bash", [join(ROOT, "scripts/vm-board.sh")], {
+        env: { HOME: home, PATH: `${join(home, "bin")}:/usr/bin:/bin` },
+        encoding: "utf8",
+      });
+
+    const result = run();
+    expect(result.status, result.stderr).toBe(7);
+    const first = readFileSync(log, "utf8");
+    expect(first).not.toContain(token);
+    expect(first).toContain("token: <redacted>\n");
+    expect(first).toContain("\nboard error\n");
+    expect(statSync(log).mode & 0o777).toBe(0o600);
+
+    run();
+    expect(readFileSync(log, "utf8")).toBe(first + first);
   });
 });
 
