@@ -82,9 +82,9 @@ it("翻訳 client の無い盤面は撃たなかったのと同じ理由 throttl
   expect(t.worker.startedQueries).toEqual([{ reason: "throttled" }]);
 });
 
-it("Provider anthropic が使えない間は翻訳を撃たず、理由 throttled を start に渡し、spawn は成立する", async () => {
+it("anthropic の窓がペース線を越えている間は、100% 未満でも pickup は翻訳を撃たず、理由 throttled を start に渡し、spawn は成立する", async () => {
   const translationClient = new FakeTranslationClient();
-  // anthropic が止まっていても、openai で走る task は pickup される
+  // pickup 時の翻訳は盤面が始める(ADR 0554 決定1)。anthropic が止まっていても、openai で走る task は pickup される
   const openai = executionSetting("openai", "gpt-5.6-sol");
   t = await bootTidepool({ translationClient, openaiUsage: healthyOpenai, taskExecutionCandidates: () => [openai] });
   const now = t.clock.now();
@@ -94,7 +94,7 @@ it("Provider anthropic が使えない間は翻訳を撃たず、理由 throttle
     plan: null,
     cliVersion: null,
     observedAt: now,
-    windows: [{ window: "session", model: null, usedPercent: 100, durationMs: 5 * HOUR, resetsAt: new Date(now.getTime() + 2 * HOUR) }],
+    windows: [{ window: "session", model: null, usedPercent: 99, durationMs: 5 * HOUR, resetsAt: new Date(now.getTime() + 2 * HOUR) }],
   });
   const task = queueWork(t, "潮汐グラフのずれを直す");
 

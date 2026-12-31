@@ -1,9 +1,11 @@
 import { afterEach, expect, it } from "vitest";
+import { recordKnowledge } from "../src/memory.js";
 import { logDecision, registerTask } from "../src/tasks.js";
 import { reportProviderUsage } from "../src/throttle.js";
 import { TRANSLATION_FRAGMENTS_PER_CALL } from "../src/translation.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import { FakeTranslationClient } from "./fakes.js";
-import { api, bootTidepool, completedWork, HUMAN_WEBUI, registerQuestion, type Tidepool } from "./harness.js";
+import { api, bootTidepool, completedWork, HOUR, HUMAN_WEBUI, registerQuestion, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -148,6 +150,41 @@ it("throttled 中の応答は throttled と区別できる", async () => {
 
   expect(res.status).toBe(200);
   expect(res.json).toEqual({ status: "throttled" });
+});
+
+it("ペース線を越えた 100% 未満の窓でも、翻訳の要求はどの type も訳される(ADR 0554 決定1)", async () => {
+  t = await bootTidepool({ translationClient: new FakeTranslationClient() });
+  const now = t.clock.now();
+  const windows = [{ window: "session", model: null, usedPercent: 99, durationMs: 5 * HOUR, resetsAt: new Date(now.getTime() + HOUR) }];
+  reportProviderUsage(t.db, { provider: "anthropic", status: "observed", plan: null, cliVersion: null, observedAt: now, windows });
+  const work = completedWork(t.db, now, "tako");
+  const lines = ["line a", "line b"].map((line) => logDecision(t.db, work, line, "tako", now, "worker"));
+  const question = registerQuestion(t, {
+    title: "merge decision",
+    purpose: "CI passed, ready to merge?",
+    completion_criteria: "answered",
+    question: [{ title: "merge now?", options: ["merge", "hold"], recommendation: "merge" }],
+  });
+  const { entry_id } = recordKnowledge(
+    t.db,
+    fixtureMemoryWrites(declared),
+    { scope: null, path: "build", title: "Use Node 22", text: "Run tests on Node 22.", source: { event_id: lines[0]! }, author: { activity: "worker_verb", name: "deckhand" } },
+    "worker",
+    now,
+  );
+
+  for (const request of [
+    { type: "log_entry", event_id: lines[0] },
+    { type: "log_entries", event_ids: [lines[1]] },
+    { type: "question", task_id: question.id },
+    { type: "tree_context", task_id: work.id },
+    { type: "memory_entry", entry_id },
+    { type: "to_english", text: "原文" },
+    { type: "back_translation", text: "English text" },
+  ]) {
+    const { json } = await api(t.baseUrl, "POST", "/api/translate", request);
+    expect({ type: request.type, status: json.status }).toEqual({ type: request.type, status: "translated" });
+  }
 });
 
 // ADR 0063 決定2: 床が30秒で諦めた答えは throttled ではなく既存の 503 に乗り、

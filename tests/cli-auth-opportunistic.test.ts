@@ -6,7 +6,7 @@ import { ClaudeTranslationClient } from "../src/claude-translation-client.js";
 import { execThrough } from "../src/claude-worker.js";
 import { openDb } from "../src/db.js";
 import { ProcessContainers } from "../src/process-container.js";
-import { cliFailureStream, containerHarness, FakeContainerRuntime, FakeWorkerArea, noUsageReread, passthroughContainers } from "./fakes.js";
+import { cliFailureStream, containerHarness, FakeContainerRuntime, FakeWorkerArea, passthroughContainers } from "./fakes.js";
 import { api, bootTidepool, registerQuestion, type Tidepool } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -41,7 +41,7 @@ it("AI draft の CLI が API を呼ぶ前に認証を諦めたら、その場で
   t = await bootTidepool({
     cliAuth: async () => ({ status: "authenticated" }),
     draftClient: new ClaudeDraftClient({
-      ...noUsageReread,
+      now: () => new Date(),
       db: openDb(":memory:"),
       exec: async () => {
         throw Object.assign(new Error("claude exited with status 1"), { stdout: cliFailureStream("authentication_failed", null) });

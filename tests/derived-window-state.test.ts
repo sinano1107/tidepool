@@ -10,6 +10,9 @@ const HOUR = 60 * 60 * 1000;
 const T0 = new Date("2026-12-25T07:00:00.000Z");
 const at = (hours: number) => new Date(T0.getTime() + hours * HOUR);
 const ANTHROPIC = { provider: "anthropic", model: null };
+const HAIKU_ROW = { provider: "anthropic", tier: "economy", model: "claude-haiku-4-5", effort: null, price_in: 1, price_out: 5 } as const;
+const usageWindow = (name: string, model: string | null, usedPercent: number, hours: number): ProviderUsageWindow =>
+  ({ window: name, model, usedPercent, durationMs: 5 * HOUR, resetsAt: at(hours) });
 
 /** T0 の観測: session は2時間前に始まり(経過40%、既定オフセット20で線は20)、リセットは3時間後。 */
 function observed(usedPercent: number, more: ProviderUsageWindow[] = []): Db {
@@ -79,23 +82,51 @@ it.each([
 
 it("窓が閉じているための拒否は、最も早く開く行の再開時刻を言う", () => {
   // economy の行は sonnet(表の種)と haiku。Provider 全体の窓は0.5時間後、haiku は1時間後、sonnet は2時間後に開く
-  const full = (model: string, hours: number) => ({ window: model, model, usedPercent: 100, durationMs: 5 * HOUR, resetsAt: at(hours) });
-  const db = observed(30, [full("sonnet", 2), full("haiku", 1)]);
-  const haiku = { provider: "anthropic", tier: "economy", model: "claude-haiku-4-5", effort: null, price_in: 1, price_out: 5 } as const;
-  applyExecutionSettingsChange(db, { setting: "row", row: haiku }, "webui", T0);
+  const db = observed(30, [usageWindow("sonnet", "sonnet", 100, 2), usageWindow("haiku", "haiku", 100, 1)]);
+  applyExecutionSettingsChange(db, { setting: "row", row: HAIKU_ROW }, "webui", T0);
 
-  expect(() => boardCallRow(db, "economy", T0)).toThrow("the Anthropic window is closed until 2026-12-25T08:00:00.000Z");
-  expect(boardCallRow(db, "economy", at(1))).toMatchObject({ model: "claude-haiku-4-5" });
+  expect(() => boardCallRow(db, "economy", T0, "board")).toThrow("the Anthropic window is closed until 2026-12-25T08:00:00.000Z");
+  expect(boardCallRow(db, "economy", at(1), "board")).toMatchObject({ model: "claude-haiku-4-5" });
 });
 
-it("使用量が観測できない記録のための拒否は、窓でなく使用量が読めないことを言う", () => {
+it("盤面が始めた呼び出しで、使用量が観測できない記録のための拒否は、窓でなく使用量が読めないことを言う", () => {
   const db = openDb(":memory:");
   reportProviderUsage(db, { provider: "anthropic", status: "unobservable", plan: null, cliVersion: null, observedAt: T0, windows: [] });
-  expect(() => boardCallRow(db, "economy", T0)).toThrow("Anthropic usage cannot be read");
+  expect(() => boardCallRow(db, "economy", T0, "board")).toThrow("Anthropic usage cannot be read");
 });
 
-it("認証の Quarantine が開いていれば、使用量の記録に依らず、その question の回答待ちを言う", () => {
+it.each(["human", "board"] as const)("認証の Quarantine が開いていれば、誰(%s)が始めた呼び出しでも、使用量の記録に依らず、その question の回答待ちを言う", (startedBy) => {
   const db = observed(100);
   quarantineCliAuthForProvider(db, "anthropic", T0);
-  expect(() => boardCallRow(db, "economy", T0)).toThrow("the question about anthropic authentication is waiting for an answer");
+  expect(() => boardCallRow(db, "economy", T0, startedBy)).toThrow("the question about anthropic authentication is waiting for an answer");
+});
+
+// --- 人間が始めた Board call を使用量で止めるのは、使用率 100% の窓だけ(ADR 0554 決定1〜3) ---
+
+it("ペース線を越えた 100% 未満の窓は、人間が始めた呼び出しを止めず、盤面が始めた呼び出しだけを止める", () => {
+  const db = observed(99);
+  expect(boardCallRow(db, "economy", T0, "human")).toMatchObject({ model: "claude-sonnet-5-6" });
+  expect(() => boardCallRow(db, "economy", T0, "board")).toThrow("the Anthropic window is closed until ");
+});
+
+it("人間が始めた呼び出しを 100% の窓が断る時刻は、その窓のもので、ペース線だけを越えて後で開く窓のものではない", () => {
+  // session は3時間後にリセット、week は経過 2/7(約29%)で使用率 90% なので、線に追いつくのは4日以上後
+  const db = observed(100, [{ window: "week", model: null, usedPercent: 90, durationMs: 7 * 24 * HOUR, resetsAt: at(5 * 24) }]);
+  expect(() => boardCallRow(db, "economy", T0, "human")).toThrow("the Anthropic window is closed until 2026-12-25T10:00:00.000Z");
+});
+
+it("人間が始めた呼び出しは、model 固有の窓が 100% の行だけを外し、ペース線を越えただけの行では最安のまま撃つ", () => {
+  const rowWith = (haikuUsed: number) => {
+    const db = observed(1, [usageWindow("haiku", "haiku", haikuUsed, 3)]);
+    applyExecutionSettingsChange(db, { setting: "row", row: HAIKU_ROW }, "webui", T0);
+    return boardCallRow(db, "economy", T0, "human").model;
+  };
+  expect(rowWith(99)).toBe("claude-haiku-4-5");
+  expect(rowWith(100)).toBe("claude-sonnet-5-6");
+});
+
+it("使用量が観測できない記録は、100% の窓を持っていても、人間が始めた呼び出しを止めない", () => {
+  const db = openDb(":memory:");
+  reportProviderUsage(db, { provider: "anthropic", status: "unobservable", plan: null, cliVersion: null, observedAt: T0, windows: [usageWindow("session", null, 100, 3)] });
+  expect(boardCallRow(db, "economy", T0, "human")).toMatchObject({ model: "claude-sonnet-5-6" });
 });

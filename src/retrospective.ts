@@ -505,7 +505,7 @@ function boardCallSetting<C>(
   if (!client) return { unavailable: "Board call not made: no client is configured" };
   let setting: ExecutionSettingRow;
   try {
-    setting = boardCallRow(db, readExecutionSettings(db).judgementTier, now);
+    setting = boardCallRow(db, readExecutionSettings(db).judgementTier, now, "board");
   } catch (err) {
     return { unavailable: `Board call not made: ${message(err)}` };
   }

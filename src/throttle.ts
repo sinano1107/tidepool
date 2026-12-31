@@ -1,5 +1,5 @@
 import type { Db } from "./db.js";
-import { anthropicBoardCallRows, type EntryExclusion, type ExecutionSettingRow, windowMatchesModel } from "./execution-setting.js";
+import { anthropicBoardCallRows, type EntryExclusion, type ExecutionSettingRow, exclusionsOf, windowMatchesModel } from "./execution-setting.js";
 import { getHumanShare } from "./human-share.js";
 import { getProviderPaceOffset } from "./pace-offsets.js";
 import type { Provider } from "./provider.js";
@@ -197,50 +197,44 @@ export function blockedProviderUsageResources(db: Db, now: Date): EntryExclusion
 
 const anthropicAuthQuarantined = (db: Db) => openQuarantineValues(db, "providerAuth").includes("anthropic");
 
-/** 人間が待つ Board call が、撃つ前に使用量を読み直すか(ADR 0530 決定3): 記録があり、`observed` でないとき。認証の Quarantine が開いて
- *  いれば、解くのは人間の回答なので読み直さない。 */
-export function anthropicUsageNeedsReread(db: Db): boolean {
-  if (anthropicAuthQuarantined(db)) return false;
-  const record = db.prepare("SELECT status FROM provider_usage_observations WHERE provider = 'anthropic'").get() as
-    | Pick<ProviderObservationRow, "status">
-    | undefined;
-  return record !== undefined && record.status !== "observed";
+/** Board call を誰が始めたか —— 実行するのはどちらも盤面(ADR 0554 決定1)。 */
+export type BoardCallStarter = "human" | "board";
+
+/** Anthropic の使用量が Board call から外すもの。人間が始めた呼び出しでは、使用率 100% の窓だけを数え、使用量を読めない記録は数えない
+ *  (ADR 0554 決定2・3)。 */
+function anthropicBoardCallExclusions(db: Db, now: Date, startedBy: BoardCallStarter): EntryExclusion[] {
+  const usage = getProviderUsage(db, now).find(({ provider }) => provider === "anthropic");
+  if (!usage || (startedBy === "human" && usage.status !== "observed")) return [];
+  return usageExclusions(usage, startedBy === "human" ? usage.windows.filter(({ usedPercent }) => usedPercent! >= 100) : usage.windows);
 }
 
 /** Whether an Anthropic Board call should be skipped right now: an open
  *  Provider 認証の Quarantine on anthropic blocks every call (#1466 / ADR 0164
  *  追記3) — only that kind, since Harness containment stops agents, not Board
  *  calls (GLOSSARY.md「Quarantine」); otherwise the stored observation decides
- *  as of `now` (no live read here — the calls a human waits on re-read a record
- *  that is not `observed` first, ADR 0530 決定3). The
+ *  as of `now` (no live read here), by who started the call (ADR 0554 決定1〜3). The
  *  Provider-wide account window always counts; a model window counts only
  *  against the model the call would pin (translation pins haiku and passes
  *  none; the allocation review pins the frontier row, whose fable window is
  *  exactly the one that matters). No Quarantine and no Anthropic observation yet →
  *  not blocked. */
-export function isAnthropicBoardCallBlocked(db: Db, now: Date, model?: string): boolean {
+export function isAnthropicBoardCallBlocked(db: Db, now: Date, startedBy: BoardCallStarter, model?: string): boolean {
   if (anthropicAuthQuarantined(db)) return true;
-  return blockedProviderUsageResources(db, now).some(
-    (resource) => resource.provider === "anthropic" && windowMatchesModel(resource.model, model),
-  );
+  return anthropicBoardCallExclusions(db, now, startedBy).some((resource) => windowMatchesModel(resource.model, model));
 }
 
 /** 表の行で走る Board call(振り返り・下書き)の行 —— 走れる行のうち、Anthropic の窓が閉じていない最安(#1445)。撃てる行が無ければ投げ、
  *  人間の次の手が違う3つの理由を分けて言う(ADR 0530 決定4)。 */
-export function boardCallRow(db: Db, tier: Tier, now: Date): ExecutionSettingRow {
+export function boardCallRow(db: Db, tier: Tier, now: Date, startedBy: BoardCallStarter): ExecutionSettingRow {
   const rows = anthropicBoardCallRows(db, tier);
-  const open = rows.find((row) => !isAnthropicBoardCallBlocked(db, now, row.model));
+  const open = rows.find((row) => !isAnthropicBoardCallBlocked(db, now, startedBy, row.model));
   if (open) return open;
   if (anthropicAuthQuarantined(db)) throw new Error("the question about anthropic authentication is waiting for an answer");
-  const usage = getProviderUsage(db, now).find(({ provider }) => provider === "anthropic")!;
-  if (usage.status !== "observed") throw new Error("Anthropic usage cannot be read");
+  const excluded = anthropicBoardCallExclusions(db, now, startedBy);
+  if (excluded.some(({ by }) => by.kind === "usage")) throw new Error("Anthropic usage cannot be read");
   // 行が開くのは、その行を閉じている窓がすべて開く時
-  const opensAt = ({ model }: ExecutionSettingRow) =>
-    Math.max(
-      ...usage.windows
-        .filter((window) => window.throttled && windowMatchesModel(window.model, model))
-        .map((window) => Date.parse(window.resumesAt!)),
-    );
+  const opensAt = (row: ExecutionSettingRow) =>
+    Math.max(...exclusionsOf(row, excluded).flatMap((by) => (by.kind === "window" ? [Date.parse(by.opens_at)] : [])));
   throw new Error(`the Anthropic window is closed until ${new Date(Math.min(...rows.map(opensAt))).toISOString()}`);
 }
 

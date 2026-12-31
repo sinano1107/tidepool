@@ -344,7 +344,7 @@ export interface BootOptions {
    *  configured, matching the "LLM outage" fallback path. */
   draftClient?: DraftClient;
   /** 盤面の db と時計で組む Board call の口 —— 使用量の門を通る本物の client を載せるテスト用。 */
-  boardCallers?: (board: { db: Db; clock: FakeClock }, rereadUsage: () => Promise<void>) => BoardCallers;
+  boardCallers?: (board: { db: Db; clock: FakeClock }) => BoardCallers;
   /** The display-time translation seam (issue #47). Absent (the default) —
    *  same "unreachable" posture as no draftClient configured. */
   translationClient?: TranslationClient;
@@ -515,7 +515,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     // directly, otherwise wrap the static snapshot
     registryCandidates: normalizeCandidates(options.registryCandidates),
     draftClient: options.draftClient,
-    boardCallers: options.boardCallers && ((_call, rereadUsage) => options.boardCallers!({ db, clock }, rereadUsage)),
+    boardCallers: options.boardCallers && (() => options.boardCallers!({ db, clock })),
     translationClient: options.translationClient,
     allocationClient: options.allocationClient,
     attributionClient: options.attributionClient,

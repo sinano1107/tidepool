@@ -1368,9 +1368,9 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       } else if (target.type === "memory_entry") {
         outcome = await translateMemoryEntry(db, translationClient, target.entry_id, language, () => clock.now());
       } else if (target.type === "to_english") {
-        outcome = await translateSource(db, translationClient, target.text, "English", () => clock.now());
+        outcome = await translateSource(db, translationClient, target.text, "English", () => clock.now(), "human");
       } else if (target.type === "back_translation") {
-        outcome = await translateSource(db, translationClient, target.text, language, () => clock.now());
+        outcome = await translateSource(db, translationClient, target.text, language, () => clock.now(), "human");
       } else if (target.type === "question") {
         outcome = await translateQuestion(db, translationClient, target.task_id, language, () => clock.now());
       } else {

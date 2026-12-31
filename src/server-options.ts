@@ -702,9 +702,9 @@ function registryCandidates(board: BoardComposition, db: Db): RegistryCandidates
  *  real Claude CLI (issue #25) only when a registry is configured — same
  *  registryDir gate as the worker factory. Without it there's no worker
  *  either, so the board runs the LoggingWorker with drafting off too. */
-function draftClientFactory(board: BoardComposition, call: BoardCall, db: Db, rereadUsage: () => Promise<void>): DraftClient | undefined {
+function draftClientFactory(board: BoardComposition, call: BoardCall, db: Db): DraftClient | undefined {
   if (!board.registryDir) return undefined;
-  return new ClaudeDraftClient({ candidates: () => registryCandidates(board, db), db, now: () => board.clock.now(), rereadUsage, exec: execThrough(call, "task draft") });
+  return new ClaudeDraftClient({ candidates: () => registryCandidates(board, db), db, now: () => board.clock.now(), exec: execThrough(call, "task draft") });
 }
 
 /** The settings surface's workspace verbs (issue #57), bound to this board's
@@ -775,7 +775,7 @@ function profileAdmin(board: BoardComposition, db: Db, registry: RegistrySource 
 
 /** Board call を撃つ口たち(ADR 0136 決定2)。どれも口 `call` を通るので、口ができる
  *  `startServer` がここを呼ぶ。 */
-function boardCallers(board: BoardComposition, call: BoardCall, db: Db, rereadUsage: () => Promise<void>): BoardCallers {
+function boardCallers(board: BoardComposition, call: BoardCall, db: Db): BoardCallers {
   const codexContainment = createCodexCapabilityCheck({
     executable: board.codexExecutable,
     onPath: board.codexOnPath,
@@ -788,7 +788,7 @@ function boardCallers(board: BoardComposition, call: BoardCall, db: Db, rereadUs
     return sandbox.available ? probeClaudeHarnessCapability(readCliVersion("claude"), enumerateToolsThrough(call)) : sandbox;
   };
   return {
-    draftClient: draftClientFactory(board, call, db, rereadUsage),
+    draftClient: draftClientFactory(board, call, db),
     translationClient: board.translationClient(call),
     // ADR 0111 決定4: 配分評価の Board call。registry にも GLOSSARY.md にも依らず
     // `claude` CLI だけで組めるので、翻訳と同じく常に配線する
@@ -877,7 +877,7 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
     // candidates must reflect agents/workspaces created live through settings
     registryCandidates: () => registryCandidates(board, db),
     // ADR 0136 決定2: Board call を撃つ口はどれも Board call の口から組む
-    boardCallers: (call, rereadUsage) => boardCallers(board, call, db, rereadUsage),
+    boardCallers: (call) => boardCallers(board, call, db),
     // ADR 0186 決定3: 口が呼び出しのたびに読む版の検査。Codex は App Server の互換性検査と同じ固定の版と比べる
     checkHarnessCliVersion: (harness) =>
       harness === "codex"

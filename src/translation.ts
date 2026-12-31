@@ -4,7 +4,7 @@ import type { Db } from "./db.js";
 import { getEvent, latestEventOfTask } from "./events.js";
 import { listMemoryEntries } from "./memory.js";
 import { getTask } from "./tasks.js";
-import { isAnthropicBoardCallBlocked } from "./throttle.js";
+import { type BoardCallStarter, isAnthropicBoardCallBlocked } from "./throttle.js";
 import type { TranslationClient } from "./translate.js";
 import { getCachedTranslation, hashSource, saveTranslation } from "./translation-cache.js";
 import { writtenByHuman } from "./webui-rules.js";
@@ -43,6 +43,7 @@ async function translateFragments(
   sources: string[],
   language: string,
   now: () => Date,
+  startedBy: BoardCallStarter,
 ): Promise<{ status: "translated"; texts: string[]; cached: boolean } | { status: "throttled" }> {
   const translated = new Map<string, string>();
   for (const source of sources) {
@@ -51,7 +52,7 @@ async function translateFragments(
   }
   const misses = [...new Set(sources)].filter((source) => !translated.has(source));
   for (let at = 0; at < misses.length; at += TRANSLATION_FRAGMENTS_PER_CALL) {
-    if (isAnthropicBoardCallBlocked(db, now())) return { status: "throttled" };
+    if (isAnthropicBoardCallBlocked(db, now(), startedBy)) return { status: "throttled" };
     const chunk = misses.slice(at, at + TRANSLATION_FRAGMENTS_PER_CALL);
     const answer = await client.translate(chunk, language).catch((err: unknown) => {
       if (err instanceof BoardCallUsageError) recordBoardCall(db, "translation", err.setting, err.usage, now(), chunk.length, err);
@@ -69,15 +70,17 @@ async function translateFragments(
   return { status: "translated", texts: sources.map((source) => translated.get(source)!), cached: misses.length === 0 };
 }
 
-/** One fragment as a target of its own (a log entry, a human's original, the pickup-time query). */
+/** One fragment as a target of its own (a log entry, a human's original, the pickup-time query). The board starts only the last;
+ *  every other translation in this module answers a human's request (ADR 0554 決定1). */
 export async function translateSource(
   db: Db,
   client: TranslationClient,
   source: string,
   language: string,
   now: () => Date,
+  startedBy: BoardCallStarter,
 ): Promise<TranslationOutcome> {
-  const outcome = await translateFragments(db, client, [source], language, now);
+  const outcome = await translateFragments(db, client, [source], language, now, startedBy);
   return outcome.status === "throttled" ? outcome : { status: "translated", text: outcome.texts[0]!, cached: outcome.cached };
 }
 
@@ -108,7 +111,7 @@ export async function translateLogEntry(
   now: () => Date,
 ): Promise<TranslationOutcome> {
   const source = resolveLogEntrySource(db, eventId);
-  return translateSource(db, client, source, language, now);
+  return translateSource(db, client, source, language, now, "human");
 }
 
 /** Several decision-log lines or completion reports as one target (ADR 0296 決定4) —
@@ -122,7 +125,7 @@ export async function translateLogEntries(
   now: () => Date,
 ): Promise<{ status: "translated"; entries: { event_id: number; text: string }[] } | { status: "throttled" }> {
   const sources = eventIds.map((eventId) => resolveLogEntrySource(db, eventId));
-  const outcome = await translateFragments(db, client, sources, language, now);
+  const outcome = await translateFragments(db, client, sources, language, now, "human");
   if (outcome.status === "throttled") return outcome;
   return { status: "translated", entries: eventIds.map((event_id, i) => ({ event_id, text: outcome.texts[i]! })) };
 }
@@ -138,7 +141,7 @@ export async function translateMemoryEntry(
   // shortcut: 表を全件読んで1行を探す。記憶が数千行になったら id で引く export を足す
   const entry = listMemoryEntries(db, {}).find((e) => e.id === entryId);
   if (!entry) throw new TranslationTargetError(`no memory entry ${entryId}`);
-  const outcome = await translateFragments(db, client, [entry.title, entry.text], language, now);
+  const outcome = await translateFragments(db, client, [entry.title, entry.text], language, now, "human");
   if (outcome.status === "throttled") return outcome;
   const [title, text] = outcome.texts as [string, string];
   return { status: "translated", title, text, cached: outcome.cached };
@@ -166,7 +169,7 @@ export async function translateTreeContext(
   if (!task.tree_context) throw new TranslationTargetError(`task ${taskId} has no tree context`);
   refuseHumanWritten(latestEventOfTask(db, taskId, "completion_reported")?.actor_id, `task ${taskId}'s tree context`);
   const fields = task.tree_context;
-  const outcome = await translateFragments(db, client, fields.map(({ text }) => text), language, now);
+  const outcome = await translateFragments(db, client, fields.map(({ text }) => text), language, now, "human");
   if (outcome.status === "throttled") return outcome;
   // ADR 0466 決定9: 訳した展開も、盤面が戻した指示の file の節を原文の展開と同じ描画で持つ(path と commit は訳さない)
   const doc = renderPassedCompletionDoc({ ...task, tree_context: fields.map((field, i) => ({ ...field, text: outcome.texts[i]! })) }, { report: "omit" })!;
@@ -201,7 +204,7 @@ export async function translateQuestion(
     task.purpose,
     ...items.flatMap((item) => (item.detail === undefined ? [item.title] : [item.title, item.detail])),
   ];
-  const outcome = await translateFragments(db, client, sources, language, now);
+  const outcome = await translateFragments(db, client, sources, language, now, "human");
   if (outcome.status === "throttled") return outcome;
   // the texts come back in the order the sources were laid out above
   const texts = outcome.texts.values();
