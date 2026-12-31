@@ -833,7 +833,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     listAgents: agentAdmin?.list,
     containment,
     reclaim,
-    registryAvailability: scheduler.registryWait?.readForHuman,
+    registryAvailability,
     // ADR 0444 決定2: 再起動を越えた後始末の再開は起動時の復旧と同じ前提検査の後に(ADR 0109 決定5)
     teardownAwaitingRegistry: () => acceptRegistryWait(teardownDeps, () => containers.preflight().available, closeLeftOpenSessions),
     teardownQuarantine,

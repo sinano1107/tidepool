@@ -35,8 +35,6 @@ export function createRegistryRemote(dir: string, auth: GitHubAuth | undefined):
 export interface RegistryWait {
   /** pickup の門: registry を読み直し、pickup を止めるなら true。届かないだけなら止まりを立てずに計測へ数える。 */
   stopsPickup(): Promise<boolean>;
-  /** 人間の操作の読み直し。待ちに関係なくその場で撃ち、失敗は計測に数えない。 */
-  readForHuman: RegistryAvailabilityCheck;
   /** 停止の一覧に出す待ち。 */
   waiting(): RegistryRemoteWait | undefined;
   /** `waiting()` のうち、本物の読み直しをまだ撃ってはならないもの —— 到達確認が通れば外れる。 */
@@ -69,6 +67,8 @@ export function createRegistryWait({ db, clock, availability, remote, remoteFail
   let wait: { cleared?: true; heldUntil?: number } | undefined;
   /** pickup の門が読んでいる間か —— その poll がそのまま進むので、回復しても契機を足さない。 */
   let picking = false;
+  /** 終わった本物の読み直しの数。待ちが無いまま通った読み直しは `wait` を変えないので、到達確認の間に終わったかはこれで見る。 */
+  let reads = 0;
 
   const over = () => {
     const waited = wait !== undefined;
@@ -78,6 +78,7 @@ export function createRegistryWait({ db, clock, availability, remote, remoteFail
   };
   const count = (from: RegistryRemote, cause: unknown) => remoteFailures.failed("registry", TARGET, from.repo(), "The board's reads of the registry from its remote have failed", cause);
   remote?.onRefreshed(() => {
+    reads++;
     // 回復の会計が落ちても、通った読み直しと人間の編集は倒さない
     try {
       over();
@@ -89,6 +90,7 @@ export function createRegistryWait({ db, clock, availability, remote, remoteFail
   /** 到達確認を1回撃つ。返すのは、答えを得られなかった失敗。ほかの失敗は、本物の読み直しに言わせる。 */
   const unanswered = async (from: RegistryRemote): Promise<Error | undefined> => {
     const before = wait;
+    const readsBefore = reads;
     try {
       await from.probe();
       return undefined;
@@ -96,7 +98,7 @@ export function createRegistryWait({ db, clock, availability, remote, remoteFail
       return settleFailure<"registryRemoteRecheck", Error | undefined>("registryRemoteRecheck", error, {
         remoteWaits: () => {
           // 確かめる間に本物が撃たれていれば、その結果が新しい
-          if (!stopped() && wait === before) {
+          if (!stopped() && wait === before && reads === readsBefore) {
             wait = { heldUntil: before?.heldUntil };
             count(from, error);
           }
@@ -107,34 +109,31 @@ export function createRegistryWait({ db, clock, availability, remote, remoteFail
     }
   };
   const waiting = () => (wait ? remoteFailures.waitOf("registry", TARGET) : undefined);
+  const holding = () => (wait?.cleared ? undefined : waiting());
 
   return {
     async stopsPickup() {
-      if (registryUnreadableOpen(db)) return true;
+      // 門が `holding` を読んだ後、使用量を読む間に到達確認が落ちていることがある
+      if (registryUnreadableOpen(db) || holding()) return true;
       const known = wait;
       picking = true;
       try {
         const read = await availability();
+        reads++;
         if (remote && read.unanswered) {
           console.error(`[registry] no task starts until the registry remote answers: ${read.reason}`);
-          // 到達確認の直後の本番も落ちた —— remote は答えるのに通らない
+          // ADR 0553 決定4: 到達確認の直後の本番も落ちた —— remote は答えるのに通らないので、次の本番は10分後
           wait = { heldUntil: known?.cleared ? clock.now().getTime() + FAILURE_QUESTION_AFTER : known?.heldUntil };
           count(remote, read.reason);
           return true;
         }
-        if (read.available) over();
         return await registryUnreadablePickupBlocked(db, async () => read, () => clock.now());
       } finally {
         picking = false;
       }
     },
-    async readForHuman() {
-      const read = await availability();
-      if (read.available) over();
-      return read;
-    },
     waiting,
-    holding: () => (wait?.cleared ? undefined : waiting()),
+    holding,
     async recheck(repo, fell) {
       if (!remote || remote.repo() !== repo) return;
       if (!startable()) return over();
@@ -156,11 +155,11 @@ export function createRegistryWait({ db, clock, availability, remote, remoteFail
       if (stopped() || wait !== known) return;
       // 次の本番を待つのは盤面が選んだ間隔で、失敗はまだ続いている —— 知らせるのは遅らせない
       if (clock.now().getTime() < (known.heldUntil ?? 0)) return remoteFailures.stillFailing("registry", TARGET);
-      // 前に通ったときの poll が撃てなかった: 撃てるようにするもの(slot の解放、Pause の解除など)が自分で契機になる。毎分 poll すれば使用量まで読み直す
+      // 前に通ったときの poll が撃てなかった: 撃てるようにするもの(slot の解放、Pause の解除など)が自分で契機になる。毎分 poll すれば使用量まで読み直す(ADR 0553 退けた形)
       if (known.cleared) return;
       known.cleared = true;
       await poll();
-      // 盤面の都合で本物を撃てなかった時間は、続いた時間に数えない
+      // ADR 0553 決定4: 盤面の都合で本物を撃てなかった時間は、続いた時間に数えない
       if (wait === known) remoteFailures.reset("registry", TARGET);
     },
   };

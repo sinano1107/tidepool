@@ -74,6 +74,7 @@ import { type ParentBriefing, REVIEWED_TASK_REQUEST_ABOUT, type Slot, type TaskT
 import { expireSpendDown } from "./spend-down.js";
 import {
   abandonConsequence,
+  type BlockingRootOf,
   carriesHumanWords,
   type DependencyOwner,
   dependencyOwners,
@@ -596,15 +597,16 @@ export function startScheduler(deps: {
     }
   };
   const remoteFailures: RemoteFailures = deps.remoteFailures ?? createRemoteFailures({ db, clock, github, rechecks: () => [recheckIssueReads, ...(registryWait ? [registryWait.recheck] : [])] });
-  /** 候補の最初の1つ: 開いた quarantine が外さない、始められる task。代理サーバの停止は見ない。 */
-  const startableHead = () => nextSlotTask(db, workspace?.name, worker.id, auditorName, quarantineStops(db), undefined, undefined, interviewerName);
+  /** 候補の最初の1つ: 開いた quarantine が外さない、始められる task。代理サーバの停止は見ない。`blockingRoot` は git を読むので、poll の頭は渡さない。 */
+  const startableHead = (blockingRoot?: BlockingRootOf) => nextSlotTask(db, workspace?.name, worker.id, auditorName, quarantineStops(db), undefined, blockingRoot, interviewerName);
   const registryWait = registryAvailability && createRegistryWait({
     db,
     clock,
     availability: registryAvailability,
     remote: registryRemote,
     remoteFailures,
-    startable: () => startableHead() !== undefined,
+    // 閉じた根に塞がれた子は始められない(ADR 0265 決定6)ので、registry を待つものに数えない
+    startable: () => startableHead(blockingRootOf(db, buildWorkspaceResolver(resolveWorkspace, workspace))) !== undefined,
     // 走っている poll は待ちの間に門で返るので、その終わりの後に自分の1回を撃つ
     poll: async () => {
       while ((await rerunPoll()) === IN_FLIGHT);

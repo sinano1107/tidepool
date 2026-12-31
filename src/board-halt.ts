@@ -23,10 +23,9 @@ export { HALT_KINDS, type HaltKind } from "./halt-kind.js";
  *  `failedTeardown` は**盤面自身のコードが投げた**後始末である(ADR 0112 決定1)。
  *  想定どおり走る後始末は停止ではない(枠がまだ空いていないだけ)が、落ちた後始末は
  *  人間が来るまで終わらないので「枠が空かない」であり、停止そのものである。並ぶのは
- *  containment の直後 —— 両方立ったときに先に直すべきはホスト全体の側である。 */
-export type { BoardHalt } from "./wire-contract.js";
-
-/** 盤面全体の停止の**順序つき**列挙 — 読み口(`GET /pause`・`GET /api/queue`・
+ *  containment の直後 —— 両方立ったときに先に直すべきはホスト全体の側である。
+ *
+ *  盤面全体の停止の**順序つき**列挙 — 読み口(`GET /pause`・`GET /api/queue`・
  *  `list_queue`)と scheduler の同期プレフィックスが共有する唯一の場所
  *  (ADR 0068 決定1)。順序は表示優先順位であり interface の一部である:
  *  読み手が並べ替える限り、殺したい「手組みの部分集合」が生き残る。
