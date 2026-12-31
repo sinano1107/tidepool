@@ -4,14 +4,13 @@ import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { refValues } from "../src/git.js";
-import { tokenAcquisitionFailure } from "../src/github-auth.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { checkoutPickupPredicates, namePickupPredicates } from "../src/pickup-predicates.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
 import { cancelTaskDirectly, getTask, registerTask, type Task } from "../src/tasks.js";
-import { acceptWorkerTip, boardRefWriter, catchUpTaskBranch, commitRoomCopy, firePickupPredicates, mergeTaskToProtected, quarantineWorkspace, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
+import { acceptWorkerTip, boardRefWriter, catchUpTaskBranch, commitRoomCopy, firePickupPredicates, mergeTaskToProtected, NamedPlaceSideError, quarantineWorkspace, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
 import { packedLine } from "./broken-ref.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { CLEAN_LANDING_INTAKE, checkoutTaskBranch, commitWork, completeAtGate, completeOnTaskBranch, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE } from "./harness.js";
@@ -553,7 +552,7 @@ it("ADR 0239 帰結の手の `git merge -s ours` を quarantine 中の名前の�
   const resumedRepair = await prepareAtPickup(db, ws, repair);
   completeOnTaskBranch(db, repair, "worker", NOW);
   // 受け手のいない conflict が別の理由の Quarantine の下に残る(ADR 0492 決定1 の後、conflict そのものは Quarantine にしない)
-  releaseWorkspace(db, resumedRepair, getTask(db, repair.id)!, NOW, true, undefined, tokenAcquisitionFailure(undefined));
+  releaseWorkspace(db, resumedRepair, getTask(db, repair.id)!, NOW, true, undefined, new NamedPlaceSideError("the named place diverged"));
   const question = quarantineQuestion(db, "workspace", ws.name)!;
   const before = baseline(db, ws.name);
   git(ws.path, "checkout", `task/${landing.id}`);

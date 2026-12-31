@@ -7,12 +7,11 @@ import type { Db } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { latestEventId, listEventsOfKinds } from "../src/events.js";
 import { refValues } from "../src/git.js";
-import { tokenAcquisitionFailure } from "../src/github-auth.js";
 import { whyInvalidRegistryName } from "../src/registry-name.js";
 import { buildSandboxSettings } from "../src/sandbox.js";
 import { getTask, registerTask } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
-import { releaseWorkspace, runPlaceReadPaths, type WorkspaceConfig, withProtectedTipCheckout } from "../src/workspace.js";
+import { NamedPlaceSideError, releaseWorkspace, runPlaceReadPaths, type WorkspaceConfig, withProtectedTipCheckout } from "../src/workspace.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, prepareAtPickup, quarantineQuestion } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 import { answer, type Board, boardWithParent, type Conflicted, completedChild, conflicted, openReceiver, receivingLanding, resolveInWorkbench } from "./workbench-fixture.js";
@@ -223,9 +222,9 @@ it("収束が立てた作業台の question の本文は作業台を名指し、
 // ADR 0492 決定4: 受理は conflict した書く先を飛ばす —— 作業台は受理の後の収束が立てる受け手が開く(旧: 最初の回答が作業台を開いて拒まれた)
 it("別の理由で先に開いていた Quarantine の回答は merge back の conflict で拒まれず作業台も開かず、その後の収束が作業台の question を立てる(pin A8)", async () => {
   const b = await boardWithParent({ assignee: HUMAN_ACTOR_ID });
-  // 解放は token の失敗で merge back の前に止まり、Quarantine はその理由で立つ
+  // 解放は名前の場所の側の失敗で merge back の前に止まり、Quarantine はその理由で立つ
   const child = await completedChild(b, {
-    release: (place, task) => releaseWorkspace(b.db, place, task, b.clock.now(), true, undefined, tokenAcquisitionFailure(undefined), true),
+    release: (place, task) => releaseWorkspace(b.db, place, task, b.clock.now(), true, undefined, new NamedPlaceSideError("the named place diverged"), true),
   });
   const source = `task/${child.id}`;
   const workbench = workbenchPath(b.base, { task: b.parent.id }, source);

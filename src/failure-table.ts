@@ -764,7 +764,6 @@ const TEARDOWN = {
   taskCheckoutRelease: {
     namedPlaceSide: decided("placeQuarantine", "0433 決定4"),
     gitTool: decided("placeQuarantine", "0433 決定3"),
-    remoteSide: decided("placeQuarantine", "0443 決定2"),
     host: decided("passOn", "0433 決定5"),
     stopRaised: decided("passOn", "0444 決定1"),
     refsMoved: decided("placeQuarantine", "0351 決定2"),
@@ -776,8 +775,28 @@ const TEARDOWN = {
     unclassified: decided("passOn", "0433 決定2"),
     ...cells(
       unreached("passOn"),
+      // `remoteSide`: `releaseProtectedFetch` answers it
+      "remoteSide", "copyOverLimit", "declaredRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer",
+      "noReturnLineage", "checkoutUnreadable",
+    ),
+  },
+  /** Inside the release's last step: the fetch of the protected copy, and the token warmed for it. `logged` goes on to park the named place;
+   *  `passOn` goes to `taskCheckoutRelease`. */
+  releaseProtectedFetch: {
+    namedPlaceSide: decided("passOn", "0433 決定4"),
+    gitTool: decided("passOn", "0433 決定3"),
+    remoteSide: decided("logged", "0553 決定6"),
+    host: decided("passOn", "0433 決定5"),
+    stopRaised: decided("passOn", "0444 決定1"),
+    refsMoved: decided("passOn", "0351 決定2"),
+    drift: decided("passOn", "0363 決定2"),
+    rememberedRepo: decided("passOn", "0378 決定8"),
+    remoteMismatch: decided("passOn", "0378 決定3"),
+    unclassified: decided("passOn", "0433 決定2"),
+    ...cells(
+      unreached("passOn"),
       "copyOverLimit", "declaredRepo", "ghVersion", "firstCaptureRefused", "firstCaptureUnresolved", "unresolvableAgent", "recordContainer", "noReturnLineage",
-      "checkoutUnreadable",
+      "belongingMark", "checkoutUnreadable",
     ),
   },
   /** Reading the task checkout and carrying its work into the named place. `passOn` goes to `taskCheckoutRelease`, or refuses the answer that accepts

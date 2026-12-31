@@ -1,7 +1,8 @@
-import { writeFileSync } from "node:fs";
+import { existsSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
+import { type GitHubAuth, RemoteSideError } from "../src/github-auth.js";
 import { registerTask, taskCheckoutPath } from "../src/tasks.js";
 import { NamedPlaceSideError, refreshProtectedBranch, releaseWorkspace } from "../src/workspace.js";
 import {
@@ -16,8 +17,10 @@ import {
   makeWorkspace,
   mcpClient,
   prepareAtPickup,
+  questions,
   registerWork,
   servedQuarantineQuestion,
+  settleReviews,
   type Tidepool,
   WORK_COMPLETION,
 } from "./harness.js";
@@ -80,6 +83,52 @@ it("remote 正本を宣言した workspace では、休止位置がリモート�
     git(workspace.path, "rev-parse", "refs/remotes/origin/main"),
   );
   expect(git(workspace.path, "show", "main:merged.txt")).toBe("landed on the remote");
+});
+
+/** 盤面の身元の token の取得。`down` の間は仲介に届かない。 */
+function brokerThatGoesDown() {
+  const broker = { down: false };
+  const ensureToken = async () => {
+    if (broker.down) throw new RemoteSideError("the token broker is unreachable");
+  };
+  return { broker, githubAuth: { ensureToken, env: () => process.env } as unknown as GitHubAuth };
+}
+
+// ADR 0553 決定6: 成果はその前に名前の場所へ着いていて、同じ fetch を次の pickup がやり直す
+it.each(["fetch", "token の取得"])("後始末の%sが remote の側の失敗で落ちても、ログに出して後始末を終え、次の task は fetch し直した保護ブランチから始まる", async (failing) => {
+  const { workspace, publish } = await makeRemoteBackedWorkspace("sandbox");
+  const origin = workspace.repo!;
+  const { broker, githubAuth } = brokerThatGoesDown();
+  t = await bootTidepool({ workspace, githubAuth });
+  const first = await registerWork(t, "ends while the remote is down");
+  await t.clock.advance(HOUR);
+  const checkout = taskCheckoutPath(t.db, first.id)!;
+  commitWork(checkout, "notes.txt", "the work\n");
+  publish("merged.txt", "landed on the remote\n", "merge on the remote");
+  // 解放が撃つ pickup(ADR 0119 決定3)に、落ちている remote へ fetch させない
+  await api(t.baseUrl, "POST", "/api/pause", { paused: true });
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const setDown = (down: boolean) => {
+    if (failing === "fetch") renameSync(down ? origin : `${origin}-away`, down ? `${origin}-away` : origin);
+    else broker.down = down;
+  };
+
+  setDown(true);
+  await complete(t, first.id);
+  await vi.waitFor(() => expect(existsSync(checkout)).toBe(false));
+
+  expect(logged.mock.calls.map(([line]) => line)).toContainEqual(expect.stringContaining(`[teardown] task ${first.id}`));
+  expect(await questions(t)).toEqual([]);
+  expect(git(workspace.path, "symbolic-ref", "--short", "HEAD")).toBe("main");
+
+  setDown(false);
+  settleReviews(t.db, t.clock.now());
+  const next = await registerWork(t, "starts after the remote is back");
+  await api(t.baseUrl, "POST", "/api/pause", { paused: false });
+  await t.clock.advance(HOUR);
+  await vi.waitFor(() => expect(t.worker.started.map(({ id }) => id)).toContain(next.id));
+  const nextCheckout = taskCheckoutPath(t.db, next.id)!;
+  expect(git(nextCheckout, "show", "HEAD:merged.txt")).toBe("landed on the remote");
 });
 
 // ADR 0243 決定4: 解放の休止位置の ff も口を通る —— ローカルの保護ブランチの行は ff 先の1値に畳まれる
