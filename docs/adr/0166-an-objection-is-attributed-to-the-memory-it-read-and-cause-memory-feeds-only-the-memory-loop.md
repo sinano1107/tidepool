@@ -8,6 +8,8 @@
 
 **Status 追記: Precedent の `entries_read` / `entries_seen` は `memory_entries_read` / `memory_entries_seen` に改名(issue #2578 / ADR 0311 決定5)** —— 本文の旧い名前はこの名前に読み替える。
 
+**Status 追記: 決定3 の門が判定を退けたときだけ、帰責 event は判事の答えを逐語で `rejected_judgment` に持つ。これは判定の値ではなく退けた答えの記録で、読み手は triage(issue #2657)—— 「cause 以外の構造化された列はこの1つ」は判定の値についての話として残る。**
+
 2026-09-28 の triage(issue #1045、#1038 後の記憶機構の見直し)で決定。approved の Behavior が誤っていても、それへ戻る負の信号が
 無かった。帰責 Board call の入力はエントリ本文・steering・決定ログだけで、worker がその decision の前に読んだ記憶は渡らず、cause の
 語彙(ADR 0115 決定1)に「従った指針が誤っていた」に当たる値が無い。誤った Behavior に従って異議されると `capability` が付き、worker

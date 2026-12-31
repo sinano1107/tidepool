@@ -392,7 +392,7 @@ export interface AttributionJudgment {
 }
 
 /** 門を通った判定 —— `objection_attributed` に載る形。 */
-export type GatedJudgment = Pick<Extract<EventPayload, { kind: "objection_attributed" }>, "cause" | "evidence" | "wrong_memory_entries">;
+export type GatedJudgment = Pick<Extract<EventPayload, { kind: "objection_attributed" }>, "cause" | "evidence" | "wrong_memory_entries" | "rejected_judgment">;
 
 /** 帰責の入力を組む盤面: session の記録の器と、commit を読む場所を引く registry。 */
 export type SessionRecordDeps = { [K in "recordDir" | "workspace" | "resolveWorkspace"]?: RetrospectiveCallDeps[K] };
@@ -475,12 +475,16 @@ export interface RetrospectiveCallDeps {
   recordDir: string | undefined;
 }
 
-const uncertain = (evidence: string): GatedJudgment => ({ cause: "uncertain", evidence, wrong_memory_entries: null });
-
 /** 帰責の門(ADR 0166 決定3): `memory` は読んだ集合の内側の entry を1つ以上名指すときだけ、他の cause は wrong_memory_entries を
  *  持たないか空のときだけ通す。`agent_definition` は入力に当時版があったときだけ通す(ADR 0291 決定2)。
- *  通らない判定は `uncertain` + 理由の判断に倒す(投げない)。 */
+ *  通らない判定は `uncertain` + 理由の判断に倒し(投げない)、判事の答えを `rejected_judgment` に残す。 */
 function gate({ wrong_memory_entries, ...judgment }: AttributionJudgment, input: Pick<AttributionInput, "memory_read" | "agent_definition">): GatedJudgment {
+  const uncertain = (evidence: string): GatedJudgment => ({
+    cause: "uncertain",
+    evidence,
+    wrong_memory_entries: null,
+    rejected_judgment: { ...judgment, wrong_memory_entries: wrong_memory_entries ?? null },
+  });
   if (judgment.cause === "agent_definition" && input.agent_definition === null) {
     return uncertain("agent_definition attribution rejected: the session's recorded definition could not be read");
   }

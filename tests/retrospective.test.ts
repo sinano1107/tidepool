@@ -14,7 +14,7 @@ import { appendEvent, listEvents, taskDecisionLog } from "../src/events.js";
 import { applyExecutionSettingsChange } from "../src/execution-setting.js";
 import { completeThroughHumanDoor } from "../src/human-verbs.js";
 import { announceBlockingRoot } from "../src/landing.js";
-import { buildMemoryInjection, defineMemoryBranch, HUMAN_AUTHOR, humanEntryInput, listMemoryEntries, readMemory, readMemoryEntries, recordBehavior, recordKnowledge, recordMemoryInjection, searchMemory } from "../src/memory.js";
+import { buildMemoryInjection, defineMemoryBranch, HUMAN_AUTHOR, humanEntryInput, listMemoryEntries, listPrecedents, readMemory, readMemoryEntries, recordBehavior, recordKnowledge, recordMemoryInjection, searchMemory } from "../src/memory.js";
 import { attributeObjections, completeRca, type GatedJudgment, listHaltedRefires, markHaltedRefire, type RetrospectiveCallDeps, refireRetrospectiveCalls } from "../src/retrospective.js";
 import { cancelTaskDirectly, completeTask, getTask, listBoard, listChildren, logDecision, moveTask, pickupTask, recordPrOpened, recordTaskLog, registerTask, type Task } from "../src/tasks.js";
 import { reportProviderUsage } from "../src/throttle.js";
@@ -2067,6 +2067,8 @@ it.each(["capability", "environment", "uncertain"] as const)("初回: %s に空�
   expect(attributed(b.db, b.task.id)).toEqual([
     expect.objectContaining({ cause, evidence: "the judge's observations", wrong_memory_entries: null, round: "initial" }),
   ]);
+  // 判事自身の uncertain も、門が退けた判定ではない
+  expect(attributed(b.db, b.task.id)[0]).not.toHaveProperty("rejected_judgment");
   expect(listChildren(b.db, b.task.id).filter((c) => c.title.startsWith("rca (")).length).toBe(cause === "environment" ? 0 : 2);
 });
 
@@ -2075,7 +2077,7 @@ it.each<[string, (ids: { read: number; unread: number }) => { cause: Cause; wron
   ["wrong_memory_entries が空の memory", () => ({ cause: "memory", wrong_memory_entries: [] }), "names no memory entry"],
   ["wrong_memory_entries の無い memory", () => ({ cause: "memory" }), "names no memory entry"],
   ["wrong_memory_entries つきの capability", ({ read }) => ({ cause: "capability", wrong_memory_entries: [read] }), "only for cause memory"],
-])("初回: %s は門で uncertain に倒れ、evidence が理由を言い、wrong_memory_entries は null", async (_, judgment, reason) => {
+])("初回: %s は門で uncertain に倒れ、evidence が理由を言い、判事の答えは rejected_judgment に逐語で残る", async (_, judgment, reason) => {
   const b = objectedAfterReading();
   const client = new FakeAttributionClient();
   client.scriptJudgment(b.decision, { ...judgment(b), evidence: "followed the note" });
@@ -2083,7 +2085,12 @@ it.each<[string, (ids: { read: number; unread: number }) => { cause: Cause; wron
   commitTriage(b.db, at, [], await attributeObjections(b.db, { ...noRetrospectiveCalls, attributionClient: client }, b.sessionId, () => at));
 
   expect(attributed(b.db, b.task.id)).toEqual([
-    expect.objectContaining({ cause: "uncertain", evidence: expect.stringContaining(reason), wrong_memory_entries: null }),
+    expect.objectContaining({
+      cause: "uncertain",
+      evidence: expect.stringContaining(reason),
+      wrong_memory_entries: null,
+      rejected_judgment: { evidence: "followed the note", wrong_memory_entries: null, ...judgment(b) },
+    }),
   ]);
 });
 
@@ -2098,6 +2105,27 @@ it("初回: 読んだ集合の中の entry を名指す memory は entries ご�
     { kind: "objection_attributed", entry_id: b.decision, objection_event_ids: [expect.any(Number)], cause: "memory", evidence: "followed the squash note", wrong_memory_entries: [b.read], round: "initial" },
   ]);
   expect(listChildren(b.db, b.task.id).map((c) => c.title)).toEqual(["repair: t"]);
+});
+
+it("門が退けた判事の答えは、判断ログの行・Precedent・第2回の判事と起草の入力のどれにも現れない", async () => {
+  const b = objectedAfterReading();
+  const client = new FakeAttributionClient();
+  client.scriptJudgment(b.decision, { cause: "capability", evidence: "REFUSED ANSWER", wrong_memory_entries: [b.read] });
+  commitTriage(b.db, at, [], await attributeObjections(b.db, { ...noRetrospectiveCalls, attributionClient: client }, b.sessionId, () => at));
+  const reads = [listLog(b.db), listPrecedents(b.db, { taskId: b.task.id, agent: "deckhand" }, {}, at)];
+  client.scriptJudgment(b.decision, { cause: "preference", evidence: "taste" });
+  const drafter = new FakeBehaviorDraftClient();
+  for (const r of listChildren(b.db, b.task.id).filter((c) => c.title.startsWith("rca ("))) settleReview(b.db, r, "auditor", at);
+
+  refireRetrospectiveCalls(b.db, { ...noRetrospectiveCalls, attributionClient: client, behaviorDraftClient: drafter, workspace: declared("charts") }, () => at);
+  await new Promise((resolve) => setImmediate(resolve));
+  refireRetrospectiveCalls(b.db, { ...noRetrospectiveCalls, behaviorDraftClient: drafter, workspace: declared("charts") }, () => at);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  expect([client.calls.length, drafter.calls.length]).toEqual([2, 1]);
+  const seen = JSON.stringify([reads, client.calls[1]!.input, drafter.calls[0]!.input]);
+  expect(seen).toContain(b.decision.toString());
+  expect(seen).not.toMatch(/REFUSED ANSWER|rejected_judgment/);
 });
 
 it.each<[string, (ids: { read: number; unread: number }) => number[], Partial<GatedJudgment>]>([
@@ -2118,6 +2146,9 @@ it.each<[string, (ids: { read: number; unread: number }) => number[], Partial<Ga
 
   expect(attributed(b.db, b.task.id).map((p) => p.round)).toEqual(["initial", "after_rca"]);
   expect(attributed(b.db, b.task.id)[1]).toMatchObject({ wrong_memory_entries: entries(b), ...expected });
+  expect(attributed(b.db, b.task.id)[1]!.rejected_judgment).toEqual(
+    expected.cause === "memory" ? undefined : { cause: "memory", evidence: "the RCA traced it to the note", wrong_memory_entries: entries(b) },
+  );
   expect(drafter.calls).toEqual([]);
 });
 
@@ -2647,7 +2678,12 @@ it("初回: agent_definition は当時版の欄が null なら uncertain に倒�
 
   expect(attributed(resolved.db, resolved.task.id)).toEqual([expect.objectContaining({ cause: "agent_definition", evidence: "the body said to keep v1", wrong_memory_entries: null })]);
   expect(attributed(unresolved.db, unresolved.task.id)).toEqual([
-    expect.objectContaining({ cause: "uncertain", evidence: expect.stringContaining("agent_definition attribution rejected"), wrong_memory_entries: null }),
+    expect.objectContaining({
+      cause: "uncertain",
+      evidence: expect.stringContaining("agent_definition attribution rejected"),
+      wrong_memory_entries: null,
+      rejected_judgment: { cause: "agent_definition", evidence: "the body said to keep v1", wrong_memory_entries: null },
+    }),
   ]);
 });
 

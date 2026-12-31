@@ -354,7 +354,9 @@ it.each([
 
   await b.sweep();
 
-  expect(b.judged()).toEqual([{ kind: "stop_attributed", stop_event_id: b.stopEvent().id, cause: "uncertain", evidence: rejected, wrong_memory_entries: null, round: "initial" }]);
+  expect(b.judged()).toEqual([
+    { kind: "stop_attributed", stop_event_id: b.stopEvent().id, cause: "uncertain", evidence: rejected, wrong_memory_entries: null, rejected_judgment: judgment, round: "initial" },
+  ]);
 });
 
 it("a failing Board call leaves failure events, halts after 3 as a stop row without an entry, and Retry / Dismiss act on it", async () => {

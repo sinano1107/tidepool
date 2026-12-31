@@ -784,6 +784,7 @@ export type EventPayload =
       evidence: string;
       /** cause `memory` のとき名指された誤った entry の id(読んだ集合の内側、ADR 0166 決定3)。他の cause は null。 */
       wrong_memory_entries: number[] | null;
+      rejected_judgment?: RejectedJudgment;
       round: "initial" | "after_rca";
       /** 初回だけ: 判定が読んだ作業記録の最後の行の id(#1572)。判定の入力を組んだ後、commit までに異議された
        *  task へ entry が書かれたときだけ持つ —— 無ければこの event の id より前が当時の作業記録(#1572 より前の記録も同じ)。 */
@@ -927,10 +928,10 @@ export type EventPayload =
   // 初回(`initial`)は撃ち直さない。
   | { kind: "objection_attribution_failed"; entry_id: number; objection_event_id: number; round: "initial" | "after_rca"; reason: string }
   // ADR 0310 決定1・3: 停止の帰責 —— 理由が解けて session が閉じた人間の停止1つに、盤面が Board call に問うた「この停止は誰の落ち度か」。
-  // 止められた task に帰属し、`stop_event_id` が鍵(同じ task の別の停止は別の帰責)。行は名指さない。`wrong_memory_entries` は objection_attributed と同じ。
+  // 止められた task に帰属し、`stop_event_id` が鍵(同じ task の別の停止は別の帰責)。行は名指さない。`wrong_memory_entries` と `rejected_judgment` は objection_attributed と同じ。
   // `round` は objection_attributed と同じ: 初回(`initial`)が `uncertain` なら、停止を材料にした RCA の決着後に第2回(`after_rca`)を同じ停止に書き、
   // 同じ停止では後の判定が有効(ADR 0310 決定4)。
-  | { kind: "stop_attributed"; stop_event_id: number; cause: Cause; evidence: string; wrong_memory_entries: number[] | null; round: AttributionRound }
+  | { kind: "stop_attributed"; stop_event_id: number; cause: Cause; evidence: string; wrong_memory_entries: number[] | null; rejected_judgment?: RejectedJudgment; round: AttributionRound }
   // ADR 0310 決定3: 停止の帰責の Board call が撃って失敗した(撃てなかった回は書かない、ADR 0164 決定3)。撃ち直しは停止 event の id で数える。
   | { kind: "stop_attribution_failed"; stop_event_id: number; reason: string }
   // ADR 0164 決定5 / issue #1066: 撃ち直しを打ち切った起草(target = 帰責 event の id)/ 第2回の帰責(target = 異議群の最初の異議 event の id)/
@@ -1254,6 +1255,14 @@ export function decidedAt(anchor: Pick<EventRow, "id" | "payload">, events: read
 
 /** 帰責の回(異議群の帰責・停止の帰責に共通): 初回か、RCA の決着後の第2回か。 */
 export type AttributionRound = "initial" | "after_rca";
+
+/** 門が退けた判事の答え(逐語)。帰責 event はこれを門が退けたときだけ持つ。判定の値ではなく triage が読む記録で、
+ *  画面・worker・判事には渡さない(ADR 0166 の Status 追記)。 */
+export interface RejectedJudgment {
+  cause: Cause;
+  evidence: string;
+  wrong_memory_entries: number[] | null;
+}
 
 /** 帰責 event を id つきで。 */
 export type Attribution = { id: number } & Extract<EventPayload, { kind: "objection_attributed" }>;
