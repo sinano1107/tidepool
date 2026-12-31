@@ -1216,6 +1216,9 @@ export interface Landing {
    *  (merge question でない・GitHub・workspace が無い)か PR が開いている・印が付いていれば false。PR を読めなければ DomainError を
    *  投げる(ADR 0265 決定4)。 */
   observePullRequestOutcome(question: Task): Promise<boolean>;
+  /** `merge` 回答が自分で読んだ、OPEN でない PR を、`observePullRequestOutcome` と同じ形で決着させる。印は見ない —— 別の経路が根の印を持って
+   *  いないことは、呼び手が読みの後の同期区間で確かめる(ADR 0236 決定3)。 */
+  settleReadOutcome(question: Task, read: PrStateRead): void;
   observeAutoMergeOutcomes(agentName: string): Promise<void>;
   /** Annotates a replacement question with the diff of the head it asks about. */
   reviewMergePaths(workspace: WorkspaceConfig, task: Task, pr: PrDiff | undefined): HumanMergePathReview | undefined;
@@ -3881,8 +3884,14 @@ export function createLanding(deps: LandingDeps): Landing {
       }
       // 印の付いた PR の決着は執行側が書く。印は await の後に見る(ADR 0236 決定3)
       if (read.state === "OPEN" || isMarked(root)) return false;
-      recordPrOutcome(root, prOutcome(read, prNumber), deps.clock.now(), { question: { id: question.id, root } });
+      landing.settleReadOutcome(question, read);
       return true;
+    },
+    settleReadOutcome(question, read) {
+      const kind = questionKindOf(question);
+      if (kind.kind !== "pr_merge") throw new Error(`question ${question.id} does not ask about merging a PR`);
+      const { pr: prNumber, task_id: root } = kind;
+      recordPrOutcome(root, prOutcome(read, prNumber), deps.clock.now(), { question: { id: question.id, root } });
     },
     // ADR 0217 決定5: agent 名の quarantine に落ちた agent のキューの PR は、tick の観測
     // (ADR 0079 決定3)に届かない。merge された・閉じられたもの(ADR 0229 決定4)は回答の受理直前にここで決着を

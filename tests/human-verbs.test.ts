@@ -1529,6 +1529,106 @@ it("merge 回答の PR の読み取りの await の間に走査が観測で閉�
   expect(listEvents(db, question.id).map((event) => event.kind)).not.toContain("question_answered");
 });
 
+/** 最初の確かめ(`getPullRequestState` の1回目)が OPEN を読んだ直後に PR を動かす —— 回答の CI つきの読みは動いた後の PR を読む。 */
+function afterFirstStateRead(github: FakeGitHubClient, change: () => void): void {
+  const read = github.getPullRequestState.bind(github);
+  vi.spyOn(github, "getPullRequestState").mockImplementationOnce(async (ref) => {
+    const state = await read(ref);
+    change();
+    return state;
+  });
+}
+
+const OUTSIDE_OUTCOMES = [
+  ["閉じられた", "pr_close_observed", (github: FakeGitHubClient) => github.scriptClosedOutside(42)],
+  ["外で merge された", "pr_merge_observed", (github: FakeGitHubClient) => github.scriptMergedOutside(42)],
+  ["盤面の名義で merge された", "pr_merged", (github: FakeGitHubClient) => github.scriptMergedByBoard(42)],
+] as const;
+
+const outcomeOf = (kind: (typeof OUTSIDE_OUTCOMES)[number][1]) =>
+  kind === "pr_close_observed" ? { kind, pr_number: 42 } : { kind, pr_number: 42, head: expect.any(String) };
+
+// ADR 0229 決定4 / ADR 0265 決定5: 最初の確かめの後に決着した PR も、CI の色に依らず同じ形で決着させる
+it.each(OUTSIDE_OUTCOMES.flatMap(([what, kind, settle]) => (["success", "failure"] as const).map((ci) => [what, ci, kind, settle] as const)))(
+  "merge 回答の最初の確かめの後に%s PR は、CI が %s でも、merge を撃たずに question を回答なしで閉じ、%s を根に1件だけ刻む",
+  async (_, ci, kind, settle) => {
+    const { work, question, github, answer } = escalatedMergeQuestion();
+    github.scriptCiStatus(ci);
+    afterFirstStateRead(github, () => settle(github));
+    const prepareMerge = vi.spyOn(github, "prepareMerge");
+
+    await expect(answer()).resolves.toMatchObject({ status: "done", settled_by_observation: kind });
+
+    expect(prepareMerge).not.toHaveBeenCalled();
+    expect(listEvents(db, question.id).map((event) => event.kind)).not.toContain("question_answered");
+    expect(prOutcomes()).toEqual([{ task_id: work.id, payload: outcomeOf(kind) }]);
+  },
+);
+
+// ADR 0236 決定3
+it("merge 回答が閉じた PR を読む間に別の経路が根の印を取れば、観測を書かずに拒み、question は開いたまま残る", async () => {
+  const { work, question, github, landing, answer } = escalatedMergeQuestion();
+  afterFirstStateRead(github, () => github.scriptClosedOutside(42));
+  afterCiRead(github, () => void landing.takeInFlightMark(work.id));
+
+  await expect(answer()).rejects.toThrow(new DomainError("PR #42 is being merged or pushed to by the board right now — answer again in a moment"));
+  expect(getTask(db, question.id)?.status).toBe("todo");
+  expect(prOutcomes()).toEqual([]);
+});
+
+// ADR 0288 決定4
+it("merge 回答が閉じた PR を読む間に「hold」が question を閉じれば、観測を書かずに拒む", async () => {
+  const { question, github, answer } = escalatedMergeQuestion();
+  afterFirstStateRead(github, () => github.scriptClosedOutside(42));
+  const gate = awaitWindow();
+  afterCiRead(github, gate.hold);
+  const first = answer();
+  await gate.entered;
+  // 閉じたままなら「hold」の最初の確かめが観測で閉じる
+  github.scriptReopened(42);
+  await answer("hold");
+  gate.open();
+
+  await expect(first).rejects.toThrow(new QuestionClosedError());
+  expect(prOutcomes()).toEqual([]);
+  expect(listEvents(db, question.id).filter((event) => event.kind === "question_answered")).toHaveLength(1);
+});
+
+/** merge の準備が済んだ直後に PR を動かす —— GitHub は続く merge を断る。 */
+function afterMergePrepared(github: FakeGitHubClient, change: () => void): void {
+  const prepare = github.prepareMerge.bind(github);
+  vi.spyOn(github, "prepareMerge").mockImplementationOnce(async (ref) => {
+    const merge = await prepare(ref);
+    change();
+    return merge;
+  });
+}
+
+// ADR 0229 決定2・4: 読んでから merge するまでに決着した PR は、merge の失敗の後の読み直しで決着させる
+it.each(OUTSIDE_OUTCOMES)("merge 回答の merge の準備が済んだ後に%s PR は、merge の失敗の後に読み直して question を回答なしで閉じ、%s を根に1件だけ刻む", async (_, kind, settle) => {
+  const { work, question, github, landing, answer } = escalatedMergeQuestion();
+  afterMergePrepared(github, () => settle(github));
+
+  await expect(answer()).resolves.toMatchObject({ status: "done", settled_by_observation: kind });
+
+  expect(github.merged).toEqual([]);
+  expect(listEvents(db, question.id).map((event) => event.kind)).not.toContain("question_answered");
+  expect(prOutcomes()).toEqual([{ task_id: work.id, payload: outcomeOf(kind) }]);
+  expect(landing.isMarked(work.id)).toBe(false);
+});
+
+it("merge 回答の merge の失敗の後の読み直しが失敗すれば、merge の失敗の理由で拒み、question は開いたまま残る", async () => {
+  const { question, github, answer } = escalatedMergeQuestion();
+  afterMergePrepared(github, () => {
+    github.scriptClosedOutside(42);
+    github.scriptStateReadFailure(42, new Error("gh: network unreachable"));
+  });
+
+  await expect(answer()).rejects.toThrow(`merging PR #42 failed: PR #42 is closed.${conflictedPrRoute(42, PRODUCT, undefined)}`);
+  expect(getTask(db, question.id)?.status).toBe("todo");
+  expect(prOutcomes()).toEqual([]);
+});
+
 it("merge 回答の merge が失敗したら印は放され、次の merge 回答は merge まで進む", async () => {
   const { work, github, answer } = escalatedMergeQuestion();
   const prepareMerge = github.prepareMerge.bind(github);
