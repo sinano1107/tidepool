@@ -3,7 +3,7 @@ import { listEvents } from "../src/events.js";
 import { GitToolError } from "../src/git.js";
 import { GhProcessError, GitHubCallError, RunRerunRefusedError } from "../src/github.js";
 import { RemoteSideError } from "../src/github-auth.js";
-import { createLanding, type Landing, lastPushedHead, registerPrPromotionFailureQuestion } from "../src/landing.js";
+import { createLanding, type Landing, LandingRefCheckError, lastPushedHead, registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { createRemoteFailures } from "../src/lasting-failures.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { cancelTaskDirectly, clearPendingAutoMerge, issueRepoOf, listBoard } from "../src/tasks.js";
@@ -527,6 +527,26 @@ it("dial だけを引けない `external` の PR も、question は閉じず、�
   expect(asked(pr)).toHaveLength(1);
   await expect(recheckPrs(landing, issueRepoOf(pr.workspace)!)).rejects.toThrow(REGISTRY_STOP.message);
   await expect(recheckPrs(landing, "acme/elsewhere")).resolves.toBeUndefined();
+});
+
+// ADR 0549 決定3: tick がこの question に数えない失敗は、確かめ直しも数えない。数えるほうは「起動し直した盤面は、読めない PR の計測を…」
+it.each<[string, typeof queuedPr | typeof externalPr, (pr: Pick<Queued, "db" | "github">) => unknown, { workspace?: Error; dial?: Error }]>([
+  ["ref の比較の失敗", queuedPr, ({ github }) => github.scriptStateReadFailure(1, new LandingRefCheckError("could not verify refs")), {}],
+  ["手元の git の失敗", queuedPr, ({ db }) => failPrepare(db, CONTENT_SQL, new GitToolError("git failed")), {}],
+  ["workspace を解決できない失敗", queuedPr, () => {}, { workspace: DRIFT }],
+  ["dial を引けない失敗", externalPr, () => {}, { dial: REGISTRY_STOP }],
+])("確かめ直しが出会った%sは、回答を拒むが、10分続いても question を立てない", async (_, scene, arrange, failure) => {
+  const pr = await scene("github-failure-recheck-other-side");
+  await arrange(pr);
+  const { registry, landing } = boardWithRegistry(pr, scene === externalPr ? "external" : "auto_if_ci_green");
+  Object.assign(registry, failure);
+  const refused = () => expect(recheckPrs(landing, issueRepoOf(pr.workspace)!)).rejects.toThrow("the board still cannot read PR #1");
+
+  await refused();
+  await pr.clock.advance(10 * MINUTE);
+  await refused();
+
+  expect(asked(pr)).toEqual([]);
 });
 
 /** キューの PR を10分読めずに question が立った後、起動し直した盤面。GitHub はもう答える。 */

@@ -35,7 +35,7 @@ import { type DependencyReads, dependencyLoop, dependencyWaits, loopExplanation,
 import type { IssueExpansion } from "./issue-trust.js";
 import { blockingRootOf, resolverPickupAwaits } from "./landing.js";
 import { causeMessage, createRemoteFailures, extendStreak, type FailureStreak, isPastQuestionLine, type RemoteFailures, type RemoteRecheck } from "./lasting-failures.js";
-import { loadEpisodes,loadSeeds, observedInTier, type RoutingEpisode, recordShadow, type Seed, selectorBranch } from "./learner.js";
+import { loadEpisodes, loadSeeds, observedInTier, type RoutingEpisode, recordShadow, type Seed, selectorBranch } from "./learner.js";
 import { currentDeclarations, type InjectionQuery, injectionQueryText } from "./memory.js";
 import { registerDueMetaReviews } from "./meta-review.js";
 import { roomForkSource } from "./pickup-predicates.js";
@@ -120,7 +120,7 @@ import type { TranslationClient } from "./translate.js";
 import { translateSource } from "./translation.js";
 import { type Failure, type ReadResult, settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import { claudeUsageObservation, parseUsage, type UsageSnapshot } from "./usage.js";
-import type { PollFailure,ProviderQuestion, ProviderWait, WaitedExecution } from "./wire-contract.js";
+import type { PollFailure, ProviderQuestion, ProviderWait, WaitedExecution } from "./wire-contract.js";
 import { SpawnWithheldSectionsMismatchError } from "./withheld-sections.js";
 import type { SpawnFailure, WorkerAdapter } from "./worker.js";
 import {
@@ -606,10 +606,11 @@ export function startScheduler(deps: {
     // ADR 0402 決定4: 版の不一致は天候ではない —— 計測に数えず、question は「gh の版」が持つ
     raisedStop: () => {},
   });
-  /** GitHub が答えた(通った、または `IssueGoneError` —— API が答えた証拠)か、待つ task が無くなった: 計測から外す。 */
-  const issueReadOver = (repo: string) => {
-    failedIssueReads.delete(repo);
+  /** GitHub が答えた(通った、または `IssueGoneError` —— API が答えた証拠)か、待つ task が無くなった: 計測から外す。返すのは、落ちていたか。 */
+  const issueReadOver = (repo: string): boolean => {
+    const wasFailing = failedIssueReads.delete(repo);
     remoteFailures.over("issueRead", repo);
+    return wasFailing;
   };
   /** issue の読み1つ: 網の結果を値で返し、答えたかの会計を足す。会計の DB 書き込みはどの try の中にも置かない ——
    *  その失敗は poll の throw であって GitHub の失敗に数えない(ADR 0328 決定6)。 */
@@ -1613,15 +1614,21 @@ export function startScheduler(deps: {
     const known = failedIssueReads.get(repo);
     const waited = issueOwnersReadAtPickup(db, repo);
     const last = known && (waited.includes(known.owner) || pickupCandidateIds(db).has(known.head)) ? [known.owner] : [];
-    for (const owner of new Set([...last, ...waited])) {
+    owners: for (const owner of new Set([...last, ...waited])) {
       const task = getTask(db, owner)!;
       const place = resolveUnlessDrifted(resolve, derivedWorkspace(db, task));
-      const ref = place && issueRefOrRefusal(task, task.github_issue_number!, place);
+      const declared = tryRead("recheckedIssueDeclaration", () => place && issueRefOrRefusal(task, task.github_issue_number!, place));
+      const ref = declared.ok ? declared.value : undefined;
       if (!ref || ref instanceof IssueRepoMismatchError) continue;
       // 起動し直した盤面は、どちらの読みが落ちていたかを知らない
       for (const dependencies of known ? [known.dependencies] : [true as const, undefined]) {
-        const read = await tryReadAsync<unknown>("issueRead", () => (dependencies ? github.waitingOn(ref) : github.getIssueWithState(ref)));
-        if (stopped) return;
+        // 読みは撃つ直前に宣言を比べ直すので、待つ間に変わった宣言はここで投げる
+        const compared = await tryReadAsync("recheckedIssueDeclaration", () =>
+          tryReadAsync<unknown>("issueRead", () => (dependencies ? github.waitingOn(ref) : github.getIssueWithState(ref))));
+        // 黙って返れば、呼び手は通ったと読む
+        if (stopped) throw new Error("the board is stopping");
+        if (!compared.ok) continue owners;
+        const read = compared.value;
         if (read.ok || read.reason instanceof IssueGoneError) continue;
         // ADR 0430 決定2: a reference the declaration no longer reads cannot show whether GitHub answers. The next recheck picks another.
         if (!(read.reason instanceof IssueRepoMismatchError)) {
@@ -1629,11 +1636,10 @@ export function startScheduler(deps: {
         }
         return fell(new Error(`the board still cannot read issue #${ref.number} of ${repo}: ${causeMessage(read.reason)}`));
       }
-      issueReadOver(repo);
-      if (known) pollNow();
-      return;
+      break;
     }
-    issueReadOver(repo);
+    // 外す時点で落ちていれば撃つ —— 読みを待つ間に落ちた poll も、GitHub を読む task を全部外している(ADR 0328 決定2)
+    if (issueReadOver(repo)) pollNow();
   };
 
   let rechecking = false;
@@ -1643,7 +1649,14 @@ export function startScheduler(deps: {
     rechecking = true;
     try {
       await remoteFailures.resume();
-      for (const repo of [...failedIssueReads.keys()]) if (!stopped) await recheckIssueReads(repo, () => {});
+      for (const repo of [...failedIssueReads.keys()]) {
+        if (stopped) return;
+        try {
+          await recheckIssueReads(repo, () => {});
+        } catch (error) {
+          settleFailure("loggedHand", error, { logged: loggedAs(`could not check the issue reads of ${repo} again`) });
+        }
+      }
     } finally {
       rechecking = false;
     }

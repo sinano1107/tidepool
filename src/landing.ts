@@ -1226,7 +1226,7 @@ export interface Landing {
   /** ADR 0549 決定2: 最後の tick が根の PR を無人 merge のキューに残した理由。起動してから最初の tick までと、キューにいない根は undefined。 */
   queueReasonOf(rootId: string): QueueReason | undefined;
   /** remote の側の失敗の question(ADR 0553 決定9)の確かめ直しのうち、PR の読み —— tick と走査が読む、宣言の repo が `repo` の PR を読み直す。workspace か dial を
-   *  引けずに読めない PR も、落ちたものに数える。 */
+   *  引けずに読めない PR も `fell` へ渡す。計測に足すのは GitHub の側の失敗だけ。 */
   recheckPrReads: RemoteRecheck;
   /** ADR 0535 決定4: cancel された保護ブランチの run `runId` に、盤面の再実行がもう残っていないか —— 着地の1回の再実行(ADR 0516 決定3)が済んで結果が
    *  出る猶予を過ぎたか、GitHub が断ったか、ほかの誰かが再実行した。後の2つは記録に無く、この盤面が起動してからの tick の答えだけを覚えるので、
@@ -4516,7 +4516,14 @@ export function createLanding(deps: LandingDeps): Landing {
           if (error instanceof DeclaredRepoMismatchError || error instanceof WorkspaceRepoMismatchError) continue;
           // 断られたのは GitHub が答えたこと
           if (!(error instanceof RunRerunRefusedError)) {
-            prReadFailed(root, prNumber, repo, error);
+            // tick と走査と同じ列で、GitHub の側の失敗だけを数える(ADR 0549 決定3)
+            const uncounted = () => {};
+            settleFailure(isQueuedForAutoMerge(deps.db, root) ? "autoMergeTick" : "outsideScan", error, {
+              gitHubFailure: ({ cause }) => prReadFailed(root, prNumber, repo, cause),
+              stopRoot: uncounted,
+              nextTick: uncounted,
+              rootFailure: uncounted,
+            });
             fell(new Error(`the board still cannot read PR #${prNumber} of ${repo}: ${error instanceof Error ? error.message : String(error)}`));
             continue;
           }

@@ -791,6 +791,7 @@ it("族を通す読みは、ここに並ぶものだけである", () => {
     ["forkPrCredentials", ["declaredRepo", "rememberedRepo", "ghVersion"]],
     ["queuedPrContent", ["stopRaised", "declaredRepo", "rememberedRepo"]],
     ["issueRead", ["stopRaised", "declaredRepo", "rememberedRepo"]],
+    ["recheckedIssueDeclaration", allBut("drift", "declaredRepo", "rememberedRepo", "remoteMismatch")],
     ["issueDeclaration", allBut("drift", "remoteMismatch")],
     ["remoteAgreement", allBut("remoteMismatch")],
     ["refValue", ["gitTool", "host"]],

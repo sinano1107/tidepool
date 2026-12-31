@@ -25,7 +25,7 @@ export interface HumanSurfaceDeps {
   db: Db;
   clock: Clock;
   pollNow: () => void;
-  /** 最後の poll の失敗の欄(ADR 0294 決定1)と、GitHub を読む行が待つ、落ちている issue の読み(ADR 0553)。 */
+  /** 最後の poll の失敗の欄(ADR 0294 決定1)と、GitHub を読む行が待つ、落ちている issue の読み(ADR 0553 決定3)。 */
   queueFailuresJson: () => Pick<WireContract["GET /api/queue"], "lastPollFailure"> & { issueReads?: Extract<WaitedFor, { kind: "github" }>[] };
   /** The board's workspace path — where `gh` runs for the merge dial's live
    *  CI check (issue #11). Absent → a merge-decision "merge" answer can't

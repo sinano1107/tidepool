@@ -35,7 +35,7 @@ export const describeStreak = (failed: string, { first, latest, count }: Failure
 /** remote を使う用途。対象は、issue の読みなら repo、PR の読みなら PR の根。 */
 type RemoteUse = "issueRead" | "prRead";
 
-/** `repo` の用途を全部確かめ直す。落ちたものを1つずつ `fell` へ渡す —— `fell` が投げれば、残りは確かめない。 */
+/** `repo` の用途を全部確かめ直す。落ちたものを1つずつ `fell` へ渡す —— `fell` が投げれば、残りは確かめない。最後まで確かめられなければ(盤面の停止など)投げる。 */
 export type RemoteRecheck = (repo: string, fell: (failure: Error) => void) => Promise<void>;
 
 /** 続く remote の側の失敗(GLOSSARY.md「環境事象」)の計測と question。 */
@@ -60,7 +60,7 @@ export interface RemoteFailures {
 export function createRemoteFailures({ db, clock, github, rechecks }: { db: Db; clock: Clock; github?: GitHubClient | null; rechecks: () => RemoteRecheck[] }): RemoteFailures {
   /** 落ちている用途。`streak` の無いものは、試さずに待った後でまだ通っていない。`listed` は、開いている question の本文に載っていること。 */
   const failing = new Map<string, { use: RemoteUse; target: string; repo: string; failed: string; streak?: FailureStreak; listed: boolean }>();
-  /** 起動の前から question が開いていて、まだ確かめ直していない repo。計測が空でも、通っているとは言えない。 */
+  /** question が開いていて、確かめ直しが済んでいない repo: 起動の前から開いているか、回答の検査が途中で切れた。計測が空でも、通っているとは言えない。 */
   const unchecked = new Set(openQuarantineValues(db, "remoteFailure") as string[]);
   /** 回答の検査が走っている repo —— 答えている途中の question を盤面が閉じない。 */
   const answering = new Set<string>();
@@ -156,14 +156,17 @@ export function createRemoteFailures({ db, clock, github, rechecks }: { db: Db; 
     async recheck(repo) {
       answering.add(repo);
       let passed = false;
+      let refused = false;
       try {
         await recheckUses(repo, (failure) => {
+          refused = true;
           throw failure;
         });
         passed = true;
         unchecked.delete(repo);
       } finally {
         answering.delete(repo);
+        if (!passed && !refused) unchecked.add(repo);
         // 通ったなら、question は回答が閉じる
         if (!passed) closeIfNoneFails(repo);
       }

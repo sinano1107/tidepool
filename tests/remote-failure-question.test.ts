@@ -153,29 +153,6 @@ it("別の repo の issue が読めても、落ちている repo の計測は戻
   expect((await asked()).map((q: any) => q.question_quarantine_value)).toEqual([reef]);
 });
 
-it("仲介が token を出せなければ、本文に修復案内と再ログインのコマンドが入り、問い合わせは question を立てるときの1回だけである", async () => {
-  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool", "https://github.com/acme/widget.git");
-  t = await bootTidepool({ workspace });
-  t.github.scriptUnreachable("acme/widget");
-  await failIssue(() => issueBacked(49, issue_repo, "tidepool"));
-  const before = t.github.repoAccessCalls;
-  await t.clock.advance(15 * MINUTE);
-
-  const [question] = await asked();
-  for (const said of ["installations/new", "HTTP 404: repo_unreachable", "npm run github-login"]) expect(question.purpose).toContain(said);
-  expect(t.github.repoAccessCalls - before).toBe(1);
-});
-
-it("仲介が token を出せるなら、本文に修復案内は入らない", async () => {
-  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool", "https://github.com/acme/widget.git");
-  t = await bootTidepool({ workspace });
-  await failIssue(() => issueBacked(49, issue_repo, "tidepool"));
-  await t.clock.advance(11 * MINUTE);
-
-  const [question] = await asked();
-  expect(question.purpose).not.toContain("github-login");
-});
-
 /** question を開いたまま盤面を止め、同じ家で起こし直す。`restore` は、止まっている間に GitHub の側で起きること。 */
 async function restarted(restore: () => void) {
   const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");

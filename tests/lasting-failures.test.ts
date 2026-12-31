@@ -29,11 +29,22 @@ async function failPr(failures: ReturnType<typeof failuresWith>, root: string, m
   failures.failed("prRead", root, REPO, `The reads of ${root} have failed`, new Error(`${root} is down`));
 }
 
-it("載っている用途が変わって本文が書き直されても、立てた時の修復案内は1つだけ残る", async () => {
+it("仲介が token を出せるなら、本文に修復案内は入らない", async () => {
+  await failPr(failuresWith(), "one", 10);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  expect(github.repoAccessCalls).toBe(1);
+  expect(body()).not.toContain("installations/new");
+  expect(body()).not.toContain("github-login");
+});
+
+it("仲介が token を出せなければ、本文に修復案内と再ログインのコマンドが入る。問い合わせは1回だけで、本文が書き直されても案内は1つだけ残る", async () => {
   github.scriptUnreachable(REPO);
   const failures = failuresWith();
   await failPr(failures, "one", 10);
-  await vi.waitFor(() => expect(body()).toContain("npm run github-login"));
+  await vi.waitFor(() => {
+    for (const said of ["installations/new", "HTTP 404: repo_unreachable", "npm run github-login"]) expect(body()).toContain(said);
+  });
 
   await failPr(failures, "two", 10);
   expect(body()).toContain("The reads of one have failed");
@@ -86,6 +97,22 @@ it("回答の検査は、1つ落ちたら残りを確かめずにその原因で
 
   await expect(failures.recheck(REPO)).rejects.toThrow("still down");
   expect(second).not.toHaveBeenCalled();
+});
+
+it("回答の検査が、用途が落ちたとも通ったとも言わずに投げれば、落ちている用途が残らなくても question は開いたままで、次の確かめ直しが通れば閉じる", async () => {
+  let cutOff = true;
+  const failures = failuresWith(async () => {
+    failures.over("prRead", "one");
+    if (cutOff) throw new Error("the board is stopping");
+  });
+  await failPr(failures, "one", 10);
+
+  await expect(failures.recheck(REPO)).rejects.toThrow("the board is stopping");
+  expect(openId()).toBeDefined();
+
+  cutOff = false;
+  await failures.resume();
+  expect(openId()).toBeUndefined();
 });
 
 it.each<[string, RemoteRecheck]>([

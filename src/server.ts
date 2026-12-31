@@ -905,7 +905,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     void notificationTick.run();
   }, 60 * 1000);
   // ADR 0294 決定1: 最後の poll の失敗は queue の2つの読み口(`GET /api/queue`・`list_queue`)へ同じ1つを配る。
-  // 落ちている issue の読みも同じ口で —— 載っている間は、GitHub を読む行がそれを待つと見える(ADR 0328 決定7 / ADR 0553)
+  // 落ちている issue の読みも同じ口で —— 載っている間は、GitHub を読む行がそれを待つと見える(ADR 0328 決定7 / ADR 0553 決定3)
   const queueFailuresJson = () => {
     const lastPollFailure = scheduler.lastPollFailure();
     return { ...(lastPollFailure && { lastPollFailure }), issueReads: remoteFailures.issueReadWaits() };

@@ -598,7 +598,7 @@ const WRITE_TARGET_PASS = {
 /** The landing's ticks. Whatever failed is met again by the next tick. */
 const LANDING_TICKS = {
   /** The auto-merge tick, over one queued PR, which stays queued. `nextTick` says nothing: what stopped the PR has its own question.
-   *  `gitHubFailure` and `rootFailure` are logged and counted, and ask once they last: on the declared repo (`pr-read-failures.ts`), and on the root. A failure
+   *  `gitHubFailure` and `rootFailure` are logged and counted, and ask once they last: on the declared repo (`lasting-failures.ts`), and on the root. A failure
    *  of the read of the PR's state, and one that its own step has logged, come here too, and the hand does not log them. */
   autoMergeTick: {
     remoteSide: decided("gitHubFailure", "0549 決定3"),
@@ -1218,6 +1218,9 @@ const PICKUP_READS = {
     ...counted({ kind: "copied", issue: 5078 }, "unclassified"),
     ...counted({ kind: "unreached" }, ...notMetByGitHubCalls),
   },
+  /** The declaration under which a failed issue read is rechecked outside the poll. An issue it no longer lets the board read says nothing about
+   *  GitHub, and the recheck goes on to the next one. */
+  recheckedIssueDeclaration: counted({ kind: "decided", adr: "0430 決定2" }, "drift", "declaredRepo", "rememberedRepo", "remoteMismatch"),
   /** Comparing the declaration once more when the issue has answered: with no comparison to make, the answer stands. */
   issueDeclaration: counted({ kind: "copied", issue: 4091 }, "drift", "remoteMismatch"),
   /** The tools a proxied MCP server lists. Unreadable is that server's fault. */
