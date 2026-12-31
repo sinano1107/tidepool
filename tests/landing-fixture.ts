@@ -476,7 +476,7 @@ export async function pushedRoot(
         return (err as Error).message;
       },
     );
-  return { workspace, db, clock, github, landing, work: getTask(db, work.id)!, target, pushed, workbenchAt, workbench, d1, d2, expectNothingCarried, retry, mergeInWorkbench, answerMerge, landingWith };
+  return { workspace, db, clock, github, landing, work: getTask(db, work.id)!, target, pushed, workbenchBase, workbenchAt, workbench, d1, d2, expectNothingCarried, retry, mergeInWorkbench, answerMerge, landingWith };
 }
 
 /** 盤面の外の clone。出元 repo のタスクブランチを force-push で `refspec` に書き換えるのに使う(巻き戻し・削除・push し直し)。 */

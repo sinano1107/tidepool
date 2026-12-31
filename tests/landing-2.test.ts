@@ -1402,6 +1402,28 @@ it("2回目の「merge」の取り込みが作業台を残せば、CI 待ちの�
   );
 });
 
+// ADR 0229 決定4: 寄り道の push の後に決着した PR は、寄り道の後の読み直しで決着させる。取り込みは済んでいるので text C6 も返す
+it.each([
+  ["閉じられれば", "pr_close_observed", (github: FakeGitHubClient) => github.scriptClosedOutside(1)],
+  ["外で merge されれば", "pr_merge_observed", (github: FakeGitHubClient) => github.scriptMergedOutside(1)],
+] as const)("2回目の「merge」が取り込んで push した後に PR が%s、merge せず question を観測で閉じて %s を根に1件だけ刻み、残した作業台の告知を返す", async (_, kind, settle) => {
+  const c = await pushedRoot(`outside-rewrite-settled-during-detour-${kind}`, { pr: "recorded", commits: 2, merge: "auto_if_ci_green" });
+  await moveRecordedHead(c, "rewritten");
+  await convergeOn(c.landing, c.work.id);
+  await c.answerMerge();
+  const tip = c.mergeInWorkbench();
+  git(c.workbench(), "checkout", "-q", "-b", "stray");
+  commitWork(c.workbench(), "stray.txt", "kept\n");
+  git(c.workbench(), "checkout", "-q", c.target);
+  afterEachPush(c.github, () => settle(c.github));
+
+  const answered = await answerMergeQuestion({ ...c, workspacesDir: c.workbenchBase });
+
+  expect(answered).toMatchObject({ status: "done", settled_by_observation: kind, notice: expect.stringContaining(`took ${tip} in as `) });
+  expect(c.github.merged).toEqual([]);
+  expect(listEventsOfKinds(c.db, ["pr_merged", "pr_merge_observed", "pr_close_observed"]).map(({ task_id, payload }) => [task_id, payload.kind])).toEqual([[c.work.id, kind]]);
+});
+
 it("無人 merge の tick が PR を読む間に収束が書き換えの merge question を立てたら、古い head でその question を取り替えない", async () => {
   const c = await pushedRoot("outside-rewrite-tick-race", {
     pr: "recorded", commits: 2, merge: "auto_if_ci_green", resolveAuthority: () => profile("escalate"),

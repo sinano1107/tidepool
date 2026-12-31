@@ -120,6 +120,9 @@ export const unusedLanding: Landing = {
   async observePullRequestOutcome() {
     return false;
   },
+  settleReadOutcome() {
+    throw new Error("unexpected landing call");
+  },
   async observeAutoMergeOutcomes() {},
   reviewMergePaths() { return undefined; },
   async tick() {},

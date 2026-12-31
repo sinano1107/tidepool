@@ -44,7 +44,7 @@ import {
 } from "./execution-setting.js";
 import { assertGhVersion, GhVersionError, ghRefusalText } from "./gh-cli-version.js";
 import type { ConflictedPath } from "./git.js";
-import { type GitHubClient, IssueGoneError, type IssueReadRef, UnreadCommentIdError, type WaitingOn } from "./github.js";
+import { type GitHubClient, IssueGoneError, type IssueReadRef, type PrStateRead, UnreadCommentIdError, type WaitingOn } from "./github.js";
 import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import {
   type CodexWorkspaceCheck,
@@ -2452,6 +2452,14 @@ export async function submitAnswer(
           // 比べられなかった head の拒否文(ADR 0242 決定3、#1854)
           const couldNotCompare = (head: string, err: unknown) =>
             `cannot merge: could not compare PR #${mergePr}'s head ${head} with the task's content — ${err instanceof Error ? err.message : String(err)}`;
+          // ADR 0229 決定4: 最初の確かめの後に決着した PR も同じ形で決着させる。応答は下の `QuestionClosedError` の枝が返す —— 待つ間に別の回答が
+          // 閉じた question なら、書かずに拒む(ADR 0288 決定4)
+          const settleUnlessOpen = (read: PrStateRead) => {
+            if (read.state === "OPEN") return;
+            assertQuestionOpen();
+            deps.landing.settleReadOutcome(task, read);
+            throw new QuestionClosedError();
+          };
           const readAndCompare = async () => {
             const lastPushed = lastPushedHead(deps.db, kind.task_id);
             assertMergeRepo();
@@ -2463,7 +2471,9 @@ export async function submitAnswer(
             }
             // ADR 0387 決定4: 読んだ後の同期区間で印を見て、印があるか、読む間に収束が push を記録していれば判定せずに答え直させる ——
             // 収束の push の前後の head を、盤面の push していない head とも書き換えとも読まない
-            if (deps.landing.isMarked(kind.task_id) || lastPushedHead(deps.db, kind.task_id) !== lastPushed) throw new DomainError(beingMerged);
+            if (deps.landing.isMarked(kind.task_id)) throw new DomainError(beingMerged);
+            settleUnlessOpen(pr);
+            if (lastPushedHead(deps.db, kind.task_id) !== lastPushed) throw new DomainError(beingMerged);
             // 記録に無い head は拒否より前に刻む —— escalate の PR はキューの行を持たないので、起点はここで残す(ADR 0231 決定4)
             observePrHead(deps.db, kind.task_id, mergePr, pr.head, now());
             // ADR 0231 決定3: 積み残しは門の検査と同じ時点で、門とは別に読む
@@ -2550,8 +2560,12 @@ export async function submitAnswer(
             return (err instanceof Error ? err.message : String(err)).replace(/\.$/, "");
           };
           // CI を読んだ head に固定する(ADR 0231 決定1)。失敗は文面で分けず DomainError に包む
-          const mergeFailed = (err: unknown): never => {
+          const mergeFailed = async (err: unknown): Promise<never> => {
             const failure = failureText(err);
+            // ADR 0229 決定2: 読んでから merge するまでに決着しうるので、失敗の後に読み直す。根の印は自分が持つので、決着は自分で書く(ADR 0236 決定3)
+            const after = await github.getPullRequestState({ workspace: mergeWorkspace, number: mergePr }).catch(() => undefined);
+            assertMergeRepo();
+            if (after) settleUnlessOpen(after);
             throw refuse(`merging PR #${mergePr} failed: ${failure}.${conflictedPrRoute(mergePr, mergeWorkspace, pr.headRef)}`);
           };
           const assertReferencesShown = (previous?: MergeReferenceCheck) => {
@@ -2898,7 +2912,10 @@ export async function submitAnswer(
     // 待つ間に question が閉じていた(ADR 0288 決定4): PR などの決着を観測していれば 200 + 印、別の回答か cancel なら拒否
     if (err instanceof QuestionClosedError) {
       assertQuarantineNotReplaced(deps.db, task);
-      if (settledByObservation(deps.db, task)) return presentAnswered(deps, task);
+      if (settledByObservation(deps.db, task)) {
+        // `merge` 回答の寄り道の取り込みは済んでいるので、残した作業台の告知(text C6)も返す
+        return { ...presentAnswered(deps, task), ...(kind.kind === "pr_merge" && notice !== undefined && { notice }) };
+      }
       // ADR 0225 の Status 追記: 断念が閉じた question への処理中の retry は、断念を理由に拒む。取り込みは済んでいるので、残した作業台の告知(text C6)も添える
       if (kind.kind === "pr_promotion_retry" && closedByAbandonment(deps.db, kind.task_id, task.id)) {
         throw new DomainError(
