@@ -1,5 +1,7 @@
 # 下書きの Board call は表の行で走り、CLI を観測する呼び出しは alias のまま
 
+**Status 追記: 決定2 の「窓が閉じているとき」は、下書きでは使用率 100% の窓だけになった —— ペース線では断らない([ADR 0554](0554-the-pace-line-holds-only-the-spending-the-board-starts-and-a-call-a-human-starts-stops-only-at-a-full-window.md) 決定1・2、2026-12-31、issue #5702)。**
+
 **Status 追記: 決定4 の「表示時翻訳は alias `haiku` のまま残し、#456 の着地で見直す」は ADR 0296 決定3 で置き換え** —— 翻訳は盤面設定の翻訳の欄(Provider, model, effort)で走る。表の行ではないので alias は欄に残る(2026-10-21 の grilling、issue #456)。
 
 **Status 追記: 決定1 の「ティアはコードに固定」と、決定4 の見直しの条件は ADR 0200 で置き換え** —— 下書きは盤面設定が指す盤面既定の段を読む。表示時翻訳は alias のままで、見直しの条件は #1415(Haiku / Luna の実測)に移った。

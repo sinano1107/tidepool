@@ -1,5 +1,7 @@
 # 窓が閉じているかは保存せず読むたびに導き、読めなかった記録は人間が待つ呼び出しが読み直す
 
+**Status 追記: 決定3(人間が待つ Board call の読み直し)は、読めない記録でも読み直さずに撃つ形で置き換え。決定4 の断る文は残り、人間が始めた呼び出しには「使用量が読めない」が無くなる([ADR 0554](0554-the-pace-line-holds-only-the-spending-the-board-starts-and-a-call-a-human-starts-stops-only-at-a-full-window.md) 決定2・3、2026-12-31、issue #5702)。**
+
 **Status 追記: 決定1 の導く材料に、短い窓の取り分の残し方と Quiet hours が加わる([ADR 0532](0532-when-the-human-share-of-a-short-window-is-kept-is-a-setting-and-while-the-human-sleeps-the-board-may-spend-up-to-the-line-at-waking.md)、2026-12-26、issue #5184)。**
 
 2026-12-26 の triage(issue #4879)で決定。盤面は使用量の観測と一緒に、その時点の「絞る / 絞らない」と再開時刻を保存していた。どちらも使用率・

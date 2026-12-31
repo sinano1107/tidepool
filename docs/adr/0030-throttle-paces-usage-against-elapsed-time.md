@@ -1,5 +1,7 @@
 # Throttle は一律閾値ではなく経過ペースとの差で絞る — オフセットは人間の取り分の予約、解除は catch-up 時刻
 
+**Status 追記: ペース線が掛かるのは盤面が始めた消費だけで、人間が始めた Board call は使用率 100% でだけ止まる([ADR 0554](0554-the-pace-line-holds-only-the-spending-the-board-starts-and-a-call-a-human-starts-stops-only-at-a-full-window.md) 決定1・2、2026-12-31、issue #5702)。**
+
 **Status 追記: 短い窓(anthropic の session、openai の primary)の線は、設定によって、人間が寝ている間は今の時刻でなく起きる時刻で読むか、引かない([ADR 0532](0532-when-the-human-share-of-a-short-window-is-kept-is-a-setting-and-while-the-human-sleeps-the-board-may-spend-up-to-the-line-at-waking.md) 決定1・2、2026-12-26、issue #5184)。**
 
 ADR 0008 / 0028 の一律閾値(デフォルト80%)は「上限の手前で止まって守る」線だったが、実運用の目的は守ることではなく**ウィンドウ全体で一定ペースを保ち、予算を使い切ること**にある。一律閾値は序盤に守るべきでないもの(まだたっぷりある予算)を守らず、終盤に使うべきもの(もうすぐ失効する残り)を止める。そこで判定式を `throttled ⟺ 使用率% > 経過時間割合% − オフセット(pt)`(strict 比較)へ転換する。経過割合はウィンドウ開始時刻から出すが、開始は観測できないため `リセット時刻 − ウィンドウ長` で逆算する — ウィンドウ長は session = 5時間 / week = 7日の**ハードコード定数**(Anthropic のプロダクト事実であり盤面の運用ノブではない。仕様が変われば /usage 書式変更と同類のスクレイパー破損イベントとして定数を直す)。逆算の不整合は既存の fail-closed(観測不能 → throttled)に落とす。
