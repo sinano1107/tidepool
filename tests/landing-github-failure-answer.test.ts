@@ -38,9 +38,9 @@ it("PR をまだ読めなければ回答は原因つきで拒まれ、読める�
   const repo = issueRepoOf(workspace)!;
   await vi.waitFor(async () => {
     await t.clock.advance(MINUTE);
-    expect(await servedQuarantineQuestion(t, "prReadFailure", repo)).toBeDefined();
+    expect(await servedQuarantineQuestion(t, "remoteFailure", repo)).toBeDefined();
   });
-  const question = await servedQuarantineQuestion(t, "prReadFailure", repo);
+  const question = await servedQuarantineQuestion(t, "remoteFailure", repo);
 
   const refused = await answer(question.id);
   expect(refused.status).toBe(409);
@@ -55,8 +55,8 @@ it("PR をまだ読めなければ回答は原因つきで拒まれ、読める�
 it("読むべき PR がもう無ければ、回答は受理される", async () => {
   const { workspace } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({ workspace });
-  registerQuarantine(t.db, "prReadFailure", "acme/widget", "GitHub was down before the board restarted.", t.clock.now());
-  const question = await servedQuarantineQuestion(t, "prReadFailure", "acme/widget");
+  registerQuarantine(t.db, "remoteFailure", "acme/widget", "GitHub was down before the board restarted.", t.clock.now());
+  const question = await servedQuarantineQuestion(t, "remoteFailure", "acme/widget");
 
   expect((await answer(question.id)).status).toBe(200);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${question.id}`)).json.status).toBe("done");

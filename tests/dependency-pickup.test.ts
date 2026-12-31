@@ -157,16 +157,19 @@ it("3つの根の輪は question を1枚だけ立て、直さずに retry と答
   expect(await openQuestions()).toEqual([]);
 });
 
+/** 行が待つ、落ちている issue の読み。 */
+const gitHubWaitOf = async ({ id }: Pick<Task, "id">) =>
+  (await api(t.baseUrl, "GET", "/api/queue")).json.tasks.find((row: any) => row.id === id).waiting_on?.find((waited: any) => waited.kind === "github");
+
 it("issue の無い子が読む祖先の依存が読めなければ GitHub の失敗に数え、読めれば連続を戻す", async () => {
   const child = split(issueTask(48), "part");
   t.github.scriptWaitingOn(48, new Error("dependencies unavailable"));
   await nextPoll(t);
-  const failure = async () => (await api(t.baseUrl, "GET", "/api/queue")).json.lastIssueExpansionFailure;
-  await vi.waitFor(async () => expect(await failure()).toMatchObject({ taskId: child.id, message: "dependencies unavailable" }));
+  await vi.waitFor(async () => expect(await gitHubWaitOf(child)).toMatchObject({ cause: "dependencies unavailable" }));
 
   waitsFor(48, 1);
   await nextPoll(t);
-  await vi.waitFor(async () => expect(await failure()).toBeUndefined());
+  await vi.waitFor(async () => expect(await gitHubWaitOf(child)).toBeUndefined());
 });
 
 it("兄弟の成果が切り出し元に届いたかを比べられなければ、その workspace の Quarantine にして子を拾わない", async () => {
@@ -195,7 +198,7 @@ it("子の依存を読めても親の読みが失敗したら、次の通常 tas
 
   await nextPoll(t);
   await vi.waitFor(() => expect(started()).toEqual([plain.id]));
-  expect((await api(t.baseUrl, "GET", "/api/queue")).json.lastIssueExpansionFailure).toMatchObject({ taskId: child.id, message: "parent unavailable" });
+  expect(await gitHubWaitOf(child)).toMatchObject({ cause: "parent unavailable" });
 });
 
 it("人間が親を始めても子は待ち、依存が解けると見張りが拾わせる", async () => {

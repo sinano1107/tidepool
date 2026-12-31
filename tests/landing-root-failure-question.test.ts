@@ -448,13 +448,13 @@ it("「追わない」赤を告げるコメントを書けないことは、GitH
   await failForTenMinutes(pr, "outside_merge");
 
   expect(asked(pr)).toEqual([]);
-  expect(openQuarantineValues(pr.db, "prReadFailure")).toEqual([issueRepoOf(pr.workspace)]);
+  expect(openQuarantineValues(pr.db, "remoteFailure")).toEqual([issueRepoOf(pr.workspace)]);
   expect(logged).toHaveBeenCalledTimes(2);
 
   pr.github.scriptCommentFailure(null);
   await pr.landing.tick("outside_merge");
   expect(pr.github.issueComments).toHaveLength(1);
-  expect(openQuarantineValues(pr.db, "prReadFailure")).toEqual([]);
+  expect(openQuarantineValues(pr.db, "remoteFailure")).toEqual([]);
 });
 
 // ADR 0229 決定1

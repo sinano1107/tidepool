@@ -275,7 +275,8 @@ const WAITING_ON_DESCRIPTION =
   "A `workspace` or `workspaceContainment` entry can name a workspace other than the task's own: a workspace the board has not recorded a baseline for yet waits for those questions too. " +
   "A `mcp_server` entry names an MCP server (`server`) granted to the agent that would run this task. `not_configured` means this board has no URL for it, or lacks the secret the server is reached with; a human sets it up on the machine the board runs on. " +
   "`in_use` means the running task `task_id` holds it and it takes one task at a time; the entry goes away once that task stops running. " +
-  "A `github` entry means that reading GitHub at pickup keeps failing and this task needs that read; it goes away once GitHub answers a read of an issue's text, and an answered read of dependencies can end it only while no read of a text has failed. `question_id` names the question the board opens after ten minutes of failures, and is null before that. " +
+  "A `github` entry means that the board keeps failing to read the issues of `repo`, and this task reads GitHub at pickup; while one repo cannot be read, tasks that read another wait too. The board tries the failed read again every minute, and the entry goes away once GitHub answers it. " +
+  "`since` is the first failure, `cause` what the latest one said, and `question_id` names the question the board opens after ten minutes of failures, null before that. " +
   "A `root` entry with `reason` `pr_closed` or `landing_ended` names a finished task above this one (`task_id`) whose branch this task returns to, and its pull request (`pr_number`, null when a human ended the landing before the board recorded one). `pr_closed` means the pull request was closed outside the board; " +
   "the entry goes away once that branch's content reaches the protected branch, or once the board sees that a human reopened the pull request and merged it. The board checks that pull request about every ten minutes, so the entry can stay for that long after the merge. `landing_ended` means a human ended that landing and left any pull request as it was; merging the pull request may not clear the entry. " +
   "The other two reasons are on a task that resolves a merge conflict with the protected branch. `overlap_landing` names a finished task that changes some of the same files and whose pull request the board merges by itself; " +
@@ -319,13 +320,12 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
       description:
         withDefinitions("List the execution queue and pickup state: `halts` (plus `teardown` while a session is being torn down, " +
         "`pendingReclaim` while a force-reclaimed container has not been observed empty, and " +
-        "`lastPollFailure` while the last poll that got past the gates threw, and `lastIssueExpansionFailure` while reading " +
-        "GitHub issues at pickup keeps failing — tasks that read GitHub then show as skipped) say why pickup is waiting, `tasks` " +
+        "`lastPollFailure` while the last poll that got past the gates threw) say why pickup is waiting, `tasks` " +
         "lists the queue in board order. A task shows as skipped when a reason of its own keeps it from starting while others run, and `waiting_on` lists every such reason: a question to answer, " +
         "no provider and model to run on, an MCP server that is not set up or is in use, unreadable GitHub, a task above it or another task that lands first, finished work yet to arrive, or an open issue. " +
         "A task shows as held while an open question on another task, or a premise breach still to be judged, keeps it from starting; when that question asks to approve an issue's text or is about kept work, " +
         "`awaiting_issue_version` or `awaiting_kept_work` names it (`question_id`) and the task it is on (`task_id`), and a held task with neither field waits on something else. " +
-        `${WAITING_ON_DESCRIPTION} ${nextDescription("list_queue", "tasks", "`halts`, `teardown`, `pendingReclaim`, `lastPollFailure` and `lastIssueExpansionFailure` come")}`, "tier", "keptWork", "premiseBreach", "quarantine", "interview"),
+        `${WAITING_ON_DESCRIPTION} ${nextDescription("list_queue", "tasks", "`halts`, `teardown`, `pendingReclaim` and `lastPollFailure` come")}`, "tier", "keptWork", "premiseBreach", "quarantine", "interview"),
       inputSchema: { next: z.string().optional() },
     },
     async (input) =>

@@ -5,6 +5,7 @@ import { type Db, openDb } from "../src/db.js";
 import { standingCommit } from "../src/declarations.js";
 import { listEvents } from "../src/events.js";
 import { git as boardGit, CheckoutHostError, GitOutOfSpaceError, GitToolError } from "../src/git.js";
+import { createRemoteFailures } from "../src/lasting-failures.js";
 import { assertOwnGitDirectory, RemoteRepositoryMismatchError, safeRealpath } from "../src/pickup-predicates.js";
 import { openQuarantineValues, registerResourceStop } from "../src/quarantine.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
@@ -64,7 +65,9 @@ async function board({ at, failures = [], lasting = false }: { at?: At; failures
     arm("reply");
     return issue;
   });
+  const remoteFailures = createRemoteFailures({ db, clock, github, rechecks: () => [] });
   const scheduler = startScheduler({
+    remoteFailures,
     retrospectiveCalls: noRetrospectiveCalls,
     converge: async () => [],
     db, clock, slot: new Slot(), worker, containers: fakeContainers(), github, workspace, resolveWorkspace,
@@ -112,7 +115,7 @@ async function board({ at, failures = [], lasting = false }: { at?: At; failures
       guided: github.repoAccessCalls > 0,
       questions: listChildren(db, task.id).filter(({ type }) => type === "question").map((question) => question.question_items?.[0]?.options),
       pollFailure: scheduler.lastPollFailure()?.message,
-      issueFailure: scheduler.lastIssueExpansionFailure()?.message,
+      issueFailure: remoteFailures.issueReadWaits()[0]?.cause,
     };
   };
   return { db, clock, github, workspace, worker, scheduler, register, branchedHead, issueHead, pickUp };

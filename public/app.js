@@ -466,7 +466,7 @@ function QueueScreen({ data, paused, onTogglePause, spendDown, humanShares, onSp
     borderRadius: 1,
     marginBottom: 14,
     background: paused ? "repeating-linear-gradient(90deg, var(--rock-3) 0 8px, transparent 8px 14px)" : slot.color
-  } }), data.pollFailureMeta && /* @__PURE__ */ React.createElement(FailureRow, { label: "poll", line: "last poll failed \xB7 the next poll retries", meta: data.pollFailureMeta }), data.issueExpansionFailureMeta && /* @__PURE__ */ React.createElement(FailureRow, { label: "issues", line: "last issue read failed \xB7 tasks that read GitHub sit out until one succeeds", meta: data.issueExpansionFailureMeta }), /* @__PURE__ */ React.createElement(ProviderUsageCard, { providerUsage: data.providerUsage ?? [], spendDown, humanShares, onSpendDown }), /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 28 } }, /* @__PURE__ */ React.createElement(TpQueueList, { tasks: data.queue, onReorder, onFront, headId })), /* @__PURE__ */ React.createElement("h2", { style: { fontSize: "var(--text-lg)", margin: "0 0 2px" } }, "Your tasks"), /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 12px" } }, "outside the queue \u2014 you have your own scheduler"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, data.humanTasks.length === 0 && /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-muted)", margin: 0 } }, "none."), data.humanTasks.map((t) => /* @__PURE__ */ React.createElement(Card, { key: t.id, style: { display: "flex", alignItems: "center", gap: 10, padding: "12px 14px" } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, t.id), /* @__PURE__ */ React.createElement("span", { style: { flex: 1, fontSize: "var(--text-sm)", fontWeight: 500, color: "var(--text-heading)" } }, t.title, t.waiting && /* @__PURE__ */ React.createElement("span", { style: { display: "block", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", fontWeight: 400, color: "var(--text-muted)", overflowWrap: "anywhere" } }, t.waiting)), t.blocking && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--sun-4)" } }, "blocks ", t.blocking), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: () => onDoneHuman(t.id), "aria-label": `done ${t.id}` }, "Done")))));
+  } }), data.pollFailureMeta && /* @__PURE__ */ React.createElement(FailureRow, { label: "poll", line: "last poll failed \xB7 the next poll retries", meta: data.pollFailureMeta }), /* @__PURE__ */ React.createElement(ProviderUsageCard, { providerUsage: data.providerUsage ?? [], spendDown, humanShares, onSpendDown }), /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 28 } }, /* @__PURE__ */ React.createElement(TpQueueList, { tasks: data.queue, onReorder, onFront, headId })), /* @__PURE__ */ React.createElement("h2", { style: { fontSize: "var(--text-lg)", margin: "0 0 2px" } }, "Your tasks"), /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 12px" } }, "outside the queue \u2014 you have your own scheduler"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, data.humanTasks.length === 0 && /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-muted)", margin: 0 } }, "none."), data.humanTasks.map((t) => /* @__PURE__ */ React.createElement(Card, { key: t.id, style: { display: "flex", alignItems: "center", gap: 10, padding: "12px 14px" } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, t.id), /* @__PURE__ */ React.createElement("span", { style: { flex: 1, fontSize: "var(--text-sm)", fontWeight: 500, color: "var(--text-heading)" } }, t.title, t.waiting && /* @__PURE__ */ React.createElement("span", { style: { display: "block", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", fontWeight: 400, color: "var(--text-muted)", overflowWrap: "anywhere" } }, t.waiting)), t.blocking && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--sun-4)" } }, "blocks ", t.blocking), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: () => onDoneHuman(t.id), "aria-label": `done ${t.id}` }, "Done")))));
 }
 
 // webui/triage-screen.tsx
@@ -4734,7 +4734,7 @@ const waitedForText = (waited) => {
     case "mcp_server":
       return waitedServerText(waited);
     case "github":
-      return `GitHub cannot be read${waited.question_id ? ` (question ${shortId(waited.question_id)})` : ""}`;
+      return `GitHub cannot be read since ${usageTime(waited.since)}: ${waited.cause.split("\n")[0]}${waited.question_id ? ` (question ${shortId(waited.question_id)})` : ""}`;
     case "root":
       return waitedRootText(waited);
     case "undelivered":
@@ -4759,7 +4759,7 @@ const waitedForDetail = (waiting, i, chip) => {
     case "mcp_server":
       return waitedServerDetail(waited, chip);
     case "github":
-      return /* @__PURE__ */ React.createElement(React.Fragment, null, "Waits for GitHub: the board keeps failing to read it, and tries again by itself.", waited.question_id && /* @__PURE__ */ React.createElement(React.Fragment, null, " ", chip(waited.question_id), " says since when."));
+      return /* @__PURE__ */ React.createElement(React.Fragment, null, "Waits for GitHub: the board has failed to read the issues of ", waited.repo, " since ", usageTime(waited.since), ", and tries again every minute. Latest failure: ", waited.cause, waited.question_id && /* @__PURE__ */ React.createElement(React.Fragment, null, " ", chip(waited.question_id)));
     case "root":
       return waitedRootDetail(waited, chip(waited.task_id));
     case "undelivered":
@@ -5110,9 +5110,6 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
   } : { color: "var(--rock-3)", line: "slot free \u2014 nothing running", taskId: null, meta: "concurrency=1" };
   const failure = queueEnvelope.lastPollFailure;
   const pollFailureMeta = failure && `${failure.message} \xB7 at ${fmtTime(failure.at)}`;
-  const expansion = queueEnvelope.lastIssueExpansionFailure;
-  const expansionTask = expansion && board.find((t) => t.id === expansion.taskId);
-  const issueExpansionFailureMeta = expansion && `${expansion.message} \xB7 ${expansionTask ? liveTitle(expansionTask) : expansion.taskId} \xB7 at ${fmtTime(expansion.at)}`;
   return {
     questions,
     log: logEntries,
@@ -5126,7 +5123,6 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
     humanTasks: yourTasks.map((t) => ({ id: t.id, title: liveTitle(t), blocking: t.blocking, waiting: waitingOnText(t.waiting_on) })),
     slot,
     pollFailureMeta,
-    issueExpansionFailureMeta,
     pickupHalt,
     running: !!running,
     paused: !!paused,

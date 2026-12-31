@@ -33,6 +33,11 @@ beforeEach(() => {
 
 const MINUTE = 60 * 1000;
 
+/** 開いている、続く remote の側の失敗の question。 */
+const remoteQuestion = async () => (await questions(t)).find((q: any) => q.question_quarantine_kind === "remoteFailure" && q.status === "todo");
+/** キューの行。 */
+const rowOf = async (id: string) => (await api(t.baseUrl, "GET", "/api/queue")).json.tasks.find((row: any) => row.id === id);
+
 const issueBacked = (number: number, issue_repo: string) =>
   registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: number, issue_repo }, t.clock.now(), ...HUMAN_WEBUI);
 
@@ -49,7 +54,7 @@ it("依存で待つ根の文面を展開せず、後ろの issue の根を拾う
   expect(t.worker.started.map(task => task.id)).toEqual([ready.id]);
 });
 
-it("依存の読みが10分失敗すれば issueExpansion の question を立て、同じ読みで回復を確かめる", async () => {
+it("依存の読みが10分失敗すれば question を立て、読み直しと回答は同じ読みで回復を確かめる", async () => {
   const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
   t = await bootTidepool({ workspace });
   issueBacked(49, issue_repo);
@@ -57,14 +62,14 @@ it("依存の読みが10分失敗すれば issueExpansion の question を立て
   const read = vi.spyOn(t.github, "waitingOn").mockRejectedValue(new Error("dependencies unavailable"));
   await t.clock.advance(HOUR);
   await t.clock.advance(10 * MINUTE);
-  await nextPoll(t);
-  expect(read.mock.calls.map(([ref]) => ref.number)).toEqual([49, 49]);
-  const question = await servedQuarantineQuestion(t, "issueExpansion", null);
+  expect(new Set(read.mock.calls.map(([ref]) => ref.number))).toEqual(new Set([49]));
+  expect(t.github.issueFetches).toEqual([]);
+  const question = await remoteQuestion();
   const answer = () => api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["repaired"] });
   expect((await answer()).json.error).toContain("dependencies unavailable");
   read.mockResolvedValue([]);
   expect((await answer()).status).toBe(200);
-  expect(await servedQuarantineQuestion(t, "issueExpansion", null)).toBeUndefined();
+  expect(await remoteQuestion()).toBeUndefined();
 });
 
 it("依存の見張りは60秒ごとに待つ根だけを読み、失敗の次に依存が外れたら pickup を撃つ", async () => {
@@ -82,7 +87,8 @@ it("依存の見張りは60秒ごとに待つ根だけを読み、失敗の次�
   expect(read).toHaveBeenCalledTimes(1);
   await t.clock.advance(1);
   expect(console.error).toHaveBeenCalledWith(expect.stringContaining(root.id), expect.objectContaining({ message: "offline" }));
-  expect((await api(t.baseUrl, "GET", "/api/queue")).json.lastIssueExpansionFailure).toBeUndefined();
+  // 見張りの失敗は、issue の読みの失敗に数えない
+  expect((await rowOf(root.id)).waiting_on).toBeUndefined();
   await t.clock.advance(MINUTE);
   await vi.waitFor(() => expect(t.worker.started.map(task => task.id)).toEqual([root.id]));
   await t.clock.advance(MINUTE);
@@ -142,15 +148,14 @@ it("依存で待つ根の読みが通っても本文の失敗の連続は戻ら�
   await nextPoll(t);
   await t.clock.advance(9 * MINUTE);
   await nextPoll(t);
-  expect(await servedQuarantineQuestion(t, "issueExpansion", null)).toBeUndefined();
+  expect(await remoteQuestion()).toBeUndefined();
   await t.clock.advance(MINUTE);
   await nextPoll(t);
-  const question = await servedQuarantineQuestion(t, "issueExpansion", null);
-  expect(question.purpose).toContain("issue expansion has failed 3 times");
+  const question = await remoteQuestion();
 
   blocked = [49, 50];
   await nextPoll(t);
-  expect((await servedQuarantineQuestion(t, "issueExpansion", null)).id).toBe(question.id);
+  expect((await remoteQuestion()).id).toBe(question.id);
 
   blocked = [49];
   t.github.scriptIssueFailure(null);
@@ -170,10 +175,10 @@ it("本文の失敗の後に依存の読みが失敗しても、依存で待つ�
   read.mockRejectedValue(new Error("dependencies unavailable"));
   await t.clock.advance(10 * MINUTE);
   await nextPoll(t);
-  const question = await servedQuarantineQuestion(t, "issueExpansion", null);
+  const question = await remoteQuestion();
   read.mockResolvedValue([{ kind: "unreadable" }]);
   await nextPoll(t);
-  expect((await servedQuarantineQuestion(t, "issueExpansion", null))?.id).toBe(question.id);
+  expect((await remoteQuestion())?.id).toBe(question.id);
   const answer = await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["repaired"] });
   expect(answer.json.error).toContain("body unavailable");
 });
@@ -186,11 +191,10 @@ it("依存の読みの失敗は、依存で待つ根の読みが通れば連続�
   await nextPoll(t);
   await t.clock.advance(10 * MINUTE);
   await nextPoll(t);
-  const question = await servedQuarantineQuestion(t, "issueExpansion", null);
+  const question = await remoteQuestion();
   read.mockResolvedValue([{ kind: "unreadable" }]);
   await nextPoll(t);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${question.id}`)).json.status).toBe("done");
-  expect((await api(t.baseUrl, "GET", "/api/queue")).json.lastIssueExpansionFailure).toBeUndefined();
 });
 
 it("自分の issue の展開が一時的に失敗しても、同じ poll で後ろの通常 task を拾い、2つ目の gh は撃たず、poll は成功に数える", async () => {
@@ -208,7 +212,9 @@ it("自分の issue の展開が一時的に失敗しても、同じ poll で後
   expect(t.worker.started.map((task) => task.id)).toEqual([ordinary.id]);
   const queue = (await api(t.baseUrl, "GET", "/api/queue")).json;
   expect(queue.lastPollFailure).toBeUndefined();
-  expect(queue.lastIssueExpansionFailure).toEqual({ at: t.clock.now().toISOString(), message: "GitHub is down", taskId: failing.id });
+  expect(queue.tasks.find((row: any) => row.id === failing.id).waiting_on).toEqual([
+    { kind: "github", repo: issue_repo, since: t.clock.now().toISOString(), cause: "GitHub is down", question_id: null },
+  ]);
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   expect(board.filter((task: any) => task.type === "question" && task.status === "todo")).toEqual([]);
 });
@@ -230,7 +236,7 @@ it("issue-backed の親の文面の読みで投げても、同じ poll で後ろ
   expect(t.github.issueFetches.map((ref) => ref.number)).toEqual([49]);
 
   expect(t.worker.started.map((task) => task.id)).toEqual([ordinary.id]);
-  expect((await api(t.baseUrl, "GET", "/api/queue")).json.lastIssueExpansionFailure.taskId).toBe(child!.id);
+  expect((await rowOf(child!.id)).waiting_on).toEqual([expect.objectContaining({ kind: "github", cause: "GitHub is down" })]);
 });
 
 it("registry drift で門が止めた head はその head だけを外し、同じ poll で次の head を拾う", async () => {
@@ -271,8 +277,8 @@ it("Registry availability の検査は、門が head を外して次へ進んで
   expect(checks).toBe(1);
 });
 
-/** 成功を挟まず失敗を3回: 1時間の tick、9分後、さらに1分後(最初から10分)。 */
-async function failThreeTimesOverTenMinutes() {
+/** 1時間の tick で最初に落ち、その後は poll を撃たずに10分落ち続ける。 */
+async function failForTenMinutes() {
   const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
   t = await bootTidepool({ workspace });
   const task = issueBacked(49, issue_repo);
@@ -281,50 +287,105 @@ async function failThreeTimesOverTenMinutes() {
   const firstAt = t.clock.now().toISOString();
   t.github.scriptIssueFailure(new Error("down 2"));
   await t.clock.advance(9 * MINUTE);
-  await nextPoll(t);
-  const before = await servedQuarantineQuestion(t, "issueExpansion", null);
+  const before = await remoteQuestion();
   t.github.scriptIssueFailure(new Error("down 3"));
   await t.clock.advance(MINUTE);
-  await nextPoll(t);
-  return { task, firstAt, before };
+  return { task, issue_repo, firstAt, before };
 }
 
-it("成功を挟まず失敗が10分以上続けば issueExpansion の question を1枚立て、本文はいつから・何回・最初と最新の例外・最後に止めた task を言う", async () => {
-  const { task, firstAt, before } = await failThreeTimesOverTenMinutes();
+it("1分ごとの読み直しも失敗に数え、10分に届けばその repo の question を1枚立て、本文はいつから・何回・最初と最新の原因を言い、行は question を指す", async () => {
+  const { task, issue_repo, firstAt, before } = await failForTenMinutes();
   expect(before).toBeUndefined();
 
-  const question = await servedQuarantineQuestion(t, "issueExpansion", null);
-  expect(question.purpose).toContain(`issue expansion has failed 3 times since ${firstAt} with no successful expansion in between.`);
-  expect(question.purpose).toContain(`The last task it stopped is ${task.id}.`);
-  expect(question.purpose).toContain("First exception: down 1");
-  expect(question.purpose).toContain("Latest exception: down 3");
+  const question = await remoteQuestion();
+  expect(question.question_quarantine_value).toBe(issue_repo);
+  expect(question.purpose).toContain(`The board's reads of the GitHub issues of ${issue_repo} have failed 11 times since ${firstAt} with no success in between.`);
+  expect(question.purpose).toContain("First failure: down 1");
+  expect(question.purpose).toContain("Latest failure: down 3");
+  expect((await rowOf(task.id)).waiting_on).toEqual([{ kind: "github", repo: issue_repo, since: firstAt, cause: "down 3", question_id: question.id }]);
 
+  await t.clock.advance(MINUTE);
   await nextPoll(t);
-  expect((await questions(t)).filter((q: any) => q.question_quarantine_kind === "issueExpansion")).toHaveLength(1);
+  expect((await questions(t)).filter((q: any) => q.question_quarantine_kind === "remoteFailure")).toHaveLength(1);
   expect(t.worker.started).toEqual([]);
 });
 
-it("回答は最後に失敗した参照の読み直しで確かめる —— まだ投げれば本文つきで拒み、通れば観測決着の形で返る", async () => {
-  await failThreeTimesOverTenMinutes();
-  const question = await servedQuarantineQuestion(t, "issueExpansion", null);
+it("読み直しが通れば、次の poll の時刻を待たずに question が回答なしで閉じ、task が始まる", async () => {
+  const { task } = await failForTenMinutes();
+  const question = await remoteQuestion();
+  t.github.scriptIssueFailure(null);
+  t.github.scriptIssue(49, { title: "restored", body: "b", comments: [] });
+
+  await t.clock.advance(MINUTE);
+
+  await vi.waitFor(() => expect(t.worker.started.map((started) => started.id)).toEqual([task.id]));
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${question.id}`)).json).toMatchObject({ status: "done", settled_by_observation: "quarantine_released" });
+  const reads = t.github.issueFetches.length;
+  await t.clock.advance(5 * MINUTE);
+  expect(t.github.issueFetches).toHaveLength(reads);
+});
+
+it("前の読み直しが返るまで、次の読み直しを重ねない", async () => {
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  issueBacked(49, issue_repo);
+  t.github.scriptIssueFailure(new Error("GitHub is down"));
+  await nextPoll(t);
+  await vi.waitFor(() => expect(t.github.issueFetches).toHaveLength(1));
+  let answer!: () => void;
+  t.github.scriptIssueGate(new Promise((resolve) => (answer = resolve)));
+
+  await t.clock.advance(3 * MINUTE);
+  expect(t.github.issueFetches).toHaveLength(2);
+
+  answer();
+  await new Promise((resolve) => setImmediate(resolve));
+  await t.clock.advance(MINUTE);
+  expect(t.github.issueFetches).toHaveLength(3);
+});
+
+it("待つ task が cancel されれば、読めないままでも question は閉じ、読み直しも止まる", async () => {
+  const { task } = await failForTenMinutes();
+  const question = await remoteQuestion();
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${task.id}/cancel`, {})).status).toBe(200);
+  const reads = t.github.issueFetches.length;
+
+  await t.clock.advance(3 * MINUTE);
+
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${question.id}`)).json.status).toBe("done");
+  expect(t.github.issueFetches).toHaveLength(reads);
+});
+
+it("落ちた読みの task だけが cancel されても、待つ task が残れば question は閉じず、残った task の issue を読み直す", async () => {
+  const { task, issue_repo } = await failForTenMinutes();
+  issueBacked(50, issue_repo);
+  await api(t.baseUrl, "POST", `/api/tasks/${task.id}/cancel`, {});
+
+  await t.clock.advance(MINUTE);
+
+  expect(t.github.issueFetches.at(-1)!.number).toBe(50);
+  expect(await remoteQuestion()).toBeDefined();
+});
+
+it("回答は最後に失敗した参照の読み直しで確かめる —— まだ投げれば原因つきで拒み、通れば受理する", async () => {
+  const { issue_repo } = await failForTenMinutes();
+  const question = await remoteQuestion();
   const answer = () => api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["repaired by hand"] });
 
   const refused = await answer();
   expect(refused.status).toBe(409);
-  expect(refused.json.error).toBe("the board cannot confirm it reads GitHub issues again: down 3");
+  expect(refused.json.error).toBe(`the board still cannot read issue #49 of ${issue_repo}: down 3`);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${question.id}`)).json.status).toBe("todo");
 
   t.github.scriptIssueFailure(null);
   t.github.scriptIssue(49, { title: "restored", body: "b", comments: [] });
-  const accepted = await answer();
-  expect(accepted.status).toBe(200);
-  expect(accepted.json.settled_by_observation).toBe("quarantine_released");
+  expect((await answer()).status).toBe(200);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${question.id}`)).json.status).toBe("done");
 });
 
 it("読み直しが IssueGoneError なら API が答えた証拠として受理する", async () => {
-  await failThreeTimesOverTenMinutes();
-  const question = await servedQuarantineQuestion(t, "issueExpansion", null);
+  await failForTenMinutes();
+  const question = await remoteQuestion();
   t.github.scriptIssueFailure(new IssueGoneError({ number: 49 }, "not_found"));
 
   const accepted = await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["repaired by hand"] });
@@ -334,23 +395,21 @@ it("読み直しが IssueGoneError なら API が答えた証拠として受理�
 });
 
 // ADR 0430 決定2: 読み直す参照が今の宣言の下で読まれないなら、その参照では GitHub が答えるかを確かめられない
-it("読み直す参照が今の宣言の下では読まれないなら、その旨と別の展開が通れば決着することを言って拒む", async () => {
-  await failThreeTimesOverTenMinutes();
-  const question = await servedQuarantineQuestion(t, "issueExpansion", null);
+it("読み直す間に参照が今の宣言の下で読まれなくなれば、その旨を言って拒む", async () => {
+  const { issue_repo } = await failForTenMinutes();
+  const question = await remoteQuestion();
   t.github.scriptIssueFailure(new IssueRepoMismatchError(49, "acme/old", "acme/elsewhere", "tidepool"));
 
   const refused = await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["repaired by hand"] });
 
   expect(refused.status).toBe(409);
-  expect(refused.json.error).toBe(
-    "the board cannot confirm it reads GitHub issues again: the last failed reference, issue #49, is no longer read under its workspace's current declaration — this question settles once another issue expansion succeeds",
-  );
+  expect(refused.json.error).toContain(`the board still cannot read issue #49 of ${issue_repo}: issue #49 is not read: it was read from acme/old`);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${question.id}`)).json.status).toBe("todo");
 });
 
-it("展開が1つ通れば question は回答なしで決着し、queue の lastIssueExpansionFailure は消える", async () => {
-  const { task } = await failThreeTimesOverTenMinutes();
-  const question = await servedQuarantineQuestion(t, "issueExpansion", null);
+it("poll の展開が1つ通っても、question は回答なしで決着する", async () => {
+  const { task } = await failForTenMinutes();
+  const question = await remoteQuestion();
   t.github.scriptIssueFailure(null);
   t.github.scriptIssue(49, { title: "restored", body: "b", comments: [] });
 
@@ -358,7 +417,6 @@ it("展開が1つ通れば question は回答なしで決着し、queue の last
 
   expect(t.worker.started.map((started) => started.id)).toEqual([task.id]);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${question.id}`)).json.status).toBe("done");
-  expect((await api(t.baseUrl, "GET", "/api/queue")).json.lastIssueExpansionFailure).toBeUndefined();
 });
 
 it("IssueGoneError は連続を戻す —— その後の失敗から10分未満なら question は立たない", async () => {
@@ -371,13 +429,13 @@ it("IssueGoneError は連続を戻す —— その後の失敗から10分未満
   await t.clock.advance(5 * MINUTE);
   await nextPoll(t);
 
-  issueBacked(50, issue_repo);
+  const again = issueBacked(50, issue_repo);
   t.github.scriptIssueFailure(new Error("GitHub is down again"));
   await t.clock.advance(6 * MINUTE);
   await nextPoll(t);
 
-  expect((await api(t.baseUrl, "GET", "/api/queue")).json.lastIssueExpansionFailure.message).toBe("GitHub is down again");
-  expect(await servedQuarantineQuestion(t, "issueExpansion", null)).toBeUndefined();
+  expect((await rowOf(again.id)).waiting_on).toEqual([expect.objectContaining({ kind: "github", cause: "GitHub is down again" })]);
+  expect(await remoteQuestion()).toBeUndefined();
 });
 
 it("連続が開いている間、queue は GitHub を読む task を skipped に見せる", async () => {

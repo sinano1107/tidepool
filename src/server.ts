@@ -47,6 +47,7 @@ import { requeueApprovedInstructionStops } from "./instruction-stop.js";
 import { createIssueStateLabelSync } from "./issue-state-labels.js";
 import { IssueContentCache } from "./issue-view.js";
 import { createLanding } from "./landing.js";
+import { createRemoteFailures } from "./lasting-failures.js";
 import { createManagementMcpRouter } from "./management-mcp.js";
 import { createMcpRouter, createProxiedMcpRouter, type McpDeps, surfacedGitHubOperations } from "./mcp.js";
 import { ensureMemoryIndex } from "./memory.js";
@@ -617,8 +618,11 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     auditorName,
     interviewerName,
   });
+  // 着地と pickup が同じ1つに数える(ADR 0553 決定8・9)。確かめ直しの持ち主は後で組まれる
+  const remoteFailures = createRemoteFailures({ db, clock: options.clock, github: options.github, rechecks: () => [landing.recheckPrReads, scheduler.recheckIssueReads] });
   const landing = createLanding({
     db,
+    remoteFailures,
     clock: options.clock,
     assigneeDeps: { agentRegistered: options.agentRegistered, resolvesToBuiltIn: options.resolvesToBuiltIn },
     workspace: options.workspace,
@@ -735,6 +739,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   const proxied: ProxiedServerReads = { agentAdmin, proxiedServers: options.proxiedServers, proxiedEndpoints: options.proxiedEndpoints };
   const scheduler = startScheduler({
     db,
+    remoteFailures,
     clock: options.clock,
     slot,
     worker,
@@ -830,7 +835,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     teardownQuarantine,
     closeUnclosedSession,
     rerunPoll: () => scheduler.rerunPoll(),
-    recheckIssueExpansion: () => scheduler.recheckIssueExpansion(),
+    recheckRemote: remoteFailures.recheck,
     readGhVersion: options.readGhVersion,
     recheckProtectedBranchCi: protectedBranchCi?.recheck,
     providerCliAuth,
@@ -900,11 +905,10 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     void notificationTick.run();
   }, 60 * 1000);
   // ADR 0294 決定1: 最後の poll の失敗は queue の2つの読み口(`GET /api/queue`・`list_queue`)へ同じ1つを配る。
-  // 兄弟の issue 展開の失敗(ADR 0328 決定7)も同じ口で —— 載っている間は GitHub を読む task が skipped に見える
+  // 落ちている issue の読みも同じ口で —— 載っている間は、GitHub を読む行がそれを待つと見える(ADR 0328 決定7 / ADR 0553 決定3)
   const queueFailuresJson = () => {
     const lastPollFailure = scheduler.lastPollFailure();
-    const lastIssueExpansionFailure = scheduler.lastIssueExpansionFailure();
-    return { ...(lastPollFailure && { lastPollFailure }), ...(lastIssueExpansionFailure && { lastIssueExpansionFailure }) };
+    return { ...(lastPollFailure && { lastPollFailure }), issueReads: remoteFailures.issueReadWaits() };
   };
   const humanSurface: HumanSurfaceDeps = {
     db,
@@ -1058,6 +1062,8 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   // 最初の pickup はその回が終わってから判定する。
   await teardownRecovery;
   startedScheduler = scheduler;
+  // ADR 0553 決定10: 前の盤面が残した remote の側の失敗の question。GitHub の答えを待たずに起動を進める
+  void remoteFailures.resume();
   pollNow();
   void issueStateLabels?.tick();
 

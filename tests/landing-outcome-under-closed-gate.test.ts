@@ -209,7 +209,7 @@ it("盤面が merge している間に修理が立っても、走査は決着を
 it("hold と答えた PR の読みが GitHub の側で10分落ち続ければ question が立ち、決着とは読まれず、読めれば閉じる", async () => {
   const pr = await heldPr("held-unreadable");
   attachUnsettledChild(pr.db, pr.clock, pr.work.id);
-  const asked = () => listBoard(pr.db).filter((task) => task.question_quarantine_kind === "prReadFailure" && task.status === "todo");
+  const asked = () => listBoard(pr.db).filter((task) => task.question_quarantine_kind === "remoteFailure" && task.status === "todo");
   pr.github.scriptStateReadFailure(1, new GitHubCallError(new Error("HTTP 502: Bad Gateway")));
 
   await failForTenMinutes(pr, "outside_merge");

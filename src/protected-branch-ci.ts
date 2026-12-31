@@ -3,7 +3,7 @@ import type { Db } from "./db.js";
 import { type CommitChecks, cancelledChecks, ciRepairVerdict, codeFailures, commitCiVerdict, type GitHubClient, type PrCheck } from "./github.js";
 import { idsOf, type Landing, protectedBranchRevisions, protectedBranchWaits, rerunFreshRuns, UNREPORTED_CI_GRACE_MS } from "./landing.js";
 import { protectedBranch } from "./pickup-predicates.js";
-import { openProtectedBranchCiQuestion, openProtectedBranchCiQuestions, type ProtectedBranchCiStop, parseProtectedBranchCiValue, registerQuarantine, rewriteProtectedBranchCiQuestion } from "./quarantine.js";
+import { openProtectedBranchCiQuestion, openProtectedBranchCiQuestions, type ProtectedBranchCiStop, parseProtectedBranchCiValue, registerQuarantine, rewriteQuarantineQuestion } from "./quarantine.js";
 import { getTask, issueRepoOf, settleQuestionAsObserved, workspacesWithLiveTasks } from "./tasks.js";
 import { settleFailure } from "./unattended-failure.js";
 import { landingEntrance, resolveUnlessDrifted, type WorkspaceConfig, type WorkspaceResolver, withRememberedRepoCheck } from "./workspace.js";
@@ -51,7 +51,7 @@ export function createProtectedBranchCiWatch({ db, clock, github, resolveWorkspa
     db.transaction(() => {
       const open = openProtectedBranchCiQuestion(db, workspace.name);
       if (open?.stop.reason === "failure") return;
-      if (open?.stop.commit === commit && open.stop.reason === reason) return rewriteProtectedBranchCiQuestion(db, open, body);
+      if (open?.stop.commit === commit && open.stop.reason === reason) return rewriteQuarantineQuestion(db, "protectedBranchCi", open, body);
       if (open) close(open);
       registerQuarantine(db, "protectedBranchCi", JSON.stringify({ ...declared, commit, reason } satisfies ProtectedBranchCiStop), body, now());
     })();

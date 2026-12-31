@@ -6169,8 +6169,23 @@ export function stopsHolding<By extends object>(db: Db, taskId: string, stops: r
  *  引くので、GitHub を読まない材料つきの RCA 子も入る —— streak 中の過剰除外として受け入れ、述語に材料の有無を持ち込まない。
  *  pickup(`nextSlotTask`)と待っている相手の一覧(`readsGitHubAtPickup`)はこの1本を通る。 */
 function gitHubReadingSql(taskRef: string): string {
-  return `EXISTS (SELECT 1 FROM tasks p WHERE p.github_issue_number IS NOT NULL
-             AND (p.id IN (${taskRef}.id, ${parentOrOriginSql(taskRef)}, ${reviewTargetSql(taskRef)}) OR p.id IN (${dependencyOwnersSql(`${taskRef}.id`)})))`;
+  return `EXISTS (SELECT 1 FROM tasks p WHERE ${issueReadAtPickupSql("p", taskRef)})`;
+}
+
+/** task `ownerRef` の issue を、task `taskRef` が pickup で読むか。 */
+function issueReadAtPickupSql(ownerRef: string, taskRef: string): string {
+  return `(${ownerRef}.github_issue_number IS NOT NULL
+             AND (${ownerRef}.id IN (${taskRef}.id, ${parentOrOriginSql(taskRef)}, ${reviewTargetSql(taskRef)}) OR ${ownerRef}.id IN (${dependencyOwnersSql(`${taskRef}.id`)})))`;
+}
+
+/** 今 pickup を待つ候補が pickup で読む、`repo` の issue を持つ task の id(ADR 0553 決定10)。候補の並びの順。 */
+export function issueOwnersReadAtPickup(db: Db, repo: string): string[] {
+  const ids = db
+    .prepare(`WITH RECURSIVE ${HELD_IDS_CTE} SELECT p.id FROM tasks t JOIN tasks p ON p.issue_repo = ? AND ${issueReadAtPickupSql("p", "t")}
+      WHERE ${pickupCandidateSql("t")} ORDER BY t.sort_key, p.rowid`)
+    .pluck()
+    .all(repo) as string[];
+  return [...new Set(ids)];
 }
 
 export function readsGitHubAtPickup(db: Db, taskId: string): boolean {

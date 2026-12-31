@@ -3,7 +3,8 @@ import { listEvents } from "../src/events.js";
 import { GitToolError } from "../src/git.js";
 import { GhProcessError, GitHubCallError, RunRerunRefusedError } from "../src/github.js";
 import { RemoteSideError } from "../src/github-auth.js";
-import { createLanding, lastPushedHead, registerPrPromotionFailureQuestion } from "../src/landing.js";
+import { createLanding, type Landing, LandingRefCheckError, lastPushedHead, registerPrPromotionFailureQuestion } from "../src/landing.js";
+import { createRemoteFailures } from "../src/lasting-failures.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { cancelTaskDirectly, clearPendingAutoMerge, issueRepoOf, listBoard } from "../src/tasks.js";
 import { DeclaredRepoMismatchError, UnknownWorkspaceError, WorkspaceRepoMismatchError } from "../src/workspace.js";
@@ -26,7 +27,7 @@ const down = (message = "HTTP 502: Bad Gateway") => new GitHubCallError(new Erro
 
 type Queued = Awaited<ReturnType<typeof queuedPr>>;
 
-const asked = ({ db }: Pick<Queued, "db">) => listBoard(db).filter((task) => task.question_quarantine_kind === "prReadFailure" && task.status === "todo");
+const asked = ({ db }: Pick<Queued, "db">) => listBoard(db).filter((task) => task.question_quarantine_kind === "remoteFailure" && task.status === "todo");
 
 it("PR を読めない失敗は、10分に届くまで question を立てず、届けば1枚だけ立て、いつから・何回・最初と最新の原因・PR を言う", async () => {
   const pr = await queuedPr("github-failure-line");
@@ -119,7 +120,7 @@ it("同じ repo の PR が何本落ちても question は1枚で、最後の1つ
   const [question] = asked(pr);
   await pr.landing.tick("auto_merge");
   expect(asked(pr)).toEqual([]);
-  expect(listEvents(pr.db, question!.id).at(-1)!.payload).toEqual({ kind: "quarantine_released", quarantine: "prReadFailure", value: issueRepoOf(pr.workspace) });
+  expect(listEvents(pr.db, question!.id).at(-1)!.payload).toEqual({ kind: "quarantine_released", quarantine: "remoteFailure", value: issueRepoOf(pr.workspace) });
 });
 
 const BASE = "b".repeat(40);
@@ -356,24 +357,34 @@ it("最後の失敗中の PR がキューと走査から外れれば、question 
   expect(asked(pr)).toEqual([]);
 });
 
-it("起動し直した盤面は、読めない間は question を閉じず、PR を1つ読めれば閉じる", async () => {
+// ADR 0553 決定10
+it("起動し直した盤面は、読めない PR の計測を確かめ直しから始め、その全部を読めるまで question を閉じない", async () => {
   const pr = await queuedPr("github-failure-restart");
   await alongside(pr);
   pr.github.scriptCiStatus("pending");
-  pr.github.scriptUnreadable(1);
-  pr.github.scriptUnreadable(2);
+  for (const number of [1, 2]) {
+    pr.github.scriptUnreadable(number);
+    pr.github.scriptStateReadFailure(number, down());
+  }
   await failForTenMinutes(pr);
-  const restarted = createLanding({ defaultAgentName: "tako", db: pr.db, clock: pr.clock, workspace: pr.workspace, github: pr.github, resolveAuthority: () => profile("auto_if_ci_green") });
-
-  await restarted.tick("auto_merge");
-  await restarted.tick("outside_merge");
+  const { landing, remoteFailures } = boardWithRegistry(pr, "auto_if_ci_green");
+  await remoteFailures.resume();
   expect(asked(pr)).toHaveLength(1);
 
   pr.github.scriptUnreadable(1, null);
+  await landing.tick("auto_merge");
+  expect(asked(pr)).toHaveLength(1);
+
   pr.github.scriptUnreadable(2, null);
-  await restarted.tick("auto_merge");
+  await landing.tick("auto_merge");
   expect(asked(pr)).toEqual([]);
 });
+
+/** 回答の検査: 落ちた PR があれば、その原因で投げる。 */
+const recheckPrs = (landing: Landing, repo: string) =>
+  landing.recheckPrReads(repo, (failure) => {
+    throw failure;
+  });
 
 // 回答の検査(受理と拒否が届くことは landing-github-failure-answer.test.ts)
 it.each<[string, (pr: Queued) => unknown, string | null]>([
@@ -398,7 +409,7 @@ it.each<[string, (pr: Queued) => unknown, string | null]>([
   await arrange(pr);
   const repo = issueRepoOf(pr.workspace)!;
 
-  const recheck = pr.landing.recheckPrReads(repo);
+  const recheck = recheckPrs(pr.landing, repo);
 
   if (cause === null) await expect(recheck).resolves.toBeUndefined();
   else await expect(recheck).rejects.toThrow(`the board still cannot read PR #1 of ${repo}: ${cause}`);
@@ -408,9 +419,9 @@ it("回答の検査はその repo の PR だけを読み、読めた PR の計�
   const pr = await queuedPr("github-failure-recheck-reset");
   pr.github.scriptUnreadable(1);
   await pr.landing.tick("auto_merge");
-  await pr.landing.recheckPrReads("acme/elsewhere");
+  await recheckPrs(pr.landing, "acme/elsewhere");
   expect(pr.github.stateChecks).toEqual([]);
-  await pr.landing.recheckPrReads(issueRepoOf(pr.workspace)!);
+  await recheckPrs(pr.landing, issueRepoOf(pr.workspace)!);
   await pr.clock.advance(10 * MINUTE);
 
   await pr.landing.tick("auto_merge");
@@ -421,10 +432,12 @@ it("回答の検査はその repo の PR だけを読み、読めた PR の計�
 const DRIFT = new UnknownWorkspaceError("reef");
 const surfaces = [["merge question の開いている", askedPr], ["`external` の", externalPr], ["解き手が外の変化を待つ", resolvedPr], ["閉じたと記録した", closedPr]] as const;
 
-/** `pr` の盤面を組み直す。`registry.failure` を置くと、workspace も dial も引けない。 */
+/** `pr` の盤面を組み直す。`registry` に失敗を置くと、workspace か dial を引けない。 */
 function boardWithRegistry(pr: Pick<Queued, "db" | "clock" | "workspace" | "github">, merge: "auto_if_ci_green" | "external" | "escalate") {
   const registry: { workspace?: Error; dial?: Error } = {};
-  const landing = createLanding({
+  const remoteFailures = createRemoteFailures({ db: pr.db, clock: pr.clock, github: pr.github, rechecks: () => [landing.recheckPrReads] });
+  const landing: Landing = createLanding({
+    remoteFailures,
     defaultAgentName: "tako", db: pr.db, clock: pr.clock, github: pr.github,
     resolveWorkspace: () => {
       if (registry.workspace) throw registry.workspace;
@@ -435,7 +448,7 @@ function boardWithRegistry(pr: Pick<Queued, "db" | "clock" | "workspace" | "gith
       return profile(merge);
     },
   });
-  return { registry, landing };
+  return { registry, landing, remoteFailures };
 }
 const DIAL = { askedPr: "escalate", externalPr: "external", resolvedPr: "auto_if_ci_green", closedPr: "escalate" } as const;
 const dialOf = (scene: (typeof surfaces)[number][1]) => DIAL[scene.name as keyof typeof DIAL];
@@ -487,11 +500,13 @@ it.each(surfaces.flatMap(([name, scene]) => ([
   await landing.tick("auto_merge");
   expect(asked(pr)).toHaveLength(1);
   const recheck = `the board still cannot read PR #1 of ${issueRepoOf(pr.workspace)}: ${failure.workspace.message}`;
-  await expect(landing.recheckPrReads(issueRepoOf(pr.workspace)!)).rejects.toThrow(recheck);
+  await expect(recheckPrs(landing, issueRepoOf(pr.workspace)!)).rejects.toThrow(recheck);
   // 起動し直して計測が空でも同じ
   const restarted = boardWithRegistry(pr, dialOf(scene));
   Object.assign(restarted.registry, failure);
-  await expect(restarted.landing.recheckPrReads(issueRepoOf(pr.workspace)!)).rejects.toThrow(recheck);
+  await restarted.remoteFailures.resume();
+  expect(asked(pr)).toHaveLength(1);
+  await expect(restarted.remoteFailures.recheck(issueRepoOf(pr.workspace)!)).rejects.toThrow(recheck);
 
   registry.workspace = registry.dial = undefined;
   pr.github.scriptStateReadFailure(1, null);
@@ -510,48 +525,49 @@ it("dial だけを引けない `external` の PR も、question は閉じず、�
   await landing.tick("outside_merge");
 
   expect(asked(pr)).toHaveLength(1);
-  await expect(landing.recheckPrReads(issueRepoOf(pr.workspace)!)).rejects.toThrow(REGISTRY_STOP.message);
-  await expect(landing.recheckPrReads("acme/elsewhere")).resolves.toBeUndefined();
+  await expect(recheckPrs(landing, issueRepoOf(pr.workspace)!)).rejects.toThrow(REGISTRY_STOP.message);
+  await expect(recheckPrs(landing, "acme/elsewhere")).resolves.toBeUndefined();
 });
 
-/** キューの PR を10分読めずに question が立った後、起動し直した盤面。 */
+// ADR 0549 決定3: tick がこの question に数えない失敗は、確かめ直しも数えない。数えるほうは「起動し直した盤面は、読めない PR の計測を…」
+it.each<[string, typeof queuedPr | typeof externalPr, (pr: Pick<Queued, "db" | "github">) => unknown, { workspace?: Error; dial?: Error }]>([
+  ["ref の比較の失敗", queuedPr, ({ github }) => github.scriptStateReadFailure(1, new LandingRefCheckError("could not verify refs")), {}],
+  ["手元の git の失敗", queuedPr, ({ db }) => failPrepare(db, CONTENT_SQL, new GitToolError("git failed")), {}],
+  ["workspace を解決できない失敗", queuedPr, () => {}, { workspace: DRIFT }],
+  ["dial を引けない失敗", externalPr, () => {}, { dial: REGISTRY_STOP }],
+])("確かめ直しが出会った%sは、回答を拒むが、10分続いても question を立てない", async (_, scene, arrange, failure) => {
+  const pr = await scene("github-failure-recheck-other-side");
+  await arrange(pr);
+  const { registry, landing } = boardWithRegistry(pr, scene === externalPr ? "external" : "auto_if_ci_green");
+  Object.assign(registry, failure);
+  const refused = () => expect(recheckPrs(landing, issueRepoOf(pr.workspace)!)).rejects.toThrow("the board still cannot read PR #1");
+
+  await refused();
+  await pr.clock.advance(10 * MINUTE);
+  await refused();
+
+  expect(asked(pr)).toEqual([]);
+});
+
+/** キューの PR を10分読めずに question が立った後、起動し直した盤面。GitHub はもう答える。 */
 async function restartedAfterFailure(name: string) {
   const pr = await queuedPr(name);
   pr.github.scriptUnreadable(1);
   await failForTenMinutes(pr);
   expect(asked(pr)).toHaveLength(1);
   pr.github.scriptUnreadable(1, null);
-  return { ...pr, landing: boardWithRegistry(pr, "auto_if_ci_green").landing };
+  return { ...pr, ...boardWithRegistry(pr, "auto_if_ci_green") };
 }
 
 it.each<[string, (pr: Queued) => unknown]>([
+  ["開いたままな", () => {}],
   ["外で merge されていた", ({ github }) => github.scriptMergedOutside(1)],
   ["外で閉じられていた", ({ github }) => github.scriptClosedOutside(1)],
-  ["読む間にキューを外れた", ({ db, work, github }) => {
-    const read = github.readPullRequest.bind(github);
-    vi.spyOn(github, "readPullRequest").mockImplementationOnce(async (ref) => {
-      const pr = await read(ref);
-      clearPendingAutoMerge(db, work.id);
-      return pr;
-    });
-  }],
-])("起動し直した盤面が最初に読めた PR が%sなら、その読みで question を閉じる", async (_, arrange) => {
+])("起動し直した盤面が確かめ直した PR が%sら、その読みで question を閉じる", async (_, arrange) => {
   const pr = await restartedAfterFailure("github-failure-restart-settled");
   await arrange(pr);
 
-  await pr.landing.tick("auto_merge");
-
-  expect(asked(pr)).toEqual([]);
-});
-
-it("起動し直した盤面の走査が最初に読めた PR が外で merge されていれば、その読みで question を閉じる", async () => {
-  const pr = await askedPr("github-failure-restart-scan");
-  pr.github.scriptStateReadFailure(1, down());
-  await failForTenMinutes(pr, "outside_merge");
-  pr.github.scriptStateReadFailure(1, null);
-  pr.github.scriptMergedOutside(1);
-
-  await boardWithRegistry(pr, "escalate").landing.tick("outside_merge");
+  await pr.remoteFailures.resume();
 
   expect(asked(pr)).toEqual([]);
 });
@@ -572,7 +588,7 @@ it("着地の門が計測を戻した後に、失敗中だった PR が読まれ
   expect(asked(pr)).toEqual([]);
 });
 
-it("起動し直して計測が空なら、PR が読まれないままキューと走査から外れても question は閉じない", async () => {
+it("起動し直した盤面で PR が読まれないままキューと走査から外れれば、question は確かめ直しまで開いていて、確かめ直しが閉じる", async () => {
   const pr = await restartedAfterFailure("github-failure-restart-left");
   const child = attachUnsettledChild(pr.db, pr.clock, pr.work.id);
   await pr.landing.tick("auto_merge");
@@ -581,8 +597,10 @@ it("起動し直して計測が空なら、PR が読まれないままキュー�
   clearPendingAutoMerge(pr.db, pr.work.id);
 
   await pr.landing.tick("auto_merge");
-
   expect(asked(pr)).toHaveLength(1);
+
+  await pr.remoteFailures.resume();
+  expect(asked(pr)).toEqual([]);
 });
 
 // ADR 0229 決定1

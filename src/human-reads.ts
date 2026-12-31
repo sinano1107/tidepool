@@ -65,7 +65,7 @@ const NO_PICKUP_WAITS: PickupWaits = { candidates: new Set(), stops: [], proxied
 /** 停止を行に当てる式が、空の workspace と assignee を解く既定。 */
 const stopDefaults = ({ workspace, defaultAgentName, auditorName, interviewerName }: WaitReadDeps) => ({ defaultWorkspaceName: workspace?.name, defaultAgentName, auditorName, interviewerName });
 
-/** 展開の失敗が続く間(ADR 0328 決定7)と「gh の版」の question が開いている間、pickup は GitHub を読む task を拾えない。どちらの question も pickup の門ではなく、
+/** issue の読みが落ちている間(ADR 0328 決定7 / ADR 0553 決定3)と「gh の版」の question が開いている間、pickup は GitHub を読む task を拾えない。どちらの question も pickup の門ではなく、
  *  次の poll は1度は試す(ADR 0328 決定3・ADR 0402 決定3)—— 読むのは表示と Pickable head だけである。 */
 function pickupWaits(deps: WaitReadDeps, now = deps.clock.now()): PickupWaits {
   const { db, workspace, taskExecutionCandidates, queueFailuresJson } = deps;
@@ -78,7 +78,7 @@ function pickupWaits(deps: WaitReadDeps, now = deps.clock.now()): PickupWaits {
     execution: executionWaits(db, taskExecutionCandidates, workspace?.name, now),
     gitHub: [
       ...(ghVersion ? [{ kind: "question" as const, question_id: ghVersion.id, quarantine: "ghVersion" as const }] : []),
-      ...(queueFailuresJson().lastIssueExpansionFailure ? [{ kind: "github" as const, question_id: openQuarantineQuestion(db, "issueExpansion", null)?.id ?? null }] : []),
+      ...(queueFailuresJson().issueReads ?? []),
     ],
   };
 }
@@ -350,7 +350,6 @@ const QUEUE_FRAME: { [Field in keyof QueueFrame]-?: (deps: QueueFrameDeps, now: 
   // ADR 0347 決定3: 後始末の欄と同じく停止の列挙の外で、門が読む一句と同じ。question が開いていれば question とこの欄の両方が出る(把握して受け入れた重複)
   pendingReclaim: ({ reclaim }) => reclaim?.pendingReclaim(),
   lastPollFailure: ({ queueFailuresJson }) => queueFailuresJson().lastPollFailure,
-  lastIssueExpansionFailure: ({ queueFailuresJson }) => queueFailuresJson().lastIssueExpansionFailure,
   providerUsage: ({ db }, now) => {
     const providerUsage = getProviderUsage(db, now);
     return providerUsage.length === 0 ? undefined : providerUsage;
