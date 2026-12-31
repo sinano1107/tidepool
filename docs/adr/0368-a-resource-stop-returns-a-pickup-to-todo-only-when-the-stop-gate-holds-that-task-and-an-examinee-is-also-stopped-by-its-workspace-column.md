@@ -1,5 +1,7 @@
 # 資源の停止で todo へ戻すのは門がその task を外すときだけで、受験者も `workspace` 列の名前で止まる
 
+**Status 追記: 決定1 の「門でその task を外す停止」に、Quarantine を立てない remote の待ちが加わる —— workspace の fetch が remote の側の失敗で落ちた pickup は、盤面がその workspace を開く task を候補から外している間だけ `todo` へ戻る([ADR 0553](0553-when-the-board-got-no-answer-from-a-remote-it-keeps-trying-and-closes-its-own-question-and-only-a-known-fault-waits-for-a-human.md) 決定2・3、2026-12-31、issue #2727)。**
+
 **Status 追記: 停止の門が数える名前に1つ加わる —— 行の無い名前を開く task には、基準の行を持つ面接室でない workspace の停止も数える(最初の撮りの確認がそこで落ちうるため)。そこでは組の封じ込めの停止も、決定4 と違い Harness を問わず task を外す。状態だけを読み、決定1 の戻す口も同じ集合で確かめる(ADR 0373 決定13 追記、2026-11-16 の grilling、issue #3319)。**
 
 2026-11-10 の grilling(issue #3144、#3120 の実装 run の派生)で決定。ADR 0274 決定1 は、資源の停止で戻した task について
