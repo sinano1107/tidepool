@@ -153,6 +153,28 @@ it("update_workspace は allowed_domains をそのまま updateWorkspace へ渡�
   }
 });
 
+it("update_workspace は第三者の代理サーバの受容を足せず、空にすることだけができる(ADR 0327 決定3 / ADR 0088)", async () => {
+  const registryDir = await makeRegistry({
+    "workspaces.yaml": "lagoon:\n  accepted_third_party_servers: [context7]\n",
+    "proxied-servers/context7.yaml": "operator: third_party\ntools: {}\n",
+  });
+  const registry = { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME };
+  const accepted = () => loadRegistry(registryDir, "purely-local").workspaces.lagoon?.accepted_third_party_servers;
+  t = await bootTidepool({ workspaceAdmin: { update: (input) => updateWorkspace(input, { db: t.db, clock: t.clock, registry, workspacesBaseDir: t.dir }) } });
+  const client = await managementMcpClient(t.baseUrl);
+  try {
+    const set = (servers: string[]) => client.callTool({ name: "update_workspace", arguments: { name: "lagoon", accepted_third_party_servers: servers } });
+    const refused: any = await set(["context7"]);
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toContain("accepted_third_party_servers_set");
+    expect(accepted()).toEqual(["context7"]);
+    expect(readToolPayload(await set([]))).toEqual({});
+    expect(accepted()).toBeUndefined();
+  } finally {
+    await client.close();
+  }
+});
+
 // ADR 0066 決定8 / issue #285: 扉は3枚すべて —— workspace 系の動詞だけを
 // 非対称にする根拠がない(義手モデルの下では帰属はどちらも人間である)。
 it("publish_workspace は宛先ごとオーケストレーションへ渡る", async () => {

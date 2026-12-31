@@ -317,6 +317,7 @@ const updateWorkspaceSchema = z.object({
   // this file's usual split. Absent → untouched; `[]` removes the key.
   review_allowed_commands: z.array(z.string()).optional(),
   allowed_domains: z.array(z.string()).optional(),
+  accepted_third_party_servers: z.array(z.string()).optional(),
   // ADR 0395 決定2: the value checks live in the domain; "" removes it
   head_repo: z.string().optional(),
   human_merge_paths: z.array(z.string()).optional(),

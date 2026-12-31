@@ -16,6 +16,7 @@ import { tempDir } from "./temp-dir.js";
 // 付与の文法は registry.test.ts、配線と届いた転送は proxied-mcp.test.ts が言う。
 const WIDE: AuthorityProfile = { name: "wide", guidance: "", assignable_to: [], merge: "escalate", outward_ceiling: "workspace_or_host_write" };
 const CLASSES = { look: "read", note: "external_append", edit: "external_write", save: "workspace_or_host_write" } as const;
+const THIRD_PARTY: ProxiedMcpInputs["servers"] = { blender: { operator: "third_party", shared: true, tools: CLASSES } };
 
 function surface(type: "work" | "review", inputs: Partial<ProxiedMcpInputs> = {}) {
   const db = openDb(":memory:");
@@ -25,6 +26,7 @@ function surface(type: "work" | "review", inputs: Partial<ProxiedMcpInputs> = {}
     profile: WIDE,
     servers: { blender: { operator: "self", shared: false, tools: CLASSES } },
     endpoints: { blender: { url: "http://127.0.0.1:1/blender" } },
+    workspace: undefined,
     ...inputs,
   });
 }
@@ -47,10 +49,17 @@ it.each<[string, Partial<ProxiedMcpInputs>]>([
   ["この盤面に URL の無いサーバ", { endpoints: {} }],
   ["registry に定義の無いサーバ", { servers: {} }],
   ["上限に収まる tool が1本も無いサーバ", { requested: { blender: ["save"] }, profile: { ...WIDE, outward_ceiling: "read" } }],
-  // workspace の受容の欄は #2713 —— 受容を書けない間、第三者のサーバはどの workspace にも出さない
-  ["運営者が第三者のサーバ", { servers: { blender: { operator: "third_party", shared: true, tools: CLASSES } } }],
+  ["workspace の解けない task の、第三者のサーバ", { servers: THIRD_PARTY, workspace: undefined }],
+  ["受容の欄の無い workspace の、第三者のサーバ", { servers: THIRD_PARTY, workspace: {} }],
+  ["別のサーバだけを受容した workspace の、第三者のサーバ", { servers: THIRD_PARTY, workspace: { accepted_third_party_servers: ["context7"] } }],
 ])("%sは面に出ない", (_, inputs) => {
   expect(surface("work", inputs)).toEqual([]);
+});
+
+it("第三者のサーバは workspace が受容すれば面に出て、review では役の上限が今までどおり効く(ADR 0327 決定3)", () => {
+  const accepted = { servers: THIRD_PARTY, workspace: { accepted_third_party_servers: ["blender"] } };
+  expect(surface("work", accepted)).toEqual([{ server: "blender", tools: ["look", "note", "edit", "save"] }]);
+  expect(surface("review", accepted)).toEqual([{ server: "blender", tools: ["look", "note"] }]);
 });
 
 async function home(files: { urls?: string; tokens?: string; mode?: number; relaySecret?: string }) {

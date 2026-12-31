@@ -37,6 +37,7 @@ import {
 } from "./pickup-predicates.js";
 import { openProtectedBranchCiQuestion, openQuarantineQuestion, openQuarantineQuestions, parseWorkspaceContainmentValue, type QuarantineKind } from "./quarantine.js";
 import {
+  assertAcceptableServers,
   assertValidAllowedDomains,
   assertValidReviewAllowedCommands,
   assertValidWorkspaceName,
@@ -330,6 +331,8 @@ export interface UpdateWorkspaceInput {
   review_allowed_commands?: string[];
   /** ADR 0072's workspace-scoped network egress lift. Empty removes it. */
   allowed_domains?: string[];
+  /** The third-party proxied servers this workspace accepts (ADR 0327 決定3). Empty removes the field. */
+  accepted_third_party_servers?: string[];
   /** ADR 0395 決定2: the PR head repo as `owner/name`. Provided → checked and set (a dangerous value); empty string → removed. */
   head_repo?: string;
   /** ADR 0395 決定4: additional paths that require a human merge. Empty removes the declaration. */
@@ -360,6 +363,7 @@ export type DangerousWorkspaceValueReason =
   | "unprotect"
   | "review_allowed_commands_set"
   | "allowed_domains_set"
+  | "accepted_third_party_servers_set"
   | "human_merge_paths_removed"
   | "instruction_paths_removed"
   | "head_repo_set";
@@ -375,6 +379,7 @@ function dangerousWorkspaceValues(
   if (input.protected === false) reasons.push("unprotect");
   if (input.review_allowed_commands?.length) reasons.push("review_allowed_commands_set");
   if (input.allowed_domains?.length) reasons.push("allowed_domains_set");
+  if (input.accepted_third_party_servers?.length) reasons.push("accepted_third_party_servers_set");
   if (input.human_merge_paths !== undefined) {
     const nextPaths = new Set(input.human_merge_paths);
     if (declaredMergePaths.some((path) => !nextPaths.has(path))) reasons.push("human_merge_paths_removed");
@@ -572,6 +577,9 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
   if (input.allowed_domains !== undefined) {
     assertValidAllowedDomains(input.allowed_domains);
   }
+  if (input.accepted_third_party_servers !== undefined) {
+    assertAcceptableServers(input.accepted_third_party_servers, registry.proxiedServers);
+  }
   if (input.items_to_answer !== null) declaredItemsToAnswer({ items_to_answer: input.items_to_answer });
   const invalidPrBody = input.pr_body === null ? undefined : whyInvalidPrBody(input.pr_body);
   if (invalidPrBody !== undefined) throw new InvalidDeclarationError("pr_body", invalidPrBody);
@@ -599,6 +607,10 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
   if (input.allowed_domains !== undefined) {
     if (input.allowed_domains.length === 0) delete next.allowed_domains;
     else next.allowed_domains = input.allowed_domains;
+  }
+  if (input.accepted_third_party_servers !== undefined) {
+    if (input.accepted_third_party_servers.length === 0) delete next.accepted_third_party_servers;
+    else next.accepted_third_party_servers = input.accepted_third_party_servers;
   }
   if (input.human_merge_paths !== undefined) {
     if (input.human_merge_paths.length === 0) delete next.human_merge_paths;

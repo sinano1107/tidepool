@@ -311,6 +311,44 @@ describe("updateWorkspace: allowed_domains の編集(issue #321 / ADR 0072)", ()
   });
 });
 
+describe("updateWorkspace: 第三者の代理サーバの受容(ADR 0327 決定3)", () => {
+  const SERVERS = {
+    "proxied-servers/context7.yaml": "operator: third_party\ntools: {}\n",
+    "proxied-servers/blender.yaml": "operator: self\ntools: {}\n",
+  };
+
+  it("空でない列は confirm なしでは accepted_third_party_servers_set を理由に拒み、confirm 付きで保存し、空の列は confirm なしで欄を消す", async () => {
+    const registryDir = await makeMainRegistry(SERVERS);
+    const deps = await makeDeps(registryDir);
+    const entry = () => loadRegistry(registryDir, "purely-local").workspaces.tidepool!;
+    const accept = { name: "tidepool", accepted_third_party_servers: ["context7"] };
+
+    await expect(updateWorkspace(accept, deps)).rejects.toMatchObject({
+      name: "WorkspaceConfirmationRequiredError",
+      reasons: ["accepted_third_party_servers_set"],
+    });
+    expect(entry()).not.toHaveProperty("accepted_third_party_servers");
+
+    await updateWorkspace({ ...accept, confirm: true }, deps);
+    expect(entry().accepted_third_party_servers).toEqual(["context7"]);
+
+    await updateWorkspace({ name: "tidepool", accepted_third_party_servers: [] }, deps);
+    expect(entry()).not.toHaveProperty("accepted_third_party_servers");
+  });
+
+  it.each([
+    ["*", "there is no wildcard"],
+    ["ghost", "has no definition of this server"],
+    ["blender", "operator is self"],
+  ])("%s は confirm の有無に依らず、直せる誤りとして拒む", async (name, reason) => {
+    const deps = await makeDeps(await makeMainRegistry(SERVERS));
+    for (const confirm of [undefined, true]) {
+      const refused = updateWorkspace({ name: "tidepool", accepted_third_party_servers: ["context7", name], confirm }, deps);
+      await expect(refused).rejects.toMatchObject({ name: "InvalidAcceptedServerError", message: expect.stringContaining(reason) });
+    }
+  });
+});
+
 describe("updateWorkspace: checkout の位置に依存しない書き込み(ADR 0052 決定6 / issue #210)", () => {
   it("registry クローンが registry-edit タスクのブランチに居ても、編集がリモート main へ着地する", async () => {
     const { registryDir } = await makeRemoteBackedRegistry();

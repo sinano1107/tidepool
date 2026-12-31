@@ -478,6 +478,11 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         // door has no `confirm`, so the domain gate always rejects it.
         review_allowed_commands: z.array(z.string()).optional(),
         allowed_domains: z.array(z.string()).optional(),
+        // ADR 0327 決定3: non-empty is a dangerous value and this door has no confirm (ADR 0088), so only `[]` gets through
+        accepted_third_party_servers: z
+          .array(z.string())
+          .optional()
+          .describe("The third-party MCP servers this workspace accepts, by name. An empty list removes them all; a non-empty list is refused here, because accepting a server needs a human's confirmation."),
         // ADR 0395 決定2: setting it is a dangerous value and this door has no confirm (ADR 0088), so only `""` (remove) gets through
         head_repo: z.string().optional().describe("The PR head repo (a fork of the workspace's repo) as owner/name; an empty string removes it."),
         // ADR 0395 決定4: adding a human merge path is safe, removing one needs confirmation in the WebUI.

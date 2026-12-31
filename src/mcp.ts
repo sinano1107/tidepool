@@ -2709,7 +2709,9 @@ function probeServer(): McpServer {
 /** この task の面に出る代理サーバ `server` の付与(無ければ undefined)。材料は呼ぶたびに読み直す(GitHub の verb と同じ床)。 */
 function proxiedGrant(deps: McpDeps, task: Task, server: string, endpoints: Record<string, ProxiedEndpoint>, profile: AuthorityProfile | undefined): ProxiedGrant | undefined {
   const requested = deps.agentAdmin?.list?.().find((agent) => agent.name === attributedActorId(deps, task))?.mcp;
-  return proxiedMcpSurface(deps.db, task, { requested, profile, servers: deps.proxiedServers?.() ?? {}, endpoints }).find((grant) => grant.server === server);
+  const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
+  const workspace = resolve && resolveUnlessDrifted(resolve, task.workspace);
+  return proxiedMcpSurface(deps.db, task, { requested, profile, servers: deps.proxiedServers?.() ?? {}, endpoints, workspace }).find((grant) => grant.server === server);
 }
 
 /** 上流とのやり取りを待ち、失敗したらサーバを検査してから投げ直す(ADR 0331 決定1: 走行中に観測した故障もサーバの停止に登録する)。上流が断っただけの

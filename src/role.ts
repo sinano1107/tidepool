@@ -15,7 +15,7 @@ const CEILING_ORDER: readonly EffectiveCeiling[] = ["none", ...OUTWARD_CEILING_V
  *  値 —— ダイヤル無し(PR を開かない)—— を持ち(`noMerge`)、他の役は profile の値を通す。修理子が通すのは、今の MCP の経路が修理子に
  *  定数を当てず executor の profile を引いていたから。着地(landing.ts)は work の executor の profile のダイヤルを直に読む。
  *  `githubOperation` は GitHub の操作の役の上限(コードの定数、review の値は ADR 0495 決定5)。`proxiedMcp` は代理 MCP の役の上限の既定(同じく
- *  ADR 0495 決定5)で、人間が盤面設定で変える欄は #2713 / #2714 が足す。 */
+ *  ADR 0495 決定5)で、人間が盤面設定で変える欄は #5729 が足す。 */
 const ROLE_CEILINGS: Record<Role, { guidance?: string; assignable_to?: string[]; noMerge?: true; githubOperation: EffectiveCeiling; proxiedMcp: OutwardCeiling }> = {
   work: { githubOperation: "workspace_or_host_write", proxiedMcp: "workspace_or_host_write" },
   // ADR 0013: review の分解の宛先は空。Executor と担い手(ADR 0459 決定4)への修理だけは assigneeNeedsApproval が例外にする(ADR 0056: profile に焼かない)

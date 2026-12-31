@@ -485,6 +485,8 @@ const workspaceEntrySchema = z.object({
   /** Domains this workspace's worker sessions may reach through the sandbox
    *  network proxy (issue #321 / ADR 0072). Absent keeps egress closed. */
   allowed_domains: z.array(z.string()).optional(),
+  /** The third-party proxied servers this workspace accepts (ADR 0327 決定3). Absent accepts none. A name with no definition opens nothing. */
+  accepted_third_party_servers: z.array(z.string()).optional(),
   /** The PR head repo (ADR 0395 決定2): the fork of `repo` task branches go to, as `owner/name`. Changed only through the
    *  workspace update door, which checks it and remembers it. */
   head_repo: z.string().optional(),
@@ -696,6 +698,32 @@ export function assertValidAllowedDomains(domains: string[]): void {
     ) {
       throw new InvalidAllowedDomainError(entry, "expected a domain name");
     }
+  }
+}
+
+/** A workspace's `accepted_third_party_servers` names something it cannot accept (ADR 0327 決定3). */
+export class InvalidAcceptedServerError extends Error {
+  static readonly [REGISTRY_DOOR_REFUSAL]: RegistryDoorRefusalKind = "correctable";
+  constructor(entry: string, reason: string) {
+    super(`invalid accepted_third_party_servers entry "${entry}": ${reason}`);
+    this.name = "InvalidAcceptedServerError";
+  }
+}
+
+/** Grammar only: a name with no definition must not fail the load, or deleting one server definition would make the whole registry unreadable. */
+function assertAcceptedServerNames(servers: readonly string[]): void {
+  for (const entry of servers) {
+    if (!PROXIED_NAME.test(entry)) throw new InvalidAcceptedServerError(entry, `a server name ${PROXIED_NAME_RULE} — there is no wildcard, so name each server`);
+  }
+}
+
+/** The save-time check: only a server the registry defines as `operator: third_party` can be accepted. */
+export function assertAcceptableServers(servers: readonly string[], definitions: Readonly<Record<string, ProxiedServerDefinition>>): void {
+  assertAcceptedServerNames(servers);
+  for (const entry of servers) {
+    const definition = ownEntry(definitions, entry);
+    if (!definition) throw new InvalidAcceptedServerError(entry, "the registry's proxied-servers/ has no definition of this server");
+    if (definition.operator !== "third_party") throw new InvalidAcceptedServerError(entry, "this server's operator is self, so it needs no acceptance");
   }
 }
 
@@ -1062,6 +1090,7 @@ function assertValidWorkspaces(workspaces: z.infer<typeof workspacesSchema>): vo
     assertNameRule(name, InvalidWorkspaceNameError);
     assertValidReviewAllowedCommands(entry.review_allowed_commands ?? []);
     assertValidAllowedDomains(entry.allowed_domains ?? []);
+    assertAcceptedServerNames(entry.accepted_third_party_servers ?? []);
     for (const field of ["repo", "head_repo"] as const) {
       const value = entry[field];
       // ADR 0406 決定4: 扉を通らない値(手編集・既にある値)もここで止まる —— 止め方は読み込みの1点(ADR 0403 決定5)が持つ
