@@ -449,6 +449,16 @@ it.each<[Stage, string, string, Record<string, string>]>([
     "remote の側の失敗": "remoteWaits(決定 0553 決定4)",
     "どの族にも属さない失敗": "landAgain(決定 0553 決定4)",
   }],
+  ["registryRefresh", "registry の読み直し", "unreadable", {
+    "remote の側の失敗": "unanswered(決定 0553 決定2)",
+    "git の道具の失敗": "unreadable(決定 0052 決定5)",
+    "host の失敗": "unreadable(写し #5112)",
+    "どの族にも属さない失敗": "unreadable(写し #5078)",
+  }],
+  ["registryRemoteRecheck", "registry の remote の確かめ直し", "readAgain", {
+    "remote の側の失敗": "remoteWaits(決定 0553 決定4)",
+    "どの族にも属さない失敗": "readAgain(決定 0553 決定4)",
+  }],
   ["rootPass", "根ごとの catch", "promotionFailure", { "どの族にも属さない失敗": "promotionFailure(決定 0403 決定3)" }],
   ["laterWorkComment", "PR へのコメント", "failureRecorded", {
     "remote の側の失敗": "failureRecorded(写し #5129)",
@@ -465,7 +475,7 @@ it.each<[Stage, string, string, Record<string, string>]>([
       .map((family) => [family, "failureRecorded(決定 0546 決定1)"]),
   )],
   ["convergenceHand", "回を止めない手", "logged", { "どの族にも属さない失敗": "logged(写し #5129)" }],
-])("%s: 収束の%sが受けた失敗の行き先と出所", (stage, _, rest, reached) => {
+])("%s: 収束と registry の%sが受けた失敗の行き先と出所", (stage, _, rest, reached) => {
   expectColumn(stage, rest, reached);
 });
 
@@ -957,7 +967,6 @@ it.each<[Declared, string, Record<string, string[]>]>([
   ["deletionCommit", "削除の扉の commit の読み", { "決定 0427 決定1": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["checkoutRemote", "checkout の remote の設定の読み", { "写し #5112": ["git の道具の失敗", "host の失敗", "読めない checkout"], "写し #5078": [UNCLASSIFIED] }],
   ["checkoutOriginValue", "網に出る呼び出しの名義を決める origin の読み", { "写し #5112": ["git の道具の失敗", "host の失敗"], "写し #5078": [UNCLASSIFIED] }],
-  ["registryRefresh", "registry の refresh", { "決定 0052 決定5": ["git の道具の失敗", "remote の側の失敗"], "写し #5112": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["installationToken", "仲介が repo の token を出すかの読み", { "決定 0093 決定8": ["remote の側の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["registryDefaultBranch", "registry clone の origin/HEAD の読み", { "決定 0427 決定2": ["git の道具の失敗"], "写し #5112": ["host の失敗"], "写し #5078": [UNCLASSIFIED] }],
   ["historyCommits", "history に載せる commit の題の読み", { "決定 0551 決定10": ["git の道具の失敗", "host の失敗", "止まりを立て済みの失敗", "drift", UNCLASSIFIED] }],

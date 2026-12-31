@@ -29,7 +29,7 @@ import { carriesCredential, RepoCredentialError, repositoryLabel } from "./repo-
 import { whyBlank } from "./required-text.js";
 import { findSkillAllowlistError, skillReferenceNames, whyInvalidSkillAllowlist } from "./skill-allowlist.js";
 import { ITEMS_TO_ANSWER, type ItemToAnswer } from "./task-log.js";
-import { tryRead, tryReadAsync } from "./unattended-failure.js";
+import { settleFailure, tryRead } from "./unattended-failure.js";
 
 /** An agent definition file: `agents/<name>.md` in the registry clone.
  *  Frontmatter carries the machine-stamped version and the authority profile
@@ -864,6 +864,8 @@ export interface RegistrySource {
   mode: RegistryMode;
   /** 盤面の家の識別子(ADR 0436 決定3): 盤面は registry を読む前と push の前に、registry の所属の印をこれに照らす。 */
   homeId: string;
+  /** ADR 0553 決定4: 読み直しが remote に通ったことを、待っている pickup へ知らせる。 */
+  refreshed?: () => void;
 }
 
 /** 盤面の ref の書き込みを、書く先の workspace の基準への予告と畳みで包む口(ADR 0243 決定4)。新しい値を引数に
@@ -911,6 +913,8 @@ export function registryRef(mode: RegistryMode): string {
 export interface RegistryAvailability {
   available: boolean;
   reason?: string;
+  /** ADR 0553 決定2: the remote or the broker gave no answer. Absent on a failure of the board's own git, and of a registry that was read. */
+  unanswered?: true;
 }
 export type RegistryAvailabilityCheck = () => Promise<RegistryAvailability>;
 
@@ -929,13 +933,12 @@ export type RegistryAvailabilityCheck = () => Promise<RegistryAvailability>;
  *
  *  ADR 0339 決定2: `auth` 不在は「盤面が GitHub 身元を持たない」の宣言であり、書き込み側の
  *  push(`registry-write.ts` の `commitToRegistry`)と同じく匿名でしか撃たない —— host の
- *  helper にも乗らない。private な remote ならそこで失敗し、レジストリ可用性の quarantine が
- *  人間を呼ぶ。
+ *  helper にも乗らない。private な remote ならそこで失敗し、10分続けば remote の側の失敗の question が
+ *  人間を呼ぶ(ADR 0553 決定2)。
  *
  *  token の取得を読みの**内側**に置くのがこの関数の要点である(ADR 0093 決定7):
- *  仲介の不達・user token の失効・5xx はここで「registry が refresh できなかった」
- *  1つの答えに畳まれ、既存の到達性 quarantine がそのまま受ける —— 新しい失敗の
- *  語彙は盤面側に現れない。
+ *  仲介の不達・user token の失効・5xx は、remote に届かないのと同じ `unanswered` の
+ *  1つの答えに畳まれる —— 新しい失敗の語彙は盤面側に現れない。
  *
  *  Failure is returned as data so the caller can quarantine or warn instead of
  *  throwing. */
@@ -943,14 +946,18 @@ export async function refreshRegistry(
   dir: string,
   auth: GitHubAuth | undefined,
 ): Promise<RegistryAvailability> {
-  const refreshed = await tryReadAsync("registryRefresh", async () => {
+  try {
     await auth?.ensureToken(originRepo(dir));
     // ADR 0377 決定8: registry clone は基準を持たないので予告せずに書く —— 値を先に知る形は残す(spec #3273 group E: the registry fetch keeps its current shape)
     fetchBranchCopy(dir, auth, REGISTRY_BRANCH, (_ref, _sha, write) => write());
-  });
-  return refreshed.ok
-    ? { available: true }
-    : { available: false, reason: `the registry remote main could not be refreshed (${String(refreshed.reason)})` };
+    return { available: true };
+  } catch (error) {
+    const failed = { available: false, reason: `the registry remote main could not be refreshed (${String(error)})` };
+    return settleFailure<"registryRefresh", RegistryAvailability>("registryRefresh", error, {
+      unanswered: () => ({ ...failed, unanswered: true }),
+      unreadable: () => failed,
+    });
+  }
 }
 
 /** ADR 0377 決定7: 盤面は registry を code 定数の `main` から読むので、registry clone の `origin/HEAD`(git の default branch)が
@@ -974,13 +981,16 @@ function registryDefaultBranchCheck(dir: string): RegistryAvailability {
 
 /** 盤面のレジストリ可用性の検査(ADR 0052 決定2・5): pickup のゲート・quarantine の受理・起動時が撃つ。refresh の後に
  *  default branch を見る(ADR 0377 決定7)。人間の registry 書き込み(`registry-write.ts`)は refresh だけを撃つ —— default branch
- *  の食い違いで人間の書き込みは拒まない。 */
+ *  の食い違いで人間の書き込みは拒まない。`onRefreshed` は refresh が通れば、後の検査が落ちても呼ぶ。 */
 export async function checkRegistryAvailability(
   dir: string,
   auth: GitHubAuth | undefined,
+  onRefreshed?: () => void,
 ): Promise<RegistryAvailability> {
   const refreshed = await refreshRegistry(dir, auth);
-  return refreshed.available ? registryDefaultBranchCheck(dir) : refreshed;
+  if (!refreshed.available) return refreshed;
+  onRefreshed?.();
+  return registryDefaultBranchCheck(dir);
 }
 
 /** The committed registry files at `commit`, path → content, read in a fixed

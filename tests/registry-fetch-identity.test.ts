@@ -137,9 +137,7 @@ it("fetch が実際に origin/main を更新し、token は process.env に残�
   }).toEqual({ available: true, movedTo: merged, wasStale: true, leaked: undefined });
 });
 
-// ADR 0093 決定7: 仲介の不達も user token の失効も「registry が refresh できな
-// かった」1つの答えに畳む —— 盤面側に新しい失敗の語彙を作らないための線であり、
-// 既存の到達性 quarantine(ADR 0052)がそのまま受ける。
+// ADR 0093 決定7 / ADR 0553 決定2: 仲介の不達も user token の失効も、remote に届かないのと同じ1つの答えに畳む
 it("仲介が token を出せなければ registry は到達不能として返る(投げない)", async () => {
   const { cwd, calls } = await shimmedCheckout();
   const broker = await openBroker(() => ({ status: 401, body: { error: "invalid_user_token" } }));
@@ -148,8 +146,9 @@ it("仲介が token を出せなければ registry は到達不能として返�
 
   expect({
     available: result.available,
+    unanswered: result.unanswered,
     names: /invalid_user_token/.test(result.reason ?? ""),
     // 仲介が断った時点で網の verb は撃たれない — 出て行くのは要求そのものが無い
     network: calls().filter(({ args }) => args.includes("ls-remote") || args.includes("fetch")),
-  }).toEqual({ available: false, names: true, network: [] });
+  }).toEqual({ available: false, unanswered: true, names: true, network: [] });
 });
