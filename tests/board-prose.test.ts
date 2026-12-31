@@ -8,6 +8,7 @@ import { type Db, openDb } from "../src/db.js";
 import { appendEvent, type EventPayload, listEvents, type TaskDiffRecord } from "../src/events.js";
 import { fenced } from "../src/fence.js";
 import { type AuthorityProfile, loadRegistry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE } from "../src/registry.js";
+import { boardVerbsOf } from "../src/task-verbs.js";
 import {
   answerQuestion,
   cancelTaskDirectly,
@@ -21,16 +22,17 @@ import {
   MEMORY_REPAIR_NOTICE,
   pickupTask,
   poseProbe,
+  probeAccepted,
   REVIEW_SCOPE,
   ROUTING_REPAIR_NOTICE,
   registerFailureQuestion,
   registerTask,
   returnToQueue,
   type Task,
-  taskVerbSwap,
   whyNoReturnDestination,
 } from "../src/tasks.js";
 import { recordHumanStop } from "../src/watchdog.js";
+import { baseVerbs } from "./base-verbs.js";
 import { boardReaders } from "./board-term-check.js";
 import { definitionPart, recordPrompt } from "./fakes.js";
 import { abandonRepair, auditorRcaOn, decomposeTaskViaWorker, endLandingByWorkspaceDeletion, fileRepair, HUMAN_WEBUI, poseAccepted, QUIET_EXIT, skillCall, skillsInit, toolCall, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
@@ -54,19 +56,18 @@ const NOT_SPLIT =
 const words = (text: string) => text.replace(/\s+/g, " ");
 /** `WorkerSessions` と同じく、文面を描く session の `worker_spawned` を先に刻んでその id を返す(ADR 0295 決定3)。 */
 const spawn = (db: Db, task: Task, at: Date, actorId = "deckhand", payload = WORKER_SPAWNED) => appendEvent(db, { taskId: task.id, actorId, origin: "board", at, payload });
-/** task ごとの verb の差し替え(taskVerbSwap の値): 普通の task、分けない task(pin の子)、出題前と出題済みの Interview の root。 */
-const SPLIT = { withheld: [], added: [] };
-const NOT_SPLIT_SWAP = { withheld: ["decompose", "redecompose"] as const, added: [] };
-const POSE = { withheld: ["decompose", "redecompose", "complete_task"] as const, added: ["pose_probe"] as const };
-const POSED = { withheld: ["decompose", "redecompose", "complete_task"] as const, added: ["complete_interview", "report_broken_probe"] as const };
+/** task ごとの盤面 verb の集合: 普通の task、分けない task(pin の子)、Interview の root(出題の前後で同じ集合 —— ADR 0273 決定2)。 */
+const SPLIT = baseVerbs();
+const UNSPLIT = baseVerbs(["decompose", "redecompose"]);
+const INTERVIEW_ROOT = baseVerbs(["decompose", "redecompose", "complete_task"], ["pose_probe", "complete_interview", "report_broken_probe"]);
 
 it("分ける task の doctrine はバイト単位で不変(#695)", () => {
-  expect(boardDoctrine(CLAUDE, SPLIT)).toBe(
+  expect(boardDoctrine(CLAUDE, SPLIT, false)).toBe(
     "## Board doctrine\n\nWork that needs independent completion criteria, separate authority, its own\nrisk, or survival across sessions must not be routed to the Agent tool —\nthat is delegation smuggled past the board. Register that split with the\ntidepool MCP's decompose instead.\n\n" +
       `${BOARD_TERMS.authority.definition}.\n\n` +
       "The Agent tool may only be used for labor-splitting that does not divide\naccountability (exploration, parallel research, mechanical edits): you carry\nfull accountability for its output as the parent task. If another registry\nagent's capability is needed, use decompose with an assignee, not the Agent\ntool.\n\nThe Workflow tool is off-limits in task sessions: a workflow script is a\ndecompose plan that never reached the board. If you find yourself wanting to\nwrite one, register that split with the tidepool MCP's decompose instead.\n\nBoard verbs (the tidepool MCP tools) are main-thread only: a subagent's call\nis denied by the harness, not by an attacker. If a subagent reports that\ndenial, make the call yourself from the main thread.",
   );
-  expect(boardDoctrine(CODEX, SPLIT)).toBe(
+  expect(boardDoctrine(CODEX, SPLIT, false)).toBe(
     "## Board doctrine\n\nWork that needs independent completion criteria, separate authority, its own\nrisk, or survival across sessions must not be routed to a subagent —\nthat is delegation smuggled past the board. Register that split with the\ntidepool MCP's decompose instead.\n\n" +
       `${BOARD_TERMS.authority.definition}.\n\n` +
       "A subagent may only be used for labor-splitting that does not divide\naccountability (exploration, parallel research, mechanical edits): you carry\nfull accountability for its output as the parent task. If another registry\nagent's capability is needed, use decompose with an assignee, not a\nsubagent.\n\nBoard verbs (the tidepool MCP tools) are main-thread only: a subagent's call\nis denied by the harness, not by an attacker. If a subagent reports that\ndenial, make the call yourself from the main thread.",
@@ -75,17 +76,17 @@ it("分ける task の doctrine はバイト単位で不変(#695)", () => {
 
 it("分けない task の doctrine は decompose を指さず、1 session で完了して、残りは完了するときに言えと言う(ADR 0245 決定2 追記)", () => {
   for (const vocabulary of [CLAUDE, CODEX]) {
-    const doctrine = boardDoctrine(vocabulary, NOT_SPLIT_SWAP);
+    const doctrine = boardDoctrine(vocabulary, UNSPLIT, false);
     expect(doctrine).not.toContain("decompose");
     expect(words(doctrine)).toContain(NOT_SPLIT);
     expect(doctrine).not.toMatch(/interview|grad|scor/i);
   }
-  expect(boardDoctrine(CLAUDE, NOT_SPLIT_SWAP)).toContain("The Workflow tool is off-limits in task sessions");
+  expect(boardDoctrine(CLAUDE, UNSPLIT, false)).toContain("The Workflow tool is off-limits in task sessions");
 });
 
 it("出題前の Interview の root の doctrine は出題の verb を指し、decompose も「このセッションで完了せよ」も指さない(ADR 0253 決定5)", () => {
   for (const vocabulary of [CLAUDE, CODEX]) {
-    const doctrine = boardDoctrine(vocabulary, POSE);
+    const doctrine = boardDoctrine(vocabulary, INTERVIEW_ROOT, false);
     expect(doctrine).toContain("pose_probe");
     expect(doctrine).not.toContain("decompose");
     expect(words(doctrine)).not.toContain("complete it in this session");
@@ -93,7 +94,7 @@ it("出題前の Interview の root の doctrine は出題の verb を指し、d
 });
 
 it("出題済みの Interview の root の doctrine は、採点完了の verb を足しても分けない task の doctrine のまま(ADR 0253 決定4 / ADR 0247 決定3)", () => {
-  for (const vocabulary of [CLAUDE, CODEX]) expect(boardDoctrine(vocabulary, POSED)).toBe(boardDoctrine(vocabulary, NOT_SPLIT_SWAP));
+  for (const vocabulary of [CLAUDE, CODEX]) expect(boardDoctrine(vocabulary, INTERVIEW_ROOT, true)).toBe(boardDoctrine(vocabulary, UNSPLIT, false));
 });
 
 /** 祖先の cancel の下の修理子(memory_repair / routing_repair)と、その文面(組み込みでない deckhand を持つ registry —— Roster が組める形)。 */
@@ -104,7 +105,7 @@ async function repairProse(profile: AuthorityProfile, type: "memory_repair" | "r
   cancelTaskDirectly(db, parent, null, at, {}, "webui");
   const task = registerTask(db, { type, title: "memory repair", purpose: "p", completion_criteria: "c", parent_id: parent.id }, at, ...HUMAN_WEBUI);
   expect(whyNoReturnDestination(db, task.id)).toMatch(/^the cancel of ancestor/);
-  const verbs = taskVerbSwap(db, task.id);
+  const verbs = boardVerbsOf(db, task.id);
   return joined({
     db,
     recordDir: await tempDir("tidepool-records-"),
@@ -113,7 +114,7 @@ async function repairProse(profile: AuthorityProfile, type: "memory_repair" | "r
     spawnedEventId: spawn(db, task, at),
     definition: { systemPrompt: "", version: "0.0.0" },
     profile,
-    doctrine: boardDoctrine(CLAUDE, verbs),
+    doctrine: boardDoctrine(CLAUDE, verbs, probeAccepted(db, task.id)),
     verbs,
     githubVerbs: [],
     proxied: [],
@@ -197,7 +198,7 @@ function recordedSpawn(
   const spawnedEventId = spawn(db, task, at, actorId, payload);
   const registry = loadRegistry(registryDir, "purely-local");
   const definition = registry.agents[actorId]!;
-  const verbs = taskVerbSwap(db, task.id);
+  const verbs = boardVerbsOf(db, task.id);
   const system = boardProse({
     db,
     recordDir,
@@ -206,7 +207,7 @@ function recordedSpawn(
     spawnedEventId,
     definition,
     profile: registry.authority[definition.authority] ?? REVIEWER_AUTHORITY_PROFILE,
-    doctrine: boardDoctrine(CLAUDE, verbs),
+    doctrine: boardDoctrine(CLAUDE, verbs, probeAccepted(db, task.id)),
     verbs,
     githubVerbs: [],
     proxied: [],
@@ -237,7 +238,7 @@ function reviewProse(db: Db, dirs: BoardDirs, task: Task, spawnedEventId: number
 }
 
 function reviewInput(db: Db, { registryDir, recordDir }: BoardDirs, task: Task, spawnedEventId: number, systemPrompt = ""): Parameters<typeof boardProse>[0] {
-  const verbs = taskVerbSwap(db, task.id);
+  const verbs = boardVerbsOf(db, task.id);
   return {
     db,
     recordDir,
@@ -246,7 +247,7 @@ function reviewInput(db: Db, { registryDir, recordDir }: BoardDirs, task: Task, 
     spawnedEventId,
     definition: { systemPrompt, version: "0.0.0" },
     profile: REVIEWER_AUTHORITY_PROFILE,
-    doctrine: boardDoctrine(CLAUDE, verbs),
+    doctrine: boardDoctrine(CLAUDE, verbs, probeAccepted(db, task.id)),
     verbs,
     githubVerbs: [],
     proxied: [],
@@ -335,7 +336,7 @@ it("規則の節は、盤面が繋ぐ MCP サーバとその tool を並べ、�
   const none = "Besides `tidepool`, this session has no MCP server, and it has no credentials for outside services.";
   expect(protocol({ proxied: [] })).toContain(`${none} If the work cannot go on without one, that is a dead end: escalate instead of looking for a way around it.`);
   // escalate を持たない読み手には escalate と言わない(ADR 0438 決定1)
-  const resolver = protocol({ proxied: [], verbs: { withheld: ["escalate"], added: ["hand_conflict_to_human"] } });
+  const resolver = protocol({ proxied: [], verbs: baseVerbs(["escalate"], ["hand_conflict_to_human"]) });
   expect(resolver).toContain(`${none} Do not look for a way around that.`);
   expect(resolver).not.toContain("that is a dead end");
 });
@@ -1062,7 +1063,7 @@ it.each<[Stage, string]>([
   TO_STAGE[stage](db, review, at);
   endLandingByWorkspaceDeletion(db, work.id, "reef", at);
   const task = getTask(db, review.id)!;
-  expect(taskVerbSwap(db, task.id).withheld).toContain("decompose");
+  expect(boardVerbsOf(db, task.id).has("decompose")).toBe(false);
 
   const parts = boardProse(reviewInput(db, await boardDirs(), task, spawn(db, task, at, "fugu")));
 
@@ -1158,7 +1159,7 @@ it("文面は持ち主つきの部分の列で、組んだ節だけを順に持�
   const at = new Date("2026-10-26T00:00:00.000Z");
   const registry = loadRegistry(await makeRegistry(), "purely-local");
   const task = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
-  const verbs = taskVerbSwap(db, task.id);
+  const verbs = boardVerbsOf(db, task.id);
 
   const parts = boardProse({
     db,
@@ -1509,7 +1510,7 @@ it("自タスク外の発見の1文は、作業記録を書く読み手には指
 
   expect(proseOf(work)).toContain(`${OUTSIDE_SCOPE_FINDING}, and ${NEVER_DECOMPOSE}.`);
   for (const task of withheld) {
-    expect(taskVerbSwap(db, task.id).withheld).toContain("decompose");
+    expect(boardVerbsOf(db, task.id).has("decompose")).toBe(false);
     expect(proseOf(task)).toContain(`${task.type === "work" ? OUTSIDE_SCOPE_FINDING : OUTSIDE_SCOPE}.`);
     expect(proseOf(task).includes("log_decision")).toBe(task.type !== "work");
     expect(proseOf(task)).not.toContain(NEVER_DECOMPOSE);
@@ -1528,7 +1529,7 @@ it("規則の節は、note を持つ読み手にだけ、未決の点とその�
   const dirs = await boardDirs();
   for (const [reader, task] of boardReaders(db, at)) {
     const prose = reviewProse(db, dirs, task, spawn(db, task, at));
-    const holds = !taskVerbSwap(db, task.id).withheld.includes("note");
+    const holds = boardVerbsOf(db, task.id).has("note");
     expect([reader, prose.includes(NOTES), prose.includes("`note`")]).toEqual([reader, holds, holds]);
   }
 });

@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { memoryRepairVerbs, recordKnowledge } from "../src/memory.js";
-import { MEMORY_META_REVIEW_VERBS, MEMORY_REPAIR_VERBS } from "../src/meta-review.js";
-import { routingRepairVerbs } from "../src/routing-review.js";
-import { cancelTaskDirectly, listChildren, MEMORY_REPAIR_NOTICE, ROUTING_REPAIR_NOTICE, registerTask, taskVerbSwap } from "../src/tasks.js";
+import { recordKnowledge } from "../src/memory.js";
+import { MEMORY_REPAIR_VERBS } from "../src/meta-review.js";
+import { boardVerbsOf } from "../src/task-verbs.js";
+import { cancelTaskDirectly, listChildren, MEMORY_REPAIR_NOTICE, ROUTING_REPAIR_NOTICE, registerTask } from "../src/tasks.js";
 import { commitTriage, raiseObjection } from "../src/triage.js";
 import { fixtureMemoryWrites } from "./declared.js";
 import {
@@ -167,7 +167,7 @@ it("memory_repair の worker MCP は tools/list に記憶の修理 verb 6本を�
   }
 });
 
-it("memory_repair の tools/list の記憶の verb は memoryRepairVerbs の集合、worker の pull verb は taskVerbSwap が伏せないもの —— worker の task の下の書き込みの行、meta-review の下の書き込みの行だけ・判断の行だけ・両方のどの組でも(中身は domain の釘、ADR 0281 / ADR 0283 決定3 / ADR 0107 決定3)", async () => {
+it("memory_repair の tools/list の verb は boardVerbsOf の集合 —— worker の task の下の書き込みの行、meta-review の下の書き込みの行だけ・判断の行だけ・両方のどの組でも(中身は domain の釘、ADR 0281 / ADR 0283 決定3 / ADR 0107 決定3)", async () => {
   t = await bootTidepool();
   const at = t.clock.now();
   const objected = registerTask(t.db, { type: "work", title: "index the tide charts", purpose: "p", completion_criteria: "c", workspace: "charts" }, at, ...HUMAN_WEBUI);
@@ -179,8 +179,6 @@ it("memory_repair の tools/list の記憶の verb は memoryRepairVerbs の集�
     listChildren(t.db, objected.id).find((c) => c.type === "memory_repair")!,
     ...(["write", "judgment", "both"] as const).map((rows) => judgmentRepairTask(t.db, at, { rows })),
   ];
-  const memoryVerbs: readonly string[] = [...MEMORY_REPAIR_VERBS, ...MEMORY_META_REVIEW_VERBS];
-  const pulls = ["browse_memory", "read_memory", "search_memory"];
   const toolNames = async (taskId: string) => {
     const client = await mcpClient(t.mcpBaseUrl, taskId);
     try {
@@ -190,12 +188,7 @@ it("memory_repair の tools/list の記憶の verb は memoryRepairVerbs の集�
     }
   };
 
-  for (const repair of repairs) {
-    const names = await toolNames(repair.id);
-    expect(names.filter((name) => memoryVerbs.includes(name)).sort()).toEqual(memoryRepairVerbs(t.db, repair.id).sort());
-    const withheld: readonly string[] = taskVerbSwap(t.db, repair.id).withheld;
-    expect(names.filter((name) => pulls.includes(name)).sort()).toEqual(pulls.filter((verb) => !withheld.includes(verb)));
-  }
+  for (const repair of repairs) expect(new Set(await toolNames(repair.id))).toEqual(boardVerbsOf(t.db, repair.id));
 });
 
 it("meta-review の下の RCA の worker MCP は read_memory_entries を出し、worker の pull verb と record_knowledge を出さない —— read_memory_entries の読みは memory_pulled の verb read_memory_entries で残る(中身は domain の釘、ADR 0283 追記1 / ADR 0107 決定3)", async () => {
@@ -209,8 +202,7 @@ it("meta-review の下の RCA の worker MCP は read_memory_entries を出し�
   try {
     const names = (await client.listTools()).tools.map((tool) => tool.name);
     expect(names).toContain("read_memory_entries");
-    const withheld: readonly string[] = taskVerbSwap(t.db, rca.id).withheld;
-    expect(names.filter((name) => withheld.includes(name))).toEqual([]);
+    expect(new Set(names)).toEqual(boardVerbsOf(t.db, rca.id));
 
     expect(body(await client.callTool({ name: "read_memory_entries", arguments: { ids: [entry] } })).entries).toEqual([expect.objectContaining({ id: entry })]);
     const pulls = ((await api(t.baseUrl, "GET", `/api/tasks/${rca.id}/events`)).json as any[]).filter((e) => e.kind === "memory_pulled");
@@ -220,7 +212,7 @@ it("meta-review の下の RCA の worker MCP は read_memory_entries を出し�
   }
 });
 
-it("routing_repair の worker MCP の tools/list は基本の面(get_current_task / log_decision / escalate / complete_task)と routingRepairVerbs の集合 —— 型つきの行を運ばなければ基本の面だけ(中身は domain の釘、ADR 0107 決定3)で、get_current_task は祖先の cancel の下でも routing の修理の1行を運ぶ(ADR 0279 決定4)", async () => {
+it("routing_repair の worker MCP の tools/list は基本の面(get_current_task / log_decision / escalate / complete_task)で、routing の判断の行を運べば boardVerbsOf が足す分も出す(中身は domain の釘、ADR 0107 決定3)で、get_current_task は祖先の cancel の下でも routing の修理の1行を運ぶ(ADR 0279 決定4)", async () => {
   t = await bootTidepool();
   const objected = registerTask(t.db, { type: "work", title: "judge the routing table", purpose: "p", completion_criteria: "c" }, t.clock.now(), ...HUMAN_WEBUI);
   cancelTaskDirectly(t.db, objected, null, t.clock.now(), {}, "webui");
@@ -238,7 +230,7 @@ it("routing_repair の worker MCP の tools/list は基本の面(get_current_tas
     const judged = routingJudgmentRepairTask(t.db, t.clock.now());
     const judgedClient = await mcpClient(t.mcpBaseUrl, judged.id);
     try {
-      expect((await judgedClient.listTools()).tools.map((tool) => tool.name).sort()).toEqual([...basic, ...routingRepairVerbs(t.db, judged.id)].sort());
+      expect(new Set((await judgedClient.listTools()).tools.map((tool) => tool.name))).toEqual(boardVerbsOf(t.db, judged.id));
     } finally {
       await judgedClient.close();
     }

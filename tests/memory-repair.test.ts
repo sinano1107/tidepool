@@ -12,7 +12,6 @@ import {
   invalidateMemoryByMetaReview,
   invalidateMemoryEntry,
   listMemoryEntries,
-  memoryRepairVerbs,
   moveMemoryBranchByMetaReview,
   moveMemoryByMetaReview,
   proposeMemoryChange,
@@ -23,10 +22,15 @@ import {
   repairRestore,
 } from "../src/memory.js";
 import { MEMORY_META_REVIEW_VERBS } from "../src/meta-review.js";
+import { boardVerbsOf } from "../src/task-verbs.js";
 import { listChildren, logDecision, registerTask, type Task, taskHistoryRows } from "../src/tasks.js";
 import { commitTriage, listLog, raiseObjection } from "../src/triage.js";
+import { baseVerbs } from "./base-verbs.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import { HUMAN_WEBUI, judgedMemoryReview, markPickedUp } from "./harness.js";
+
+/** 修理子が基本の一覧の外に持つ verb(記憶の verb だけ)。基本の一覧から何を伏せるかは tests/direct-cancel-scope.test.ts。 */
+const memoryVerbsOf = (db: Db, taskId: string) => [...boardVerbsOf(db, taskId)].filter((verb) => !baseVerbs().has(verb)).sort();
 
 /** 修理子から同じ操作の verb を呼ぶ —— meta-review と1つの関数で、射程は門が対象で切り替える(ADR 0281 決定1)。 */
 const invalidateAsRepairer = (db: Db, repairer: { taskId: string; agent: string }, input: { entry_id: number; reason: "capability" }, at: Date) => ({
@@ -238,19 +242,9 @@ it("修理子の記憶の verb は運ぶ行の種類で決まる —— 書き�
   commitTriage(db, at);
 
   const writes = ["invalidate_memory", "restore_memory", "move_memory", "move_memory_branch", "restore_memory_branch", "replace_memory"];
-  expect(memoryRepairVerbs(db, repairChild(objected.id).id).sort()).toEqual(writes.sort());
-  expect(memoryRepairVerbs(db, repairChild(first.review.id).id).sort()).toEqual([...MEMORY_META_REVIEW_VERBS].sort());
-  expect(memoryRepairVerbs(db, repairChild(second.review.id).id).sort()).toEqual([...new Set([...MEMORY_META_REVIEW_VERBS, ...writes])].sort());
-});
-
-it("meta-review の下の書き込みの行だけを運ぶ修理子は、書き込みの修理 verb 6本に meta-review の id 読みを足す —— 親の主題の読み手(ADR 0283 決定3)", () => {
-  const { db, reviewed, knowledge, repairOf } = board();
-  const moved = moveMemoryByMetaReview(db, declared, { entry_id: knowledge("Squash"), scope: "charts", path: "build/squash", mover: metaReview }, "worker", at, reviewed.id);
-
-  const repair = repairOf(moved.event_id, reviewed.id);
-
-  const writes = ["invalidate_memory", "restore_memory", "move_memory", "move_memory_branch", "restore_memory_branch", "replace_memory"];
-  expect(memoryRepairVerbs(db, repair.id).sort()).toEqual([...writes, "read_memory_entries"].sort());
+  expect(memoryVerbsOf(db, repairChild(objected.id).id)).toEqual(writes.sort());
+  expect(memoryVerbsOf(db, repairChild(first.review.id).id)).toEqual([...MEMORY_META_REVIEW_VERBS].sort());
+  expect(memoryVerbsOf(db, repairChild(second.review.id).id)).toEqual([...new Set([...MEMORY_META_REVIEW_VERBS, ...writes])].sort());
 });
 
 /** 書き込みの行と判断の行の両方を運ぶ修理子(ADR 0281 決定1): review が窓の外のエントリ P を盤面全体へ広げ、定義 D を書き、窓の candidate C・

@@ -5,8 +5,10 @@ import { type Db, openDb } from "../src/db.js";
 import { listEvents, taskDecisionLog } from "../src/events.js";
 import { listMemoryEntries } from "../src/memory.js";
 import { completeRca, type InitialJudgment, proposeFromMaterial } from "../src/retrospective.js";
-import { cancelTaskDirectly, completeTask, getTask, listChildren, logDecision, registerTask, type Task, taskVerbSwap } from "../src/tasks.js";
+import { boardVerbsOf } from "../src/task-verbs.js";
+import { cancelTaskDirectly, completeTask, getTask, listChildren, logDecision, registerTask, type Task } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import { baseVerbs } from "./base-verbs.js";
 import { DECLARING_BOARD, fixtureMemoryBoard } from "./declared.js";
 import { HUMAN_WEBUI, humanDecomposeTaskViaWebui, judgmentRows, markPickedUp, WORK_COMPLETION } from "./harness.js";
 
@@ -43,9 +45,9 @@ const records = (db: Db, rca: Task) => listEvents(db, rca.id).flatMap((e) => (e.
 
 it("self と auditor の RCA の verb の差し替えは complete_task を伏せ complete_rca を足し、異議の修理子は差し替えない(祖先の cancel の下は tests/direct-cancel-scope.test.ts)", () => {
   const { db, work, self, auditor } = objected(["capability"]);
-  expect(taskVerbSwap(db, self.id)).toEqual({ withheld: ["complete_task", "note"], added: ["complete_rca"] });
-  expect(taskVerbSwap(db, auditor.id)).toEqual({ withheld: ["complete_task", "note"], added: ["complete_rca"] });
-  expect(taskVerbSwap(db, listChildren(db, work.id).find((c) => c.type === "work")!.id)).toEqual({ withheld: ["propose_from_material", "log_decision"], added: [] });
+  expect(boardVerbsOf(db, self.id)).toEqual(baseVerbs(["complete_task", "note"], ["complete_rca"]));
+  expect(boardVerbsOf(db, auditor.id)).toEqual(baseVerbs(["complete_task", "note"], ["complete_rca"]));
+  expect(boardVerbsOf(db, listChildren(db, work.id).find((c) => c.type === "work")!.id)).toEqual(baseVerbs(["propose_from_material", "log_decision"]));
 });
 
 it.each([

@@ -4,10 +4,12 @@ import { type Db, openDb } from "../src/db.js";
 import { appendEvent, latestEventOfTask, listEvents, listEventsOfKinds } from "../src/events.js";
 import { applyExecutionSettingsChange } from "../src/execution-setting.js";
 import { routingPrecedents } from "../src/memory.js";
-import { registerMetaReview } from "../src/meta-review.js";
+import { ROUTING_META_REVIEW_VERBS, registerMetaReview, WORKER_MEMORY_VERBS } from "../src/meta-review.js";
 import { completeRoutingReview, proposeRoutingChange } from "../src/routing-review.js";
-import { completeTask, escalateTask, getTask, registerTask, type Task, taskVerbSwap } from "../src/tasks.js";
+import { boardVerbsOf } from "../src/task-verbs.js";
+import { completeTask, escalateTask, getTask, registerTask, type Task } from "../src/tasks.js";
 import { tierIdOf } from "../src/tier.js";
+import { baseVerbs } from "./base-verbs.js";
 import { declared } from "./declared.js";
 import { DECKHAND_AGENT, deckhandOnTier, divergedSession, HUMAN_WEBUI, injectRoutingMaterial, judgmentRows, OPUS_ROW, objectedJudgment, QUIET_EXIT, routedOpusSessions, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
@@ -37,10 +39,10 @@ function cycle() {
 const complete = (db: Db, review: Task, judgments: Parameters<typeof completeRoutingReview>[2]["judgments"]) =>
   completeRoutingReview(db, getTask(db, review.id)!, { judgments }, "auditor", at, "worker", routingPrecedents(db, review.id), declared, [DECKHAND_AGENT]);
 
-it("routing meta-review の verb の差し替えは complete_task と分解の verb を伏せ complete_routing_review を足す —— 帰り先の無い系譜(ADR 0301 決定3)", () => {
+it("routing meta-review の verb の差し替えは complete_task と分解の verb を伏せ complete_routing_review を足し、worker の記憶の verb を主題の専用 verb に置き換える —— 帰り先の無い系譜(ADR 0301 決定3 / ADR 0122 決定2)", () => {
   const { db, review } = cycle();
 
-  expect(taskVerbSwap(db, review.id)).toEqual({ withheld: ["decompose", "redecompose", "complete_task", "propose_from_material", "note"], added: ["complete_routing_review"] });
+  expect(boardVerbsOf(db, review.id)).toEqual(baseVerbs(["decompose", "redecompose", "complete_task", "propose_from_material", "note", ...WORKER_MEMORY_VERBS], [...ROUTING_META_REVIEW_VERBS, "complete_routing_review"]));
 });
 
 it.each([

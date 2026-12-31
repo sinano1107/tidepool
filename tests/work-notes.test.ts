@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
-import { evidenceHistoryRows, isRca, logDecision, taskVerbSwap, writeNote } from "../src/tasks.js";
+import { boardVerbsOf } from "../src/task-verbs.js";
+import { evidenceHistoryRows, isRca, logDecision, writeNote } from "../src/tasks.js";
 import { boardReaders } from "./board-term-check.js";
 import { api, bootTidepool, callAsTask, GIT_FIXTURE_TEST_TIMEOUT, HOUR, mcpClient, memoryEntries, RESPONSE_BUDGET_BYTES, readFollowingNext, registerWork, runNow, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
@@ -79,11 +80,11 @@ it("中断・質問・分解の後に同じ task を引き継いだ session は�
 
 it("note を伏せないのは実装(解き手と受験者を含む)と、RCA・meta-review・出題の監査でないレビューだけ(ADR 0551 決定9)", () => {
   const db = openDb(":memory:");
-  const holders = boardReaders(db, new Date("2026-12-30T00:00:00.000Z")).filter(([, task]) => !taskVerbSwap(db, task.id).withheld.includes("note"));
+  const holders = boardReaders(db, new Date("2026-12-30T00:00:00.000Z")).filter(([, task]) => boardVerbsOf(db, task.id).has("note"));
   expect(holders.map(([reader]) => reader)).toEqual(["work", "conflict resolver", "integration review", "examinee", "review child", "independent audit"]);
 });
 
-it("tools/list は taskVerbSwap が伏せない読み手にだけ note を出し、伏せた読み手のほかの verb の説明は note に触れない(ADR 0438 決定1)", async () => {
+it("tools/list は boardVerbsOf が伏せない読み手にだけ note を出し、伏せた読み手のほかの verb の説明は note に触れない(ADR 0438 決定1)", async () => {
   t = await bootTidepool();
   for (const [reader, task] of boardReaders(t.db, t.clock.now())) {
     const client = await mcpClient(t.mcpBaseUrl, task.id);
@@ -91,7 +92,7 @@ it("tools/list は taskVerbSwap が伏せない読み手にだけ note を出し
     await client.close();
     // RCA は書かないが、材料の session のメモを読む(ADR 0551 決定5)。停止の RCA は、行動列の中のメモの位置も読む
     const readsNotes = !isRca(t.db, task.id) ? [] : reader === "stop rca" ? ["get_current_task", "complete_rca"] : ["get_current_task"];
-    const holds = !taskVerbSwap(t.db, task.id).withheld.includes("note");
+    const holds = boardVerbsOf(t.db, task.id).has("note");
     expect([reader, tools.some(({ name }) => name === "note")]).toEqual([reader, holds]);
     if (!holds) expect([reader, tools.filter(({ description }) => /\bnotes?\b/.test(description ?? "")).map(({ name }) => name)]).toEqual([reader, readsNotes]);
   }

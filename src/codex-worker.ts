@@ -37,22 +37,20 @@ import type { Db } from "./db.js";
 import type { ResourceStop } from "./events.js";
 import { git, gitTextWithoutHistoryOverrides, gitWithoutHistoryOverrides } from "./git.js";
 import { type CodexWorkspaceCheck, pairStopReason, rereadsProtectedTip } from "./harness-containment.js";
-import { memoryRepairVerbs } from "./memory.js";
-import { META_REVIEW_SUBJECTS, WORKER_MEMORY_VERBS } from "./meta-review.js";
 import { roomForkSource } from "./pickup-predicates.js";
 import type { ContainerSpawn } from "./process-container.js";
 import { type ProxiedGrant, proxiedMcpUrl, READ_NEXT_TOOL } from "./proxied-mcp.js";
 import { prBodyFormFor, WORKER_MCP_SERVER } from "./registry.js";
 import { removeTree } from "./remove-tree.js";
 import { CODEX_OUTPUT_TOKEN_LIMIT } from "./response-budget.js";
-import { routingRepairVerbs } from "./routing-review.js";
 import { taskTempPrefix } from "./session-close.js";
 import { boardNodeCommand } from "./shell-command.js";
 import { resolveSkillAllowlist } from "./skill-allowlist.js";
 import { passes, skillFileVerdict, type WithheldSkill } from "./skill-frontmatter.js";
 import { codexLedgerDir, codexLedgerPath } from "./subagent-ledger.js";
 
-import { carriesReadOnly, isSubjectReaderRca, metaReviewSubjectOf, type Task, type TaskVerbSwap } from "./tasks.js";
+import { BASE_BOARD_VERBS, type BoardVerbs } from "./task-verbs.js";
+import { carriesReadOnly, type Task } from "./tasks.js";
 
 
 import { promptInput, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
@@ -71,25 +69,6 @@ import {
   withRememberedRepoCheck,
 } from "./workspace.js";
 
-const BOARD_VERBS = [
-  "get_current_task",
-  "list_agents",
-  "complete_task",
-  "log_decision",
-  "note",
-  "decompose",
-  "escalate",
-  "declare_premise_breach",
-  "continue_decomposition",
-  "redecompose",
-  "record_knowledge",
-  "define_memory_branch",
-  "browse_memory",
-  "search_memory",
-  "read_memory",
-  "read_task_log",
-  "propose_from_material",
-] as const;
 export const CODEX_CLI_VERSION = CODEX_APP_SERVER_VERSION;
 /** 盤面 verb を選ぶ matcher。spawn の設定と preflight の期待値は同じここから来る。 */
 const BOARD_HOOK_MATCHER = "mcp__tidepool__.*";
@@ -810,9 +789,9 @@ function tomlInline(value: Record<string, unknown>): string {
 }
 
 /** ADR 0157 決定2・3: Codex の委譲先は subagent。Workflow tool に当たる機構は無いので禁止の段落は出さない。
- *  最終段落に続く `fork_turns` の1文は Codex 固有の追記(ADR 0134 決定4)。`verbs` は task ごとの verb の差し替え(ADR 0247 決定3 / ADR 0253 決定5)。 */
-function codexDoctrine(verbs: TaskVerbSwap): string {
-  return `${boardDoctrine({ delegate: "a subagent", workflow: false }, verbs)} ` +
+ *  最終段落に続く `fork_turns` の1文は Codex 固有の追記(ADR 0134 決定4)。`verbs` は task ごとの盤面 verb の集合(ADR 0247 決定3 / ADR 0253 決定5)。 */
+function codexDoctrine(verbs: BoardVerbs, probeAccepted: boolean): string {
+  return `${boardDoctrine({ delegate: "a subagent", workflow: false }, verbs, probeAccepted)} ` +
     "Spawn subagents with fork_turns: \"none\"; this session keeps no rollout, so forking the parent thread's history always fails.";
 }
 
@@ -1500,7 +1479,7 @@ function placeholderSpawnConfig(
     taskType,
     effort: "high",
     mcpUrl: "http://127.0.0.1/mcp",
-    enabledTools: BOARD_VERBS,
+    enabledTools: BASE_BOARD_VERBS,
     hooks: placeholderHooks(codexHome),
     // ADR 0464 決定1: strict parse も spawn と同じ形(根の entry の read の行)を読む
     rootReads: checkoutRootReads(taskType, input.workspace),
@@ -1889,7 +1868,7 @@ export class CodexWorker implements HarnessAdapter {
   }
 
   check(pickup: SessionPickup): ReturnType<HarnessAdapter["check"]> {
-    const { task, sessionId, workspace, place, agent, setting, verbs, github, proxied, areaPath, sessionDirs, live } = pickup;
+    const { task, sessionId, workspace, place, agent, setting, verbs, probeAccepted, github, proxied, areaPath, sessionDirs, live } = pickup;
     // The board routes by provider; keep the adapter's vendor boundary explicit so a future direct caller cannot
     // silently mask it. ADR 0098(Codex の正準経路、Harness の fallback なし)
     if (setting.provider !== "openai") {
@@ -1909,8 +1888,6 @@ export class CodexWorker implements HarnessAdapter {
     const instructions = kept ?? opened;
     const workspaceInstructions = instructions && `\n\n## Workspace instructions (${instructions.path})\n\n${instructions.text}`;
     installBoardHooks(this.options.codexHome);
-    const subject = metaReviewSubjectOf(this.options.db, task.id); // 自身の列: 問いは「この task は meta-review か」で、行の主題ではない(ADR 0283 決定1)
-    const withheld: readonly string[] = verbs.withheld;
     const taskMcpUrl = new URL(this.options.mcpUrl);
     taskMcpUrl.searchParams.set("task", task.id);
     const subagentLedger = codexLedgerPath(this.options.codexHome, task.id, sessionId);
@@ -1920,23 +1897,10 @@ export class CodexWorker implements HarnessAdapter {
       // openai の行は「無い」を取らない —— 書く入口が拒む(ADR 0218 決定5)
       effort: setting.effort!,
       mcpUrl: taskMcpUrl.toString(),
-      // ADR 0122 決定2 / ADR 0245 決定1・3 / ADR 0253 決定4・5 / ADR 0268 決定2 / ADR 0271 決定2 / ADR 0272 決定3 / ADR 0279 決定4 / ADR 0281 / ADR 0283 決定3・追記1: MCP の登録と同じ差を写す(主題の修理子と行の主題を持つ RCA の pull verb の伏せは taskVerbSwap、read_memory_entries は memoryRepairVerbs / routingRepairVerbs / isSubjectReaderRca から来る)。宣言と盤面の面が集合として一致することは
+      // MCP の登録と同じ集合を宣言する。宣言と盤面の面が集合として一致することは
       // tests/codex-worker.test.ts が固定する(ADR 0125 決定2)
       enabledTools: [
-        ...(subject
-          ? [...BOARD_VERBS.filter((verb) => !(WORKER_MEMORY_VERBS as readonly string[]).includes(verb)), ...META_REVIEW_SUBJECTS[subject].verbs]
-          : [
-              ...BOARD_VERBS,
-              ...(task.type === "memory_repair"
-                ? memoryRepairVerbs(this.options.db, task.id)
-                : task.type === "routing_repair"
-                  ? routingRepairVerbs(this.options.db, task.id)
-                  : isSubjectReaderRca(this.options.db, task.id)
-                    ? ["read_memory_entries"]
-                    : []),
-            ]
-        ).filter((verb) => !withheld.includes(verb)),
-        ...verbs.added,
+        ...verbs,
         // ADR 0450 決定2: MCP の面に出る GitHub の verb
         ...github.verbs,
       ],
@@ -2072,7 +2036,7 @@ export class CodexWorker implements HarnessAdapter {
             write_target_instructions: [...injection.fromWriteTarget, ...(kept ? [{ path: kept.path }] : [])],
           },
           injection,
-          doctrine: codexDoctrine(verbs),
+          doctrine: codexDoctrine(verbs, probeAccepted),
           workspaceInstructions,
           launchForm: ({ spawnedEventId, limit, prompt }) => {
             const hookLedger = this.options.transcripts.hookLedgerPath(task.id, spawnedEventId);

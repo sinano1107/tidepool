@@ -7,7 +7,8 @@ import { DomainError } from "../src/domain-error.js";
 import { appendEvent, listEvents, objectionBundles } from "../src/events.js";
 import { listMemoryEntries, readMemory } from "../src/memory.js";
 import { proposeFromMaterial } from "../src/retrospective.js";
-import { completeAudit, completeTask, derivedWorkspace, fillEmptyWorkspace, listBoard, listChildren, listExaminees, logDecision, pickupTask, poseProbe, registerTask, type Task, type TaskType, taskVerbSwap } from "../src/tasks.js";
+import { boardVerbsOf } from "../src/task-verbs.js";
+import { completeAudit, completeTask, derivedWorkspace, fillEmptyWorkspace, listBoard, listChildren, listExaminees, logDecision, pickupTask, poseProbe, registerTask, type Task, type TaskType } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { stampTaskRecord } from "../src/workspace.js";
 import { DECLARING_BOARD, declared, fixtureMemoryBoard } from "./declared.js";
@@ -298,7 +299,7 @@ it("premise_breached の宣言への異議エントリからも提案できる",
   ]);
 });
 
-it("propose_from_material は RCA にだけ見え、床が通すのも RCA だけ —— 統合レビュー・人間が立てた review 子・出題の監査・work・受験者・修理子・meta-review・Interview の root からは taskVerbSwap が伏せ、床も拒む(#2201 / ADR 0438 決定1)", () => {
+it("propose_from_material は RCA にだけ見え、床が通すのも RCA だけ —— 統合レビュー・人間が立てた review 子・出題の監査・work・受験者・修理子・meta-review・Interview の root からは boardVerbsOf が伏せ、床も拒む(#2201 / ADR 0438 決定1)", () => {
   const db = openDb(":memory:");
   const work = task(db, "work", "w");
   const capability = objected(db, work, "capability");
@@ -331,11 +332,11 @@ it("propose_from_material は RCA にだけ見え、床が通すのも RCA だ�
   const propose = (reviewId: string) => () => proposeFromMaterial(db, reviewId, { ...draft, material_id: capability }, DECLARING_BOARD, "auditor", at, fixtureMemoryBoard(DECLARING_BOARD));
 
   for (const reader of withheld) {
-    expect(taskVerbSwap(db, reader.id).withheld, reader.title).toContain("propose_from_material");
+    expect(boardVerbsOf(db, reader.id).has("propose_from_material"), reader.title).toBe(false);
     expect(propose(reader.id), reader.title).toThrow(new DomainError(floor));
   }
   for (const reader of [self, metaReviewRca]) {
-    expect(taskVerbSwap(db, reader.id).withheld, reader.title).not.toContain("propose_from_material");
+    expect(boardVerbsOf(db, reader.id).has("propose_from_material"), reader.title).toBe(true);
     expect(propose(reader.id), reader.title).not.toThrow(new DomainError(floor));
   }
 });

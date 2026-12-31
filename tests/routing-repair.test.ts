@@ -5,7 +5,8 @@ import { appendEvent, latestEventOfTask } from "../src/events.js";
 import { applyExecutionSettingsChange, loadExecutionSettingTable, matchesRowKey } from "../src/execution-setting.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import { metaReviewWindow, registerDueMetaReviews } from "../src/meta-review.js";
-import { proposeRoutingChange, type RoutingObject, routingMaterial, routingRepairVerbs } from "../src/routing-review.js";
+import { proposeRoutingChange, type RoutingObject, routingMaterial } from "../src/routing-review.js";
+import { boardVerbsOf } from "../src/task-verbs.js";
 import { getTask, listBoard, listChildren, registerTask, type Task, taskHistoryRows } from "../src/tasks.js";
 import { tierIdOf } from "../src/tier.js";
 import { commitTriage, raiseObjection } from "../src/triage.js";
@@ -58,13 +59,16 @@ it("routing_repair の purpose と get_current_task の親の history は親の�
   expect(taskHistoryRows(db, review.id, repair.id).map((r) => r.entry)).toEqual(expect.arrayContaining([expect.objectContaining({ decision: "no_change: the learner" })]));
 });
 
-it("routing_repair の verb は、routing の判断の行を運べば routing の読み口5本と propose_routing_change と指針の節の id 読み(read_memory_entries)、型つきの行を運ばなければ無い(ADR 0279 決定4 / ADR 0283 決定3)", () => {
+it("routing_repair の verb は、routing の判断の行を運べば routing の読み口5本と propose_routing_change と指針の節の id 読み(read_memory_entries)、型つきの行を運ばなければ基本の面だけ(ADR 0279 決定4 / ADR 0283 決定3)", () => {
   const db = openDb(":memory:");
   const judged = routingJudgmentRepairTask(db, at);
   const bare = registerTask(db, { type: "routing_repair", title: "routing repair", purpose: "redo it", completion_criteria: "c", parent_id: judged.parent_id! }, at, ...HUMAN_WEBUI);
 
-  expect(routingRepairVerbs(db, judged.id).sort()).toEqual(["list_allocations", "list_precedents", "list_routing_cells", "list_routing_shadow", "propose_routing_change", "read_memory_entries", "read_routing_settings"]);
-  expect(routingRepairVerbs(db, bare.id)).toEqual([]);
+  const basic = ["get_current_task", "log_decision", "escalate", "complete_task"];
+  expect(boardVerbsOf(db, judged.id)).toEqual(
+    new Set([...basic, "list_allocations", "list_precedents", "list_routing_cells", "list_routing_shadow", "propose_routing_change", "read_memory_entries", "read_routing_settings"]),
+  );
+  expect(boardVerbsOf(db, bare.id)).toEqual(new Set(basic));
 });
 
 /** op ごとに、提案が写す対象(異議して修理子に運ばせる判断の行)、写さない対象、拒否文が名指す綴り、修理子からの提案(ADR 0278 決定5)。 */

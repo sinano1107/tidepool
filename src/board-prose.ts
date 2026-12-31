@@ -17,6 +17,7 @@ import { type AgentDefinition, type AuthorityProfile, ownEntry, REVIEWER_AUTHORI
 import { effectiveAuthority, roleOfTask } from "./role.js";
 import { expandSkillReferences, skillReferenceNames } from "./skill-allowlist.js";
 import type { PrBodyForm } from "./skill-injection.js";
+import type { BoardVerbs } from "./task-verbs.js";
 import {
   ASK_AT_REPAIR_LIMIT,
   AUTHORITY_WILDCARD,
@@ -31,14 +32,13 @@ import {
   REVIEW_SCOPE,
   reviewedTaskExecutor,
   type Task,
-  type TaskVerbSwap,
   whyNoReturnDestination,
 } from "./tasks.js";
 import { type PromptRecord, TranscriptStore } from "./transcript-store.js";
 import { completionTreeGateApplies, EXCLUDED_FROM_WORKTREE, KEPT_WORKTREE_IGNORE_RULE, RECORDED_PARENT_WORKTREE_HOLDS, taskBranch } from "./workspace.js";
 
 /** doctrine の Harness の語のスロット(ADR 0157 決定3)。「委譲先の語」と「Workflow 段落の有無」の2つだけ。
- *  task ごとに変わるのは別の引数 `verbs`(task ごとの verb の差し替え —— ADR 0245 決定2 / ADR 0253 決定5)で、Harness の語ではない。 */
+ *  task ごとに変わるのは別の引数 `verbs`(task ごとの盤面 verb の集合 —— ADR 0245 決定2 / ADR 0253 決定5)で、Harness の語ではない。 */
 interface DoctrineVocabulary {
   delegate: string;
   workflow: boolean;
@@ -48,9 +48,9 @@ const NOT_SPLIT = `This task is not split: complete it in this session. If it is
 larger than one session can finish, finish what you can and say what
 remains when you complete it.`;
 
-const authorityDefinition = (verbs: TaskVerbSwap) => verbs.withheld.includes("escalate")
-  ? authorityScope
-  : BOARD_TERMS.authority.definition;
+const authorityDefinition = (verbs: BoardVerbs) => verbs.has("escalate")
+  ? BOARD_TERMS.authority.definition
+  : authorityScope;
 
 const POSE_PROBE = `This task is not split by you: pose its probe with the tidepool
 MCP's pose_probe instead, and once its audit accepts the probe the board
@@ -78,8 +78,9 @@ Writing the probe and rubric:
 // decompose を伏せた task は decompose を指す文を差し替える: 出題の verb を足した task(出題前の Interview の root)は出題を指し、
 // それ以外(Interview の pin の子と出題済みの root —— ADR 0245 決定2 / ADR 0247 決定3)は 1 session で完了せよと言う。後者は
 // Interview であることを書かない
-export function boardDoctrine({ delegate, workflow }: DoctrineVocabulary, verbs: TaskVerbSwap): string {
-  const split = !verbs.withheld.includes("decompose");
+// `probeAccepted` は出題が監査に受理されたか —— 受理後の root は1 session で完了せよと言う(ADR 0247 決定3)
+export function boardDoctrine({ delegate, workflow }: DoctrineVocabulary, verbs: BoardVerbs, probeAccepted: boolean): string {
+  const split = verbs.has("decompose");
   const delegateAtSentenceStart = delegate[0]!.toUpperCase() + delegate.slice(1);
   // Claude の文面はバイト単位で不変(#695)で、2段落目の末尾だけ委譲先の語の最後の空白で折り返している
   const delegateAtLineEnd = delegate.replace(/ (?=\S+$)/, "\n");
@@ -88,7 +89,7 @@ export function boardDoctrine({ delegate, workflow }: DoctrineVocabulary, verbs:
 Work that needs independent completion criteria, separate authority, its own
 risk, or survival across sessions must not be routed to ${delegate} —
 that is delegation smuggled past the board. ${split ? `Register that split with the
-tidepool MCP's decompose instead.` : verbs.added.includes("pose_probe") && !verbs.probeAccepted ? POSE_PROBE : verbs.added.includes("hand_conflict_to_human") ? "Handle this merge as one task." : NOT_SPLIT}
+tidepool MCP's decompose instead.` : verbs.has("pose_probe") && !probeAccepted ? POSE_PROBE : verbs.has("hand_conflict_to_human") ? "Handle this merge as one task." : NOT_SPLIT}
 
 ${authorityDefinition(verbs)}.
 
@@ -252,22 +253,22 @@ function workerProtocol(
   task: Task,
   allowedDomains: string[] | undefined,
   reviewAllowedCommands: readonly string[] | undefined,
-  verbs: TaskVerbSwap,
+  verbs: BoardVerbs,
   githubVerbs: readonly GitHubVerb[],
   proxied: readonly ProxiedGrant[],
   findingsHandling: string,
   earlierSession: string,
 ): string {
-  const exit = verbs.added.includes("hand_conflict_to_human")
+  const exit = verbs.has("hand_conflict_to_human")
     ? "When a conflict needs human judgment, commit the partial merge on your task branch and call `hand_conflict_to_human` with the hunk, your reasoning, the options, and your recommendation."
     : "Escalating is never wrong; guessing outside your authority is. When a decision\nis outside your authority or you hit a dead end, escalate rather than guess.";
   // ADR 0438 決定1: complete_task が見え、作業ツリーの門が掛かる読み手にだけ言う(#1941)
   const protocol = workerProtocolText(
-    !verbs.withheld.includes("declare_premise_breach"),
-    !verbs.withheld.includes("complete_task") && completionTreeGateApplies(task),
-    !verbs.withheld.includes("decompose"),
-    // `note` を持つのは、作業記録を書く読み手だけ(`taskVerbSwap`)
-    !verbs.withheld.includes("note"),
+    verbs.has("declare_premise_breach"),
+    verbs.has("complete_task") && completionTreeGateApplies(task),
+    verbs.has("decompose"),
+    // `note` を持つのは、作業記録を書く読み手だけ(`boardVerbsOf`)
+    verbs.has("note"),
     `${exit}\n${authorityDefinition(verbs)}.`,
     findingsHandling,
     earlierSession,
@@ -277,7 +278,7 @@ function workerProtocol(
     : "Network egress is deny-by-default. This session cannot fetch from any external domain. Do not retry external downloads.";
   // ADR 0455 決定7。worker に gh の資格情報を渡す案は ADR 0450 で却下 —— 事実を言い、面に出ない tool は指さない
   const gh = `The \`gh\` CLI has no GitHub authentication in this environment.${githubVerbs.length > 0 ? " Reach GitHub through the `gh_*` tools." : ""}`;
-  return `${protocol}\n\n${network}${commandAllowlistLine(reviewAllowedCommands)}\n\n${TOOLCHAIN_RULE}\n\n${gh}\n\n${mcpServersLine(proxied, !verbs.withheld.includes("escalate"))}`;
+  return `${protocol}\n\n${network}${commandAllowlistLine(reviewAllowedCommands)}\n\n${TOOLCHAIN_RULE}\n\n${gh}\n\n${mcpServersLine(proxied, verbs.has("escalate"))}`;
 }
 
 /** One roster line's text (issue #43 / ADR 0014): "name — description",
@@ -583,8 +584,8 @@ export function boardProse(input: {
   allowedDomains: string[] | undefined;
   /** この session が走る Review command allowlist の前置(ADR 0490 決定7)—— その床を持たない session(Codex、review 以外の type)は undefined。 */
   reviewAllowedCommands?: readonly string[];
-  /** task ごとの verb の差し替え(adapter が doctrine を組んだのと同じ値)。 */
-  verbs: TaskVerbSwap;
+  /** この session の盤面 verb の集合(adapter が doctrine を組んだのと同じ値)。 */
+  verbs: BoardVerbs;
   /** この spawn の `githubVerbSurface` が面に出す GitHub の verb(伏せたときは空)。 */
   githubVerbs: readonly GitHubVerb[];
   /** この spawn が宣言した代理サーバと tool(`proxiedMcpSurface`)。 */
@@ -618,7 +619,7 @@ export function boardProse(input: {
     ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.reviewAllowedCommands, input.verbs, input.githubVerbs, input.proxied, findingsHandlingLine(db, task, source), earlierSessionSentence(task, instructed, pastEvents, turnsBySpawn))}`],
     ["task_diff", opened?.task_diff ? `\n\n${taskDiffSentence(opened.task_diff, task.id)}` : ""],
     ["kept_work", keptWorkSection(task.id, opened?.board_refs ?? [], pastEvents)],
-    ["instruction_rework", instructionReworkSection(undelivered, input.verbs.added.includes("hand_conflict_to_human"))],
+    ["instruction_rework", instructionReworkSection(undelivered, input.verbs.has("hand_conflict_to_human"))],
     ["declined_children", declinedChildrenSection(db, undelivered)],
     ["review_instruction_replacement", task.type === "review" ? reviewInstructionReplacementSection(db, task.id, input.spawnedEventId) : ""],
     ["write_target_instructions", writeTargetInstructionsSection(getEvent(db, input.spawnedEventId))],

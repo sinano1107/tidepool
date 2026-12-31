@@ -1834,7 +1834,7 @@ export class ClaudeCodeWorker implements HarnessAdapter {
    *  carried, never re-derived here, so the key is read and the model fallback
    *  is spelled exactly once per pickup. */
   private session(
-    { task, sessionId, workspace, place, agent, verbs, proxied, areaPath, sessionDirs }: SessionPickup,
+    { task, sessionId, workspace, place, agent, verbs, probeAccepted, proxied, areaPath, sessionDirs }: SessionPickup,
     enforcement: SpawnEnforcement,
     routing: ProviderRouting,
     injection: HarnessSession["injection"],
@@ -1882,7 +1882,7 @@ export class ClaudeCodeWorker implements HarnessAdapter {
       },
       injection,
       // ADR 0157 決定2: 委譲先は Agent tool、Workflow tool も実在するので禁止の段落が出る。decompose を伏せた task は分けない(ADR 0247 決定3)
-      doctrine: boardDoctrine({ delegate: "the Agent tool", workflow: true }, verbs),
+      doctrine: boardDoctrine({ delegate: "the Agent tool", workflow: true }, verbs, probeAccepted),
       reviewAllowedCommands: opensReviewCommandAllowlist(task.type) ? (workspace.review_allowed_commands ?? []) : undefined,
       launchForm: ({ limit, prompt }) => {
         const systemPromptFile = join(taskTemp, "system-prompt.txt");

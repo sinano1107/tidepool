@@ -40,7 +40,6 @@ import {
   listPrecedents,
   type MemoryWriteDeps,
   memoryListFilterSchema,
-  memoryRepairKinds,
   memoryScope,
   memoryWriteDeps,
   metaReviewAnnotationSchema,
@@ -79,7 +78,7 @@ import { requiredTextSchema } from "./required-text-schema.js";
 import { nextDescription, packItems, readPosition } from "./response-budget.js";
 import { completeRca, joinMaterialRows, materialStop, proposeFromMaterial, rcaMaterial, rcaMaterialRows, stopMaterialActions } from "./retrospective.js";
 import { type EffectiveAuthority, effectiveAuthority, roleOfTask } from "./role.js";
-import { completeRoutingReview, listAllocations, listRoutingCells, listRoutingShadow, proposeRoutingChange, readRoutingSettings, routingRepairVerbs } from "./routing-review.js";
+import { completeRoutingReview, listAllocations, listRoutingCells, listRoutingShadow, proposeRoutingChange, readRoutingSettings } from "./routing-review.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
 import { COMMITS_NULL } from "./session-commits.js";
 import type { Slot } from "./slot.js";
@@ -87,6 +86,7 @@ import { createStatelessMcpRouter, wrapEveryVerb } from "./stateless-mcp.js";
 import type { SubagentCount } from "./subagent-ledger.js";
 import { type EndingLog, endingLogShape, ITEMS_TO_ANSWER, type ItemToAnswer, logTextSchema, TASK_LOG_VERBS, type TaskLogVerb, taskLogShape } from "./task-log.js";
 import { describeRows } from "./task-log-rows.js";
+import { type BoardVerbs, boardVerbsOf } from "./task-verbs.js";
 import {
   assertEndingLog,
   assertPosable,
@@ -112,7 +112,6 @@ import {
   interviewTargets,
   isRca,
   isRepairType,
-  isSubjectReaderRca,
   issueRepoOf,
   itemsToAnswerOf,
   joinHistory,
@@ -136,7 +135,6 @@ import {
   type TaskType,
   taskCheckoutPath,
   taskHistoryRows,
-  taskVerbSwap,
   type Unstored,
   writeNote,
   writesTaskLog,
@@ -1011,16 +1009,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     surface: "worker",
     taskId: attributedTaskId,
   });
-  // ADR 0122 決定2: meta-review には worker の memory verb を登録せず、主題の専用 verb で置き換える
-  const subject = attributedTaskId === null ? null : metaReviewSubjectOf(deps.db, attributedTaskId); // 自身の列: 問いは「この task は meta-review か」で、行の主題ではない(ADR 0283 決定1)
-  // ADR 0245 決定1・3 / ADR 0253 決定4・5 / ADR 0268 決定2: Interview の木では分解の verb を登録せず、受験者には記憶を書く verb も
-  // 登録せず、root には complete_task の代わりに出題前は出題の、出題済みは採点完了の verb を登録する(同じ task ごとの差し替え)。
-  // 成果が捨てられた task にも分解の verb を登録しない(ADR 0271 決定2)。memory_repair は分解の verb と新規の記憶の書き込みの verb を
-  // 登録せず(ADR 0272 決定3)、routing_repair は基本の面(get_current_task / log_decision / escalate / complete_task)の外の worker の
-  // verb を登録しない(ADR 0279 決定4 —— routing の判断の行を運べば routing の読み口と提案 verb は下で足す)。complete_task の
-  // 代わりに、memory meta-review は complete_memory_review を、routing meta-review は complete_routing_review を、RCA は complete_rca を
-  // 登録する(ADR 0278 決定1)
-  const { withheld, added } = attributedTaskId === null ? { withheld: [], added: [] } : taskVerbSwap(deps.db, attributedTaskId);
+  // ADR 0122 決定2: task ごとの面は boardVerbsOf が言う。session の途中で変わるので要求のたびに引く
+  const verbs = boardVerbsOf(deps.db, attributedTaskId);
   // ADR 0310 決定4: 材料が停止の RCA の verb の文は材料の停止を指す
   const stopRca = attributedTaskId !== null && materialStop(deps.db, attributedTaskId) !== undefined;
   // ADR 0438 決定1: 読み手の持つ節を指す文は、spawn の文面と同じ組み方で節が組まれる読み手にだけ出す。説明は tools/list でしか読まれないので、
@@ -1058,11 +1048,11 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       description: withDefinitions("Fetch the context of the task occupying the slot, reading history from top to bottom " +
         "in chronological order. A decision's children are the tasks registered based on that " +
         "decision. A child_outside_the_decomposition is based on no decomposition decision, " +
-        `such as a repair task from a human objection, ${withheld.includes("escalate") ? "or a " : "this task's own escalation, or a "}` +
+        `such as a repair task from a human objection, ${verbs.has("escalate") ? "this task's own escalation, or a " : "or a "}` +
         "failure question the board raised when a session failed. " +
         "An interrupted_by_limit is an earlier session of the task whose history lists it, cut off by a limit before it finished: limit is usage for a model usage limit, " +
         "and otherwise names a resource: the session reached the limit the board sets on it for one session, and amount_at_that_time is that limit as it was then, which may have changed since; session_records is the records the board keeps of a session, such as its transcript. " +
-        (withheld.includes("note") ? "" : "A note is an open point this task wrote down with the note verb, or how one was answered; notes on another row are the ids of the notes it comes from. ") +
+        (verbs.has("note") ? "A note is an open point this task wrote down with the note verb, or how one was answered; notes on another row are the ids of the notes it comes from. " : "") +
         "Each fact, each decision with its why, each finding with its handling, and each completion with what was checked and what is not_done is a record " +
         "a session wrote when it ended, whether it completed the task or not. repair_instruction is how to fix a finding to repair, on one that no repair task was given. based_on and amends are the ids of the rows a decision rests on or changes. " +
         "commits is the titles of the commits one write to the task's branch put there, one per line, oldest first; one session can leave several such rows; null means the board could not read them. " +
@@ -1143,7 +1133,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       }),
   );
 
-  if (!withheld.includes("list_agents")) server.registerTool(
+  if (verbs.has("list_agents")) server.registerTool(
     "list_agents",
     {
       description: withDefinitions(
@@ -1226,7 +1216,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   };
 
-  if (!withheld.includes("complete_task")) {
+  if (verbs.has("complete_task")) {
     const landing = "Do not describe landing state (push / PR / merge) in these records. The board lands the branch after you complete. ";
     // ADR 0551 決定3: 1回目は引数を見ず、2回目は形の違反も名指しの違反と一緒に全部返すので、呼び出しの schema は何でも受けて完了の検査(checkTaskLog)が見る
     const inputSchema: z.ZodObject = !writesLog
@@ -1283,12 +1273,12 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
 
-  if (!withheld.includes("log_decision")) server.registerTool(
+  if (verbs.has("log_decision")) server.registerTool(
     "log_decision",
     {
       description: "Record an in-authority decision as one log line and keep working. " +
         "The line lands in the human-skimmed decision log. " +
-        `${BOARD_WRITE_LANGUAGE_RULE} ${withheld.includes("escalate") ? authorityScope : BOARD_TERMS.authority.definition}.`,
+        `${BOARD_WRITE_LANGUAGE_RULE} ${verbs.has("escalate") ? BOARD_TERMS.authority.definition : authorityScope}.`,
       inputSchema: { line: requiredTextSchema },
     },
     async ({ line }) =>
@@ -1306,7 +1296,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       }),
   );
 
-  if (!withheld.includes("note")) server.registerTool(
+  if (verbs.has("note")) server.registerTool(
     "note",
     {
       description: "Record an open point of the work, or how one was answered, in a sentence or two, and keep working. " +
@@ -1357,7 +1347,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     registerEndingVerb(name, { description: split, limits: decompositionLimits, terms, inputSchema: decompositionInput }, (input) => splitting(name, input.children, () => input));
   };
 
-  if (!withheld.includes("decompose")) {
+  if (verbs.has("decompose")) {
     registerSplitVerb("decompose", {
       split: "Split the remaining work into child tasks in one decision: records " +
         `${writesLog ? "it" : "the reason"} in the decision log, queues the children in order behind the current task and ahead of the next unrelated one, blocks the ` +
@@ -1370,7 +1360,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     });
   }
 
-  if (added.includes("pose_probe")) {
+  if (verbs.has("pose_probe")) {
     registerFinalVerb(
       "pose_probe",
       {
@@ -1465,7 +1455,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
 
-  if (added.includes("complete_audit")) {
+  if (verbs.has("complete_audit")) {
     registerFinalVerb(
       "complete_audit",
       {
@@ -1481,7 +1471,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
 
-  if (added.includes("complete_memory_review")) {
+  if (verbs.has("complete_memory_review")) {
     registerFinalVerb(
       "complete_memory_review",
       {
@@ -1515,7 +1505,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
 
-  if (added.includes("complete_routing_review")) {
+  if (verbs.has("complete_routing_review")) {
     registerFinalVerb(
       "complete_routing_review",
       {
@@ -1555,7 +1545,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
 
-  if (added.includes("complete_rca")) {
+  if (verbs.has("complete_rca")) {
     registerFinalVerb(
       "complete_rca",
       {
@@ -1573,14 +1563,14 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "The board records one decision line per finding " +
           "and lists its acts from the record: the memory you wrote with propose_from_material from that finding's material" +
           // decompose を伏せた RCA には分解の修理を言わない(ADR 0301 決定5)
-          (withheld.includes("decompose")
-            ? ". "
-            : ", and the repair tasks you filed with decompose (every repair task is listed on every finding; call this once each has settled). ") +
+          (verbs.has("decompose")
+            ? ", and the repair tasks you filed with decompose (every repair task is listed on every finding; call this once each has settled). "
+            : ". ") +
           "Only a finding " +
           "without an act needs no_act: true, and without it the call is refused; on a finding with an act it is harmless and records " +
           "nothing. You may also write an overall completion_report. " +
           BOARD_WRITE_LANGUAGE_RULE,
-        terms: withheld.includes("decompose") ? [] : ["settled"],
+        terms: verbs.has("decompose") ? ["settled"] : [],
         inputSchema: {
           findings: z.array(z.strictObject({ material: z.array(z.number().int()), root_cause: requiredTextSchema, no_act: z.literal(true).optional() })),
           completion_report: z.string().optional(),
@@ -1590,7 +1580,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
 
-  if (added.includes("complete_interview")) {
+  if (verbs.has("complete_interview")) {
     registerFinalVerb(
       "complete_interview",
       {
@@ -1614,7 +1604,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
 
-  if (added.includes("report_broken_probe")) {
+  if (verbs.has("report_broken_probe")) {
     registerFinalVerb(
       "report_broken_probe",
       {
@@ -1635,7 +1625,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
 
-  if (added.includes("hand_conflict_to_human")) {
+  if (verbs.has("hand_conflict_to_human")) {
     registerEndingVerb(
       "hand_conflict_to_human",
       {
@@ -1669,7 +1659,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
 
-  if (!withheld.includes("escalate")) registerEndingVerb(
+  if (verbs.has("escalate")) registerEndingVerb(
     "escalate",
     {
       description: "Escalate a decision outside your authority (or an execution dead end): " +
@@ -1838,7 +1828,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
 
-  if (!withheld.includes("declare_premise_breach")) {
+  if (verbs.has("declare_premise_breach")) {
     registerEndingVerb(
       "declare_premise_breach",
       {
@@ -1861,7 +1851,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
 
-  if (!withheld.includes("continue_decomposition")) {
+  if (verbs.has("continue_decomposition")) {
     registerEndingVerb(
       "continue_decomposition",
       {
@@ -1882,7 +1872,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
 
-  if (!withheld.includes("redecompose")) {
+  if (verbs.has("redecompose")) {
     registerSplitVerb("redecompose", {
       split: "Answer a child's premise breach by replacing your decomposition decision in one step: " +
         "cancels every unsettled child of the breached decision (done children stay), then " +
@@ -1899,7 +1889,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   const writerRoot = attributedTaskId !== null && getTask(deps.db, attributedTaskId)?.parent_id != null ? "parent" : "self";
   const workerSight = `It ${unapprovedSight(writerRoot)}.`;
 
-  if (subject === null && !withheld.includes("record_knowledge")) {
+  if (verbs.has("record_knowledge")) {
     server.registerTool(
       "record_knowledge",
       {
@@ -1908,7 +1898,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           `instead of rediscovering it. ${workerSight} You cannot edit or ` +
           "withdraw it. path is a \"/\"-separated hierarchy (e.g. build/tests). When you open a new branch, " +
           "define it first with define_memory_branch. source is exactly " +
-          `one of {event_id} (a board event id, such as one ${(["log_decision", "note"] as const).filter((verb) => !withheld.includes(verb)).join(" or ")} returned) or {commit} ` +
+          `one of {event_id} (a board event id, such as one ${(["log_decision", "note"] as const).filter((verb) => verbs.has(verb)).join(" or ")} returned) or {commit} ` +
           "(a commit hash from this workspace's repository or your task branch). " +
           BOARD_WRITE_LANGUAGE_RULE,
         // the schema stays permissive: the exactly-one-source invariant is
@@ -1938,8 +1928,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
 
-  // ADR 0438 決定1: 床が拒む読み手からは伏せる(taskVerbSwap)ので、説明は「review だけ」と言い直さない
-  if (!withheld.includes("propose_from_material")) server.registerTool(
+  // ADR 0438 決定1: 床が拒む読み手からは伏せる(boardVerbsOf)ので、説明は「review だけ」と言い直さない
+  if (verbs.has("propose_from_material")) server.registerTool(
     "propose_from_material",
     {
       description: withDefinitions((stopRca
@@ -1964,7 +1954,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       runVerb(deps, attributedTaskId, "propose_from_material", (task) => proposeFromMaterial(deps.db, task.id, input, deps, attributedActorId(deps, task), deps.clock.now(), memoryWriteDeps(currentDeclarations(deps)))),
   );
 
-  if (!withheld.includes("read_task_log")) server.registerTool(
+  if (verbs.has("read_task_log")) server.registerTool(
     "read_task_log",
     {
       description: "Read the task log of the task that wrote a commit of this workspace: what its worker found out, what it decided and why, the problems it saw, and its result. " +
@@ -2006,13 +1996,18 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       }),
   );
 
-  // ADR 0273 決定2・9: interview の root は routing の読み口と、根拠があれば根拠の history の読み口を持つ
-  if (added.includes("list_routing_shadow")) {
-    const run = slotRun(deps, attributedTaskId);
-    registerPrecedentRead(server, deps, run);
-    registerRoutingReads(server, deps, run);
-  }
-  if (added.includes("read_evidence_history")) {
+  // 主題の verb は組ごとに登録し、組が集合にあるかは代表の1本で見る。meta-review の呼び出しは主題の門を持ち(ADR 0122 決定2)、ほかの読み手(slotRun)の門は domain が持つ
+  const subject = attributed?.meta_review_subject ?? null; // 自身の列: 問いは「この task は meta-review か」で、行の主題ではない(ADR 0283 決定1)
+  const run = subject === null ? slotRun(deps, attributedTaskId) : metaReviewRun(deps, attributedTaskId, subject);
+  const side = attributed?.type === "memory_repair" ? memoryRepairSide(verbs) : META_REVIEW_SIDE;
+  if (verbs.has("list_precedents")) registerPrecedentRead(server, deps, run);
+  if (verbs.has("read_memory_entries")) registerMemoryEntriesRead(server, deps, run);
+  if (verbs.has("list_memory_candidates")) registerMemoryMetaReviewVerbs(server, deps, run, side);
+  if (verbs.has("move_memory")) registerMemoryMoves(server, deps, run, side);
+  if (verbs.has("restore_memory")) registerMemoryRepairVerbs(server, deps, attributedTaskId, run);
+  if (verbs.has("list_routing_shadow")) registerRoutingReads(server, deps, run);
+  if (verbs.has("propose_routing_change")) registerRoutingMetaReviewVerbs(server, deps, run);
+  if (verbs.has("read_evidence_history")) {
     server.registerTool(
       "read_evidence_history",
       {
@@ -2036,24 +2031,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
 
-  if (subject !== null) {
-    registerMetaReviewVerbs(server, deps, attributedTaskId, subject);
-    return server;
-  }
-  // ADR 0252 決定4 / ADR 0272 決定3: 記憶の修理 verb は memory_repair の type で足す
-  if (attributedTaskId !== null && getTask(deps.db, attributedTaskId)?.type === "memory_repair") registerMemoryRepairVerbs(server, deps, attributedTaskId);
-  // ADR 0279 決定4 / ADR 0283 決定3: routing の判断の行を運ぶ routing_repair は routing の読み口と提案 verb と指針の節の id 読みを足す
-  // (対象の門は domain が持つ)
-  if (attributedTaskId !== null && routingRepairVerbs(deps.db, attributedTaskId).length > 0) {
-    const run = slotRun(deps, attributedTaskId);
-    registerPrecedentRead(server, deps, run);
-    registerMemoryEntriesRead(server, deps, run);
-    registerRoutingMetaReviewVerbs(server, deps, run);
-  }
-  // ADR 0283 追記1: 行の主題を持つ RCA も親の主題の読み手で、指針の節の id 読みを持つ
-  if (attributedTaskId !== null && isSubjectReaderRca(deps.db, attributedTaskId)) registerMemoryEntriesRead(server, deps, slotRun(deps, attributedTaskId));
-
-  if (!withheld.includes("define_memory_branch")) {
+  if (verbs.has("define_memory_branch")) {
     server.registerTool(
       "define_memory_branch",
       {
@@ -2088,7 +2066,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   // (Precedent の memory マーカーの結合キー)。
   const reader = (task: Task) => ({ taskId: task.id, scope: memoryScope(deps, task), agent: attributedActorId(deps, task) });
 
-  if (!withheld.includes("browse_memory")) server.registerTool(
+  if (verbs.has("browse_memory")) server.registerTool(
     "browse_memory",
     {
       description:
@@ -2103,7 +2081,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     async (input) => runVerb(deps, attributedTaskId, "browse_memory", (task) => browseMemory(deps.db, currentDeclarations(deps), reader(task), input, deps.clock.now())),
   );
 
-  if (!withheld.includes("search_memory")) server.registerTool(
+  if (verbs.has("search_memory")) server.registerTool(
     "search_memory",
     {
       description:
@@ -2117,7 +2095,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     async (input) => runVerb(deps, attributedTaskId, "search_memory", (task) => searchMemory(deps.db, currentDeclarations(deps), reader(task), input, deps.clock.now())),
   );
 
-  if (!withheld.includes("read_memory")) server.registerTool(
+  if (verbs.has("read_memory")) server.registerTool(
     "read_memory",
     {
       description: withDefinitions(`Read memory entries by id: text, path, and source. source_kind says who vouches for it: ${SOURCE_KIND_MEANINGS} — weigh it. ` +
@@ -2156,18 +2134,15 @@ function memoryRepairReach({ writes, judgments }: { writes: boolean; judgments: 
   );
 }
 
-/** 記憶の修理子の verb(ADR 0252 決定4 / ADR 0279 決定3 / ADR 0281): 運ぶ行の種類で組を登録する —— 同じ操作の verb は meta-review と
- *  1つの tool で、対象の範囲と門は domain が呼び出し時に持つ。 */
-function registerMemoryRepairVerbs(server: McpServer, deps: McpDeps, attributedTaskId: string): void {
-  const kinds = memoryRepairKinds(deps.db, attributedTaskId);
-  const run = slotRun(deps, attributedTaskId);
-  const side: MemoryWriteSide = { activity: "worker_verb", reach: memoryRepairReach(kinds), judges: kinds.judgments };
-  if (kinds.judgments) {
-    registerPrecedentRead(server, deps, run);
-    registerMemoryMetaReviewVerbs(server, deps, run, side);
-  } else registerMemoryMoves(server, deps, run, side);
-  if (kinds.reads) registerMemoryEntriesRead(server, deps, run);
-  if (!kinds.writes) return;
+/** 記憶の修理子の書き手の側: 射程の文と、判断の側の verb を持つかは、運ぶ行の種類で決まる verb の集合から読む。 */
+function memoryRepairSide(verbs: BoardVerbs): MemoryWriteSide {
+  const judgments = verbs.has("define_memory");
+  return { activity: "worker_verb", reach: memoryRepairReach({ writes: verbs.has("restore_memory"), judgments }), judges: judgments };
+}
+
+/** 書き込みの行を運ぶ記憶の修理子だけの verb(ADR 0252 決定4 / ADR 0281)—— meta-review と同じ操作の verb は共有の tool で、対象の範囲と門は domain が
+ *  呼び出し時に持つ。 */
+function registerMemoryRepairVerbs(server: McpServer, deps: McpDeps, attributedTaskId: string | null, run: MetaReviewRun): void {
   const scope =
     "These repair verbs take only the entries the objected memory writes in your purpose created, invalidated or moved, and the copies those were moved to since. ";
 
@@ -2226,26 +2201,21 @@ function registeredScope(deps: McpDeps, scope: string | null): string | null {
 }
 
 type MetaReviewRun = (name: string, verb: (reader: { taskId: string; agent: string }, now: Date) => unknown) => ReturnType<typeof runVerb>;
-/** 主題の門を持たない読み手(interview の root・修理子)の run: slot の task と走る agent で verb を呼ぶ。 */
+/** 主題の門を持たない読み手(interview の root・主題の修理子・行の主題を持つ RCA)の run: slot の task と走る agent で verb を呼ぶ。 */
 const slotRun =
   (deps: McpDeps, taskId: string | null): MetaReviewRun =>
   (name, verb) =>
     runVerb(deps, taskId, name, (task) => verb({ taskId: task.id, agent: attributedActorId(deps, task) }, deps.clock.now()));
 
-/** meta-review の主題の専用 verb(issue #619・#917 / ADR 0120 決定2・ADR 0122)。tool 一覧は権限の境界ではないので、
- *  呼び出し時の門も持つ。Precedent の読み口は両主題で共有する。 */
-function registerMetaReviewVerbs(server: McpServer, deps: McpDeps, attributedTaskId: string | null, subject: MetaReviewSubject): void {
-  const run: MetaReviewRun = (name, verb) =>
+/** meta-review の run(issue #619・#917 / ADR 0120 決定2・ADR 0122)。tool 一覧は権限の境界ではないので、呼び出し時の主題の門も持つ。 */
+const metaReviewRun =
+  (deps: McpDeps, attributedTaskId: string | null, subject: MetaReviewSubject): MetaReviewRun =>
+  (name, verb) =>
     runVerb(deps, attributedTaskId, name, (task) => {
       // 自身の列: 問いは「この task は meta-review か」で、行の主題ではない(ADR 0283 決定1)
       if (metaReviewSubjectOf(deps.db, task.id) !== subject) throw new DomainError(`${subject} meta-review verbs are only for a ${subject} meta-review task`);
       return verb({ taskId: task.id, agent: attributedActorId(deps, task) }, deps.clock.now());
     });
-  registerPrecedentRead(server, deps, run);
-  registerMemoryEntriesRead(server, deps, run);
-  if (subject === "memory") registerMemoryMetaReviewVerbs(server, deps, run);
-  else registerRoutingMetaReviewVerbs(server, deps, run);
-}
 
 /** 指針の節の id 読み: 両主題の meta-review と、親の主題の読み手である主題の修理子(memory_repair / routing_repair)と行の主題を持つ RCA が持つ
  *  (ADR 0279 決定2 / ADR 0283 決定3・追記1 —— 指針の節はどれにも注入され、その本文はこれで読む)。 */
@@ -2329,10 +2299,8 @@ function registerRoutingReads(server: McpServer, deps: McpDeps, run: MetaReviewR
   );
 }
 
-/** 主題 routing の読み口(issue #917 / spec #916 C)。集計はドメイン層(routing-review.ts)。 */
+/** routing_repair も持つ、主題 routing の残りの読み口と提案 verb(issue #917 / spec #916 C)。集計はドメイン層(routing-review.ts)。 */
 function registerRoutingMetaReviewVerbs(server: McpServer, deps: McpDeps, run: MetaReviewRun): void {
-  registerRoutingReads(server, deps, run);
-
   server.registerTool(
     "list_routing_cells",
     {
@@ -2449,7 +2417,7 @@ const META_REVIEW_SIDE: MemoryWriteSide = { activity: "meta_review", reach: "", 
 const memoryScopeSchema = requiredTextSchema.nullable().describe("A registry workspace name, or null for the whole board.");
 
 /** 主題 memory の専用 verb(issue #619)。判断の行を運ぶ記憶の修理子も同じ組を持つ(ADR 0279 決定3)。 */
-function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: MetaReviewRun, side = META_REVIEW_SIDE): void {
+function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: MetaReviewRun, side: MemoryWriteSide): void {
   const author = (reader: { agent: string }) => ({ activity: side.activity, name: reader.agent });
   // ADR 0438 決定3: meta-review を名指すのは修理子の射程の文(side.reach)だけ
   const reachTerms = /meta-review/.test(side.reach) ? (["metaReview"] as const) : [];
@@ -2581,8 +2549,6 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
     async (input) =>
       run("fold_memory", (reader, now) => foldMemory(deps.db, memoryWriteDeps(currentDeclarations(deps)), reader.taskId, { ...input, scope: input.scope && registeredScope(deps, input.scope), author: author(reader) }, "worker", now)),
   );
-
-  registerMemoryMoves(server, deps, run, side);
 
   server.registerTool(
     "propose_memory_change",

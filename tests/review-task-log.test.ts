@@ -3,6 +3,7 @@ import { completionDeclarationOf } from "../src/completion-declaration.js";
 import { type Db, openDb } from "../src/db.js";
 import { latestEventOfTask, listEvents, taskDecisionLog } from "../src/events.js";
 import { type FindingRecord, ITEMS_TO_ANSWER, type TaskLogVerb } from "../src/task-log.js";
+import { boardVerbsOf } from "../src/task-verbs.js";
 import {
   assertEndingLog,
   cancelTaskDirectly,
@@ -19,8 +20,8 @@ import {
   repairDecomposition,
   type Task,
   taskHistoryRows,
-  taskVerbSwap,
 } from "../src/tasks.js";
+import { baseVerbs } from "./base-verbs.js";
 import {
   abandonRepair,
   answerQuestionViaWebui,
@@ -102,7 +103,7 @@ it("統合レビューも人間が立てた review 子も complete_task で完�
   const { db, review, humanReview } = reviewed();
 
   // 起草 verb は RCA にだけ見える(ADR 0438 決定1)
-  for (const task of [review, humanReview]) expect(taskVerbSwap(db, task.id)).toEqual({ withheld: ["propose_from_material", "log_decision"], added: [] });
+  for (const task of [review, humanReview]) expect(boardVerbsOf(db, task.id)).toEqual(baseVerbs(["propose_from_material", "log_decision"]));
 });
 
 const REPAIR = { finding: "the parser drops tabs", handling: "repair", repair_instruction: "src/parse.ts: keep a tab inside a quoted field" };
@@ -151,7 +152,7 @@ it("修理子の無いレビューが「直すものが無い」と答えて完�
 it("成果が捨てられて分解の verb を持たないレビューは「はい」のまま完了でき、直す扱いは選べず、受理の値は repair_not_completed(ADR 0551 決定6 / ADR 0301)", () => {
   const { db, work, review } = reviewed();
   endLandingByWorkspaceDeletion(db, work.id, "reef", NOW);
-  expect(taskVerbSwap(db, review.id).withheld).toEqual(expect.arrayContaining(["decompose", "redecompose"]));
+  expect([...boardVerbsOf(db, review.id)].filter((verb) => verb === "decompose" || verb === "redecompose")).toEqual([]);
 
   const nowhere = "this review can file no repair, because its result has nowhere to go. Choose tracked and say where, or left.";
   expect(violations(() => complete(db, review, { needs_repair: "yes", findings: [{ finding: "a", handling: "repair" }, { finding: "b", handling: "left", reason: "r" }] }))).toEqual([`- findings[0].handling: ${nowhere}`]);

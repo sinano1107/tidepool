@@ -18,7 +18,8 @@ import { canonicalHarness, type Harness, type Registry, type RegistrySource } fr
 import { loadRegistryOrStop, RegistryUnreadableError } from "./registry-unreadable.js";
 import { closeSessionActions, removeSessionDir } from "./session-close.js";
 import type { MissingSkills } from "./skill-injection.js";
-import { type PickupStopped, resolveTaskAgent, type Task, type TaskVerbSwap, taskVerbSwap } from "./tasks.js";
+import { type BoardVerbs, boardVerbsOf } from "./task-verbs.js";
+import { type PickupStopped, probeAccepted, resolveTaskAgent, type Task } from "./tasks.js";
 import { liveSession, type TeardownAction } from "./teardown.js";
 import { promptInput, type RecordContainerError, recordSession, type Transcript, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
 import { settleFailure } from "./unattended-failure.js";
@@ -104,7 +105,9 @@ export interface SessionPickup {
   agent: ResolvedAgent;
   setting: ExecutionSetting;
   /** 検査と spawn が同じ設定を使うので、verb の面は検査より先に決まっている(ADR 0259 決定3)。 */
-  verbs: TaskVerbSwap;
+  verbs: BoardVerbs;
+  /** interview の root の出題が監査に受理されたか —— doctrine だけが読む。 */
+  probeAccepted: boolean;
   github: ReturnType<typeof githubVerbSurface>;
   proxied: readonly ProxiedGrant[];
   /** 名前を今の registry で引き直す(ADR 0378 決定7)。registry が読めなければ、止まりを立てて投げる。 */
@@ -346,7 +349,8 @@ export class WorkerSessions implements WorkerAdapter {
       place,
       agent,
       setting,
-      verbs: taskVerbSwap(db, task.id),
+      verbs: boardVerbsOf(db, task.id),
+      probeAccepted: probeAccepted(db, task.id),
       // ADR 0450 決定2: MCP の面と同じ材料で引き、伏せた事実は spawn の記録に残す
       github: githubVerbSurface(db, task, { requested: agent.definition.githubOperations, profile: agent.profile, workspace, identity: this.board.githubIdentity === true }),
       proxied: proxiedMcpSurface(db, task, { requested: agent.definition.mcp, profile: agent.profile, servers: registry.proxiedServers, endpoints }),

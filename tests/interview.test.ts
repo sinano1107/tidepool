@@ -10,11 +10,12 @@ import { taskIdsAwaitingLanding, taskIdsAwaitingLandingInWorkspace } from "../sr
 import type { Provider } from "../src/provider.js";
 import { quarantineStops, registerQuarantine, tableRowEffortValue, tableRowValue, workspaceContainmentValue } from "../src/quarantine.js";
 import { executionWaits } from "../src/scheduler.js";
-import { abandonConsequence, cancelTaskDirectly, completeAudit, completeInterview, completeTask, countUnsettledTasksReferencing, declarePremiseBreach, escalateTask, getRegistrant, getTask, type InterviewFields, interviewFields, interviewTargets, listBoard, listChildren, listExaminees, logDecision, nextSlotTask, openedPlaceNames, pickupTask, poseProbe, presentTask, recordTaskLog, redecompose, registerFailureQuestion, registerTask, reportBrokenProbe, reportCompletion, resolveTaskAgent, retryInterviewRoot, type Task, taskHistoryRows, taskVerbSwap, unrowedTarget, whyNoReturnDestination } from "../src/tasks.js";
+import { boardVerbsOf } from "../src/task-verbs.js";
+import { abandonConsequence, cancelTaskDirectly, completeAudit, completeInterview, completeTask, countUnsettledTasksReferencing, declarePremiseBreach, escalateTask, getRegistrant, getTask, type InterviewFields, interviewFields, interviewTargets, listBoard, listChildren, listExaminees, logDecision, nextSlotTask, openedPlaceNames, pickupTask, poseProbe, presentTask, recordTaskLog, redecompose, registerFailureQuestion, registerTask, reportBrokenProbe, reportCompletion, resolveTaskAgent, retryInterviewRoot, type Task, taskHistoryRows, unrowedTarget, whyNoReturnDestination } from "../src/tasks.js";
 import { tierIdOf, tierNameOf, tierNames } from "../src/tier.js";
 import { commitTriage, entryObjections, listLog, raiseObjection, startTriage } from "../src/triage.js";
-
 import { whyAssigneeCannotTake, whyReviewDesignationIsInert, whyReviewFlagIsInert } from "../src/webui-rules.js";
+import { baseVerbs } from "./base-verbs.js";
 import { answerQuestionViaWebui, decomposeTaskViaWorker, failureQuestion, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, POSED_HEAD, poseAccepted, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 // Interview(GLOSSARY.md「Interview」/ ADR 0199)の domain 層の振る舞い。盤面境界の写像は interview-boundary.test.ts。
@@ -134,14 +135,11 @@ it("受験者は分解できない —— agent の decompose も人間の扉も
 
 it("受験者は分解の verb と記憶を書く verb を伏せ、root の verb の一覧は出題の前後で変わらない(ADR 0245 決定1 / ADR 0268 決定2 / ADR 0273 決定2。root の一覧そのものは interview-boundary.test.ts の tools/list)", () => {
   const { db, root } = registerInterview();
-  const verbs = () => {
-    const { withheld, added } = taskVerbSwap(db, root.id);
-    return { withheld, added };
-  };
+  const verbs = () => boardVerbsOf(db, root.id);
   const before = verbs();
   const [child] = poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD);
   expect(verbs()).toEqual(before);
-  expect(taskVerbSwap(db, child!.id)).toEqual({ withheld: ["decompose", "redecompose", "record_knowledge", "define_memory_branch", "read_task_log", "propose_from_material", "log_decision"], added: [] });
+  expect(boardVerbsOf(db, child!.id)).toEqual(baseVerbs(["decompose", "redecompose", "record_knowledge", "define_memory_branch", "read_task_log", "propose_from_material", "log_decision"]));
 });
 
 it("Interview の root は作り直せない —— 出題済みの root の redecompose は拒まれ、受験者は cancel されず何も登録されない(ADR 0245 決定3)", () => {
@@ -226,7 +224,7 @@ it("Interview でない task は、子を全部 abandon されて起きたあと
     { id: child!.id, status: "cancelled" },
     { id: again!.id, status: "todo" },
   ]);
-  expect(taskVerbSwap(db, plain.id)).toEqual({ withheld: ["propose_from_material", "log_decision"], added: [] });
+  expect(boardVerbsOf(db, plain.id)).toEqual(baseVerbs(["propose_from_material", "log_decision"]));
 });
 
 /** 対象2つの Interview の root が出題し、対象ごとの受験者2人が立つ。 */
@@ -895,10 +893,12 @@ it("出題は監査 review を root の付帯子として盤面名義で立て(a
   expect(getRegistrant(db, audit.id)).toBe(BOARD_ACTOR_ID);
   expect(presentTask(db, getTask(db, root.id)!)).toMatchObject({ status: "blocked", interview_waiting: "audit" });
   expect(nextSlotTask(db)?.id).toBe(audit.id);
-  expect(taskVerbSwap(db, audit.id)).toEqual({
-    withheld: ["complete_task", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "list_agents", "read_task_log", "propose_from_material", "note"],
-    added: ["complete_audit"],
-  });
+  expect(boardVerbsOf(db, audit.id)).toEqual(
+    baseVerbs(
+      ["complete_task", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "list_agents", "read_task_log", "propose_from_material", "note"],
+      ["complete_audit"],
+    ),
+  );
   audited(db, audit, "accepted");
   expect(presentTask(db, getTask(db, root.id)!)).toMatchObject({ status: "blocked", interview_waiting: "examinees" });
 });
@@ -1129,7 +1129,7 @@ it("root の retry は、監査の下の RCA と RCA が立てた escalate の q
 
 it("Interview の root の下の RCA は worker の decompose でも人間の decompose でも分けられず、何も登録されない —— 分解の verb も見えない(#2505 測定 D / ADR 0301 決定3)", () => {
   const { db, rootRca, auditRca } = interviewTree();
-  for (const rca of [rootRca, auditRca]) expect(taskVerbSwap(db, rca.id)).toEqual({ withheld: ["decompose", "redecompose", "complete_task", "note"], added: ["complete_rca"] });
+  for (const rca of [rootRca, auditRca]) expect(boardVerbsOf(db, rca.id)).toEqual(baseVerbs(["decompose", "redecompose", "complete_task", "note"], ["complete_rca"]));
   const split = { reason: "fix the rubric", children: [CHILD] };
   expect(() => decomposeTaskViaWorker(db, rootRca, split, "fugu", new Date(2))).toThrow(/root is an Interview/);
   expect(() => humanDecomposeTaskViaWebui(db, rootRca, split, new Date(2))).toThrow(/root is an Interview/);

@@ -116,7 +116,7 @@ it("propose_from_material の説明は、段の定義の置き場の規則を段
   }
 });
 
-it("taskVerbSwap が伏せた propose_from_material は tools/list に出ず、伏せない読み手(RCA)には出る(どの読み手が伏せるかは domain 層 —— tests/propose-from-material.test.ts、ADR 0438 決定1)", async () => {
+it("boardVerbsOf が伏せた propose_from_material は tools/list に出ず、伏せない読み手(RCA)には出る(どの読み手が伏せるかは domain 層 —— tests/propose-from-material.test.ts、ADR 0438 決定1)", async () => {
   t = await bootTidepool({ workspace: charts });
   const work = registerTask(t.db, { type: "work", title: "w", purpose: "p", completion_criteria: "c", workspace: "charts" }, t.clock.now(), ...HUMAN_WEBUI);
   const rca = auditorRcaOn(t.db, work, t.clock.now());

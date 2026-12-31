@@ -30,6 +30,7 @@ import { workbenchPath } from "../src/workbench.js";
 import type { WorkerExitClassification } from "../src/worker.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { announcePublishedRepo, assertRememberedRepo, withRememberedRepoCheck } from "../src/workspace.js";
+import { baseVerbs } from "./base-verbs.js";
 import { stubBoardNode } from "./board-node-path.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
@@ -2088,7 +2089,7 @@ describe("CodexWorker (ADR 0098)", () => {
     t = await bootTidepool();
     const client = await mcpClient(t.mcpBaseUrl, register(t.db).id);
     try {
-      // 片方は BOARD_VERBS の並び、片方は registerTool の順。どちらの順序も意味を持たない
+      // 片方は集合の並び、片方は registerTool の順。どちらの順序も意味を持たない
       const surface = (await client.listTools()).tools.map((tool) => tool.name).sort();
       expect(enabledTools(f.process.calls[0]!.args).sort()).toEqual(surface);
       // ADR 0467 決定3: 直接呼びの応答の上限も同じ集合にだけ —— この task で伏せた verb には付かない
@@ -2260,7 +2261,7 @@ describe("CodexWorker (ADR 0098)", () => {
     const developer = boardText(f.process.calls[0]!.args);
     const doctrine = developer.slice(developer.indexOf("## Board doctrine"), developer.indexOf("## Rules of the road"));
     // 文面そのものは tests/board-prose.test.ts が固定する。ここは Codex の語の配線と末尾の1文だけ
-    expect(doctrine).toContain(boardDoctrine({ delegate: "a subagent", workflow: false }, { withheld: [], added: [] }));
+    expect(doctrine).toContain(boardDoctrine({ delegate: "a subagent", workflow: false }, baseVerbs(), false));
     expect(developer).not.toContain("Workflow");
     expect(developer).toContain('Spawn subagents with fork_turns: "none"; this session keeps no rollout, so forking the parent thread\'s history always fails.');
   });
@@ -2270,19 +2271,19 @@ describe("CodexWorker (ADR 0098)", () => {
     await f.start(pinnedChild(f.db));
     const developer = boardText(f.process.calls[0]!.args);
     // 文面そのものは tests/board-prose.test.ts が固定する。ここは task ごとの verb の差し替えの配線だけ
-    expect(developer).toContain(boardDoctrine({ delegate: "a subagent", workflow: false }, { withheld: ["decompose", "redecompose", "record_knowledge", "define_memory_branch"], added: [] }));
+    expect(developer).toContain(boardDoctrine({ delegate: "a subagent", workflow: false }, baseVerbs(["decompose", "redecompose", "record_knowledge", "define_memory_branch"]), false));
   });
 
   it("出題前の Interview の root の user turn の盤面部分には、pose_probe を足した verb の差し替えの doctrine が載る(ADR 0253 決定5)", async () => {
     const f = await fixture();
     await f.start(interviewRoot(f.db));
-    expect(boardText(f.process.calls[0]!.args)).toContain(boardDoctrine({ delegate: "a subagent", workflow: false }, { withheld: ["decompose", "redecompose", "complete_task"], added: ["pose_probe"] }));
+    expect(boardText(f.process.calls[0]!.args)).toContain(boardDoctrine({ delegate: "a subagent", workflow: false }, baseVerbs(["decompose", "redecompose", "complete_task"], ["pose_probe"]), false));
   });
 
   it("出題済みの Interview の root の user turn の盤面部分には、分けない doctrine が載り decompose を指す文は載らない(ADR 0247 決定3)", async () => {
     const f = await fixture();
     await f.start(posedInterviewRoot(f.db));
-    expect(boardText(f.process.calls[0]!.args)).toContain(boardDoctrine({ delegate: "a subagent", workflow: false }, { withheld: ["decompose", "redecompose", "complete_task"], added: ["complete_interview", "report_broken_probe"] }));
+    expect(boardText(f.process.calls[0]!.args)).toContain(boardDoctrine({ delegate: "a subagent", workflow: false }, baseVerbs(["decompose", "redecompose", "complete_task"], ["pose_probe", "complete_interview", "report_broken_probe"]), true));
   });
 
   it("Codex の review には、workspace に前置があってもコマンドの許可リストを並べない —— Codex にはコマンドの層が無い(ADR 0490 決定7)", async () => {

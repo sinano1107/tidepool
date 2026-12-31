@@ -54,6 +54,7 @@ import { startWatchdog } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import { type WorkerExitClassification, workerBaseEnv, writeAgentGitConfig } from "../src/worker.js";
 import { workspaceNeedsHuman } from "../src/workspace.js";
+import { baseVerbs } from "./base-verbs.js";
 import { stubBoardNode } from "./board-node-path.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
@@ -954,7 +955,7 @@ describe("ClaudeCodeWorker", () => {
     await vi.waitFor(() => expect(calls).toHaveLength(1));
     const args = calls[0]!.args;
     const systemPrompt = systemText(args);
-    expect(systemPrompt).toContain(boardDoctrine({ delegate: "the Agent tool", workflow: true }, { withheld: ["decompose", "redecompose", "record_knowledge", "define_memory_branch"], added: [] }));
+    expect(systemPrompt).toContain(boardDoctrine({ delegate: "the Agent tool", workflow: true }, baseVerbs(["decompose", "redecompose", "record_knowledge", "define_memory_branch"]), false));
   });
 
   it("出題前の Interview の root の system prompt には、pose_probe を足した verb の差し替えの doctrine が載る(ADR 0253 決定5)", async () => {
@@ -967,7 +968,7 @@ describe("ClaudeCodeWorker", () => {
     await vi.waitFor(() => expect(calls).toHaveLength(1));
     const args = calls[0]!.args;
     // 文面そのものは tests/board-prose.test.ts が固定する。ここは task ごとの verb の差し替えの配線だけ
-    expect(systemText(args)).toContain(boardDoctrine({ delegate: "the Agent tool", workflow: true }, { withheld: ["decompose", "redecompose", "complete_task"], added: ["pose_probe"] }));
+    expect(systemText(args)).toContain(boardDoctrine({ delegate: "the Agent tool", workflow: true }, baseVerbs(["decompose", "redecompose", "complete_task"], ["pose_probe"]), false));
   });
 
   it("出題済みの Interview の root の system prompt には、分けない doctrine が載り decompose を指す文は載らない(ADR 0247 決定3)", async () => {
@@ -980,7 +981,7 @@ describe("ClaudeCodeWorker", () => {
     worker.start(root, sessionId(db, root.id), setting(root));
     await vi.waitFor(() => expect(calls).toHaveLength(1));
     const args = calls[0]!.args;
-    expect(systemText(args)).toContain(boardDoctrine({ delegate: "the Agent tool", workflow: true }, { withheld: ["decompose", "redecompose", "complete_task"], added: ["complete_interview", "report_broken_probe"] }));
+    expect(systemText(args)).toContain(boardDoctrine({ delegate: "the Agent tool", workflow: true }, baseVerbs(["decompose", "redecompose", "complete_task"], ["pose_probe", "complete_interview", "report_broken_probe"]), true));
   });
 
   // ADR 0017: agent 定義ファイルは専門性のみを運び、ワーカープロトコル(rules
