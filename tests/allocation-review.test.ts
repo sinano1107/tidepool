@@ -6,12 +6,13 @@ import { CliAuthError, RowRefusalError } from "../src/cli-auth.js";
 import { openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { applyExecutionSettingsChange } from "../src/execution-setting.js";
+import { setHumanShare } from "../src/human-share.js";
 import { refireRetrospectiveCalls } from "../src/retrospective.js";
 import { cancelTaskDirectly, completeTask, getTask, listChildren, recordTaskLog, registerTask } from "../src/tasks.js";
 import { reportProviderUsage } from "../src/throttle.js";
 import { tierIdOf } from "../src/tier.js";
 import { BOARD_CALL_USAGE, FakeAllocationClient, noRetrospectiveCalls } from "./fakes.js";
-import { api, bootTidepool, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, mcpClient, nextPoll, QUIET_EXIT, questions, REVIEW_COMPLETION, reviewCompletion, WORKER_SPAWNED as spawned, type Tidepool, WORK_COMPLETION } from "./harness.js";
+import { api, bootTidepool, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, mcpClient, nextPoll, QUIET_EXIT, questions, queueWork, REVIEW_COMPLETION, reviewCompletion, WORKER_SPAWNED as spawned, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -461,6 +462,28 @@ it("Board call の model の窓が閉じている間は client を呼ばず何�
   await nextPoll(t);
 
   expect(await annotations(t, task.id)).toHaveLength(1);
+});
+
+it("queue の skipped と振り返り Board call の門は、起きる時刻の線の同じ上限で答える", async () => {
+  const allocationClient = new FakeAllocationClient();
+  t = await bootTidepool({ allocationClient });
+  const { review } = await reviewedWork(t);
+  // 盤面の 10:00(Asia/Tokyo)は Quiet hours の中。session は 09:00〜14:00 で、今の線は 0%、起きる 12:00 の線は 40%(どちらも既定オフセット 20 込み)
+  await api(t.baseUrl, "POST", "/api/settings/quiet-hours", { start: "09:00", end: "12:00" });
+  const waiting = queueWork(t, "waiting");
+  const now = t.clock.now();
+  const windows = [{ window: "session", model: null, usedPercent: 40, durationMs: 5 * HOUR, resetsAt: new Date(now.getTime() + 4 * HOUR) }];
+  reportProviderUsage(t.db, { provider: "anthropic", status: "observed", plan: null, cliVersion: null, observedAt: now, windows });
+  completeReviewByHand(t, review.id);
+  const answers = async () => {
+    const { tasks, providerUsage } = (await api(t.baseUrl, "GET", "/api/queue")).json;
+    await nextPoll(t);
+    return { row: tasks.find((row: { id: string }) => row.id === waiting.id).status, calls: allocationClient.calls.length, window: providerUsage[0].windows[0] };
+  };
+
+  expect(await answers()).toMatchObject({ row: "skipped", calls: 0, window: { limit: 0, limitUntil: null } });
+  setHumanShare(t.db, { provider: "anthropic", window: "session", kept: "awake" }, "webui", new Date(0));
+  expect(await answers()).toMatchObject({ row: "todo", calls: 1, window: { limit: 40, limitUntil: new Date(now.getTime() + 2 * HOUR).toISOString() } });
 });
 
 it("被レビュー task に worker session の記録が無ければ client を呼ばず何も書かない(1時間後の tick でも)", async () => {

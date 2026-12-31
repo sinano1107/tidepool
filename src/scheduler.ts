@@ -294,9 +294,7 @@ const pickupProviderUsage = ({ provider, status, observedAt, reason }: ProviderU
 });
 
 /** ADR 0008: usage only matters at the moment of a pickup decision — a fresh
- *  read every time there is a candidate, never a background poll. The one other
- *  moment is a Board call a human waits on whose record is not `observed`
- *  (ADR 0530 決定3). */
+ *  read every time there is a candidate, never a background poll. */
 async function readClaudeUsage(
   db: Db,
   clock: Clock,
@@ -357,9 +355,6 @@ export interface Scheduler {
    *  Same poll as the hourly tick: a no-op while the slot is occupied. It first pokes the landing
    *  convergence and judges pickup only after that pass (ADR 0241 決定5). */
   pollNow: () => void;
-  /** Reads and records one Provider's usage —— the same read pickup does, shared with one already in flight (ADR 0530 決定3).
-   *  It does not wait for the slot or a halt, and does not poll. */
-  readUsage: (provider: Provider) => Promise<ProviderUsageObservation>;
   /** Settles when no poll is in flight — a convergence pass waits on it so that landing's push never overlaps
    *  pickup's fetch / checkout in the same checkout (GLOSSARY.md「収束」). */
   idle: () => Promise<void>;
@@ -932,7 +927,7 @@ export function startScheduler(deps: {
   async function injectionQuery(task: Task): Promise<InjectionQuery | undefined> {
     if (!carriesHumanWords(db, task.id) || getDisplayLanguage(db) === "English") return undefined;
     if (!translationClient) return { reason: "throttled" };
-    const read = await tryReadAsync("injectionView", () => translateSource(db, translationClient, injectionQueryText(task), "English", () => clock.now()));
+    const read = await tryReadAsync("injectionView", () => translateSource(db, translationClient, injectionQueryText(task), "English", () => clock.now(), "board"));
     if (!read.ok) return { reason: "failed", message: read.reason instanceof Error ? read.reason.message : String(read.reason) };
     return read.value.status === "translated" ? { view: read.value.text } : { reason: "throttled" };
   }
@@ -1335,24 +1330,11 @@ export function startScheduler(deps: {
     return reportProviderUsage(db, { provider, plan: null, cliVersion: null, observedAt: clock.now(), ...claudeUsageObservation(snapshot) });
   }
 
-  const readings = new Map<Provider, Promise<ProviderUsageObservation>>();
-  /** 使用量を読んで記録する唯一の口(ADR 0530 決定3): pickup も、人間が待つ Board call の読み直しもここを通る。同時に来た読みは進行中の1本を
-   *  共有し、失敗した読みも残さない —— 次は新しく始まる。 */
-  function readUsage(provider: Provider): Promise<ProviderUsageObservation> {
-    const running = readings.get(provider);
-    if (running) return running;
-    const reading = (async () => {
-      try {
-        const observation = await observeProviderUsage(provider);
-        // Spend-down (ADR 0260) は Provider ごとの観測で、結んだ窓と別の窓の対象を失効させ、未確定の対象を結ぶ
-        expireSpendDown(db, observation, clock.now());
-        return observation;
-      } finally {
-        readings.delete(provider);
-      }
-    })();
-    readings.set(provider, reading);
-    return reading;
+  async function readUsage(provider: Provider): Promise<ProviderUsageObservation> {
+    const observation = await observeProviderUsage(provider);
+    // Spend-down (ADR 0260) は Provider ごとの観測で、結んだ窓と別の窓の対象を失効させ、未確定の対象を結ぶ
+    expireSpendDown(db, observation, clock.now());
+    return observation;
   }
 
   async function poll(): Promise<PollOutcome> {
@@ -1677,7 +1659,6 @@ export function startScheduler(deps: {
       resumeTimer.cancel();
     },
     pollNow,
-    readUsage,
     idle: async () => void (await polling),
     lastPollFailure: () => lastPollFailure,
     async rerunPoll() {

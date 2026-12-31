@@ -10,7 +10,7 @@ import { boardDefaultTier } from "./execution-setting.js";
 import type { DeliveredIssue } from "./issue-trust.js";
 import type { RegistryCandidates } from "./registry.js";
 import type { ItemToAnswer } from "./task-log.js";
-import { anthropicUsageNeedsReread, boardCallRow } from "./throttle.js";
+import { boardCallRow } from "./throttle.js";
 import { assigneesThatCanTake } from "./webui-rules.js";
 
 // mirrors TaskDraft (src/draft.ts): the model's response is untrusted input,
@@ -173,8 +173,6 @@ export interface ClaudeDraftClientOptions {
   /** the board whose execution-setting table and Anthropic window each call reads (ADR 0192) */
   db: Db;
   now: () => Date;
-  /** reads the Anthropic usage again and records it, through the same read pickup does (ADR 0530 決定3) */
-  rereadUsage: () => Promise<void>;
   exec: ExecFn;
 }
 
@@ -184,14 +182,12 @@ export class ClaudeDraftClient implements DraftClient {
   private readonly candidates?: () => RegistryCandidates | undefined;
   private readonly db: Db;
   private readonly now: () => Date;
-  private readonly rereadUsage: () => Promise<void>;
   private readonly exec: ExecFn;
 
   constructor(options: ClaudeDraftClientOptions) {
     this.candidates = options.candidates;
     this.db = options.db;
     this.now = options.now;
-    this.rereadUsage = options.rereadUsage;
     this.exec = options.exec;
   }
 
@@ -212,13 +208,12 @@ export class ClaudeDraftClient implements DraftClient {
   }
 
   // runs on the board default tier's cheapest runnable anthropic row whose window is open (ADR 0192 / ADR 0200 決定4 /
-  // #1445): no such row fails with the reason, never falls back outside the table. A human waits on this call, so a usage
-  // record that could not be observed is read again once before the window is judged (ADR 0530 決定3)
+  // #1445): no such row fails with the reason, never falls back outside the table. A human starts every
+  // draft and inspection, so only a full window counts as closed (ADR 0554)
   private async run<T>(prompt: string, schema: z.ZodType<T>): Promise<BoardCallAnswer<T>> {
     let row;
     try {
-      if (anthropicUsageNeedsReread(this.db)) await this.rereadUsage();
-      row = boardCallRow(this.db, boardDefaultTier(this.db), this.now());
+      row = boardCallRow(this.db, boardDefaultTier(this.db), this.now(), "human");
     } catch (err) {
       throw new Error(`draft not made: ${(err as Error).message}`);
     }

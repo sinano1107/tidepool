@@ -480,7 +480,7 @@ const { rows } = await judgeConformance(
     ),
     usageScreen: () => checkUsageThrough(call, scratch),
     draft: () =>
-      new ClaudeDraftClient({ db: openDb(":memory:"), now: () => new Date(), rereadUsage: async () => {}, exec: execThrough(call, "conformance task draft") }).draftTask(
+      new ClaudeDraftClient({ db: openDb(":memory:"), now: () => new Date(), exec: execThrough(call, "conformance task draft") }).draftTask(
         "Water the greenhouse tomatoes every morning before 9am.",
         "English",
       ),

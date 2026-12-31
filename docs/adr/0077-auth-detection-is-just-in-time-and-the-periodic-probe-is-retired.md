@@ -1,5 +1,7 @@
 # 認証の検出は実害の瞬間に行い、定期プローブは廃止する
 
+**Status 追記: 下の、人間が待つ Board call の読み直しで走る分類は無くなった。読めない記録のまま撃った呼び出しが認証で失敗すれば、機会的分類が拾う([ADR 0554](0554-the-pace-line-holds-only-the-spending-the-board-starts-and-a-call-a-human-starts-stops-only-at-a-full-window.md) 決定3、2026-12-31、issue #5702)。**
+
 **Status 追記: 決定1 の「setup-token 移行で予測不能な失効は消えた」は `/login` の盤面には当たらない。決定2 の分類の証拠は 401 だけでなくなり、決定3 のタイマーは `/login` の期限も読む([ADR 0542](0542-a-login-boards-dead-credential-is-recognised-by-the-clis-error-field-warned-of-seven-days-ahead-and-repaired-by-the-steps-of-the-boards-own-form.md) 決定1・2、2026-12-28、issue #394)。**
 
 **Status 追記: 決定2 の JIT 分類は、pickup 候補があるときに加えて、人間が待つ Board call(issue の検査・AI 下書き)が観測不能の記録を読み直すときにも走る —— 実害の瞬間であることは同じ([ADR 0530](0530-whether-a-window-is-closed-is-derived-at-each-read-and-an-unobservable-record-is-re-read-by-the-call-a-human-waits-on.md) 決定3、2026-12-26、issue #4879)。**

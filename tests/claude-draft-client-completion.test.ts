@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ClaudeDraftClient } from "../src/claude-draft-client.js";
 import { openDb } from "../src/db.js";
 import { ITEMS_TO_ANSWER } from "../src/task-log.js";
-import { boardCallStream, boardCallSystemPrompt, CLI_ENVELOPE_USAGE, noUsageReread } from "./fakes.js";
+import { boardCallStream, boardCallSystemPrompt, CLI_ENVELOPE_USAGE } from "./fakes.js";
 
 const db = openDb(":memory:");
 
@@ -15,7 +15,7 @@ describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0551)", () => {
     const draft = { conclusion: "sensor mounted and reading", checked: ["read the dashboard", "tugged the bracket"], not_done: ["the night reading"], answers: { proof: "read the dashboard after mounting" } };
     const calls: (string | undefined)[] = [];
     const client = new ClaudeDraftClient({
-      ...noUsageReread,
+      now: () => new Date(),
       db,
       exec: async (_command, _args, _env, input) => {
         calls.push(input);
@@ -36,7 +36,7 @@ describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0551)", () => {
     const draft = { conclusion: "charted", pr_body: "Charts the reef." };
     const calls: (string | undefined)[] = [];
     const client = new ClaudeDraftClient({
-      ...noUsageReread,
+      now: () => new Date(),
       db,
       exec: async (_command, _args, _env, input) => {
         calls.push(input);
@@ -53,7 +53,7 @@ describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0551)", () => {
 
   it("CLI 出力が JSON でない場合、draftCompletion は reject する", async () => {
     const client = new ClaudeDraftClient({
-      ...noUsageReread,
+      now: () => new Date(),
       db,
       exec: async () => boardCallStream({ ...CLI_ENVELOPE_USAGE, result: "not actually JSON" }),
     });
@@ -64,7 +64,7 @@ describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0551)", () => {
   it("プロンプトにフラグメント保存 + 指定言語での散文指示が注入される(issue #46)", async () => {
     const calls: (string | undefined)[] = [];
     const client = new ClaudeDraftClient({
-      ...noUsageReread,
+      now: () => new Date(),
       db,
       exec: async (_command, _args, _env, input) => {
         calls.push(input);
@@ -85,7 +85,7 @@ describe("ClaudeDraftClient.draftCompletion(issue #13 / ADR 0551)", () => {
   it("用途に依らない盤面の system prompt を --system-prompt で渡す(ADR 0296 決定6)", async () => {
     const calls: string[][] = [];
     const client = new ClaudeDraftClient({
-      ...noUsageReread,
+      now: () => new Date(),
       db,
       exec: async (_command, args) => {
         calls.push(args);
