@@ -147,7 +147,7 @@ describe("VM の起動の一行", () => {
     expect(notice).toContain(token);
     writeFileSync(join(home, "terminal"), `${notice}\n\x1b[1;31mboard error\x1b[0m\n`.replaceAll("\n", "\r\n"));
     mkdirSync(join(home, "bin"));
-    writeFileSync(join(home, "bin/script"), '#!/bin/bash\nfor log; do :; done\ncat "$HOME/terminal" > "$log"\nexit 7\n', { mode: 0o755 });
+    writeFileSync(join(home, "bin/script"), '#!/bin/bash\n[[ " $* " == *" -e "* && " $* " == *" -f "* && " $* " == *" --inner "* ]] || exit 9\nfor log; do :; done\ncat "$HOME/terminal" > "$log"\nexit 7\n', { mode: 0o755 });
     mkdirSync(join(home, ".tidepool"));
     const log = join(home, ".tidepool/board.log");
     const run = () =>
@@ -176,6 +176,7 @@ describe("Mac の初回起動手順書", () => {
       "curl -fsSL https://raw.githubusercontent.com/sinano1107/tidepool/main/scripts/mac-install.sh | bash",
     ],
     ["起動の一行", "caffeinate -i -s limactl shell tidepool -- bash -lc '~/tidepool/scripts/vm-board.sh'"],
+    ["盤面のログを読む一行", "limactl shell tidepool -- bash -lc 'tail -n 100 ~/.tidepool/board.log'"],
     [
       "更新の一行",
       "limactl shell tidepool -- bash -lc '~/tidepool/scripts/vm-update.sh'",

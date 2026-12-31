@@ -21,8 +21,9 @@
 # With --pty the board's output goes only to this terminal: the unit's journal
 # holds nothing but systemd's own lines. So util-linux's `script` runs the start
 # line and appends what the terminal shows to ~/.tidepool/board.log, mode 600,
-# with control characters stripped and the board token redacted (the terminal
-# still shows the token). The log is outside the board home so that a failure
+# with CRs and CSI sequences (colours, cursor moves) stripped — terminal title
+# sequences (OSC) stay — and the board token redacted (the terminal still shows
+# the token). The log is outside the board home so that a failure
 # before the env is read or the home's lock is taken is kept too. ADR 0436 決定1
 # does not cover it: this script writes it, not the board, and the fixed unit
 # name keeps two boards in one VM from writing it at once.

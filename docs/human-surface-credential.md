@@ -38,7 +38,7 @@ TIDEPOOL_PUBLIC_ORIGINS=https://raspberrypi.tailc0084f.ts.net:8443
 
 ## 初回起動
 
-ハッシュ**ファイルが無い**盤面は起動時に token を発行し、その場で表示する(systemd 下なら
+ハッシュ**ファイルが無い**盤面は起動時に token を発行し、その場で表示する(Pi の service なら
 journal に出る)。以後、平文を得る手段はローテーションだけ。
 
 Mac の盤面では、平文は起動した端末にだけ出る。端末の出力を写す VM の `~/.tidepool/board.log` では
