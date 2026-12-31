@@ -5,7 +5,6 @@ import { markNamedPlace } from "../src/belonging-mark.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, type EventKind, keptWorktreeRef, listEvents } from "../src/events.js";
 import { CheckoutHostError, CheckoutUnreadableError, CopyBudget, CopyOverLimitError, GitToolError } from "../src/git.js";
-import { RemoteSideError } from "../src/github-auth.js";
 import type { InstructionVersion } from "../src/instruction-files.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { openAllotmentStop } from "../src/quarantine.js";
@@ -40,7 +39,6 @@ const GIT_TOOL = new GitToolError("git failed");
 const HOST = new CheckoutHostError("the host is out of space");
 const OVER_LIMIT = new CopyOverLimitError(1024 ** 2);
 const MOVED = new RefsMovedError("a ref moved");
-const REMOTE_SIDE = new RemoteSideError("the token broker refused");
 const DRIFT = new UnknownWorkspaceError("reef");
 const REGISTRY_STOP = new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "the registry does not parse" });
 const REMEMBERED = new WorkspaceRepoMismatchError("remembered another repo");
@@ -200,7 +198,7 @@ it("運び終えた後の段が落ちれば、名前の場所の側の失敗は 
     expect(thrownBy(() => releaseAgain(failure))).toBe(failure);
     expect(quarantineQuestion(db, "workspace", named.name), failure.message).toBeUndefined();
   }
-  for (const failure of [NAMED_PLACE, GIT_TOOL, REMOTE_SIDE, MOVED, DRIFT, REMEMBERED, REMOTE_MISMATCH]) {
+  for (const failure of [NAMED_PLACE, GIT_TOOL, MOVED, DRIFT, REMEMBERED, REMOTE_MISMATCH]) {
     thenTakenBack(db, () => {
       releaseAgain(failure);
       expect(quarantineQuestion(db, "workspace", named.name)?.purpose, failure.message).toContain(failure.message);

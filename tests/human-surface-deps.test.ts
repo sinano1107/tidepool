@@ -1,3 +1,4 @@
+import { renameSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { appendEvent } from "../src/events.js";
@@ -271,12 +272,36 @@ it("人間担当の work の扉は、registry が解決した workspace を盤�
   }
 });
 
-it.each(HUMAN_WORK_DOORS)("%s の準備の失敗が立てる workspace の停止は、盤面が token を求めた repo の修復案内を運ぶ", async (door) => {
-  const githubAuth = { ensureToken: async () => { throw new RemoteSideError("no token"); }, env: () => process.env } as unknown as GitHubAuth;
-  const { task } = await startedWork({ githubAuth }, "https://github.com/acme/registered");
-  t.github.scriptUnreachable("acme/registered");
-  expect((await post(`/${task.id}/${door}`, door === "complete" ? HUMAN_WORK_COMPLETION : {})).status).toBe(409);
-  expect(await workspaceStop()).toContain("/installations/new");
+// ADR 0553 決定3
+it.each([
+  ["盤面が token を求めた GitHub の repo", "https://github.com/acme/registered.git", ["the token broker is unreachable", "/installations/new"]],
+  ["GitHub でない remote", undefined, ["does not appear to be a git repository"]],
+])("人間担当の work の扉の準備が%sに届かなければ、理由と修復案内を言って拒み、停止も question も残さず、remote が戻ればやり直しが通る", async (_, repo, reasons) => {
+  let down = false;
+  const ensureToken = async () => {
+    if (down && repo) throw new RemoteSideError("the token broker is unreachable");
+  };
+  const { workspace, task } = await startedWork({ githubAuth: { ensureToken, env: () => process.env } as unknown as GitHubAuth }, repo);
+  if (repo) t.github.scriptUnreachable("acme/registered");
+  const setDown = (next: boolean) => {
+    down = next;
+    if (!repo) renameSync(next ? workspace.repo! : `${workspace.repo}-away`, next ? `${workspace.repo}-away` : workspace.repo!);
+  };
+
+  for (const door of HUMAN_WORK_DOORS) {
+    const enter = () => post(`/${task.id}/${door}`, door === "complete" ? HUMAN_WORK_COMPLETION : {});
+    setDown(true);
+    const refusal = await enter();
+    expect([door, refusal.status]).toEqual([door, 409]);
+    expect(refusal.json.error).toMatch(new RegExp(`^cannot ${door.replace("-", " ")}: `));
+    for (const reason of reasons) expect(refusal.json.error).toContain(reason);
+    expect(await questions(t)).toEqual([]);
+
+    setDown(false);
+    const { status, json } = await enter();
+    expect([door, status]).toEqual([door, 200]);
+    if (door === "start-work") commitWork(json.path, "one.txt", "one\n");
+  }
 });
 
 it.each(HUMAN_WORK_DOORS)("%s は、盤面の固定点と重なる workspace を停止する", async (door) => {

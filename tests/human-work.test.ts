@@ -432,10 +432,11 @@ it("その workspace の Quarantine が開いている間、start_work・take_in
 });
 
 /** 人間担当の work の扉の準備。GitHub の repo を宣言した名前の場所で、準備の門の最初の項が `failure` で落ち、`lasting` は落ち続ける。 */
-async function doorPreparationFails(failure: Error, { lasting = false } = {}) {
+async function doorPreparationFails(failure: Error, { lasting = false, unreachable = false } = {}) {
   const b = await board("door-guidance");
   const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
   const github = new FakeGitHubClient();
+  if (unreachable) github.scriptUnreachable("acme/widget");
   let thrown = false;
   const place: WorkspaceConfig = {
     ...b.ws,
@@ -467,6 +468,14 @@ it.each([
   expect(door.question?.purpose).toContain(failure.message);
   expect(door.refusal?.message).toBe(`cannot start work: workspace ${door.b.ws.name} is quarantined — answer question ${door.question!.id} first.`);
   expect(door.asked).toBe(asked);
+});
+
+// ADR 0067 決定2
+it("人間担当の work の準備が git の道具の失敗で落ち、仲介が宣言の repo の token を出せなければ、Quarantine の question は元の原因と repo アクセスの修復案内を載せる", async () => {
+  const door = await doorPreparationFails(new GitToolError("Command failed: git rev-list"), { unreachable: true });
+
+  expect(door.question?.purpose).toContain("Command failed: git rev-list");
+  expect(door.question?.purpose).toContain("/installations/new");
 });
 
 // ADR 0427 決定3 / ADR 0433 決定1: a board bug says nothing about a named place, so the door only refuses

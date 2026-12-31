@@ -320,7 +320,7 @@ import {
   wasOverCopyLimit,
   workbenchLabel,
 } from "./tasks.js";
-import { type Failure, failureFamilyOf, PickupGateError, QUIETLY, type ReadResult, settleFailure, tryRead } from "./unattended-failure.js";
+import { type Failure, failureFamilyOf, loggedAs, PickupGateError, QUIETLY, type ReadResult, settleFailure, tryRead } from "./unattended-failure.js";
 import { assertBeforeDeadline, asUntrustedFailure, copyHostError, findUntrustedLine, OID, readCheckoutOrigins, readUntrustedFile, type UntrustedRead, type UntrustedSubject, unreadable, untrustedEntry, untrustedRead, utf8, WORKER_FILE_CHUNK } from "./untrusted-checkout.js";
 import type { WaitedFor } from "./wire-contract.js";
 import { ownWithheldSectionsMismatch, SpawnWithheldSectionsMismatchError, WithheldSectionsMismatchError, withheldSectionsMismatchAt, withheldSectionsPlan } from "./withheld-sections.js";
@@ -3108,22 +3108,36 @@ export function isLocalRepair(err: unknown): boolean {
   return LOCAL_REPAIR_FAMILIES.includes(failureFamilyOf(err)) || repairedLocally(err);
 }
 
-/** ADR 0067 決定2 の pickup 側の扉(修復の中身は ADR 0093 決定8)。pickup の門と準備が落ちた瞬間に**1回だけ**、その repo の token を
- *  仲介が出せるかを訊き、出せなければ install の案内を quarantine の理由に連ねる。表の `guidedPlaceQuarantine` の実行で、人間担当の work の扉の
- *  準備も使う —— どの失敗がここへ来るかは呼び手が決める(pickup は表、扉は `preparedOrRefused`)。
- *
- *  訊かない条件は3つで、どれも今日どおり quarantine に落ちる: 案内の要らない型の失敗(`LOCAL_REPAIRS`)、`github` 不在(盤面が
- *  GitHub 身元を持たない)、`repo` が github.com を指していない(非 GitHub の remote / remote 正本の宣言そのものが無い)。撃ち直しはしない ——
- *  install も push 権限も GitHub 側の人間の操作であり、盤面がこの場で直せる手は無い。`live` は pickup の継続の門(#1973): 失敗が届いた時点か
- *  修復の問い合わせの後に session が終わっていれば、問い合わせも quarantine もせず undefined —— 資源の事実は次の pickup が同じ準備でやり直す。 */
+/** ADR 0067 決定2 の pickup 側の扉。pickup の門と準備の失敗を、`withRepoAccessGuidance` が案内を連ねた原因で quarantine する。表の
+ *  `guidedPlaceQuarantine` の実行で、どの失敗がここへ来るかは表が決める。 */
 export async function quarantineWithRepoAccessGuidance(
   db: Db,
   github: GitHubClient | undefined,
   workspace: WorkspaceConfig,
   err: unknown,
   now: () => Date,
-  live: () => boolean = () => true,
+  live: () => boolean,
 ): Promise<ResourceStop | undefined> {
+  const read = await withRepoAccessGuidance(db, github, workspace, err, now, live);
+  return read && (read.stop ?? quarantineWorkspace(db, workspace.name, read.cause, now()));
+}
+
+/** 案内を連ねた原因を返す(案内の宛先の読みが場所を止めれば、その停止)。失敗が落ちた瞬間に**1回だけ**、その repo の token を仲介が
+ *  出せるかを訊き、出せなければ install の案内を原因に連ねる(修復の中身は ADR 0093 決定8)。
+ *
+ *  訊かない条件は3つで、どれも元の原因をそのまま返す: 案内の要らない型の失敗(`LOCAL_REPAIRS`)、`github` 不在(盤面が GitHub 身元を
+ *  持たない)、`repo` が github.com を指していない(非 GitHub の remote / remote 正本の宣言そのものが無い)。撃ち直しはしない —— install も
+ *  push 権限も GitHub 側の人間の操作であり、盤面がこの場で直せる手は無い。`live` は pickup の継続の門(#1973): 失敗が届いた時点か
+ *  修復の問い合わせの後に session が終わっていれば undefined で、呼び手は quarantine もしない —— 資源の事実は次の pickup が同じ準備で
+ *  やり直す。 */
+async function withRepoAccessGuidance(
+  db: Db,
+  github: GitHubClient | undefined,
+  workspace: WorkspaceConfig,
+  err: unknown,
+  now: () => Date,
+  live: () => boolean = () => true,
+): Promise<{ stop: ResourceStop } | { stop?: undefined; cause: unknown } | undefined> {
   if (!live()) return undefined;
   let guidance: string | null = null;
   if (!repairedLocally(err)) {
@@ -3132,21 +3146,20 @@ export async function quarantineWithRepoAccessGuidance(
     try {
       ref = workspaceNetworkDestination(workspace)?.github;
     } catch (cause) {
-      return settleFailure("guidanceDestination", cause, { placeQuarantine: ({ error }) => quarantineWorkspace(db, workspace.name, error, now()) });
+      return settleFailure("guidanceDestination", cause, { placeQuarantine: ({ error }) => ({ stop: quarantineWorkspace(db, workspace.name, error, now()) }) });
     }
     // 仲介の断りも到達失敗も `tokenRefusal` が理由の文字列に畳むので、ここは投げない
     if (github && ref) guidance = (await repairRepoAccess(github, ref)).guidance;
     if (!live()) return undefined;
   }
-  // 案内は元の原因を**置き換えず**に連結する —— なぜ落ちたか(生の git のエラー)と何をすれば直るかは別の情報で、どちらも人間の1つの question に載る
-  const cause = guidance ? new Error(`${err instanceof Error ? err.message : String(err)}\n\n${guidance}`) : err;
-  return quarantineWorkspace(db, workspace.name, cause, now());
+  // 案内は元の原因を**置き換えず**に連結する —— なぜ落ちたか(生の git のエラー)と何をすれば直るかは別の情報で、どちらも人間の1つの question か拒否文に載る
+  return { cause: guidance ? new Error(`${err instanceof Error ? err.message : String(err)}\n\n${guidance}`) : err };
 }
 
 /** text C1a: `prepare`(pickup と同じ準備)の失敗を pickup と同じ workspace の Quarantine にして、止めた Quarantine を名指して拒む。
  *  基準の違反と、その場で直す故障(`isLocalRepair`)は落ちた場所の名前で止め、ほかは repo アクセスの修復案内を添える。pickup と違い、名前の場所の側の残りの失敗にも
- *  案内を添える(pickup は案内なしで止める)。registry が読めない落ち方は Quarantine を立てずにその理由を、盤面の側の checkout が作れない落ち方と、
- *  task の記録と宣言の食い違いと、型の無い失敗は、名前の場所を止めずにその理由を言う。 */
+ *  案内を添える(pickup は案内なしで止める)。remote の側の失敗は、名前の場所を止めずに理由と案内を言う(ADR 0553 決定3)。registry が読めない落ち方は
+ *  Quarantine を立てずにその理由を、盤面の側の checkout が作れない落ち方と、task の記録と宣言の食い違いと、型の無い失敗は、名前の場所を止めずにその理由を言う。 */
 async function preparedOrRefused(
   db: Db,
   workspace: WorkspaceConfig,
@@ -3169,10 +3182,13 @@ async function preparedOrRefused(
       throw stopped(quarantineWorkspace(db, place.name, err, board.now()));
     }
     // ADR 0419 決定2・4: 別の失敗(token の取得など)で落ちても、案内の宛先の読みが食い違いを見つければ同じ拒否を言う
-    const stop = await quarantineWithRepoAccessGuidance(db, board.github, place, err, board.now).catch((cause: unknown) => {
+    const read = (await withRepoAccessGuidance(db, board.github, place, err, board.now).catch((cause: unknown) => {
       throw cause instanceof DeclaredRepoMismatchError ? new DomainError(`cannot ${verb}: ${cause.message}`) : cause;
-    });
-    throw stopped(stop!);
+    }))!;
+    if (read.stop) throw stopped(read.stop);
+    // ADR 0553 決定3: 人間はその場で結果を見ていて、やり直せる
+    if (failureFamilyOf(err) === "remoteSide") throw new DomainError(`cannot ${verb}: ${(read.cause as Error).message}`);
+    throw stopped(quarantineWorkspace(db, place.name, read.cause, board.now()));
   }
 }
 
@@ -6025,8 +6041,9 @@ export type ReleaseSettlement = boolean | { stopTip: string };
 type OverLimitRelease = "stop" | { set_aside: true; because?: string };
 
 /** The teardown's release of a task checkout, and its redo by the answer to an allotment stop. A work completion fetches the protected copy; the
- *  convergence's write-target pass carries its content into the ancestor branch (ADR 0492 決定4). A failure of the named place or the remote becomes
- *  the workspace's Quarantine; a host failure, the registry's stop and a board bug are thrown to the caller (`taskCheckoutRelease`). */
+ *  convergence's write-target pass carries its content into the ancestor branch (ADR 0492 決定4). A failure of the named place becomes the
+ *  workspace's Quarantine; a host failure, the registry's stop and a board bug are thrown to the caller (`taskCheckoutRelease`). When the remote gives
+ *  no answer to that fetch, the release goes on without it (ADR 0553 決定6). */
 export function releaseWorkspace(
   db: Db,
   workspace: WorkspaceConfig,
@@ -6046,17 +6063,22 @@ export function releaseWorkspace(
 }
 
 /** 名前の場所を休止位置へ戻す。完了なら保護ブランチの写しを fetch する —— 帰り先へ運ぶのは収束の書く先の pass(ADR 0492 決定4)で、
- *  後始末は突くだけ。remote の側の失敗は今どおり workspace の Quarantine(ADR 0443 決定2)。 */
+ *  後始末は突くだけ。fetch が remote の側の失敗で落ちても、休止位置へは戻す(ADR 0553 決定6)。 */
 function settleBranches(db: Db, workspace: WorkspaceConfig, task: Task, now: () => Date, fetchProtected: boolean, githubAuth: GitHubAuth | undefined, tokenFailure: unknown): void {
   workspace = withRememberedRepoCheck(db, workspace, now);
   // 完了の後始末は保護ブランチの写しを fetch する(収束が帰り先を読む写し)。token は呼び出し元が
   // `ensureWorkspaceToken` で温めてある(ADR 0093)。温められなかったときは、その
   // 失敗を fetch が落ちたのと同じ位置で投げる —— WIP は既に退避済みで、行き先は
-  // 同じ quarantine(ADR 0443 決定2)。呼び出し元で投げると slot が解放されない。
+  // 同じである。呼び出し元で投げると slot が解放されない。
   if (fetchProtected) {
-    if (tokenFailure !== undefined) throw tokenFailure;
-    // ADR 0351 決定3: 基準は切れないので、後始末の fetch も口を通す
-    if (isRemoteBacked(workspace)) fetchProtectedCopy(db, workspace, githubAuth, { taskId: task.id, at: now() });
+    try {
+      if (tokenFailure !== undefined) throw tokenFailure;
+      // ADR 0351 決定3: 基準は切れないので、後始末の fetch も口を通す
+      if (isRemoteBacked(workspace)) fetchProtectedCopy(db, workspace, githubAuth, { taskId: task.id, at: now() });
+    } catch (err) {
+      // ADR 0553 決定6: 成果はもう名前の場所に着いていて、同じ fetch を次の pickup がやり直す
+      settleFailure("releaseProtectedFetch", err, loggedAs(`[teardown] task ${task.id}: could not fetch the protected branch of workspace ${workspace.name}`));
+    }
   }
   parkOnProtectedBranch(db, workspace, { taskId: task.id, at: now() });
 }
