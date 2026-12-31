@@ -3108,27 +3108,28 @@ export function isLocalRepair(err: unknown): boolean {
   return LOCAL_REPAIR_FAMILIES.includes(failureFamilyOf(err)) || repairedLocally(err);
 }
 
-/** ADR 0067 決定2 の pickup 側の扉(修復の中身は ADR 0093 決定8)。pickup の門と準備が落ちた瞬間に**1回だけ**、その repo の token を
- *  仲介が出せるかを訊き、出せなければ install の案内を quarantine の理由に連ねる。表の `guidedPlaceQuarantine` の実行で、人間担当の work の扉の
- *  準備も使う —— どの失敗がここへ来るかは呼び手が決める(pickup は表、扉は `preparedOrRefused`)。
- *
- *  訊かない条件は3つで、どれも今日どおり quarantine に落ちる: 案内の要らない型の失敗(`LOCAL_REPAIRS`)、`github` 不在(盤面が
- *  GitHub 身元を持たない)、`repo` が github.com を指していない(非 GitHub の remote / remote 正本の宣言そのものが無い)。撃ち直しはしない ——
- *  install も push 権限も GitHub 側の人間の操作であり、盤面がこの場で直せる手は無い。`live` は pickup の継続の門(#1973): 失敗が届いた時点か
- *  修復の問い合わせの後に session が終わっていれば、問い合わせも quarantine もせず undefined —— 資源の事実は次の pickup が同じ準備でやり直す。 */
+/** ADR 0067 決定2 の pickup 側の扉。pickup の門と準備の失敗を、`withRepoAccessGuidance` が案内を連ねた原因で quarantine する。表の
+ *  `guidedPlaceQuarantine` の実行で、どの失敗がここへ来るかは表が決める。 */
 export async function quarantineWithRepoAccessGuidance(
   db: Db,
   github: GitHubClient | undefined,
   workspace: WorkspaceConfig,
   err: unknown,
   now: () => Date,
-  live: () => boolean = () => true,
+  live: () => boolean,
 ): Promise<ResourceStop | undefined> {
   const read = await withRepoAccessGuidance(db, github, workspace, err, now, live);
   return read && (read.stop ?? quarantineWorkspace(db, workspace.name, read.cause, now()));
 }
 
-/** `quarantineWithRepoAccessGuidance` の問い合わせの半分: 案内を連ねた原因。案内の宛先の読みが場所を止めれば、その停止。 */
+/** 案内を連ねた原因を返す(案内の宛先の読みが場所を止めれば、その停止)。失敗が落ちた瞬間に**1回だけ**、その repo の token を仲介が
+ *  出せるかを訊き、出せなければ install の案内を原因に連ねる(修復の中身は ADR 0093 決定8)。
+ *
+ *  訊かない条件は3つで、どれも元の原因をそのまま返す: 案内の要らない型の失敗(`LOCAL_REPAIRS`)、`github` 不在(盤面が GitHub 身元を
+ *  持たない)、`repo` が github.com を指していない(非 GitHub の remote / remote 正本の宣言そのものが無い)。撃ち直しはしない —— install も
+ *  push 権限も GitHub 側の人間の操作であり、盤面がこの場で直せる手は無い。`live` は pickup の継続の門(#1973): 失敗が届いた時点か
+ *  修復の問い合わせの後に session が終わっていれば undefined で、呼び手は quarantine もしない —— 資源の事実は次の pickup が同じ準備で
+ *  やり直す。 */
 async function withRepoAccessGuidance(
   db: Db,
   github: GitHubClient | undefined,
