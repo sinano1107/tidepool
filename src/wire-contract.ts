@@ -665,6 +665,7 @@ export interface WireContract {
       protectionReason?: "registry_repository" | "unreadable_registry_origin";
       review_allowed_commands?: string[];
       allowed_domains?: string[];
+      accepted_third_party_servers?: string[];
       head_repo?: string;
       human_merge_paths?: string[];
       instruction_paths?: string[];

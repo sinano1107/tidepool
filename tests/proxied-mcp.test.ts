@@ -7,7 +7,8 @@ import type { AgentView } from "../src/agent-create.js";
 import { appendEvent } from "../src/events.js";
 import { type ProxiedEndpoint, READ_NEXT_TOOL } from "../src/proxied-mcp.js";
 import type { AuthorityProfile } from "../src/registry.js";
-import { api, bootTidepool, callAsTask, HOUR, queueWork, servedQuarantineQuestion, type Tidepool, WORKER_SPAWNED } from "./harness.js";
+import type { WorkspaceConfig } from "../src/workspace.js";
+import { api, type BootOptions, bootTidepool, callAsTask, HOUR, makeWorkspace, queueWork, servedQuarantineQuestion, type Tidepool, WORKER_SPAWNED } from "./harness.js";
 
 // 代理 MCP の盤面境界(ADR 0327): 代理の扉の面・拒否・転送・記録。どの tool が開くかの交わりは proxied-mcp-domain.test.ts、
 // 両 Harness の宣言は claude-worker.test.ts / codex-worker.test.ts が言う。
@@ -53,13 +54,14 @@ async function startUpstream(response: object = RESULT) {
 const WIDE: AuthorityProfile = { name: "wide", guidance: "", assignable_to: [], merge: "escalate", outward_ceiling: "workspace_or_host_write" };
 
 /** 既定 agent が2本の tool のうち `render` だけを付与された盤面で、work を1つ走らせる。 */
-async function runningTask(endpoint: ProxiedEndpoint) {
+async function runningTask(endpoint: ProxiedEndpoint, { operator = "self", ...board }: { operator?: "self" | "third_party" } & Pick<BootOptions, "resolveWorkspace"> = {}) {
   t = await bootTidepool({
+    ...board,
     resolveAuthority: () => WIDE,
     agentAdmin: { list: () => [{ name: "fake-worker", mcp: { blender: ["render"] } } as unknown as AgentView] },
     verbRegistryReads: {
       resolveAuthority: () => WIDE,
-      proxiedServers: () => ({ blender: { operator: "self", shared: false, tools: { look: "read", render: "read" } } }),
+      proxiedServers: () => ({ blender: { operator, shared: false, tools: { look: "read", render: "read" } } }),
     },
     proxiedEndpoints: () => ({ blender: endpoint }),
   });
@@ -200,6 +202,23 @@ it("今の session のものでない呼び出し・付与の無いサーバ・�
   await callAsTask(t, task.id, "escalate", { context: "c", questions: [{ title: "q", options: ["a", "b"], recommendation: "a" }] });
   expect(await refusal(task.id)).toContain("this session is over");
   expect(fake.received).toEqual([]);
+});
+
+it("第三者のサーバの tool は受容した workspace の session で呼べ、走行中に受容を外すと次の tools/list と tools/call から閉じる(ADR 0327 決定3)", async () => {
+  const fake = await startUpstream();
+  let workspace: WorkspaceConfig = { ...(await makeWorkspace("lagoon")), accepted_third_party_servers: ["blender"] };
+  const task = await runningTask({ url: fake.url }, { operator: "third_party", resolveWorkspace: () => workspace });
+  const client = await proxiedClient(task.id);
+  expect((await client.listTools()).tools).toEqual([TOOLS[1], READ_NEXT_TOOL]);
+  expect(await client.callTool({ name: "render", arguments: {} })).toEqual(RESULT);
+
+  workspace = { ...workspace, accepted_third_party_servers: undefined };
+  const refused = await client.callTool({ name: "render", arguments: {} });
+  expect(refused.isError).toBe(true);
+  expect(textOf(refused)).toContain("is not granted to this session");
+  expect((await client.listTools()).tools).toEqual([]);
+  expect(fake.calls()).toHaveLength(1);
+  await client.close();
 });
 
 it("無い task の代理の呼び出しの記録は 404", async () => {

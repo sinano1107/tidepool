@@ -153,6 +153,19 @@ it("update_workspace は allowed_domains をそのまま updateWorkspace へ渡�
   }
 });
 
+it("update_workspace は accepted_third_party_servers をそのまま updateWorkspace へ渡す(ADR 0327 決定3)", async () => {
+  const update = vi.fn(async () => {});
+  t = await bootTidepool({ workspaceAdmin: { update } });
+  const client = await managementMcpClient(t.baseUrl);
+  try {
+    const args = { name: "lagoon", accepted_third_party_servers: ["context7"] };
+    expect(readToolPayload(await client.callTool({ name: "update_workspace", arguments: args }))).toEqual({});
+    expect(update).toHaveBeenCalledWith(args);
+  } finally {
+    await client.close();
+  }
+});
+
 // ADR 0066 決定8 / issue #285: 扉は3枚すべて —— workspace 系の動詞だけを
 // 非対称にする根拠がない(義手モデルの下では帰属はどちらも人間である)。
 it("publish_workspace は宛先ごとオーケストレーションへ渡る", async () => {

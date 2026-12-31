@@ -230,6 +230,16 @@ describe("loadRegistry", () => {
     expect(() => loadRegistry(dir, "purely-local")).toThrow(reason);
   });
 
+  // ADR 0327 決定3: サーバの定義を1つ消しただけで registry 全体が読めなくならないよう、読み込みは名前の文法だけを見る
+  it("workspace が受容する第三者のサーバの名前は、定義が無くても読み込み、文法に合わなければ拒む", async () => {
+    const accepting = (name: string) => makeRegistry({ "workspaces.yaml": JSON.stringify({ tidepool: { accepted_third_party_servers: [name] } }) });
+    expect(loadRegistry(await accepting("context7"), "purely-local").workspaces.tidepool?.accepted_third_party_servers).toEqual(["context7"]);
+    for (const name of ["*", "", "my.server"]) {
+      const dir = await accepting(name);
+      expect(() => loadRegistry(dir, "purely-local")).toThrow(`invalid accepted_third_party_servers entry "${name}": a server name may hold only letters`);
+    }
+  });
+
   // ADR 0327 決定3・7: 静的な不成立は pickup の門が agent 1体の隔離にする
   it.each([
     ["定義のあるサーバと tool 名", "  blender:\n    - render", undefined],

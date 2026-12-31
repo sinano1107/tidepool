@@ -101,6 +101,27 @@ it("PATCH は allowed_domains を confirm ごと updateWorkspace へ渡す(ADR 0
   ]);
 });
 
+it("PATCH は accepted_third_party_servers を confirm ごと updateWorkspace へ渡す(ADR 0327 決定3)", async () => {
+  const calls: UpdateWorkspaceInput[] = [];
+  t = await bootTidepool({
+    workspaceAdmin: {
+      update: async (input) => {
+        calls.push(input);
+      },
+    },
+  });
+
+  const res = await api(t.baseUrl, "PATCH", "/api/workspaces/lagoon", {
+    accepted_third_party_servers: ["context7"],
+    confirm: true,
+  });
+
+  expect(res.status).toBe(200);
+  expect(calls).toEqual([
+    { name: "lagoon", accepted_third_party_servers: ["context7"], confirm: true },
+  ]);
+});
+
 // ADR 0395 決定2: 出元 repo の値の検査と危険な値の門 —— 本物の扉(updateWorkspace)を fake の GitHub client で束ねる
 describe("出元 repo の宣言(ADR 0395 決定2)", () => {
   async function headRepoBoard() {

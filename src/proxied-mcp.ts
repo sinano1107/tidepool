@@ -17,6 +17,7 @@ import { effectiveAuthority, roleOfTask, withinCeiling } from "./role.js";
 import { type ResourceStopDefaults, runningTaskIds, settleQuestionAsObserved, stopsHolding, type Task, type TaskStop } from "./tasks.js";
 import { tryReadAsync } from "./unattended-failure.js";
 import type { WaitedProxiedServer, WaitedQuestion } from "./wire-contract.js";
+import type { WorkspaceConfig } from "./workspace.js";
 
 /** 代理 MCP(GLOSSARY.md「代理 MCP」、ADR 0327): 盤面が自分の資格情報で上流の HTTP の MCP に繋ぎ、付与された tool だけを worker に見せる。
  *  worker の側の扉は mcp.ts の `createProxiedMcpRouter`。 */
@@ -68,12 +69,14 @@ export function readProxiedEndpoints(
   }
 }
 
-/** 面を決める材料: agent 定義の付与、その task を走らせる agent の profile、registry の定義、この盤面の上流。 */
+/** 面を決める材料: agent 定義の付与、その task を走らせる agent の profile、registry の定義、この盤面の上流、task の workspace の宣言(解けなければ
+ *  undefined)。 */
 export interface ProxiedMcpInputs {
   requested: Readonly<Record<string, readonly string[]>> | undefined;
   profile: AuthorityProfile | undefined;
   servers: Readonly<Record<string, ProxiedServerDefinition>>;
   endpoints: Readonly<Record<string, ProxiedEndpoint>>;
+  workspace: Pick<WorkspaceConfig, "accepted_third_party_servers"> | undefined;
 }
 
 /** 面に出る代理サーバ1つと、その tool。 */
@@ -82,16 +85,16 @@ export interface ProxiedGrant {
   tools: string[];
 }
 
-/** その task の面に出る代理サーバと tool(ADR 0450 決定4・5): 付与 ∩ 外向きの上限 ∩ 役の上限。代理の扉の床と両 Harness の spawn が同じこれを読む。
+/** その task の面に出る代理サーバと tool(ADR 0450 決定4・5): 付与 ∩ 外向きの上限 ∩ 役の上限。第三者のサーバは workspace の受容も要る。代理の扉の床と両 Harness の spawn が同じこれを読む。
  *  上流に無い tool の付与は見ない —— サーバの故障として pickup が止める(`proxiedServerFault`)。 */
-export function proxiedMcpSurface(db: Db, task: Task, { requested, profile, servers, endpoints }: ProxiedMcpInputs): ProxiedGrant[] {
+export function proxiedMcpSurface(db: Db, task: Task, { requested, profile, servers, endpoints, workspace }: ProxiedMcpInputs): ProxiedGrant[] {
   const ceiling = effectiveAuthority(profile, roleOfTask(db, task)).proxied_mcp_ceiling;
   return Object.entries(requested ?? {}).flatMap(([server, granted]) => {
     const definition = ownEntry(servers, server);
     // ADR 0327 決定7: URL の無いサーバはこの盤面に「無い」。pickup が行を外すので、ここに届くのは走り出した後に設定が消えたときだけ
     if (!definition || !Object.hasOwn(endpoints, server)) return [];
-    // ADR 0327 決定3: 第三者のサーバは workspace の受容も要る。受容の欄は #2713 —— 書ける場所が無い間は、どの workspace も受容していない
-    if (definition.operator === "third_party") return [];
+    // ADR 0327 決定3: 第三者のサーバへの持ち出しは、workspace が受容したときだけ
+    if (definition.operator === "third_party" && !workspace?.accepted_third_party_servers?.includes(server)) return [];
     const tools = [...new Set(granted)].filter((tool) => withinCeiling(ownEntry(definition.tools, tool) ?? UNCLASSIFIED_TOOL, ceiling));
     return tools.length > 0 ? [{ server, tools }] : [];
   });

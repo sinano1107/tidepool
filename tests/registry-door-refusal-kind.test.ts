@@ -15,6 +15,7 @@ import { RemoteSideError } from "../src/github-auth.js";
 import { GitDirNotADirectoryError, NoOwnGitDirError, ShallowRepositoryError } from "../src/pickup-predicates.js";
 import { deleteProfile, ProfileConfirmationRequiredError, updateProfile } from "../src/profile-create.js";
 import {
+  InvalidAcceptedServerError,
   InvalidAgentDefinitionError,
   InvalidAgentNameError,
   InvalidAllowedDomainError,
@@ -82,6 +83,7 @@ const rows: Row[] = [
   ["correctable", new LeftoverWorkspaceStateError("reef", "Put the entry back")],
   ["correctable", new InvalidReviewAllowedCommandError("a,b", "a comma would inject")],
   ["correctable", new InvalidAllowedDomainError("100.100.100.100", "IP literals are not allowed")],
+  ["correctable", new InvalidAcceptedServerError("ghost", "no definition")],
   ["correctable", new HeadRepoRejectedError("head repo nope must be a GitHub repository")],
   ["correctable", new WorkspaceRepoMismatchError("workspace reef remembers another repo.")],
   [

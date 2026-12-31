@@ -320,7 +320,17 @@ call. It takes four settings. The first two are files on the registry's `main`, 
 
 The board reads these again at every session, with no restart. A session gets a tool only when the agent's authority profile
 allows it too (`outward_ceiling`), and a review gets only `read` and `external_append` tools. The tools of a `third_party` server
-reach no session yet.
+reach only the sessions of a workspace that accepts the server, because its tasks can send that workspace's content to someone
+else. Accept it by name in the workspace's entry in `workspaces.yaml` on the registry's `main`:
+
+```yaml
+tidepool:
+  accepted_third_party_servers:
+    - context7
+```
+
+Or send the same list to the board's `PATCH /api/workspaces/<name>` as `accepted_third_party_servers`, with `confirm: true`. An
+empty list takes the acceptance back and needs no `confirm`; a running session's next call to the server is then refused.
 
 Every task of an agent waits while one of the agent's servers cannot be used, and its row in the queue says which:
 
