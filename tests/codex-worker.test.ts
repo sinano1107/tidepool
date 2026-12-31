@@ -936,6 +936,23 @@ describe("CodexWorker (ADR 0098)", () => {
     });
   });
 
+  it("到達性の停止の理由は署名を含む最後の行の行頭から末尾までで、worker_exited の stderr_tail は全体のまま", async () => {
+    const onWorkerExited = vi.fn();
+    const f = await fixture(undefined, undefined, onWorkerExited);
+    await f.start(task(f.db));
+    const signature = "Failed to initialize session: required MCP servers failed to initialize: tidepool:";
+    const fromLastSignatureLine = `Error: thread/start: ${signature} last\ntrailing line`;
+    const stderr = `ERROR codex_login::auth::manager: expired\nearlier ${signature} first\n${fromLastSignatureLine}`;
+
+    f.process.processes[0]!.stderr.write(stderr);
+    f.process.emitExit(1, null);
+
+    expect(onWorkerExited.mock.calls[0]?.[1]).toMatchObject({ stderr_tail: stderr });
+    expect(onWorkerExited.mock.calls[0]?.[2]).toMatchObject({
+      stop: { registered: { reason: `this Codex worker session exited with code 1: ${fromLastSignatureLine}` } },
+    });
+  });
+
   it.each([
     [1, "config rejected"],
     [1, "Failed to initialize session: required MCP servers failed to initialize: other: tidepool: unavailable"],

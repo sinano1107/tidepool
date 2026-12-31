@@ -1546,12 +1546,20 @@ export async function runInWorkerSandbox(
   return result.stdout + result.stderr;
 }
 
+const MCP_UNREACHABLE_SIGNATURE = "Failed to initialize session: required MCP servers failed to initialize: tidepool:";
+
+/** stderr の、署名を含む最後の行の行頭から末尾まで。署名が無ければ undefined。 */
+function fromMcpUnreachableLine(stderr: string): string | undefined {
+  const at = stderr.lastIndexOf(MCP_UNREACHABLE_SIGNATURE);
+  return at < 0 ? undefined : stderr.slice(stderr.lastIndexOf("\n", at) + 1);
+}
+
 /** Worker MCP 到達性の probe(ADR 0331 決定8)の Codex 側。worker と同じ `codex exec` の形と、同じ spawnConfig を
  *  placeholder で組んだ設定(`mcp_servers.tidepool.required=true` を含む)で `url` の listener へ繋ぐ。成立は
  *  `thread.started` の観測で、見えた時点で止める(モデルのターンを払わない)。実測(0.163.0、#2701。macOS で sandbox
  *  無し、Linux で worker と同じ permission profile): 届かなければ `required MCP servers failed to initialize: tidepool` で exit 1、
  *  届けば `thread.started` が先に出る。盤面の扉が拒んだ応答のメッセージ(`unknown probe id`)は stderr にそのまま出る。
- *  thread.started 無しの exit / timeout は不成立で、理由に stderr の末尾。 */
+ *  thread.started 無しの exit / timeout は不成立で、理由には stderr の署名の行から後ろ(署名が無ければ tail 全体)を載せる。 */
 export function codexMcpReachabilityThrough(options: { executable: string; codexHome: string; call: BoardCall }) {
   return async (url: string): Promise<ContainmentCapability> => {
     const probed = await options.call.inArea("tidepool-codex-mcp-probe-", async (dir): Promise<ContainmentCapability> => {
@@ -1599,7 +1607,7 @@ export function codexMcpReachabilityThrough(options: { executable: string; codex
         reason:
           "a Codex worker started with the board's required Worker MCP `tidepool` did not start its thread " +
           (observed
-            ? `(exit ${observed.exitCode}${observed.stderr ? `: ${observed.stderr}` : ""})`
+            ? `(exit ${observed.exitCode}${observed.stderr ? `: ${fromMcpUnreachableLine(observed.stderr) ?? observed.stderr}` : ""})`
             : "(the probe did not complete: limit, spawn failure, or no container)") +
           " — such a worker could not report to the board",
       };
@@ -2054,12 +2062,13 @@ export class CodexWorker implements HarnessAdapter {
             return undefined;
           },
           exit: ({ exit_code, stderr_tail }) => {
+            const unreachable = exit_code === 1 ? fromMcpUnreachableLine(stderr_tail ?? "") : undefined;
             const probe = streamObserved.turnFailed ? this.options.usageProbe : undefined;
             return {
               fields: codexExitFields(streamObserved),
               // ADR 0331 決定3・7: #2701 の実測した署名だけを資源に帰属させ、観測値を理由に残す
-              ...(exit_code === 1 && stderr_tail?.includes("Failed to initialize session: required MCP servers failed to initialize: tidepool:") && {
-                stop: { quarantine: "workerMcpReachability", value: "codex", reason: `this Codex worker session exited with code 1: ${stderr_tail}` },
+              ...(unreachable !== undefined && {
+                stop: { quarantine: "workerMcpReachability", value: "codex", reason: `this Codex worker session exited with code 1: ${unreachable}` },
               }),
               cap: probe
                 ? recheckUsage(probe, () => this.options.clock.now()).then(({ usage_recheck, stop }) => ({

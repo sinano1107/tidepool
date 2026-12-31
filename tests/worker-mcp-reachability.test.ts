@@ -192,11 +192,21 @@ it("Codex の probe は thread.started を観測すれば成立", async () => {
 
 it("Codex の probe が thread.started 無しに exit すれば不成立 —— 理由に stderr", async () => {
   const probe = await startCodexProbe();
-  probe.spawn.processes[0]!.stderr.write("Error: required MCP servers failed to initialize: tidepool\n");
+  probe.spawn.processes[0]!.stderr.write("WARN earlier line\nError: required MCP servers failed to initialize: tidepool\n");
   probe.spawn.emitExit(1, null);
   const result = await probe.result;
   expect(result.available).toBe(false);
-  expect(result.available === false && result.reason).toContain("required MCP servers failed to initialize: tidepool");
+  expect(result.available === false && result.reason).toContain("WARN earlier line\nError: required MCP servers failed to initialize: tidepool");
+});
+
+it("Codex の probe の不成立の理由は、署名があれば署名の行から後ろだけ", async () => {
+  const probe = await startCodexProbe();
+  const fromSignatureLine = "Error: thread/start: Failed to initialize session: required MCP servers failed to initialize: tidepool: refused\ntrailing line";
+  probe.spawn.processes[0]!.stderr.write(`ERROR codex_login::auth::manager: expired\n${fromSignatureLine}\n`);
+  probe.spawn.emitExit(1, null);
+  const result = await probe.result;
+  expect(result.available === false && result.reason).toContain(`(exit 1: ${fromSignatureLine})`);
+  expect(result.available === false && result.reason).not.toContain("auth::manager");
 });
 
 it("Codex の probe の timeout(Board call の上限)は不成立", async () => {
