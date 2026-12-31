@@ -1,9 +1,29 @@
 import { type ChildProcessByStdio, execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { onTestFinished, vi } from "vitest";
 import { tempDir } from "./temp-dir.js";
+
+/** A remote on a local path that takes the call and never answers: its `upload-pack` blocks opening a FIFO nobody writes. `restore` puts the file
+ *  back; `answer` does too, and lets the blocked reader go on (it waits for one). */
+export function stallLocalRemote(repo: string) {
+  const pipe = join(repo, "packed-refs");
+  const packed = existsSync(pipe);
+  if (packed) renameSync(pipe, `${pipe}.kept`);
+  execFileSync("mkfifo", [pipe]);
+  const restore = () => (packed ? renameSync(`${pipe}.kept`, pipe) : rmSync(pipe));
+  return {
+    pipe,
+    restore,
+    async answer() {
+      // ENXIO until a reader has opened it; an open that waits would hold the whole test process
+      const writer = await vi.waitFor(() => openSync(pipe, constants.O_WRONLY | constants.O_NONBLOCK));
+      restore();
+      closeSync(writer);
+    },
+  };
+}
 
 /** A separate process keeps HTTP moving while the board runs synchronous git (ADR 0334). While `<remote>.silent` exists it answers nothing, and
  *  says each request it left unanswered by creating `<remote>.asked`. */

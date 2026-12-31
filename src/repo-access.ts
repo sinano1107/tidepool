@@ -82,7 +82,7 @@ export function repositoryLabel(repo: string, { preserveSshUser = false } = {}):
 
 /** `text` with every URL in it that carries a credential shown as `repositoryLabel` shows it. */
 export function withoutUrlCredentials(text: string): string {
-  return text.replace(/[a-z][a-z\d+.-]*:\/\/(?:[^\s/]*@)?[^\s'"`]+/gi, (url) => (/[@?]/.test(url) ? repositoryLabel(url, { preserveSshUser: true }) : url));
+  return text.replace(/[a-z][a-z\d+.-]*:\/\/(?:[^\s/]*@)?[^\s'"`]+/gi, (url) => (/[@?#]/.test(url) ? repositoryLabel(url, { preserveSshUser: true }) : url));
 }
 
 // scheme の無い値は、最初の `/` より前に `:` があれば scp 形 `[user@]host:path`(git がローカル path と分ける読み)

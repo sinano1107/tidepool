@@ -1134,19 +1134,20 @@ export function openPrPromotionQuestionIds(db: Db, taskId: string): string[] {
   return db.prepare("SELECT id FROM tasks WHERE question_pending_pr_promotion_task_id = ? AND status = 'todo'").pluck().all(taskId) as string[];
 }
 
-/** 盤面が回答なしで閉じてよい、開いている昇格失敗の question のうち、`by` が立てたもの(ADR 0549 決定4 / ADR 0553 決定7)。 */
-export function openAskedLandingFailures(db: Db, by: LandingFailureAsker): Array<{ id: string; root: string }> {
+/** 盤面が回答なしで閉じてよい、開いている昇格失敗の question のうち、`by` が立てたもの(ADR 0549 決定4 / ADR 0553 決定7)。`root` を渡せば、その根のものだけを引く。 */
+export function openAskedLandingFailures(db: Db, by: LandingFailureAsker, root?: string): Array<{ id: string; root: string }> {
   return db.prepare(`
     SELECT q.id, e.task_id AS root FROM tasks q CROSS JOIN events e ON e.task_id = q.question_pending_pr_promotion_task_id
        AND e.kind = 'landing_failure_asked' AND json_extract(e.payload, '$.question_id') = q.id
        AND COALESCE(json_extract(e.payload, '$.by'), 'auto_merge') = ?
-     WHERE q.status = 'todo'`).all(by) as Array<{ id: string; root: string }>;
+     WHERE q.status = 'todo'${root === undefined ? "" : " AND q.question_pending_pr_promotion_task_id = ?"}`)
+    .all(...(root === undefined ? [by] : [by, root])) as Array<{ id: string; root: string }>;
 }
 
 /** 根 `taskId` の開いている昇格失敗の question のうち、答えるまで着地が止まるもの。収束が remote を待って立てたものは、開いていても盤面が撃ち続ける
  *  (ADR 0553 決定7)。 */
 export function stoppingPrPromotionQuestionIds(db: Db, taskId: string): string[] {
-  const retried = new Set(openAskedLandingFailures(db, "convergence").map(({ id }) => id));
+  const retried = new Set(openAskedLandingFailures(db, "convergence", taskId).map(({ id }) => id));
   return openPrPromotionQuestionIds(db, taskId).filter((id) => !retried.has(id));
 }
 

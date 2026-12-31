@@ -2304,6 +2304,8 @@ export function createLanding(deps: LandingDeps): Landing {
     /** 人間の `merge` がその上に書くと答えた、書き換えられた PR の head(ADR 0376 決定7)—— 今答えている `merge` か、その中で倒れた追いつきの作業台の
      *  question が運ぶ(ADR 0503 決定4)。 */
     agreedHead?: string;
+    /** 読みの await の後、効果の前に読む: この回が動き出した後に人間が着地を終えたか、収束の question に答え始めたなら、退く verdict。 */
+    withdrawn: () => LandingVerdict | undefined;
     /** 根の workspace の名前 —— 解決済みならその名前、まだなら静かな解決。解決できない根は Quarantine の名前を持たない。 */
     workspaceName: () => string | undefined;
   };
@@ -2311,7 +2313,7 @@ export function createLanding(deps: LandingDeps): Landing {
   /** 着地が成立した根の昇格失敗の question を閉じる。`ended` は根の着地が終わったこと —— まだなら、無人 merge が立てたもの(push が通っても PR の処理が直った証拠に
    *  ならない、ADR 0553 決定7)と、人間が答えている途中のものを残す。 */
   const retireFailures = (taskId: string, ctx: RootContext, { ended = false } = {}) => {
-    const byAutoMerge = new Set(ended ? [] : openAskedLandingFailures(deps.db, "auto_merge").map(({ id }) => id));
+    const byAutoMerge = new Set(ended ? [] : openAskedLandingFailures(deps.db, "auto_merge", taskId).map(({ id }) => id));
     const keeps = (id: string) => ctx.answering.has(id) || (!ended && (byAutoMerge.has(id) || isBeingAnswered(id)));
     settlePrPromotionQuestionsAsObserved(deps.db, taskId, deps.clock.now(), { has: keeps });
   };
@@ -2409,8 +2411,8 @@ export function createLanding(deps: LandingDeps): Landing {
   });
   /** 無人 merge が立てた question(`openAskedLandingFailures`)のうち、根が `over` のものを観測で閉じる(ADR 0549 決定4)。人間が答えている途中のものは閉じない。
    *  閉じたら、止まっていた push を撃つために収束を頼む。 */
-  const closeLandingFailures = (requestConvergence: () => void, over: (root: string) => boolean) => quietly(() => {
-    for (const { id, root } of openAskedLandingFailures(deps.db, "auto_merge")) {
+  const closeLandingFailures = (requestConvergence: () => void, over: (root: string) => boolean, only?: string) => quietly(() => {
+    for (const { id, root } of openAskedLandingFailures(deps.db, "auto_merge", only)) {
       if (!over(root) || isBeingAnswered(id)) continue;
       settleQuestionAsObserved(deps.db, id, { kind: "landing_failure_over" }, deps.clock.now());
       requestConvergence();
@@ -2419,23 +2421,27 @@ export function createLanding(deps: LandingDeps): Landing {
   /** 根 `root` の PR を、失敗せずに処理し終えた。 */
   const handled = (root: string, requestConvergence: () => void) => {
     landingFailures.delete(root);
-    closeLandingFailures(requestConvergence, (asked) => asked === root);
+    closeLandingFailures(requestConvergence, () => true, root);
   };
   /** ADR 0553 決定2〜4・7: 着地が remote から答えを得られず、盤面が撃ち直す根。`streak` は続く失敗 —— 到達確認が通ったのに盤面の都合で撃てなければ数え直すので無い。
-   *  `remote` は最後に答えなかった宛先。`cleared` は次の本番を撃ってよい訳(到達確認が通ったか、人間の操作が頼んだか)で、無い間はどの契機でも撃たない。
+   *  `remote` は最後に答えなかった宛先。`cleared` は、到達確認が通って次の本番を1回撃ってよいこと —— 無い間は、人間の操作のほかはどの契機でも撃たない。
    *  `heldUntil` までは、到達確認が通っても撃たない。DB には書かない(同 決定10)。 */
-  type RemoteWait = { streak?: FailureStreak; remote: GitRemote; cleared?: "probe" | "human"; heldUntil?: number };
+  type RemoteWait = { streak?: FailureStreak; remote: GitRemote; cleared?: true; heldUntil?: number };
   const remoteWaits = new Map<string, RemoteWait>();
-  const remoteQuestionIds = (root: string) => openAskedLandingFailures(deps.db, "convergence").flatMap((asked) => (asked.root === root ? [asked.id] : []));
-  /** 失敗を1回数え、10分続いていて、根に昇格失敗の question が開いていなければ立てる。根の止まりがあれば立てずに、その verdict を返す。 */
+  const remoteQuestionIds = (root: string) => openAskedLandingFailures(deps.db, "convergence", root).map(({ id }) => id);
+  /** 失敗を1回数え、10分続いていれば問う(`askIfLasting`)。 */
   const countRemoteFailure = (root: string, cause: unknown, wait: Omit<RemoteWait, "streak">, attended = false): LandingVerdict | undefined => {
     const streak = extendStreak(remoteWaits.get(root)?.streak, cause, deps.clock.now());
     remoteWaits.set(root, { ...wait, streak });
-    if (!isPastQuestionLine(streak) || openPrPromotionQuestionIds(deps.db, root).length > 0) return undefined;
+    return askIfLasting(root, streak, streak.latest.at, attended);
+  };
+  /** 失敗が `at` で10分続いていて、根に昇格失敗の question が開いていなければ立てる。根の止まりがあれば立てずに、その verdict を返す。 */
+  const askIfLasting = (root: string, streak: FailureStreak, at: Date, attended = false): LandingVerdict | undefined => {
+    if (!isPastQuestionLine(streak, at) || openPrPromotionQuestionIds(deps.db, root).length > 0) return undefined;
     const task = getTask(deps.db, root)!;
     const purpose = `${describeStreak(`The board's tries to land completed task "${task.title}" have got no answer from its remote`, streak)}\n\n` +
       "The board keeps trying, and closes this question without an answer once the landing gets through.";
-    return stopOrAsk(root, quietlyResolved(task)?.name, attended, () => registerLandingFailureQuestion(deps.db, task, purpose, streak.latest.at, "convergence"));
+    return stopOrAsk(root, quietlyResolved(task)?.name, attended, () => registerLandingFailureQuestion(deps.db, task, purpose, at, "convergence"));
   };
   /** 根がもう remote を待っていない: 計測から外し、収束が立てた question を閉じる。人間が答えている途中のものは残す。 */
   const remoteWaitOver = (root: string, answering?: AnsweringQuestions) => quietly(() => {
@@ -2508,10 +2514,13 @@ export function createLanding(deps: LandingDeps): Landing {
     }
     return quarantine ? quarantinedRoot(workspaceName) : undefined;
   };
-  /** ADR 0429 決定1: 収束が根に question を書く1つの口 —— 書く直前に根の止まりを読み、止まっていれば書かずにその verdict を返す(答えている回答は
+  /** ADR 0399 決定6: 収束の await の間に、人間が根の着地を終えた(`end landing`)か —— 終えていれば、この回は push も記録も question も書かずに退く。 */
+  const endedMeanwhile = (taskId: string): LandingVerdict | undefined =>
+    landingEnded(deps.db, taskId) ? failedAnswer("the landing of this task was ended while the board was handling it, so the board did not go on with it") : undefined;
+  /** ADR 0429 決定1: 収束が根に question を書く1つの口 —— 書く直前に根の終わりと止まりを読み、止まっていれば書かずにその verdict を返す(答えている回答は
    *  その verdict で拒まれる、ADR 0241 決定5)。 */
   const writeUnlessStopped = <T>(taskId: string, workspaceName: string | undefined, write: () => T): { written: T } | LandingVerdict =>
-    rootStop(taskId, workspaceName, { record: true, quarantine: true }) ?? { written: write() };
+    endedMeanwhile(taskId) ?? rootStop(taskId, workspaceName, { record: true, quarantine: true }) ?? { written: write() };
   /** 昇格の question を立てる。registry の止まりがすでに信号を持っていれば重ねず、verdict は変えない(ADR 0403 決定5)。回答が答えている回(`attended`)も
    *  立てない —— 回答は拒否文で知る(ADR 0403 決定3)。根の止まりが無ければ undefined を返し、呼び手は自分の verdict を返す。
    *  収束が remote を待って立てた question は、新しい question が置き換える(ADR 0553)。人間がそれに答えている途中なら立てない —— 次の収束がまた当たる。 */
@@ -2866,11 +2875,13 @@ export function createLanding(deps: LandingDeps): Landing {
   /** ADR 0500 決定4・5: merge された PR の根は、内容を比べずに着地を終える —— 保護ブランチの写しを読み直し、GitHub が merge した head `head` の commit を
    *  手元に取り込めてから、それを着地した tip として刻む。以後の読み手は写しの鮮度を気にしない。読み直しか取り込みか keep-around の書き込み(ADR 0508 決定3)が
    *  落ちれば刻まずに投げ、根の失敗の出口(ADR 0403 決定2)が受け、次の回が書き直す。 */
-  const finishMerged = async (task: Task, workspace: WorkspaceConfig, { prNumber, head }: Pick<RecordedMerge, "prNumber" | "head">, ctx: RootContext) => {
+  const finishMerged = async (task: Task, workspace: WorkspaceConfig, { prNumber, head }: Pick<RecordedMerge, "prNumber" | "head">, ctx: RootContext): Promise<LandingVerdict> => {
     await refreshProtectedBranch(deps.db, workspace, deps.githubAuth, now, task.id);
     const fetching = prepareFetchCommitIfMissing(deps.db, workspace, head, deps.githubAuth, now);
     const fetch = fetching && (await fetching);
     // token の await の後、fetch が交渉用の ref を読む前(ADR 0370 決定1)
+    const withdrawn = ctx.withdrawn();
+    if (withdrawn) return withdrawn;
     stopRootIfRefsMoved(workspace);
     fetch?.();
     // ADR 0508 決定1・3: 刻む前に盤面の ref の口で tip を持つ —— sha の fetch は `refs/` に書かず、どの ref も持たない head は gc で消えうる
@@ -3038,11 +3049,13 @@ export function createLanding(deps: LandingDeps): Landing {
     { task, outlivedForkSource, lineageError, landedTip }: LandingRoot,
     answering: AnsweringQuestions,
     outcome: IntakeOutcome,
+    humanAsked: boolean,
   ): Promise<LandingVerdict | undefined> => {
     // ADR 0553 決定4・7: 到達確認が通るまで、どの契機でも撃たない。人間が答えている途中の question の根も撃たない。この根への回答はその場で撃つ
     const answered = [...answering.keys()].some((id) => answeredRootOf(deps.db, id) === task.id);
+    const beingAnswered = () => !answered && remoteQuestionIds(task.id).some(isBeingAnswered);
     const waited = remoteWaits.get(task.id);
-    if (!answered && ((waited && !waited.cleared) || remoteQuestionIds(task.id).some(isBeingAnswered))) return undefined;
+    if ((!answered && !humanAsked && waited && !waited.cleared) || beingAnswered()) return undefined;
     const catchUpReason = catchUpRequested.get(task.id);
     catchUpRequested.delete(task.id);
     const open = openPrPromotionQuestionIds(deps.db, task.id);
@@ -3066,6 +3079,13 @@ export function createLanding(deps: LandingDeps): Landing {
         : retrying && catchUpPairOf(deps.db, retrying)?.agreedHead) || undefined,
       intake: question === undefined ? undefined : { workbenchBase, entry, answerer: answering.get(question)!.answerer, now },
       outcome,
+      withdrawn: () => {
+        const ended = endedMeanwhile(task.id);
+        if (ended || !beingAnswered()) return ended;
+        // 回答の後の回が、同じ追いつきを撃つ
+        if (catchUpReason && !catchUpRequested.has(task.id)) catchUpRequested.set(task.id, catchUpReason);
+        return failedAnswer("a human is answering this task's question, so the board did not go on with its landing");
+      },
       workspaceName: () => resolvedWorkspace ?? quietlyResolved(task)?.name,
     };
     // ADR 0394 決定2: 収束の列で待つ間に取り替えられた回答では作業台に触れない。ADR 0225: 待つ間に断念が受けられて閉じた question への
@@ -3076,7 +3096,7 @@ export function createLanding(deps: LandingDeps): Landing {
       if (question !== undefined && getTask(deps.db, question)?.status !== "todo") return failedAnswer(new QuestionClosedError().message);
       const abandoned = declineInForce(deps.db, task.id, "pr_promotion_retry");
       return abandoned && abandoned.id > since
-        ? failedAnswer("promotion of this task was abandoned while the board was handling it, so the board did not push") : undefined;
+        ? failedAnswer("promotion of this task was abandoned while the board was handling it, so the board did not push") : ctx.withdrawn();
     };
     const closed = supersededByAnswer();
     if (closed) return closed;
@@ -3493,6 +3513,8 @@ export function createLanding(deps: LandingDeps): Landing {
         const pr = await deps.github.getPullRequestState({ workspace, number: prNumber });
         // ADR 0399 決定3: merge 回答の寄り道でも、読みを待つ間に登録し直せば、その読みで決着させない。
         workspaceNetworkDestination(workspace);
+        const withdrawn = ctx.withdrawn();
+        if (withdrawn) return withdrawn;
         const { state } = pr;
         // 決着した PR は1回だけ刻み、キューからも外す —— tick が同じ観測を重ねない。盤面の外の決着は観測、落ちた盤面
         // 自身の merge は執行(ADR 0265 決定5)。
@@ -3686,6 +3708,8 @@ export function createLanding(deps: LandingDeps): Landing {
           throw new RootStopped({ kind: "quarantined", error: (cause as Error).message });
         },
         remoteWaits: ({ cause }) => {
+          const ended = endedMeanwhile(task.id);
+          if (ended) return ended;
           const known = remoteWaits.get(task.id);
           // 根の止まりがあれば、それを名乗る(ADR 0241 決定6)
           const verdict: LandingVerdict = rootStop(task.id, ctx.workspaceName(), { record: true, quarantine: true }) ?? { kind: "failed", reason: "promotion_failed", error: causeMessage(cause) };
@@ -3697,7 +3721,7 @@ export function createLanding(deps: LandingDeps): Landing {
           return countRemoteFailure(task.id, cause, {
             remote: place ? unansweredRemote(place, cause) : "origin",
             // 到達確認の直後の本番も落ちた —— 宛先は答えるのに通らない
-            heldUntil: known?.cleared === "probe" ? deps.clock.now().getTime() + FAILURE_QUESTION_AFTER : known?.heldUntil,
+            heldUntil: known?.cleared ? deps.clock.now().getTime() + FAILURE_QUESTION_AFTER : known?.heldUntil,
           }, ctx.intake !== undefined) ?? verdict;
         },
         repoMismatch: () => stopUnlessHeld(error),
@@ -3760,7 +3784,7 @@ export function createLanding(deps: LandingDeps): Landing {
   };
   /** 収束の1回(ADR 0241 決定1): 根を導き、根ごとに撃つ。根ごとの失敗はその根に閉じ込め、回は残りの根へ進む。
    *  候補の読み取りそのものの失敗はログに出して回を終え、次の突きで走り直す。 */
-  const pass = async (answering: AnsweringQuestions): Promise<RootVerdict[]> => {
+  const pass = async (answering: AnsweringQuestions, humanAsked: ReadonlySet<string>): Promise<RootVerdict[]> => {
     try {
       deliverToWriteTargets();
     } catch (error) {
@@ -3798,7 +3822,7 @@ export function createLanding(deps: LandingDeps): Landing {
         if (landingWorkspace) landingIn.set(landingWorkspace, id);
         let verdict: LandingVerdict | undefined;
         try {
-          verdict = root && (await landRoot(root, answering, outcome));
+          verdict = root && (await landRoot(root, answering, outcome, humanAsked.has(id)));
         } finally {
           if (landingWorkspace) landingIn.delete(landingWorkspace);
         }
@@ -3847,7 +3871,8 @@ export function createLanding(deps: LandingDeps): Landing {
   // ADR 0241 決定2: 着地の書き込みの列。プロセス内の状態として持つ(ADR 0236 の印と同じ理由で DB には持たない)。
   // 走っている間の突きは捨てず、まだ始まっていない次の1回に束ねる —— 呼び手は自分の呼び出しより後に始まる回の結果を受け取る
   let tail: Promise<unknown> = Promise.resolve();
-  let queued: { answering: AnsweringQuestions; run: Promise<RootVerdict[]> } | undefined;
+  // `humanAsked` は、人間の操作がその回に頼んだ根 —— 到達確認を待たずに撃つ(ADR 0553 決定4)
+  let queued: { answering: AnsweringQuestions; humanAsked: Set<string>; run: Promise<RootVerdict[]> } | undefined;
   let stopped = false;
   /** ADR 0529 決定3・ADR 0482 決定9・ADR 0516 決定3: tick の1回が conflict と読んだ根と、保護ブランチ待ちの後に PR の CI を走らせ直す根に追いつきの印を付け(`mark`)、
    *  tick の終わりに収束を1回だけ突く(`run`)—— 印をすべて
@@ -3946,15 +3971,26 @@ export function createLanding(deps: LandingDeps): Landing {
         });
         if (!answered) return;
       }
-      if (stopped || remoteWaits.get(root) !== wait || deps.clock.now().getTime() < (wait.heldUntil ?? 0)) return;
-      wait.cleared = "probe";
+      if (stopped || remoteWaits.get(root) !== wait) return;
+      const at = deps.clock.now();
+      if (at.getTime() < (wait.heldUntil ?? 0)) {
+        // 次の本番を待つのは盤面が選んだ間隔で、失敗はまだ続いている —— 知らせるのは遅らせない
+        const { streak } = wait;
+        if (streak) quietly(() => void askIfLasting(root, streak, at));
+        return;
+      }
+      wait.cleared = true;
       cleared.push(root);
     }));
     if (cleared.length === 0 || stopped) return;
-    await landing.converge();
-    for (const root of cleared) {
-      const wait = remoteWaits.get(root);
-      if (wait?.cleared) wait.streak = undefined;
+    try {
+      await landing.converge();
+    } finally {
+      // 撃てなかった根: 許しは1回限りで、次の到達確認が取り直す
+      for (const root of cleared) {
+        const wait = remoteWaits.get(root);
+        if (wait?.cleared) Object.assign(wait, { streak: undefined, cleared: undefined });
+      }
     }
   };
 
@@ -3965,26 +4001,25 @@ export function createLanding(deps: LandingDeps): Landing {
         const { root, pair } = options.staleAnswer;
         const last = latestEventOfTask(deps.db, root, "ci_pair_stale")?.payload;
         const recorded = last?.trigger === pair.trigger && last.head === pair.head && last.tip === pair.tip;
-        // ADR 0553 決定4: 人間の操作は、到達確認を待たずにその場で通信する
-        const waited = remoteWaits.get(root);
-        if (waited) waited.cleared ??= "human";
         if (!catchUpStopped(root) && tickCatchUps().mark(root, "stale_pair") && !recorded) recordBoardFact(root, pair);
       }
       if (!queued) {
         if (stopped) return Promise.resolve([]);
         const answering: AnsweringQuestions = new Map();
+        const humanAsked = new Set<string>();
         const run = tail.then(async () => {
           try {
             await deps.pickupIdle?.();
           } finally {
             queued = undefined;
           }
-          return pass(answering);
+          return pass(answering, humanAsked);
         });
-        queued = { answering, run };
+        queued = { answering, humanAsked, run };
         // 回の rejection はその回の呼び手だけが受け取る —— 列には持ち越さない(#2400)
         tail = run.catch(() => undefined);
       }
+      if (options?.staleAnswer) queued.humanAsked.add(options.staleAnswer.root);
       if (options?.answering !== undefined) {
         queued.answering.set(options.answering.question, { answerer: options.answering.answerer, since: latestEventId(deps.db) });
       }

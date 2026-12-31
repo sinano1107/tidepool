@@ -27,7 +27,8 @@ export function extendStreak(streak: FailureStreak | undefined, cause: unknown, 
   const latest = { at, message: causeMessage(cause) };
   return { first: streak?.first ?? latest, latest, count: (streak?.count ?? 0) + 1 };
 }
-export const isPastQuestionLine = ({ first, latest }: FailureStreak): boolean => latest.at.getTime() - first.at.getTime() >= FAILURE_QUESTION_AFTER;
+/** `at` は判じる時刻 —— 渡さなければ、最後に落ちた時。 */
+export const isPastQuestionLine = ({ first, latest }: FailureStreak, at = latest.at): boolean => at.getTime() - first.at.getTime() >= FAILURE_QUESTION_AFTER;
 /** `failed` が、何回・いつから落ちているかと、最初と最新の原因。 */
 export const describeStreak = (failed: string, { first, latest, count }: FailureStreak): string =>
   `${failed} ${count} times since ${first.at.toISOString()} with no success in between.\n\nFirst failure: ${first.message}\n\nLatest failure: ${latest.message}`;

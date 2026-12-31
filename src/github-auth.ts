@@ -423,7 +423,7 @@ export const GIT_CREDENTIAL_ARGS = [
     'test "$p$h" = 11 || return 0; echo "username=x-access-token"; echo "password=$GH_TOKEN"; }; f',
 ] as const;
 
-/** 盤面が GitHub へ出る往復の上限(ADR 0334 決定1): git は転送が止まった時間、`gh`・仲介は総時間として共有する。black-hole した
+/** 盤面が GitHub へ出る往復の上限(ADR 0334 決定1): git は転送が止まった時間、`gh`・仲介・到達確認(`probeRemote`)は総時間として共有する。black-hole した
  *  接続を無界に待ってはならない —— 同期の呼び出し(git)なら実行の糸ごと止まり、ADR 0036 が復旧経路と定めた人間面まで
  *  応答しなくなる(fail-closed より悪い状態、containment.ts)。非同期の呼び出し(`gh`、仲介)なら poll が返らず止まる。
  *  timeout は「到達不能」= fail-closed 側に読む(ADR 0093 決定7: 仲介の不達は GitHub の不達と同じものとして扱う)。
@@ -566,7 +566,7 @@ export async function probeRemote(auth: GitHubAuth | undefined, workspace: Works
   const call = { env, boardRepo: undefined, where: workspace.path, timeoutMs, origin: destination.source, repo: comparedRepo(destination), remote };
   const args = ["ls-remote", "--", destination.url, "HEAD"];
   try {
-    await networkGitAsync(env.HOME!, authedArgs(call, args), env);
+    await networkGitAsync(env.HOME!, authedArgs(call, args), env, timeoutMs);
   } catch (err) {
     throwNetworkFailure(call, args, err);
   }
@@ -616,6 +616,10 @@ function throwNetworkFailure(call: AuthedCall, args: string[], err: unknown): ne
   // host の失敗は型のまま、文だけ網に出る git の文に包み直す —— networkGit の文は argv(盤面 repo の path、URL の資格情報)を持つ
   if (err instanceof GitOutOfSpaceError) {
     throw Object.assign(new GitOutOfSpaceError(`the host is out of space: ${message}`, { cause: err }), { code: (err as { code?: string }).code, stderr });
+  }
+  // `networkGitAsync` の上限 —— 転送が止まったかでなく総時間なので、止まったとは言わない
+  if ((err as { code?: unknown }).code === "ETIMEDOUT") {
+    throw new RemoteSideError(`\`git ${args[0]}\` got no answer within ${Math.ceil(timeoutMs / 1000)} s (in ${where})${target}`, { cause: err, repo });
   }
   // ADR 0334 決定4: 接続前の無音では curl 28 が無く、Operation too slow だけが出る。
   if (stderr?.includes("Operation too slow")) {

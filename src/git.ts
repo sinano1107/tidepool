@@ -1,8 +1,7 @@
-import { type ExecFileException, execFile, execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { promisify } from "node:util";
 import { currentIngestLimit, showAmount } from "./allotments.js";
 import { FAILURE_FAMILY, type FailureFamily } from "./failure-family.js";
 import type { InstructionTree, InstructionVersion, ReviewInstructionPlan } from "./instruction-files.js";
@@ -1271,13 +1270,18 @@ const runOptions = (cwd: string, env: NodeJS.ProcessEnv, input: string | Buffer 
 // reaches a child (`upload-pack`, a git blocked in `open()`). SIGTERM so git removes its lock files
 const timeoutOptions = (timeout: number | undefined) => timeout !== undefined && { timeout, killSignal: "SIGTERM" as const, detached: true };
 
-/** A call `timeoutOptions` bounded ran out: kill its process group and name `bound`. */
-function throwTimedOut(err: unknown, pid: number | undefined, stderr: Buffer | string | undefined, args: string[], bound: number): never {
+/** Ends the process group of a git launched `detached` that ran out of time. */
+function killGroup(pid: number | undefined, signal: NodeJS.Signals): void {
   try {
-    if (pid) process.kill(-pid, "SIGTERM");
+    if (pid) process.kill(-pid, signal);
   } catch (killErr) {
     settleFailure("quietHand", killErr, QUIETLY); // the group has already exited
   }
+}
+
+/** A call `timeoutOptions` bounded ran out: kill its process group and name `bound`. */
+function throwTimedOut(err: unknown, pid: number | undefined, stderr: Buffer | string | undefined, args: string[], bound: number): never {
+  killGroup(pid, "SIGTERM");
   throw new WorkerTreeGitTimeoutError(subcommandOf(args), bound, stderr?.toString().split("\n")[0]?.trim() ?? "", { cause: err });
 }
 
@@ -1293,18 +1297,35 @@ export function networkGit(cwd: string, args: string[], env: NodeJS.ProcessEnv):
   return startGit(cwd, args, env, { network: true });
 }
 
-const execFileAsync = promisify(execFile);
-
-/** ADR 0553 決定4: `networkGit` without stopping the board while the remote answers —— for a call that writes nothing. It is bounded as
- *  `networkGit` is, by the stall limit in the caller's arguments. */
-export async function networkGitAsync(cwd: string, args: string[], env: NodeJS.ProcessEnv): Promise<Buffer> {
+/** ADR 0553 決定4: `networkGit` without stopping the board while the remote answers —— for a call that writes nothing. `timeout` bounds the whole call:
+ *  a remote on a local path stalls outside the HTTP limits in the caller's arguments. It then fails with `code` ETIMEDOUT. */
+export async function networkGitAsync(cwd: string, args: string[], env: NodeJS.ProcessEnv, timeout: number): Promise<Buffer> {
+  const stdout: Buffer[] = [];
+  const stderr: Buffer[] = [];
+  let timer: NodeJS.Timeout | undefined;
   try {
-    return (await execFileAsync("git", args, { cwd, env, encoding: "buffer" })).stdout;
+    await new Promise<void>((resolve, reject) => {
+      // its own process group, like `timeoutOptions`, so that running out also reaches `upload-pack`
+      const child = spawn("git", args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+      child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+      child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+      child.on("error", reject);
+      child.on("close", (status, signal) => {
+        if (status === 0) resolve();
+        else reject(Object.assign(new Error(`Command failed: git ${args.join(" ")}\n${Buffer.concat(stderr)}`), { status, signal }));
+      });
+      timer = setTimeout(() => {
+        // the call writes nothing, so there is no lock file to leave behind
+        killGroup(child.pid, "SIGKILL");
+        reject(Object.assign(new Error(`git ${subcommandOf(args)} did not finish within ${timeout} ms`), { code: "ETIMEDOUT" }));
+      }, timeout);
+    });
+    return Buffer.concat(stdout);
   } catch (err) {
-    // the asynchronous call says the exit code in `code`, where the synchronous one has `status`
-    const { code, stderr } = err as ExecFileException & { stderr?: Buffer };
-    if (typeof code === "number") Object.assign(err as Error, { status: code, code: undefined });
-    throwFailure(cwd, args, err as Error & GitToolFields, undefined, stderr, { network: true });
+    const said = Buffer.concat(stderr);
+    throwFailure(cwd, args, Object.assign(err as Error, { stderr: said }), undefined, said, { network: true });
+  } finally {
+    clearTimeout(timer);
   }
 }
 

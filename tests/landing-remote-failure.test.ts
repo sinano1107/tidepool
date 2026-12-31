@@ -1,14 +1,15 @@
 import { chmodSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
-import { authedPush, GIT_NETWORK_TIMEOUT_MS, HEAD_REPO_REMOTE, RemoteSideError } from "../src/github-auth.js";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { authedPush, GIT_NETWORK_TIMEOUT_MS, type GitHubAuth, HEAD_REPO_REMOTE, RemoteSideError } from "../src/github-auth.js";
 import { createLanding, landingWait, settledByObservation } from "../src/landing.js";
 import { getTask } from "../src/tasks.js";
 import { quarantineWorkspace, type WorkspaceConfig } from "../src/workspace.js";
-import type { FakeGitHubClient } from "./fakes.js";
-import { GIT_FIXTURE_TEST_TIMEOUT, git, quarantineQuestion } from "./harness.js";
+import { awaitWindow, type FakeGitHubClient } from "./fakes.js";
+import { stallLocalRemote } from "./git-http-remote.js";
+import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, makeLandingWorkspace, quarantineQuestion } from "./harness.js";
 import {
-  answerPromotion, answerWorkspaceQuarantine, boardEvents, doneRoot, escalatedRoot, mergeOutside, openPromotionQuestions, profile, promotionFailures, queuedPr, recheckFor,
+  answerPromotion, answerWorkspaceQuarantine, boardEvents, doneRoot, escalatedRoot, finish, landingWork, mergeOutside,openPromotionQuestions, profile, promotionFailures, queuedPr, recheckFor,
 } from "./landing-fixture.js";
 
 // ADR 0553 決定2〜4・7・10: 着地が remote から答えを得られなければ、盤面が確かめ直して撃ち直し、10分続けばその根に question を立て、届けば閉じる。
@@ -119,7 +120,7 @@ it("到達確認が落ちている間は、契機が何度来ても本物の通�
   expect(open(scene)).toHaveLength(1);
 });
 
-it("到達確認が通るのに断られ続ける push は question になり、その間、契機が何度来ても push は10分に1回より増えない", async () => {
+it("到達確認が通るのに断られ続ける push は、次の push を待つ間でも10分で question になり、契機が何度来ても push は10分に1回より増えない", async () => {
   const scene = await doneRoot("remote-refused");
   const pushes = pushForReal(scene.github);
   refusePushes(scene.workspace);
@@ -131,17 +132,22 @@ it("到達確認が通るのに断られ続ける push は question になり、
     }
   };
 
-  await triggered(10);
+  await triggered(9);
   // 1回目と、最初の到達確認が通った直後
   expect(pushes).toHaveLength(2);
   expect(open(scene)).toEqual([]);
 
+  // 10分: 次の push は11分だが、問うのは待たない。通った到達確認は失敗に数えない
+  await triggered(1);
+  expect(pushes).toHaveLength(2);
+  const [question] = open(scene);
+  expect(question!.purpose).toMatch(/ 2 times since .*secret found in the push/s);
+
   await triggered(1);
   expect(pushes).toHaveLength(3);
-  expect(open(scene)).toEqual([expect.objectContaining({ purpose: expect.stringContaining("secret found in the push") })]);
-
   await triggered(9);
   expect(pushes).toHaveLength(3);
+  expect(promotionFailures(scene.db, scene.root.id).map(({ id }) => id)).toEqual([question!.id]);
   await triggered(1);
   expect(pushes).toHaveLength(4);
 });
@@ -172,6 +178,29 @@ it("到達確認が通ったのに盤面の都合で撃てなかった時間は�
   // 数え直した計測が10分に届けば立つ
   await recheckFor(scene, 10);
   expect(open(scene)).toHaveLength(1);
+});
+
+it("撃てなかった回は到達確認の許しを使い切る: 次の到達確認が返るまで、別の契機は本番を撃たない", async () => {
+  const scene = await doneRoot("remote-permission-spent");
+  scene.github.scriptFindFailure(DOWN);
+  await scene.landing.converge();
+  scene.github.scriptFindFailure(null);
+  quarantineWorkspace(scene.db, scene.workspace.name, new Error("broken by hand"), scene.clock.now());
+  await recheckFor(scene, 1);
+  await answerWorkspaceQuarantine(scene, quarantineQuestion(scene.db, "workspace", scene.workspace.name)!);
+
+  // 撃ってしまえば、本物の通信(止まった宛先への同期の git)へ進まずにここで落ちる
+  const finds = vi.spyOn(scene.github, "findPullRequestByHead").mockRejectedValue(DOWN);
+  // 次の到達確認が返らない間に、関係のない契機の収束が回り切る
+  const stall = stallLocalRemote(scene.workspace.repo!);
+  const checking = recheckFor(scene, 1);
+  await scene.landing.converge();
+  expect(finds).not.toHaveBeenCalled();
+
+  finds.mockRestore();
+  await stall.answer();
+  await checking;
+  expect(prOf(scene)).toBe(1);
 });
 
 it("question が開いた根で remote の側でない失敗が起きると、その question が閉じ、今どおりの昇格失敗 question が立つ", async () => {
@@ -240,11 +269,11 @@ it("「この根の着地を終える」と答えた根は、remote が戻って
 it("根の行は、いつから remote を待っているかと最新の原因を言い、question と同じく資格情報を持たない", async () => {
   const scene = await doneRoot("remote-row");
   const since = scene.clock.now().toISOString();
-  scene.github.scriptFindFailure(new RemoteSideError("unable to access 'https://bob:s3cret@git.example.com/o/r.git/': timed out"));
+  scene.github.scriptFindFailure(new RemoteSideError("unable to access 'https://bob:s3cret@git.example.com/o/r.git/' for https://example.org/repo#s3cret (timed out)"));
   await scene.landing.converge();
-  expect(shown(scene)).toEqual({ remote: { since, cause: "unable to access 'https://git.example.com/o/r.git/': timed out" } });
+  expect(shown(scene)).toEqual({ remote: { since, cause: "unable to access 'https://git.example.com/o/r.git/' for https://example.org/repo (timed out)" } });
   await recheckFor(scene, 11);
-  expect(open(scene)[0]!.purpose).toContain("https://git.example.com/o/r.git/");
+  expect(open(scene)[0]!.purpose).toContain("https://git.example.com/o/r.git/' for https://example.org/repo (timed out)");
   expect(open(scene)[0]!.purpose).not.toContain("s3cret");
 
   scene.github.scriptFindFailure(null);
@@ -298,4 +327,119 @@ it("収束の question が開いていても、キューの PR は答えを待�
   expect(scene.github.pushes).toHaveLength(1);
   expect(git(scene.workspace.head_repo!, "ls-tree", "--name-only", `task/${scene.root.id}`)).toContain("direct.txt");
   expect(open(scene)).toEqual([]);
+});
+
+/** 追いつきの撃ち直しが、開いている PR の `read` の読みを待って止まっている `catchUpAsked`。読みは `outcome` で終わる。 */
+async function retryHeldAt(name: string, read: "getPullRequestState" | "findPullRequestByHead", outcome: "read" | "failed" | "unanswered" | "merged") {
+  const scene = await catchUpAsked(name);
+  scene.github.scriptFindFailure(null);
+  const held = awaitWindow();
+  const reading = scene.github[read].bind(scene.github) as (input: never) => Promise<never>;
+  scene.github[read] = (async (input: never) => {
+    if (outcome === "merged") scene.github.scriptMergedOutside(1);
+    const answered = await reading(input);
+    await held.hold();
+    if (outcome === "failed") throw new TypeError("a board bug");
+    if (outcome === "unanswered") throw DOWN;
+    return answered;
+  }) as never;
+  const checking = recheckFor(scene, 10);
+  await held.entered;
+  return { ...scene, release: async () => { held.open(); await checking; } };
+}
+
+it.each([
+  ["PR の状態の読みが返っても", "getPullRequestState", "read"],
+  ["PR の探索が返っても", "findPullRequestByHead", "read"],
+  ["PR の探索が落ちても", "findPullRequestByHead", "failed"],
+  ["PR の探索に答えが無くても", "findPullRequestByHead", "unanswered"],
+  ["merge 済みと読めても", "getPullRequestState", "merged"],
+] as const)("撃ち直しが読みを待つ間に人間が着地を終えたら、%s、push も記録もせず、問い直さない", async (_, read, outcome) => {
+  const scene = await retryHeldAt("remote-ended-while-reading", read, outcome);
+  await answerPromotion(scene.db, scene.clock, scene.landing, scene.workspace, scene.question, "end landing");
+  await scene.release();
+
+  expect(scene.github.pushes).toEqual([]);
+  expect(open(scene)).toEqual([]);
+  expect(boardEvents(scene.db, scene.root.id, "landing_finished")).toEqual([]);
+  expect(boardEvents(scene.db, scene.root.id, "pr_merge_observed")).toEqual([]);
+  expect(shown(scene)).toBeNull();
+});
+
+it("撃ち直しが読みを待つ間に人間が答え始めたら、push せずに譲り、回答の後の撃ち直しが同じ追いつきを push する", async () => {
+  const scene = await retryHeldAt("remote-answered-while-reading", "findPullRequestByHead", "read");
+  const endAnswer = scene.landing.beginAnswer(scene.question.id);
+  await scene.release();
+  expect(scene.github.pushes).toEqual([]);
+  expect(open(scene).map(({ id }) => id)).toEqual([scene.question.id]);
+
+  endAnswer();
+  await recheckFor(scene, 10);
+
+  expect(scene.github.pushes).toHaveLength(1);
+  expect(open(scene)).toEqual([]);
+});
+
+it("merge を記録した根の着地が写しの読み直しを待つ間に人間が着地を終えたら、着地の終わりを重ねて刻まない", async () => {
+  const held = awaitWindow();
+  let tokens = Number.NEGATIVE_INFINITY;
+  const scene = await escalatedRoot("remote-ended-while-finishing");
+  await mergeOutside(scene.workspace, scene.github, scene.root.id, "merge commit");
+  const origin = scene.workspace.repo!;
+  takeDown(origin);
+  await scene.landing.tick("outside_merge");
+  const githubAuth = { ensureToken: async () => { if (++tokens === 2) await held.hold(); }, env: () => process.env } as unknown as GitHubAuth;
+  const landing = createLanding({ defaultAgentName: "tako", db: scene.db, clock: scene.clock, workspace: scene.workspace, github: scene.github, githubAuth, resolveAuthority: () => profile("escalate") });
+  await landing.converge();
+  await recheckFor({ ...scene, landing }, 10);
+  const [question] = open(scene);
+  bringBack(origin);
+  // 1つ目の token は到達確認、2つ目が写しの読み直し
+  tokens = 0;
+  const checking = recheckFor({ ...scene, landing }, 1);
+  await held.entered;
+  await answerPromotion(scene.db, scene.clock, landing, scene.workspace, question!, "end landing");
+  held.open();
+  await checking;
+
+  expect(boardEvents(scene.db, scene.root.id, "landing_ended_pr_left")).toHaveLength(1);
+  expect(boardEvents(scene.db, scene.root.id, "landing_finished")).toEqual([]);
+});
+
+it("答えずに止まった宛先を待つ根があっても、健全な宛先の根は着地し、その後の確かめ直しも続く", async () => {
+  // 盤面は、開いたときに在る出元 repo を覚える
+  const { workspace: healthyPlace } = await makeLandingWorkspace("remote-healthy");
+  const stalled = await doneRoot("remote-stalled");
+  const healthy = landingWork(stalled.db, stalled.clock, healthyPlace.name);
+  checkoutTaskBranch(stalled.db, healthyPlace, healthy.id);
+  commitWork(healthyPlace.path, "feature.txt", "ready\n");
+  git(healthyPlace.path, "checkout", "main");
+  finish(stalled.db, stalled.clock, healthy);
+  const landing = createLanding({
+    defaultAgentName: "tako", db: stalled.db, clock: stalled.clock, workspace: stalled.workspace, github: stalled.github, resolveAuthority: () => profile("escalate"),
+    resolveWorkspace: (name) => (name === healthyPlace.name ? healthyPlace : stalled.workspace),
+  });
+  const scene = { ...stalled, landing };
+  const repos = [stalled.workspace.head_repo, healthyPlace.head_repo];
+  repos.forEach(takeDown);
+  await landing.converge();
+  expect([healthy, scene.root].map(({ id }) => landing.remoteWaitOf(id) !== undefined)).toEqual([true, true]);
+  repos.forEach(bringBack);
+  const stall = stallLocalRemote(stalled.workspace.head_repo);
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => void vi.useRealTimers());
+  const checking = recheckFor(scene, 1);
+  // 2つの到達確認が始まり、健全な宛先のものが終わって、止まった宛先の上限だけが残る
+  for (const left of [2, 1]) while (vi.getTimerCount() !== left) await new Promise((resolve) => setImmediate(resolve));
+  vi.advanceTimersByTime(GIT_NETWORK_TIMEOUT_MS);
+  vi.useRealTimers();
+  await checking;
+  expect(prOf({ ...scene, root: healthy })).toBe(1);
+  expect(prOf(scene)).toBeNull();
+  expect(shown(scene)).toMatchObject({ remote: { cause: expect.stringContaining("got no answer within 30 s") } });
+
+  stall.restore();
+  await recheckFor(scene, 1);
+  expect(prOf(scene)).toBe(2);
 });
