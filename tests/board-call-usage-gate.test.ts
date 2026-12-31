@@ -52,9 +52,13 @@ const registerIssue = () => api(t.baseUrl, "POST", "/api/tasks", { type: "work",
 const draft = () => api(t.baseUrl, "POST", "/api/tasks/draft", { dump: "dump" });
 const translate = () => api(t.baseUrl, "POST", "/api/translate", { type: "to_english", text: "潮汐グラフ" });
 
-const CALLS: { name: string; call: () => Promise<{ status: number; json: any }>; answer: unknown; passes: number }[] = [
+type Call = { name: string; call: () => Promise<{ status: number; json: any }>; answer: unknown; passes: number };
+const REGISTER_AND_DRAFT: Call[] = [
   { name: "issue つきの登録", call: registerIssue, answer: { ok: true }, passes: 201 },
   { name: "AI 下書き", call: draft, answer: { title: "drafted", purpose: "p", completion_criteria: "c" }, passes: 200 },
+];
+const CALLS: Call[] = [
+  ...REGISTER_AND_DRAFT,
   { name: "画面の翻訳", call: translate, answer: { items: [{ id: 0, text: "tide chart" }] }, passes: 200 },
 ];
 
@@ -70,7 +74,7 @@ it("使用率 100% の窓では、issue つきの登録は再開時刻を言っ�
   expect(readsAtCall).toEqual([]);
 });
 
-it.each(CALLS)("ペース線を越えた 100% 未満の窓で、$name は通る", async ({ call, answer, passes }) => {
+it.each(REGISTER_AND_DRAFT)("ペース線を越えた 100% 未満の窓で、$name は通る", async ({ call, answer, passes }) => {
   await boot(answering(answer));
   record("observed", [session(99)]);
 

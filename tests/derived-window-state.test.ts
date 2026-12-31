@@ -11,6 +11,8 @@ const T0 = new Date("2026-12-25T07:00:00.000Z");
 const at = (hours: number) => new Date(T0.getTime() + hours * HOUR);
 const ANTHROPIC = { provider: "anthropic", model: null };
 const HAIKU_ROW = { provider: "anthropic", tier: "economy", model: "claude-haiku-4-5", effort: null, price_in: 1, price_out: 5 } as const;
+const usageWindow = (name: string, model: string | null, usedPercent: number, hours: number): ProviderUsageWindow =>
+  ({ window: name, model, usedPercent, durationMs: 5 * HOUR, resetsAt: at(hours) });
 
 /** T0 の観測: session は2時間前に始まり(経過40%、既定オフセット20で線は20)、リセットは3時間後。 */
 function observed(usedPercent: number, more: ProviderUsageWindow[] = []): Db {
@@ -80,8 +82,7 @@ it.each([
 
 it("窓が閉じているための拒否は、最も早く開く行の再開時刻を言う", () => {
   // economy の行は sonnet(表の種)と haiku。Provider 全体の窓は0.5時間後、haiku は1時間後、sonnet は2時間後に開く
-  const full = (model: string, hours: number) => ({ window: model, model, usedPercent: 100, durationMs: 5 * HOUR, resetsAt: at(hours) });
-  const db = observed(30, [full("sonnet", 2), full("haiku", 1)]);
+  const db = observed(30, [usageWindow("sonnet", "sonnet", 100, 2), usageWindow("haiku", "haiku", 100, 1)]);
   applyExecutionSettingsChange(db, { setting: "row", row: HAIKU_ROW }, "webui", T0);
 
   expect(() => boardCallRow(db, "economy", T0, "board")).toThrow("the Anthropic window is closed until 2026-12-25T08:00:00.000Z");
@@ -102,9 +103,6 @@ it.each(["human", "board"] as const)("認証の Quarantine が開いていれば
 
 // --- 人間が始めた Board call を使用量で止めるのは、使用率 100% の窓だけ(ADR 0554 決定1〜3) ---
 
-const window = (name: string, model: string | null, usedPercent: number, hours: number): ProviderUsageWindow =>
-  ({ window: name, model, usedPercent, durationMs: 5 * HOUR, resetsAt: at(hours) });
-
 it("ペース線を越えた 100% 未満の窓は、人間が始めた呼び出しを止めず、盤面が始めた呼び出しだけを止める", () => {
   const db = observed(99);
   expect(boardCallRow(db, "economy", T0, "human")).toMatchObject({ model: "claude-sonnet-5-6" });
@@ -119,7 +117,7 @@ it("人間が始めた呼び出しを 100% の窓が断る時刻は、その窓�
 
 it("人間が始めた呼び出しは、model 固有の窓が 100% の行だけを外し、ペース線を越えただけの行では最安のまま撃つ", () => {
   const rowWith = (haikuUsed: number) => {
-    const db = observed(1, [window("haiku", "haiku", haikuUsed, 3)]);
+    const db = observed(1, [usageWindow("haiku", "haiku", haikuUsed, 3)]);
     applyExecutionSettingsChange(db, { setting: "row", row: HAIKU_ROW }, "webui", T0);
     return boardCallRow(db, "economy", T0, "human").model;
   };
@@ -129,6 +127,6 @@ it("人間が始めた呼び出しは、model 固有の窓が 100% の行だけ�
 
 it("使用量が観測できない記録は、100% の窓を持っていても、人間が始めた呼び出しを止めない", () => {
   const db = openDb(":memory:");
-  reportProviderUsage(db, { provider: "anthropic", status: "unobservable", plan: null, cliVersion: null, observedAt: T0, windows: [window("session", null, 100, 3)] });
+  reportProviderUsage(db, { provider: "anthropic", status: "unobservable", plan: null, cliVersion: null, observedAt: T0, windows: [usageWindow("session", null, 100, 3)] });
   expect(boardCallRow(db, "economy", T0, "human")).toMatchObject({ model: "claude-sonnet-5-6" });
 });

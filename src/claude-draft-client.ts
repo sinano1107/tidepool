@@ -209,7 +209,7 @@ export class ClaudeDraftClient implements DraftClient {
 
   // runs on the board default tier's cheapest runnable anthropic row whose window is open (ADR 0192 / ADR 0200 決定4 /
   // #1445): no such row fails with the reason, never falls back outside the table. A human starts every
-  // draft and inspection, so only a full window counts as closed (ADR 0554)
+  // draft and inspection, so only a full window counts as closed (ADR 0554 決定2)
   private async run<T>(prompt: string, schema: z.ZodType<T>): Promise<BoardCallAnswer<T>> {
     let row;
     try {

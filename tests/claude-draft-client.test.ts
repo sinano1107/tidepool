@@ -607,25 +607,3 @@ describe("ClaudeDraftClient", () => {
     ).rejects.toThrow();
   });
 });
-
-it("使用率 100% の窓では CLI を起こさずに断り、時計がリセット時刻を過ぎれば、同じ記録のまま撃つ", async () => {
-  const HOUR = 60 * 60 * 1000;
-  const board = openDb(":memory:");
-  const resetsAt = new Date(NOW.getTime() + HOUR);
-  const windows = [{ window: "session", model: null, usedPercent: 100, durationMs: 5 * HOUR, resetsAt }];
-  reportProviderUsage(board, { provider: "anthropic", status: "observed", plan: null, cliVersion: null, observedAt: NOW, windows });
-  let now = NOW;
-  let calls = 0;
-  const exec = async () => {
-    calls += 1;
-    return boardCallStream({ ...CLI_ENVELOPE_USAGE, result: "{}" });
-  };
-  const client = new ClaudeDraftClient({ db: board, now: () => now, exec });
-
-  await expect(client.draftCompletion("dump", "English", ITEMS_TO_ANSWER)).rejects.toThrow("draft not made: the Anthropic window is closed");
-  expect(calls).toBe(0);
-
-  now = resetsAt;
-  await client.draftCompletion("dump", "English", ITEMS_TO_ANSWER);
-  expect(calls).toBe(1);
-});

@@ -212,7 +212,7 @@ function anthropicBoardCallExclusions(db: Db, now: Date, startedBy: BoardCallSta
  *  Provider 認証の Quarantine on anthropic blocks every call (#1466 / ADR 0164
  *  追記3) — only that kind, since Harness containment stops agents, not Board
  *  calls (GLOSSARY.md「Quarantine」); otherwise the stored observation decides
- *  as of `now` (no live read here), by who started the call (ADR 0554). The
+ *  as of `now` (no live read here), by who started the call (ADR 0554 決定1〜3). The
  *  Provider-wide account window always counts; a model window counts only
  *  against the model the call would pin (translation pins haiku and passes
  *  none; the allocation review pins the frontier row, whose fable window is
