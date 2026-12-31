@@ -1,6 +1,5 @@
 import { renameSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { listEvents } from "../src/events.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { api, bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, makeRemoteBackedWorkspace, nextPoll, questions, registerWork, type Tidepool } from "./harness.js";
 
@@ -20,13 +19,13 @@ beforeEach(() => {
 const MINUTE = 60_000;
 const up = ({ repo }: WorkspaceConfig) => renameSync(`${repo}.down`, repo!);
 const down = ({ repo }: WorkspaceConfig) => renameSync(repo!, `${repo}.down`);
-const eventsOf = (id: string, kind: string) => listEvents(t.db, id).filter((event) => event.kind === kind);
+const eventsOf = async (id: string, kind: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json.filter((event: any) => event.kind === kind);
 const started = () => t.worker.started.map(({ id }) => id);
 const openQuestions = async () => (await questions(t)).filter((q: any) => q.status === "todo");
 const rowOf = async (id: string) => (await api(t.baseUrl, "GET", "/api/queue")).json.tasks.find((row: any) => row.id === id);
 /** `id` の pickup が remote を待って `todo` へ戻るまで。 */
 const returned = (id: string) => vi.waitFor(async () => {
-  expect(eventsOf(id, "pickup_stopped")).toHaveLength(1);
+  expect(await eventsOf(id, "pickup_stopped")).toHaveLength(1);
   expect((await rowOf(id)).status).toBe("skipped");
 });
 
@@ -49,15 +48,14 @@ it("fetch が remote に届かなければ、question を立てずに task を�
   await t.clock.advance(3 * MINUTE);
 
   expect(await openQuestions()).toEqual([]);
-  expect(eventsOf(first.id, "task_picked_up")).toHaveLength(1);
-  expect(eventsOf(second.id, "task_picked_up")).toHaveLength(0);
-  expect(eventsOf(first.id, "pickup_stopped").map(({ payload }) => payload)).toEqual([
+  expect(await eventsOf(first.id, "task_picked_up")).toHaveLength(1);
+  expect(await eventsOf(second.id, "task_picked_up")).toHaveLength(0);
+  const stops = await eventsOf(first.id, "pickup_stopped");
+  expect(stops.map(({ payload }: any) => payload)).toEqual([
     { kind: "pickup_stopped", waits_for: "remote", workspace: "reef", repo: reef.repo, reason: expect.stringContaining(reef.repo!) },
   ]);
-  const wait = { kind: "remote", reason: "workspace_fetch", repo: reef.repo, since: expect.any(String), cause: expect.stringContaining(reef.repo!), question_id: null };
-  const rows = [await rowOf(first.id), await rowOf(second.id)];
-  expect(rows.map(({ waiting_on }) => waiting_on)).toEqual([[wait], [wait]]);
-  expect(rows[0].waiting_on[0].since).toBe(eventsOf(first.id, "pickup_stopped")[0]!.created_at);
+  // どの行がどの欄で待ちを言うかは waiting-on-stops.test.ts
+  expect((await rowOf(first.id)).waiting_on).toMatchObject([{ kind: "remote", reason: "workspace_fetch", since: stops[0].created_at }]);
 
   const elsewhere = await registerWork(t, "elsewhere", "lagoon");
   await vi.waitFor(() => expect(started()).toEqual([elsewhere.id]));

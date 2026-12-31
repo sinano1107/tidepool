@@ -225,15 +225,17 @@ const waitedServerDetail = (waited: WaitedServer, chip: (id: string) => React.Re
   }
 };
 type WaitedRemote = Extract<WaitedFor, { kind: 'remote' }>;
-/** remote の用途ごとの、行と詳細の文の書き出し(ADR 0553 決定3)。用途を足して文を足さないと typecheck が落ちる。 */
-const WAITED_REMOTE_COPY: Record<WaitedRemote['reason'], Record<'text' | 'detail', (repo: string) => string>> = {
+/** remote の用途ごとの、行と詳細の文の書き出し(ADR 0553 決定3)と、詳細の時刻に続く、次にいつ試すか(同 決定4)。用途を足して文を足さないと typecheck が落ちる。 */
+const WAITED_REMOTE_COPY: Record<WaitedRemote['reason'], Record<'text' | 'detail', (repo: string) => string> & { retry: string }> = {
   issue_read: {
     text: () => 'GitHub cannot be read',
     detail: (repo) => `Waits for GitHub: the board has failed to read the issues of ${repo}`,
+    retry: ', and tries again every minute.',
   },
   workspace_fetch: {
     text: (repo) => `the workspace cannot be fetched from ${repo}`,
     detail: (repo) => `Waits for the workspace's remote: the board has failed to fetch from ${repo}`,
+    retry: '. It checks the remote every minute and fetches again once it answers; when the remote answers but the fetch still fails, the next fetch is ten minutes later.',
   },
 };
 /** 待っている相手の1件の行の文。相手の種類を足して文を足さないと typecheck が落ちる。 */
@@ -264,7 +266,7 @@ const waitedForDetail = (waiting: WaitedFor[], i: number, chip: (id: string) => 
     case 'question': return <>Waits for an answer to {chip(waited.question_id)}: {stoppedResourceText(waited)}.</>;
     case 'execution': return waitedExecutionDetail(waited, chip);
     case 'mcp_server': return waitedServerDetail(waited, chip);
-    case 'remote': return <>{WAITED_REMOTE_COPY[waited.reason].detail(waited.repo)} since {usageTime(waited.since)}, and tries again every minute. Latest failure: {waited.cause}{waited.question_id && <> {chip(waited.question_id)}</>}</>;
+    case 'remote': return <>{WAITED_REMOTE_COPY[waited.reason].detail(waited.repo)} since {usageTime(waited.since)}{WAITED_REMOTE_COPY[waited.reason].retry} Latest failure: {waited.cause}{waited.question_id && <> {chip(waited.question_id)}</>}</>;
     case 'root': return waitedRootDetail(waited, chip(waited.task_id));
     case 'undelivered': return waitedWorkDetail(waited, chip, waiting.slice(0, i).some((earlier) => stoppedBy(earlier, waited.question_id)));
     case 'issue': return <>

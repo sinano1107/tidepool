@@ -173,8 +173,8 @@ function registerRowRefusal(db: Db, task: Task, refusal: RowRefusal, now: Date):
   return { kind: "row_refused", ...refusal };
 }
 
-/** 資源の停止で worker が1度も走らなかった pickup を、位置を変えずに `todo` へ戻す一撃(ADR 0274 決定3・4 / ADR 0333 決定1)。
- *  呼び手が Quarantine を登録し、停止の門がその資源で task を外せなければ、列挙の不整合を failure question にする(ADR 0368 決定1・2)。
+/** 資源の停止か remote の待ちで worker が1度も走らなかった pickup を、位置を変えずに `todo` へ戻す一撃(ADR 0274 決定3・4 / ADR 0333 決定1)。
+ *  呼び手が Quarantine を登録するか、Quarantine を立てずに remote の待ちを始め(ADR 0553 決定3)、停止の門がその停止か待ちで task を外せなければ、列挙の不整合を failure question にする(ADR 0368 決定1・2)。
  *  形は行の拒否(ADR 0184 決定4)と同じ: `todo` への復帰と後始末の印を1 transaction に置き、後始末中の status は `todo` なので
  *  経路は process を1つも持たなかった session の決着(`never_ran`)に読まれる(ADR 0113 決定3 / ADR 0274 決定3)—— 開いていない
  *  task の checkout に触れないのは後始末の走る場所の解決で(再起動を跨ぐ)、drift で解決できない workspace の開いた Quarantine に

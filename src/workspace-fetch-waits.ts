@@ -84,13 +84,13 @@ export function createWorkspaceFetchWaits({ db, clock, githubAuth, remoteFailure
   };
   /** 待ち1つを確かめ直す。pickup を撃つ理由ができれば true。 */
   const recheckWait = async (name: string, wait: Wait, opened: ReadonlySet<string> | undefined): Promise<boolean> => {
-    // 待つ task が無くなった
+    // ADR 0553 決定10: 待つ task が無くなった
     if (opened && !opened.has(name)) {
       over(name);
       return false;
     }
     const place = placeOn(name, wait.repo);
-    // workspace が消えたか、宣言の repo が変わった
+    // ADR 0553 決定10: workspace が消えたか、宣言の repo が変わった
     if (!place) {
       over(name);
       return true;
@@ -126,7 +126,7 @@ export function createWorkspaceFetchWaits({ db, clock, githubAuth, remoteFailure
     if (stopped() || !ready.includes(true)) return;
     const cleared = [...waits].filter(([, wait]) => wait.cleared);
     await poll();
-    // 撃てるのに撃たなかった場所は、盤面の都合で待っている —— 続いた時間に数えない
+    // ADR 0553 決定4: 撃てるのに撃たなかった場所は、盤面の都合で待っている —— 続いた時間に数えない
     for (const [name, wait] of cleared) if (waits.get(name) === wait) remoteFailures.reset("workspaceFetch", name);
   };
   let rechecking: Promise<void> | undefined;
@@ -135,7 +135,7 @@ export function createWorkspaceFetchWaits({ db, clock, githubAuth, remoteFailure
     failed(place, cause) {
       const known = waits.get(place.name);
       const repo = remoteOf(place) ?? place.path;
-      // 到達確認の直後の本番も落ちた —— remote は答えるのに通らない
+      // ADR 0553 決定4: 到達確認の直後の本番も落ちた —— remote は答えるのに通らない
       count(place.name, { repo, heldUntil: known?.cleared ? clock.now().getTime() + FAILURE_QUESTION_AFTER : known?.heldUntil }, cause);
       return { waits_for: "remote", workspace: place.name, repo, reason: causeMessage(cause) };
     },
@@ -151,7 +151,7 @@ export function createWorkspaceFetchWaits({ db, clock, githubAuth, remoteFailure
     async recheck(repo, fell) {
       const known = [...waits].filter(([, wait]) => wait.repo === repo).map(([name]) => name);
       const opened = openedByWaitingTasks();
-      // 起動し直した盤面は、どの workspace の fetch が落ちていたかを知らない
+      // ADR 0553 決定10: 起動し直した盤面は、どの workspace の fetch が落ちていたかを知らない
       for (const name of known.length > 0 ? known : opened) {
         const wait = waits.get(name);
         const place = opened.has(name) || polling() ? placeOn(name, repo) : undefined;

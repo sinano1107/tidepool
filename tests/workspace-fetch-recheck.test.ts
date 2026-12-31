@@ -2,6 +2,7 @@ import { renameSync } from "node:fs";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
+import { GitHubAuth } from "../src/github-auth.js";
 import { createRemoteFailures } from "../src/lasting-failures.js";
 import { setPaused } from "../src/pause.js";
 import { openQuarantineQuestion, openQuarantineValues, registerQuarantine } from "../src/quarantine.js";
@@ -36,6 +37,8 @@ async function board({ opened }: { opened?: (db: Db, reef: WorkspaceConfig) => v
   const worker = new ScriptedWorker(clock);
   const containers = fakeContainers();
   const github = new FakeGitHubClient();
+  // remote は手元の path なので、token の file は読まれない
+  const githubAuth = new GitHubAuth("/nonexistent/token");
   const resolveWorkspace = (name: string | null): WorkspaceConfig => {
     const place = places[name ?? "reef"];
     if (!place) throw new UnknownWorkspaceError(name!);
@@ -46,7 +49,7 @@ async function board({ opened }: { opened?: (db: Db, reef: WorkspaceConfig) => v
   const scheduler = startScheduler({
     retrospectiveCalls: noRetrospectiveCalls,
     converge: async () => [],
-    db, clock, slot, worker, containers, github, resolveWorkspace, remoteFailures: failures, workspace: reef,
+    db, clock, slot, worker, containers, github, githubAuth, resolveWorkspace, remoteFailures: failures, workspace: reef,
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
     onPickupStopped: queueReturnHandler({ db, clock, slot, resolve: resolveWorkspace, pollNow: () => scheduler.pollNow() }, containers, { defaultWorkspaceName: "reef" }),
@@ -60,7 +63,7 @@ async function board({ opened }: { opened?: (db: Db, reef: WorkspaceConfig) => v
   down();
   const register = (workspace = "reef") => registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", workspace }, clock.now(), ...HUMAN_WEBUI);
   return {
-    db, clock, reef, places, github, worker, scheduler, failures, down, up, register,
+    db, clock, reef, places, github, githubAuth, worker, scheduler, failures, down, up, register,
     /** 1分ごとの確かめ直しを `count` 回、その pickup の終わりまで。毎分ほかの契機も来る。 */
     minutes: async (count: number) => {
       for (let i = 0; i < count; i++) {
@@ -137,6 +140,63 @@ it("remote が答えるのに fetch が断られ続ければ、契機が何度�
   expect(b.pickups(task.id)).toBe(4);
   await b.minutes(9);
   expect(b.pickups(task.id)).toBe(4);
+});
+
+it.each<[string, (b: Awaited<ReturnType<typeof board>>) => Promise<unknown>]>([
+  ["1分ごとの確かめ直し", (b) => b.scheduler.workspaceFetches.recheckAll()],
+  ["question の確かめ直し", (b) => b.scheduler.workspaceFetches.recheck(issueRepoOf(b.reef)!, () => {})],
+])("pickup の途中に%sが走っても、拾われた task の待ちは外れない: その後に fetch が断られても、続いた時間の始まりと、次の fetch までの10分を保つ", async (_, recheck) => {
+  const b = await board();
+  const task = b.register();
+  await b.scheduler.rerunPoll();
+  git(`${b.reef.repo}.down`, "update-ref", "-d", "refs/heads/main");
+
+  // 人間の回答が撃った pickup を、fetch の前の token の取得で止める
+  let release!: () => void;
+  const token = vi.spyOn(b.githubAuth, "ensureToken").mockReturnValueOnce(new Promise<void>((resolve) => (release = resolve)));
+  b.scheduler.workspaceFetches.humanAnswered(issueRepoOf(b.reef)!);
+  const pickup = b.scheduler.rerunPoll();
+  await vi.waitFor(() => expect(token).toHaveBeenCalledTimes(1));
+  expect(b.pickups(task.id)).toBe(2);
+
+  // その間の到達確認は、1回目が落ち、2回目が通る
+  await b.clock.advance(MINUTE);
+  const since = b.clock.now().toISOString();
+  await recheck(b);
+  await b.scheduler.workspaceFetches.recheckAll();
+  b.up();
+  await b.clock.advance(MINUTE);
+  const passed = b.scheduler.workspaceFetches.recheckAll();
+  await vi.waitFor(() => expect(b.scheduler.workspaceFetches.stops()).toEqual([]));
+  release();
+  await Promise.all([pickup, passed]);
+
+  expect(b.scheduler.workspaceFetches.stops()).toMatchObject([{ name: "reef", by: { since, cause: expect.stringContaining("origin has no branch main") } }]);
+  await b.minutes(9);
+  expect(b.pickups(task.id)).toBe(2);
+  await b.minutes(1);
+  expect(b.pickups(task.id)).toBe(3);
+});
+
+it("同じ repo を使う2つの workspace が落ち続ければ、1枚の question に両方が載る。回答の確かめ直しは両方を確かめ、2つ目だけが届かなくても、その名前を言って拒む", async () => {
+  const b = await board();
+  const atoll = await tempDir("tidepool-atoll-");
+  git(atoll, "clone", "--quiet", `${b.reef.repo}.down`, ".");
+  git(atoll, "remote", "set-url", "origin", b.reef.repo!);
+  b.places.atoll = { ...b.reef, name: "atoll", path: atoll };
+  b.register();
+  b.register("atoll");
+  await b.scheduler.rerunPoll();
+  await b.minutes(12);
+
+  const repo = issueRepoOf(b.reef)!;
+  expect(openQuarantineValues(b.db, "remoteFailure")).toEqual([repo]);
+  for (const name of ["reef", "atoll"]) expect(b.question()!.purpose).toContain(`fetch workspace ${name} from ${repo} have failed`);
+
+  // 1つ目が通った後、2つ目を確かめる前に remote がまた落ちる
+  b.up();
+  vi.spyOn(b.githubAuth, "ensureToken").mockResolvedValueOnce().mockImplementationOnce(async () => b.down());
+  await expect(b.failures.recheck(repo)).rejects.toThrow("the board still cannot reach the remote of workspace atoll: ");
 });
 
 it.each<[string, (b: Awaited<ReturnType<typeof board>>) => Promise<unknown>]>([

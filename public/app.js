@@ -4730,11 +4730,13 @@ const waitedServerDetail = (waited, chip) => {
 const WAITED_REMOTE_COPY = {
   issue_read: {
     text: () => "GitHub cannot be read",
-    detail: (repo) => `Waits for GitHub: the board has failed to read the issues of ${repo}`
+    detail: (repo) => `Waits for GitHub: the board has failed to read the issues of ${repo}`,
+    retry: ", and tries again every minute."
   },
   workspace_fetch: {
     text: (repo) => `the workspace cannot be fetched from ${repo}`,
-    detail: (repo) => `Waits for the workspace's remote: the board has failed to fetch from ${repo}`
+    detail: (repo) => `Waits for the workspace's remote: the board has failed to fetch from ${repo}`,
+    retry: ". It checks the remote every minute and fetches again once it answers; when the remote answers but the fetch still fails, the next fetch is ten minutes later."
   }
 };
 const waitedForText = (waited) => {
@@ -4771,7 +4773,7 @@ const waitedForDetail = (waiting, i, chip) => {
     case "mcp_server":
       return waitedServerDetail(waited, chip);
     case "remote":
-      return /* @__PURE__ */ React.createElement(React.Fragment, null, WAITED_REMOTE_COPY[waited.reason].detail(waited.repo), " since ", usageTime(waited.since), ", and tries again every minute. Latest failure: ", waited.cause, waited.question_id && /* @__PURE__ */ React.createElement(React.Fragment, null, " ", chip(waited.question_id)));
+      return /* @__PURE__ */ React.createElement(React.Fragment, null, WAITED_REMOTE_COPY[waited.reason].detail(waited.repo), " since ", usageTime(waited.since), WAITED_REMOTE_COPY[waited.reason].retry, " Latest failure: ", waited.cause, waited.question_id && /* @__PURE__ */ React.createElement(React.Fragment, null, " ", chip(waited.question_id)));
     case "root":
       return waitedRootDetail(waited, chip(waited.task_id));
     case "undelivered":

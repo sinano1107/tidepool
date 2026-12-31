@@ -35,7 +35,7 @@ async function reasonAfterTenMinutes(repo: string): Promise<string> {
 const DECLARED = "https://github.com/sinano1107/tidepool.git";
 const UNREACHABLE = "/nonexistent/sandbox-remote";
 
-it("仲介が token を出せなければ、10分後の question は、元の原因に install の案内と再ログインのコマンドを連ねる(ADR 0093 決定7・8 / ADR 0553 決定9)", async () => {
+it("仲介が token を出せなければ、10分後の question は、元の原因を残したまま修復案内を連ねる(ADR 0093 決定7・8 / ADR 0553 決定9)", async () => {
   const { workspace } = await makeRemoteBackedWorkspace("sandbox");
   git(workspace.path, "remote", "set-url", "origin", DECLARED);
   await shimGit({ route: [DECLARED, UNREACHABLE] });
@@ -43,11 +43,11 @@ it("仲介が token を出せなければ、10分後の question は、元の原
   t = await bootTidepool({ workspace: { ...workspace, repo: DECLARED } });
   t.github.scriptUnreachable("sinano1107/tidepool");
 
-  // 元の原因(生の git のエラー)は案内に置き換えられていない
-  expect(await reasonAfterTenMinutes("sinano1107/tidepool")).toContain("/nonexistent/sandbox-remote");
+  await reasonAfterTenMinutes("sinano1107/tidepool");
+  // 元の原因(生の git のエラー)は案内に置き換えられていない。案内の中身は lasting-failures.test.ts が言う
   await vi.waitFor(async () => {
     const reason = (await servedQuarantineQuestion(t, "remoteFailure", "sinano1107/tidepool")).purpose;
-    for (const said of ["/installations/new", "HTTP 404: repo_unreachable", "npm run github-login"]) expect(reason).toContain(said);
+    for (const said of ["/nonexistent/sandbox-remote", "npm run github-login"]) expect(reason).toContain(said);
   });
 });
 
