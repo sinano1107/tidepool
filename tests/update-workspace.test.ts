@@ -331,6 +331,9 @@ describe("updateWorkspace: 第三者の代理サーバの受容(ADR 0327 決定3
 
     await updateWorkspace({ ...accept, confirm: true }, deps);
     expect(entry().accepted_third_party_servers).toEqual(["context7"]);
+    expect(listWorkspaceViews(deps, "configured").workspaces).toContainEqual(
+      expect.objectContaining({ name: "tidepool", accepted_third_party_servers: ["context7"] }),
+    );
 
     await updateWorkspace({ name: "tidepool", accepted_third_party_servers: [] }, deps);
     expect(entry()).not.toHaveProperty("accepted_third_party_servers");

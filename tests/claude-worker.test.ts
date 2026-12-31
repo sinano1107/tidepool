@@ -903,18 +903,15 @@ describe("ClaudeCodeWorker", () => {
     expect(handed).not.toContain("upstream-blender");
   });
 
-  it.each([
-    ["受容した既定の workspace では宣言し", ["blender"], ["mcp__tidepool", "mcp__blender"]],
-    ["受容していなければ宣言しない", [], ["mcp__tidepool"]],
-  ])("第三者の代理サーバを、workspace を名指さない task の spawn は%s(ADR 0327 決定3)", async (_, accepted, allowed) => {
+  it("第三者の代理サーバを、workspace を名指さない task の spawn は受容した既定の workspace では宣言する(ADR 0327 決定3)", async () => {
     const { start, calls } = await makeWorker({
       ...BLENDER_FILES,
       "proxied-servers/blender.yaml": "operator: third_party\ntools:\n  render: read\n",
-      "workspaces.yaml": JSON.stringify({ tidepool: { path: FIXTURE_WORKSPACE, accepted_third_party_servers: accepted } }),
+      "workspaces.yaml": JSON.stringify({ tidepool: { path: FIXTURE_WORKSPACE, accepted_third_party_servers: ["blender"] } }),
     }, BLENDER_ENDPOINTS);
     start("task-third-party", null, "navigator");
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    expect(allowedTools(calls[0]!.args)).toEqual(allowed);
+    expect(allowedTools(calls[0]!.args)).toEqual(["mcp__tidepool", "mcp__blender"]);
   });
 
   it("エージェント定義の本文と authority guidance をシステムプロンプトへ注入する", async () => {

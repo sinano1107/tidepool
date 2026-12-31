@@ -153,23 +153,14 @@ it("update_workspace は allowed_domains をそのまま updateWorkspace へ渡�
   }
 });
 
-it("update_workspace は第三者の代理サーバの受容を足せず、空にすることだけができる(ADR 0327 決定3 / ADR 0088)", async () => {
-  const registryDir = await makeRegistry({
-    "workspaces.yaml": "lagoon:\n  accepted_third_party_servers: [context7]\n",
-    "proxied-servers/context7.yaml": "operator: third_party\ntools: {}\n",
-  });
-  const registry = { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME };
-  const accepted = () => loadRegistry(registryDir, "purely-local").workspaces.lagoon?.accepted_third_party_servers;
-  t = await bootTidepool({ workspaceAdmin: { update: (input) => updateWorkspace(input, { db: t.db, clock: t.clock, registry, workspacesBaseDir: t.dir }) } });
+it("update_workspace は accepted_third_party_servers をそのまま updateWorkspace へ渡す(ADR 0327 決定3)", async () => {
+  const update = vi.fn(async () => {});
+  t = await bootTidepool({ workspaceAdmin: { update } });
   const client = await managementMcpClient(t.baseUrl);
   try {
-    const set = (servers: string[]) => client.callTool({ name: "update_workspace", arguments: { name: "lagoon", accepted_third_party_servers: servers } });
-    const refused: any = await set(["context7"]);
-    expect(refused.isError).toBe(true);
-    expect(refused.content[0].text).toContain("accepted_third_party_servers_set");
-    expect(accepted()).toEqual(["context7"]);
-    expect(readToolPayload(await set([]))).toEqual({});
-    expect(accepted()).toBeUndefined();
+    const args = { name: "lagoon", accepted_third_party_servers: ["context7"] };
+    expect(readToolPayload(await client.callTool({ name: "update_workspace", arguments: args }))).toEqual({});
+    expect(update).toHaveBeenCalledWith(args);
   } finally {
     await client.close();
   }

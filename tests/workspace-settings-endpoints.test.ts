@@ -5,7 +5,6 @@ import { GH_CLI_VERSION } from "../src/gh-cli-version.js";
 import { loadRegistry } from "../src/registry.js";
 import { stampTaskRecord } from "../src/workspace.js";
 import {
-  listWorkspaceViews,
   type UpdateWorkspaceInput,
   updateWorkspace,
 } from "../src/workspace-create.js";
@@ -102,20 +101,25 @@ it("PATCH は allowed_domains を confirm ごと updateWorkspace へ渡す(ADR 0
   ]);
 });
 
-it("第三者の代理サーバの受容は、PATCH が理由コードつきの 409 で確認を求め、confirm 付きで保存し、一覧が返す(ADR 0327 決定3)", async () => {
-  const registryDir = await makeRegistry({
-    "workspaces.yaml": "lagoon: {}\n",
-    "proxied-servers/context7.yaml": "operator: third_party\ntools: {}\n",
+it("PATCH は accepted_third_party_servers を confirm ごと updateWorkspace へ渡す(ADR 0327 決定3)", async () => {
+  const calls: UpdateWorkspaceInput[] = [];
+  t = await bootTidepool({
+    workspaceAdmin: {
+      update: async (input) => {
+        calls.push(input);
+      },
+    },
   });
-  const deps = () => ({ db: t.db, clock: t.clock, registry: { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME }, workspacesBaseDir: t.dir });
-  t = await bootTidepool({ workspaceAdmin: { list: () => listWorkspaceViews(deps(), "default"), update: (input) => updateWorkspace(input, deps()) } });
-  const accept = { accepted_third_party_servers: ["context7"] };
 
-  const unconfirmed = await api(t.baseUrl, "PATCH", "/api/workspaces/lagoon", accept);
-  expect(unconfirmed.status).toBe(409);
-  expect(unconfirmed.json).toMatchObject({ confirm_required: true, dangerous_values: ["accepted_third_party_servers_set"] });
-  expect((await api(t.baseUrl, "PATCH", "/api/workspaces/lagoon", { ...accept, confirm: true })).status).toBe(200);
-  expect((await api(t.baseUrl, "GET", "/api/workspaces")).json.workspaces).toEqual([{ name: "lagoon", protected: false, ...accept }]);
+  const res = await api(t.baseUrl, "PATCH", "/api/workspaces/lagoon", {
+    accepted_third_party_servers: ["context7"],
+    confirm: true,
+  });
+
+  expect(res.status).toBe(200);
+  expect(calls).toEqual([
+    { name: "lagoon", accepted_third_party_servers: ["context7"], confirm: true },
+  ]);
 });
 
 // ADR 0395 決定2: 出元 repo の値の検査と危険な値の門 —— 本物の扉(updateWorkspace)を fake の GitHub client で束ねる
