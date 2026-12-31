@@ -21,7 +21,8 @@ import { OPEN_ISSUES_LIMIT } from "./github.js";
 import { githubLoggedIn } from "./github-auth.js";
 import { listHeldCheckout, readHeldFile } from "./held-checkout.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
-import { readBoard, readDecisionLog, readQueue, readQueueFrame, readTask, readYourTasks, waitingTaskIds } from "./human-reads.js";
+import { moveThroughHumanDoor } from "./human-queue-door.js";
+import { readBoard, readDecisionLog, readQueue, readQueueFrame, readTask, readYourTasks } from "./human-reads.js";
 import { humanSettingsDoor } from "./human-settings-door.js";
 import { isKnownHumanShareTarget, listHumanShares, SHARE_KEPT_VALUES, setHumanShare } from "./human-share.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
@@ -104,10 +105,7 @@ import {
   holdsCheckout,
   lineageCarrier,
   listChildren,
-  moveTask,
-  nextSlotTask,
   presentTask,
-  queueDescendants,
   type Task,
 } from "./tasks.js";
 import { PRIORITIES } from "./tier.js";
@@ -1118,43 +1116,19 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     }
   });
 
-  /** Pickable head(issue #299): slot が実際に歩く述語と同じ歩き方で、飛ばされる理由のある task を候補から外す(ADR 0543 決定6)。 */
-  const pickableHead = () => nextSlotTask(db, undefined, undefined, undefined, undefined, waitingTaskIds(deps));
-
   router.post("/tasks/:id/move", (req, res) => {
     const parsed = moveTaskSchema.safeParse(req.body);
     if (!parsed.success) {
       sendJson(res.status(400), { error: formatValidationError(parsed.error) });
       return;
     }
-    const task = getTask(db, req.params.id);
-    if (!task) {
-      sendJson(res.status(404), { error: "task not found" });
-      return;
+    try {
+      const { task, poll_fired } = moveThroughHumanDoor(deps, req.params.id, parsed.data.after, "webui");
+      sendJson(res, { ...task, poll_fired } satisfies WireContract["POST /api/tasks/:id/move"]);
+    } catch (err) {
+      if (!(err instanceof DomainError)) throw err;
+      sendJson(res.status(404), { error: err.message });
     }
-    let after: Task | null = null;
-    if (parsed.data.after !== null) {
-      const found = getTask(db, parsed.data.after);
-      if (!found) {
-        sendJson(res.status(404), { error: "after task not found" });
-        return;
-      }
-      after = found;
-    }
-    // the *pickable* head, not the raw todo head (issue #299): the same
-    // predicate the slot itself walks, with the same inputs
-    // `GET /queue` passes — a raw head that could never be picked (a blocked
-    // parent, a held row, a quarantined workspace/agent, a row whose every
-    // entry is excluded, a row that waits) must not swallow the human's first ↑.
-    // Only a move to the front can fire a poll
-    const headBefore = after === null ? pickableHead()?.id : undefined;
-    const moved = moveTask(db, task, after, clock.now(), HUMAN_ACTOR_ID, "webui");
-    // A move that changes the pickable head waits for the next natural trigger (ADR 0119) — else every drag would double as a pickup request (ADR 0524 決定5)
-    const poll_fired =
-      headBefore !== undefined && (headBefore === task.id || queueDescendants(db, task.id).some(({ id }) => id === headBefore)) &&
-      pickableHead()?.id === headBefore;
-    if (poll_fired) pollNow();
-    sendJson(res, { ...presentTask(db, moved, defaultAgentName, auditorName, interviewerName), poll_fired } satisfies WireContract["POST /api/tasks/:id/move"]);
   });
 
   // The shared human door owns lookup, registry checks, and domain rules;

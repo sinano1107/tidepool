@@ -2213,7 +2213,8 @@ export function completeReportedTask(
  *  order, without events of their own (ADR 0524 決定3). sort_key orders the
  *  whole board, so any task may move — for a todo task a move to the top is
  *  "run now", never a separate execution path.
- *  Human steering channel: reachable from the WebUI JSON API only, never MCP. */
+ *  Human steering channel: reachable from both mouths of the human surface (the WebUI JSON API and the
+ *  Management MCP, ADR 0032), never from the Worker MCP. */
 export function moveTask(
   db: Db,
   task: Task,

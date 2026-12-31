@@ -16,6 +16,7 @@ import {
   withAgentTiers,
 } from "./execution-setting.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
+import { moveThroughHumanDoor } from "./human-queue-door.js";
 import { type OmissionSource, type questionAnnotations, readBoard, readQueue, readTask, readYourTasks } from "./human-reads.js";
 import { humanSettingsDoor } from "./human-settings-door.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
@@ -1020,6 +1021,25 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
       );
       return result.ok ? toolResult({ ...taskAck(result.value.task), discarded: result.value.discarded }) : toolError(result.failure.error);
     },
+  );
+  server.registerTool(
+    "move_task",
+    {
+      description: withDefinitions(
+        "Move a task in the board order, which list_queue follows. Its unsettled descendants move with it and keep their order among themselves; when `after` is one of its own descendants, only the task itself moves. " +
+        "A move only reorders, except when it is a move to the top and the first task that could start now is the same before and after it, and is the moved task or one of its descendants: " +
+        "then the board is also asked to start a task right away. " +
+        `${TASK_ACK_DESCRIPTION} The ack also carries \`poll_fired\`: true means the board was asked to start a task, not that one started; list_queue says why none did.`, "settled"),
+      inputSchema: {
+        task_id: z.string(),
+        after: z.string().nullable().describe("The id of the task to place it right after, or null for the top of the board."),
+      },
+    },
+    async ({ task_id, after }) =>
+      domainResult(() => {
+        const { task, poll_fired } = moveThroughHumanDoor(deps, task_id, after, "mcp");
+        return { ...taskAck(task), poll_fired };
+      }),
   );
   server.registerTool(
     "stop_task",

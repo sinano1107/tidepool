@@ -109,7 +109,7 @@ it("a move is appended to the task's event log, attributed to the human worker",
   expect(moved[0].payload).toEqual({ kind: "task_moved", after: null });
 });
 
-it("reordering is a human steering channel: no MCP tool exposes it", async () => {
+it("reordering is a human steering channel: no Worker MCP tool exposes it", async () => {
   t = await bootTidepool();
   const client = await mcpClient(t.mcpBaseUrl);
   const { tools } = await client.listTools();

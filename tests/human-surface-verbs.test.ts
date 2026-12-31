@@ -204,6 +204,40 @@ it("cancel は WebUI と管理MCPで同じ検証・親queue・祖先の着地を
   }
 });
 
+async function moveFrom(surface: HumanSurface, pool: Tidepool, taskId: string, after: string | null) {
+  if (surface === "webui") {
+    const { status, json } = await api(pool.baseUrl, "POST", `/api/tasks/${taskId}/move`, { after });
+    return status === 200 ? { poll_fired: json.poll_fired } : { status, error: json.error };
+  }
+  const client = await managementMcpClient(pool.baseUrl);
+  try {
+    const result: any = await client.callTool({ name: "move_task", arguments: { task_id: taskId, after } });
+    return result.isError ? { error: result.content[0].text } : { poll_fired: toolPayload(result).poll_fired };
+  } finally {
+    await client.close();
+  }
+}
+
+it("並べ替えは WebUI と管理MCPで同じ扉を通り、経路を記録し、知らない task と知らない after を同じ文で断って何も動かさない", async () => {
+  for (const surface of ["webui", "mcp"] as const) {
+    const pool = await bootTidepool();
+    pools.push(pool);
+    const [a, b] = [queueWork(pool, "a"), queueWork(pool, "b")];
+    const order = async () => (await api(pool.baseUrl, "GET", "/api/queue")).json.tasks.map(({ id }: any) => id);
+    const moves = async () => (await api(pool.baseUrl, "GET", `/api/tasks/${b.id}/events`)).json.filter(({ kind }: any) => kind === "task_moved");
+    const refusal = (error: string) => (surface === "webui" ? { status: 404, error } : { error });
+
+    expect(await moveFrom(surface, pool, "no-such-task", null)).toEqual(refusal("task not found"));
+    expect(await moveFrom(surface, pool, b.id, "no-such-task")).toEqual(refusal("after task not found"));
+    expect(await order()).toEqual([a.id, b.id]);
+    expect(await moves()).toEqual([]);
+
+    expect(await moveFrom(surface, pool, b.id, null)).toEqual({ poll_fired: false });
+    expect(await order()).toEqual([b.id, a.id]);
+    expect(await moves()).toEqual([expect.objectContaining({ actor_id: "human", origin: surface, payload: { kind: "task_moved", after: null } })]);
+  }
+});
+
 async function exerciseEdit(surface: HumanSurface) {
   const pool = await bootTidepool({
     agentRegistered: (name) => name === "known-agent",
