@@ -4,7 +4,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { AssigneeDeps } from "../src/assignee.js";
 import { AGENT_EMAIL_DOMAIN } from "../src/commit-references.js";
-import { appendEvent, listEvents } from "../src/events.js";
+import { appendEvent, listEvents, listEventsOfKinds } from "../src/events.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
 import { GhProcessError, type PrCheck } from "../src/github.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
@@ -306,6 +306,55 @@ it.each<[string, (c: Conflicting) => unknown]>([
   expect(refusal).not.toMatch(/merging PR|conflict/);
   expect(c.converged()).toBe(0);
   expect(boardEvents(c.db, c.work.id, "ci_pair_stale")).toEqual([]);
+});
+
+/** 回答の CI つきの読みが返った直後に、GitHub の側を動かす。 */
+function afterAnswerCiRead(c: Conflicting, change: () => void) {
+  const read = c.github.readPullRequest.bind(c.github);
+  vi.spyOn(c.github, "readPullRequest").mockImplementationOnce(async (ref) => {
+    const pr = await read(ref);
+    change();
+    return pr;
+  });
+}
+
+// ADR 0229 決定2・4: 組の鮮度を読む間に決着した PR は、走らせ直しも拒否もせずに決着させる —— 外の merge はそれ自身が保護ブランチを進める
+it.each(
+  ([
+    ["外で merge され", "pr_merge_observed", (c: Conflicting) => c.github.scriptMergedOutside(1)],
+    ["外で閉じられ", "pr_close_observed", (c: Conflicting) => c.github.scriptClosedOutside(1)],
+  ] as const).flatMap(([what, kind, settle]) => [
+    [what, "保護ブランチの先端が進んでいれば", kind, settle, () => {}] as const,
+    [what, "保護ブランチの先端が読めなければ", kind, settle, (c: Conflicting) => c.github.scriptCommitChecksFailure(new Error("HTTP 502: Bad Gateway"))] as const,
+  ]),
+)("人間の merge 回答が CI を読んだ後に PR が%s、%s、走らせ直さず question を回答なしで閉じ、%s を根に1件だけ刻む", async (_what, _tip, kind, settle, fail) => {
+  const c = await prOnMovedProtected("stale-answer-settled", "escalate", { conflict: false, moved: false });
+  const question = openPrMergeQuestion(c.db)!;
+  afterAnswerCiRead(c, () => {
+    settle(c);
+    c.publish("other.txt", "protected version\n", "move main on GitHub");
+    fail(c);
+  });
+
+  await expect(answerMergeQuestion(c)).resolves.toMatchObject({ status: "done", settled_by_observation: kind });
+
+  expect(listEventsOfKinds(c.db, ["pr_merged", "pr_merge_observed", "pr_close_observed"]).map(({ task_id, payload }) => [task_id, payload.kind])).toEqual([[c.work.id, kind]]);
+  expect(boardEvents(c.db, question.id, "question_answered")).toEqual([]);
+  expect(c.pushes()).toEqual([]);
+  expect(boardEvents(c.db, c.work.id, "ci_pair_stale")).toEqual([]);
+});
+
+it("人間の merge 回答が古い組に当たった後の PR の読み直しが失敗しても、拒んで走らせ直し、question は開いたまま残る", async () => {
+  const c = await prOnMovedProtected("stale-answer-reread-fails", "escalate", { conflict: false });
+  const asked = mergeQuestions(c.db);
+  afterAnswerCiRead(c, () => {
+    vi.spyOn(c.github, "getPullRequestState").mockRejectedValueOnce(new Error("gh: network unreachable"));
+  });
+
+  expect(await mergeRefusal(c)).toMatch(/protected branch.*advanced.*retesting.*green/);
+
+  expect(mergeQuestions(c.db)).toEqual(asked);
+  expect(c.pushes()).toHaveLength(1);
 });
 
 it("同じ workspace の古い3本は再起動をまたいで1本ずつ走らせ直し、cancel で次に譲る", async () => {

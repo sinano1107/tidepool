@@ -2469,8 +2469,9 @@ export async function submitAnswer(
             if (pr.state === "unreadable") {
               throw new DomainError(`cannot merge: could not read PR #${mergePr}, so its head could not be compared with the task's content`);
             }
-            // ADR 0387 決定4: 読んだ後の同期区間で印を見て、印があるか、読む間に収束が push を記録していれば判定せずに答え直させる ——
-            // 収束の push の前後の head を、盤面の push していない head とも書き換えとも読まない
+            // 読んだ後の同期区間で、印・決着・push の記録の順に見る。印があれば、決着は印を持つ経路が書くので答え直させる(ADR 0236 決定3)。決着した PR は
+            // head を判定しないので、読む間に push が記録されていても決着させる。開いた PR は、読む間に収束が push を記録していれば判定せずに答え直させる ——
+            // 収束の push の前後の head を、盤面の push していない head とも書き換えとも読まない(ADR 0387 決定4)
             if (deps.landing.isMarked(kind.task_id)) throw new DomainError(beingMerged);
             settleUnlessOpen(pr);
             if (lastPushedHead(deps.db, kind.task_id) !== lastPushed) throw new DomainError(beingMerged);
@@ -2559,13 +2560,17 @@ export async function submitAnswer(
             assertMergeRepo();
             return (err instanceof Error ? err.message : String(err)).replace(/\.$/, "");
           };
-          // CI を読んだ head に固定する(ADR 0231 決定1)。失敗は文面で分けず DomainError に包む
-          const mergeFailed = async (err: unknown): Promise<never> => {
-            const failure = failureText(err);
-            // ADR 0229 決定2: 読んでから merge するまでに決着しうるので、失敗の後に読み直す。根の印は自分が持つので、決着は自分で書く(ADR 0236 決定3)
+          // ADR 0229 決定2: CI を読んでから merge するまでに決着しうるので、拒むか走らせ直す前に読み直す。根の印は自分が持つので、決着は自分で書く
+          // (ADR 0236 決定3)。読み直せなければ、開いている PR と同じに進む
+          const settleIfDecided = async () => {
             const after = await github.getPullRequestState({ workspace: mergeWorkspace, number: mergePr }).catch(() => undefined);
             assertMergeRepo();
             if (after) settleUnlessOpen(after);
+          };
+          // CI を読んだ head に固定する(ADR 0231 決定1)。失敗は文面で分けず DomainError に包む
+          const mergeFailed = async (err: unknown): Promise<never> => {
+            const failure = failureText(err);
+            await settleIfDecided();
             throw refuse(`merging PR #${mergePr} failed: ${failure}.${conflictedPrRoute(mergePr, mergeWorkspace, pr.headRef)}`);
           };
           const assertReferencesShown = (previous?: MergeReferenceCheck) => {
@@ -2596,11 +2601,14 @@ export async function submitAnswer(
             };
             const pair = await staleCiPair(
               { db: deps.db, github, workspace: mergeWorkspace, auth: deps.githubAuth, now, compareRefs }, pr, { prNumber: mergePr, trigger: "answer" },
-            ).catch((err: unknown): never => {
+            ).catch(async (err: unknown): Promise<never> => {
               const failure = failureText(err);
+              await settleIfDecided();
               throw refuse(`cannot merge: could not read whether PR #${mergePr}'s CI tested the current tip of ${protectedBranch(mergeWorkspace)} — ${failure}. Answer \`merge\` again.`);
             });
             if (pair) {
+              // 外の merge はそれ自身が保護ブランチを進める
+              await settleIfDecided();
               compareRefs();
               assertLandingAllowed(deps.db, kind.task_id);
               const advanced = `The protected branch ${protectedBranch(mergeWorkspace)} advanced, so PR #${mergePr}'s green CI does not cover what would merge.`;
