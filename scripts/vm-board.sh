@@ -17,7 +17,28 @@
 # (the board spawns `claude` from ~/.local/bin), sources the state pointers in
 # ~/.tidepool/env (ADR 0090 決定3) and enters the checkout. It runs package.json's
 # `start` on the board's node by path, not PATH's npm and node (ADR 0520 決定2).
+#
+# With --pty the board's output goes only to this terminal: the unit's journal
+# holds nothing but systemd's own lines. So util-linux's `script` runs the start
+# line and appends what the terminal shows to ~/.tidepool/board.log, mode 600,
+# with CRs and CSI sequences (colours, cursor moves) stripped — terminal title
+# sequences (OSC) stay — and the board token redacted (the terminal still shows
+# the token). The log is outside the board home so that a failure
+# before the env is read or the home's lock is taken is kept too. ADR 0436 決定1
+# does not cover it: this script writes it, not the board, and the fixed unit
+# name keeps two boards in one VM from writing it at once.
 set -euo pipefail
+
+if [[ "${1:-}" != --inner ]]; then
+  umask 077
+  rc=0
+  # Not `exec script`: with it, `script` did not end when the board did.
+  script -q -e -f -c "bash $(printf %q "$0") --inner" \
+    >(sed -uE $'s/\r//g; s/\x1b\\[[0-9;?!]*[a-zA-Z]//g; s/(token[=:] *|Bearer )[A-Za-z0-9_-]+/\\1<redacted>/g' >> "$HOME/.tidepool/board.log") || rc=$?
+  # The last lines say why the board fell over: let sed write them before the terminal closes.
+  wait
+  exit "$rc"
+fi
 
 exec systemd-run --user --unit tidepool-board -p Delegate=yes --pty --pipe --wait -G -- \
   bash -lc 'export PATH="$HOME/.local/bin:$PATH" && source "$HOME/.tidepool/env" && cd "$HOME/tidepool" && exec /usr/local/lib/tidepool/board-node/bin/node --import tsx src/main.ts'

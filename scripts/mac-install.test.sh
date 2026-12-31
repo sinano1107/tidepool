@@ -445,8 +445,11 @@ assert_not_contains "piped stdin: stops reading fd 0 once main is done" "LEAKED-
 # The board runs as a transient service: the user manager starts it, so it
 # inherits neither vm-board.sh's environment nor its directory. The stub
 # systemd-run models that by running the command after `--` in a scrubbed
-# environment with only HOME, the way the manager does; the stub npm reports
-# what the board would start with.
+# environment with only HOME, the way the manager does, with the board's node
+# swapped for a stub that reports what the board would start with. macOS's
+# `script` takes other arguments than util-linux's, so it is a stub too: it runs
+# the -c command and copies its output to the file. What reaches board.log is
+# pinned in tests/mac-first-boot.test.ts, which CI runs.
 
 reset_case
 mkdir -p "$CASE_DIR/tidepool" "$CASE_DIR/.tidepool" "$CASE_DIR/.local/bin" "$STUB_DIR"
@@ -459,22 +462,29 @@ echo "systemd-run $*"
 while [ "$1" != "--" ]; do shift; done
 shift
 cd /
-exec env -i HOME="$HOME" PATH=/usr/bin:/bin "$@"
+node=/usr/local/lib/tidepool/board-node/bin/node
+exec env -i HOME="$HOME" PATH=/usr/bin:/bin "${@/$node/$HOME/board-node}"
 STUB
-cat > "$CASE_DIR/.local/bin/npm" <<'STUB'
+cat > "$STUB_DIR/script" <<'STUB'
 #!/bin/bash
-echo "npm $*"
+set -o pipefail
+while [ "$1" != "-c" ]; do shift; done
+bash -c "$2" 2>&1 | tee "$3"
+STUB
+cat > "$CASE_DIR/board-node" <<'STUB'
+#!/bin/bash
+echo "board-node $*"
 echo "TIDEPOOL_HOME=$TIDEPOOL_HOME"
 echo "cwd=$PWD"
 echo "PATH=$PATH"
 STUB
-chmod +x "$STUB_DIR/systemd-run" "$CASE_DIR/.local/bin/npm"
+chmod +x "$STUB_DIR/systemd-run" "$STUB_DIR/script" "$CASE_DIR/board-node"
 board_out=$(env PATH="$STUB_DIR:/usr/bin:/bin" HOME="$CASE_DIR" \
   bash "$SCRIPT_DIR/vm-board.sh" 2>&1) && rc=0 || rc=$?
 assert_eq "vm-board: exits 0" "0" "$rc"
 assert_contains "vm-board: runs the board as a foreground transient service with a delegated cgroup" \
   "systemd-run --user --unit tidepool-board -p Delegate=yes --pty --pipe --wait -G -- bash -lc" "$board_out"
-assert_contains "vm-board: the service starts the board" "npm start" "$board_out"
+assert_contains "vm-board: the service starts the board" "board-node --import tsx src/main.ts" "$board_out"
 assert_contains "vm-board: exports the environment file to the board" \
   "TIDEPOOL_HOME=$CASE_DIR/.tidepool/board" "$board_out"
 assert_contains "vm-board: starts from the checkout" "cwd=$CASE_DIR/tidepool" "$board_out"
