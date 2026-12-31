@@ -6,6 +6,8 @@
 
 **Status 追記: 決定2 の拒否の理由に、その名前を名指す Quarantine が開いていて基準の行を持つ workspace が足される。決定4 の「workspace の削除は registry エントリだけ」は、基準の行と sparse の pin も消す(ADR 0351 決定7 から)。決定6 の「記録は registry の commit のみ」に、行を持たない名前の削除が閉じた Quarantine の event が足される([ADR 0373](0373-the-acceptance-of-a-quarantine-only-confirms-that-every-ref-equals-the-baseline-moved-refs-are-restored-by-the-board-and-only-lost-refs-enter-the-baseline-through-a-named-option.md) 決定14、2026-11-15、issue #3178)。**
 
+**Status 追記: 決定5 の流用の条件に、完成した checkout であることが足される —— 規約パスに在ることも `origin` の一致も、作成が済んだことを示さない。盤面が作る checkout は隣の一時ディレクトリで完成してから規約パスへ rename し、既にあるものは自分の git ディレクトリを持ち、bare でも shallow でもなく、HEAD が commit のあるブランチの上にある(create は `main` も持つ)ときだけ流用する。拒否が register モードを案内するのは、register モードも通る形だけになる([ADR 0401](0401-a-death-between-an-outside-write-and-its-record-needs-only-the-post-crash-minimum-fail-closed-no-wrong-record-and-a-named-exit.md) 決定1 の最低線から、2027-01-01、issue #2773)。**
+
 issue #205 のグリリング(2026-08-18)で決定。workspace / agent / authority profile を人間面から消す手段が
 無く、うまく働かなかった agent や実験用に作った workspace が registry に残り続ける煩わしさへの回答。
 リネームはこの決定の対象外 —— agent は ADR 0019 が「新名で作成し旧名を削除」と答え済みで、workspace /

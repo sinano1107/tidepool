@@ -41,6 +41,7 @@ import {
   BoardNamedProtectedBranchError,
   BoardStateOverlapError,
   CheckoutHasOriginError,
+  CloneDefaultBranchError,
   GitHubIdentityMissingError,
   HeadRepoRejectedError,
   HeadRepoSendUnconfirmedError,
@@ -76,8 +77,9 @@ const rows: Row[] = [
   ["correctable", new ShallowRepositoryError("/srv/reef")],
   [
     "correctable", new OrphanCheckoutMismatchError("/srv/reef", "its 'origin' is absent"),
-    { message: "/srv/reef already holds a checkout that does not match this creation (its 'origin' is absent) — register it with the register mode, or move it aside by hand" },
+    { message: "/srv/reef cannot be reused for this creation (its 'origin' is absent) — move it aside by hand, then try again" },
   ],
+  ["correctable", new CloneDefaultBranchError("/srv/upstream", "has no commit on any branch")],
   ["correctable", new RelativeClonePathError("../reef")],
   ["correctable", new BoardNamedProtectedBranchError("reef", "board/main")],
   ["correctable", new LeftoverWorkspaceStateError("reef", "Put the entry back")],

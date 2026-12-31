@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -9,12 +9,14 @@ import { BelongingMarkMismatchError, claimBelongingMark, readBelongingMark } fro
 import { openDb } from "../src/db.js";
 import { NoOwnGitDirError, ShallowRepositoryError } from "../src/pickup-predicates.js";
 import { InvalidWorkspaceNameError, loadRegistry } from "../src/registry.js";
+import { registryDoorRefusalOf } from "../src/registry-door-refusal.js";
 import { commitToRegistry, RegistryFetchFailedError, RegistryPushFailedError } from "../src/registry-write.js";
 import { RepoAccessMissingError, RepoCredentialError } from "../src/repo-access.js";
 import { announceHeadRepo } from "../src/workspace.js";
 import {
   BoardNamedProtectedBranchError,
   BoardStateOverlapError,
+  CloneDefaultBranchError,
   createWorkspace,
   LeftoverWorkspaceStateError,
   LiveCheckoutSignalsError,
@@ -24,7 +26,7 @@ import {
 } from "../src/workspace-create.js";
 import { FakeClock, FakeGitHubClient } from "./fakes.js";
 import { startGitHttpRemote, startRecordingHttpRemote } from "./git-http-remote.js";
-import { leaveBaseline, makeWorkspace } from "./harness.js";
+import { leaveBaseline, makeWorkspace, shimGit } from "./harness.js";
 import { commitWorkspaceDeletion, makeRegistry, makeRemoteBackedRegistry, registryCloneOverlap, registryFixedPoints, rejectRegistryPushes, setWorkspaceEntry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -124,6 +126,10 @@ async function makeMainRegistry(): Promise<string> {
 function commitAll(dir: string, message: string): void {
   git(dir, "add", "-A");
   git(dir, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-m", message);
+}
+
+function commitEmpty(dir: string): void {
+  git(dir, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "empty");
 }
 
 /** clone 元の実 git リポジトリ(ローカルパス = clone 可能な URL)。 */
@@ -235,8 +241,9 @@ describe("createWorkspace: 新規作成モード(issue #57 / ADR 0066)", () => {
   it("リトライは冪等: 規約どおりの場所に既に checkout があれば(前回 registry コミット直前で失敗した孤児)、済んだ手順として流用して登録まで進む", async () => {
     const registryDir = await makeMainRegistry();
     const deps = await makeDeps(registryDir);
-    // 前回の孤児を模す: 規約どおりの場所に手作業で init 済み
+    // 前回の孤児を模す: 規約どおりの場所に手作業で init と初期 commit まで済み
     git(deps.workspacesBaseDir, "init", "-b", "main", "lagoon");
+    commitEmpty(join(deps.workspacesBaseDir, "lagoon"));
 
     await createWorkspace({ mode: "create", name: "lagoon" }, deps);
 
@@ -950,6 +957,119 @@ describe("createWorkspace: clone モード(issue #57)", () => {
   });
 });
 
+/** `git clone` を `half`(sh。`$src` から `$dir` へ途中まで進める)で止めて自分を SIGKILL する shim。返すのは死んだ瞬間の置き場の一覧。 */
+async function killCloneAfter(half: string): Promise<() => string[]> {
+  const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+  const shim = await tempDir("tidepool-git-kill-");
+  const seen = join(shim, "seen");
+  writeFileSync(
+    join(shim, "git"),
+    `#!/bin/sh\ncase " $* " in *" clone "*) ;; *) exec '${real}' "$@";; esac\n` +
+      `for a; do src=$dir; dir=$a; done\ngit='${real}'\n${half}\nls "$(dirname "$dir")" > '${seen}'\nkill -9 $$\n`,
+    { mode: 0o755 },
+  );
+  vi.stubEnv("PATH", `${shim}:${process.env.PATH}`);
+  return () => readFileSync(seen, "utf8").split("\n").filter(Boolean);
+}
+
+// issue #2773: 規約パスに在ることを完成の印にする —— 途中の checkout は規約パスに現れない(ADR 0401 決定1)
+describe("createWorkspace: checkout は完成してから規約パスに現れる", () => {
+  it.each([
+    ["fetch", `"$git" init -q "$dir"; "$git" -C "$dir" remote add origin "$src"`],
+    ["checkout", `"$git" clone -q --no-checkout -- "$src" "$dir"; touch "$dir/.git/index.lock"`],
+  ])("clone が %s 中に SIGKILL されても規約パスには何も現れず、途中の一時ディレクトリが残っていても再試行は成功する", async (_, half) => {
+    const registryDir = await makeMainRegistry();
+    const deps = await makeDeps(registryDir);
+    const upstream = await makeUpstream();
+    const create = () => createWorkspace({ mode: "clone", name: "lagoon", repo: upstream }, deps);
+    const seen = await killCloneAfter(half);
+    try {
+      await expect(create()).rejects.toThrow(`\`git clone\` failed (in ${join(deps.workspacesBaseDir, "lagoon")})`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    const atDeath = seen();
+    expect(atDeath).toEqual([expect.stringMatching(/^lagoon@/)]);
+    expect(readdirSync(deps.workspacesBaseDir)).toEqual([]);
+
+    // 盤面ごと落ちれば、一時ディレクトリは片付けられずに残る
+    const left = join(deps.workspacesBaseDir, atDeath[0]!);
+    await mkdir(left);
+    await writeFile(join(left, "half"), "half");
+    const path = await create();
+    expect(git(path, "status", "--porcelain")).toBe("");
+    expect(git(path, "rev-parse", "HEAD")).toBe(git(upstream, "rev-parse", "HEAD"));
+    expect(loadRegistry(registryDir, "purely-local").workspaces.lagoon).toEqual({ repo: upstream });
+  });
+
+  it.each(["init", "commit"])("create が git %s で失敗すると、置き場には何も残らず、文は一時ディレクトリを名指さない", async (verb) => {
+    const deps = await makeDeps(await makeMainRegistry());
+    await shimGit({ fails: [verb, "boom"] });
+    let failure: Error;
+    try {
+      failure = (await createWorkspace({ mode: "create", name: "lagoon" }, deps).catch((e: unknown) => e)) as Error;
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    expect(failure.message).toContain("boom");
+    expect(failure.message).not.toContain("lagoon@");
+    expect(readdirSync(deps.workspacesBaseDir)).toEqual([]);
+  });
+});
+
+// issue #2773: 保護ブランチを決められない clone 元は、原因と直し方を名指して拒む
+describe("createWorkspace: default branch を決められない clone 元", () => {
+  it.each<[string, (upstream: string) => void, string, (upstream: string) => void]>([
+    [
+      "commit が1つも無い",
+      (upstream) => git(upstream, "init", "-b", "main"),
+      "has no commit on any branch — push a first commit to its default branch, then try again",
+      (upstream) => commitEmpty(upstream),
+    ],
+    [
+      "HEAD が無いブランチを指し、commit は別のブランチにある",
+      (upstream) => {
+        git(upstream, "init", "-b", "main");
+        commitEmpty(upstream);
+        git(upstream, "symbolic-ref", "HEAD", "refs/heads/gone");
+      },
+      "has commits, but its default branch does not exist — set its default branch to a branch that exists, then try again",
+      (upstream) => git(upstream, "symbolic-ref", "HEAD", "refs/heads/main"),
+    ],
+    [
+      "HEAD が detached",
+      (upstream) => {
+        git(upstream, "init", "-b", "main");
+        commitEmpty(upstream);
+        commitEmpty(upstream);
+        git(upstream, "checkout", "--quiet", "--detach", "HEAD~1");
+      },
+      "has a HEAD that is not on a branch, so it names no default branch — set its default branch to a branch that exists, then try again",
+      (upstream) => git(upstream, "checkout", "--quiet", "main"),
+    ],
+  ])("%s なら理由と直し方を言って拒み、何も残さず、直した後の再試行は成功する", async (_, breakIt, reason, repair) => {
+    const registryDir = await makeMainRegistry();
+    const before = git(registryDir, "rev-parse", "HEAD");
+    const deps = await makeDeps(registryDir);
+    const upstream = await tempDir("tidepool-upstream-");
+    breakIt(upstream);
+    const create = () => createWorkspace({ mode: "clone", name: "lagoon", repo: upstream }, deps);
+
+    const refusal = await create().catch((e: unknown) => e);
+
+    expect(refusal).toBeInstanceOf(CloneDefaultBranchError);
+    expect((refusal as Error).message).toBe(`clone source ${upstream} ${reason}`);
+    expect(readdirSync(deps.workspacesBaseDir)).toEqual([]);
+    expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
+
+    repair(upstream);
+    await create();
+    expect(loadRegistry(registryDir, "purely-local").workspaces.lagoon).toEqual({ repo: upstream });
+  });
+});
+
 describe("createWorkspace: 削除の途中で残った行の上には登録しない(ADR 0401 決定5 / issue #3198)", () => {
   it("削除の扉の commit の後で基準の行が残った名前は断られ、文が削除の commit と出口を順に名指し、clone を残さない", async () => {
     const registryDir = await makeMainRegistry();
@@ -1206,7 +1326,9 @@ describe("createWorkspace: 孤児流用の門(ADR 0087 決定5 / issue #205)", (
 
     await expect(
       createWorkspace({ mode: "clone", name: "lagoon", repo: wanted }, deps),
-    ).rejects.toThrow(join(deps.workspacesBaseDir, "lagoon"));
+    ).rejects.toThrow(
+      `${join(deps.workspacesBaseDir, "lagoon")} cannot be reused for this creation (its 'origin' is ${stale}, expected ${wanted}) — register it with the register mode, or move it aside by hand, then try again`,
+    );
     expect(loadRegistry(registryDir, "purely-local").workspaces.lagoon).toBeUndefined();
   });
 
@@ -1221,6 +1343,111 @@ describe("createWorkspace: 孤児流用の門(ADR 0087 決定5 / issue #205)", (
     expect(err.message).toContain("its 'origin' is https://git.example.com/acme/stale.git");
     expect(err.message).not.toContain("ghp_secret");
   });
+
+  // register モードも拒む origin には、register モードを案内しない
+  it("孤児の origin が資格情報を持てば、拒否の文は register モードを案内しない", async () => {
+    const deps = await makeDeps(await makeMainRegistry());
+    placeMatchingOrphan(deps.workspacesBaseDir, "lagoon", await makeUpstream(), "https://user:ghp_secret@git.example.com/acme/stale.git");
+
+    const err = (await createWorkspace({ mode: "create", name: "lagoon" }, deps).catch((e: unknown) => e)) as Error;
+
+    expect(err.message).toBe(
+      `${join(deps.workspacesBaseDir, "lagoon")} cannot be reused for this creation (its 'origin' is https://git.example.com/acme/stale.git, expected none) — move it aside by hand, then try again`,
+    );
+  });
+
+  // issue #2773: 流用するのは完成した checkout だけ。どの形も、欠けているのは名指した1つだけになるように origin は要求に揃える
+  const byHand = " — move it aside by hand, then try again";
+  const notReusable = (reason: string) => (dir: string) => `${dir} cannot be reused for this creation (${reason})${byHand}`;
+  /** `dir` に commit 1つの checkout を置く。 */
+  const place = (dir: string) => {
+    git(join(dir, ".."), "init", "-b", "main", dir);
+    commitEmpty(dir);
+  };
+  const shapes: [string, (dir: string) => void | Promise<void>, (dir: string) => string][] = [
+    ["ディレクトリでないもの", (dir) => writeFile(dir, "a file"), notReusable("it is not a directory")],
+    ["非 Git のディレクトリ", async (dir) => void (await mkdir(dir)), (dir) => `${dir} is not a git repository`],
+    [
+      "外側の repo の中のディレクトリ",
+      async (dir) => {
+        place(join(dir, ".."));
+        await mkdir(dir);
+      },
+      (dir) => `${dir} has no .git of its own — it is a subdirectory of the repository at ${join(dir, "..")} and cannot be a workspace`,
+    ],
+    [
+      "外側の repo の中で `.git` が空のディレクトリ",
+      async (dir) => {
+        place(join(dir, ".."));
+        await mkdir(join(dir, ".git"), { recursive: true });
+      },
+      notReusable("its .git is not a complete git directory"),
+    ],
+    ["bare repo", (dir) => void git(join(dir, ".."), "init", "--bare", "-b", "main", dir), notReusable("it is a bare repository")],
+    [
+      "shallow な checkout",
+      async (dir) => {
+        const upstream = await makeUpstream();
+        commitEmpty(upstream);
+        git(upstream, "clone", "--quiet", "--depth", "1", `file://${upstream}`, dir);
+        git(dir, "remote", "remove", "origin");
+      },
+      (dir) => `${dir} is a shallow clone — the board makes each task checkout and workbench as a copy holding the branch's whole history, and a shallow clone does not hold it. In ${dir}, run \`git fetch --unshallow\`.`,
+    ],
+    ["HEAD の無い checkout", (dir) => void git(join(dir, ".."), "init", "-b", "main", dir), notReusable("its branch main has no commit")],
+    [
+      "detached HEAD の checkout",
+      (dir) => {
+        place(dir);
+        git(dir, "checkout", "--quiet", "--detach");
+      },
+      notReusable("its HEAD is not on a branch"),
+    ],
+    [
+      "ref の壊れた checkout",
+      (dir) => {
+        place(dir);
+        writeFileSync(join(dir, ".git", "refs", "heads", "main"), "");
+      },
+      (dir) => `${dir} cannot be reused for this creation (git could not read `,
+    ],
+  ];
+
+  /** 規約パスに `shape` を置いて作成を撃ち、拒否・registry・既存のファイルを確かめる。 */
+  async function expectNotReused(mode: "clone" | "create", shape: (dir: string) => void | Promise<void>, message: (dir: string) => string) {
+    const registryDir = await makeMainRegistry();
+    const before = git(registryDir, "rev-parse", "HEAD");
+    const deps = await makeDeps(registryDir);
+    const dir = join(deps.workspacesBaseDir, "lagoon");
+    await shape(dir);
+    const repo = await makeUpstream();
+    if (mode === "clone") spawnSync("git", ["remote", "add", "origin", repo], { cwd: dir });
+    const files = () =>
+      [dir, ...(statSync(dir).isDirectory() ? readdirSync(dir, { recursive: true }).map((file) => join(dir, String(file))).sort() : [])]
+        .map((file) => [file, statSync(file).isFile() ? readFileSync(file, "base64") : "directory"]);
+    const placed = files();
+
+    const err = await createWorkspace(mode === "clone" ? { mode, name: "lagoon", repo } : { mode, name: "lagoon" }, deps).catch((e: unknown) => e);
+
+    expect((err as Error).message).toContain(message(dir));
+    expect(registryDoorRefusalOf(err)).toMatchObject({ kind: "correctable" });
+    expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
+    expect(files()).toEqual(placed);
+  }
+
+  describe.each(["clone", "create"] as const)("%s モード", (mode) => {
+    it.each(shapes)("規約パスの %s は、理由を名指して拒み、registry にも既存のファイルにも触れない", (_, shape, message) => expectNotReused(mode, shape, message));
+  });
+
+  it("create モード: `main` の無い checkout は、entry の保護ブランチが `main` になるので拒む", () =>
+    expectNotReused(
+      "create",
+      (dir) => {
+        git(join(dir, ".."), "init", "-b", "dev", dir);
+        commitEmpty(dir);
+      },
+      notReusable("it has no branch main, which would be the protected branch"),
+    ));
 
   it("新規作成モード: 規約パスの既存 checkout が origin を持てば流用せず拒否する", async () => {
     const registryDir = await makeMainRegistry();
