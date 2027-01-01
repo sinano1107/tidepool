@@ -296,7 +296,7 @@ _Avoid_: バイパス、ブリッジ(worker が直接届く形を連想させる
 
 ## 盤面の sandbox(Board sandbox)
 
-盤面が自分で作る隔離。session の間ずっと続けて動くもの —— ブラウザと、worker が起こすプログラム —— を置く。対は worker の sandbox で、そちらは Harness が作り、コマンドごとに分かれる。届く範囲は、その session の worker の床を越えない。例外は unix socket を使えることで、その代わり worker の一時領域は見えない。最初に使う時に作られ、session が終わると中身ごと消える(2027-01-02 の grilling、issue #4860 / ADR 0556)。
+盤面が自分で作る隔離。session の間ずっと続けて動くもの —— ブラウザと、worker が起こすプログラム —— を置く。対は worker の sandbox で、そちらは Harness が作り、中で起こしたプログラムはコマンドが終わると残らない。届く範囲は、その session の worker の床を越えない。例外は unix socket を使えることで、その代わり worker の一時領域は見えない。最初に使う時に作られ、session が終わると中身ごと消える(2027-01-02 の grilling、issue #4860 / ADR 0556)。
 
 _Avoid_: 実行の場・走る場所(task の走る場所と紛れる)、sandbox(単独では worker の sandbox と区別できない)
 
