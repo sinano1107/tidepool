@@ -850,8 +850,10 @@ const countObjected = (entries: WireContract['GET /api/triage']['objected_entrie
 // the server's staged S3 queue, loadLanding re-reads the landing questions'
 // answerability. onCommit always closes the flow.
 // biome-ignore lint/correctness/noUnusedVariables: rendered by webui/app.tsx — one concatenated bundle
-function TriageScreen({ data, onCommit, onAnswer, onScratchAdd, loadPreview, loadLanding, onTranslate, onOpenConversation, onOpenSettings }: {
+function TriageScreen({ data, conversationOpen, onCommit, onAnswer, onScratchAdd, loadPreview, loadLanding, onTranslate, onOpenConversation, onOpenSettings }: {
   data: { questions: TpTriageQuestion[]; conversations: TpConversationSummary[]; objectedEntries: WireContract['GET /api/triage']['objected_entries']; scratchpad?: TpScratchLine[] };
+  /** 会話がこの画面の上に開いている。 */
+  conversationOpen: boolean;
   onCommit: (answers: Record<string, string[]>, scratch: { id: number; text: string; kind: string }[]) => void;
   /** 閉じない答え(ADR 0485 決定2)には、開いたまま読み直したカードを返す。 */
   onAnswer: (q: TpTriageQuestion, answers: string[], amendment?: TpAmendment, comment?: string) => Promise<TpTriageQuestion | undefined>;
@@ -878,7 +880,7 @@ function TriageScreen({ data, onCommit, onAnswer, onScratchAdd, loadPreview, loa
   const [scratchKinds, setScratchKinds] = React.useState<Record<number, string>>({}); // keyed by line id
   const [preview, setPreview] = React.useState<QueueScreenTask[] | null>(null);
   // data.questions はフロー1回分の凍結 snapshot(webui/app.tsx の refresh)なので、
-  // 会話で打った異議はそこに映らない。merge 判断に入る瞬間に盤面へ回答可否を
+  // 会話で打った異議はそこに映らない。merge 判断に入る瞬間と、そこで会話を閉じた時に盤面へ回答可否を
   // 訊き直す — 判定は盤面側のまま、UI は今の答えを引くだけ(ADR 0092 決定4/決定5)。
   const [landingNow, setLandingNow] = React.useState<Record<string, TpLanding> | null>(null); // { [questionId]: landing }
 
@@ -914,8 +916,9 @@ function TriageScreen({ data, onCommit, onAnswer, onScratchAdd, loadPreview, loa
     if (section === S_QUEUE) loadPreview().then(setPreview).catch(() => {});
   }, [section]);
   React.useEffect(() => {
-    if (section === S_MERGE) loadLanding().then(setLandingNow).catch(() => {});
-  }, [section]);
+    // 会話を閉じた時も読み直す —— そこで打った異議で、答えられなくなった着地がある
+    if (section === S_MERGE && !conversationOpen) loadLanding().then(setLandingNow).catch(() => {});
+  }, [section, conversationOpen]);
   const answered = generalQuestions.filter((q) => answers[q.id]).length;
   const nObjections = countObjected(data.objectedEntries, 'entry_id');
   const progress = (section + (section === S_QUESTIONS ? answered / Math.max(1, nQuestions) : 0)) / (S_COMMIT + 1);
@@ -990,7 +993,7 @@ function TriageScreen({ data, onCommit, onAnswer, onScratchAdd, loadPreview, loa
               )}
             </div>
           ))}
-          {/* 回答不能な着地 question は件数と理由の1行だけ — 押せば必ず 409 になる
+          {/* 回答不能な着地 question は件数と理由の1行と、題と会話への入口だけ — 押せば必ず 409 になる
              merge ボタンを出さない。理由は盤面が返した blocked_by をそのまま写す */}
           {Object.keys(TP_LANDING_BLOCKED).map((kind) => {
             const blocked = landingBlocked.filter((q) => landingBlockOf(q) === kind);
@@ -1000,10 +1003,13 @@ function TriageScreen({ data, onCommit, onAnswer, onScratchAdd, loadPreview, loa
                 <p style={landingNote}>
                   {blocked.length} landing question{blocked.length > 1 ? 's' : ''} not yet answerable — {TP_LANDING_BLOCKED[kind]}
                 </p>
-                {blocked.filter((q) => landingWaitText(landingOf(q))).map((q) => (
-                  <p key={q.id} data-testid={`landing-wait-${q.id}`} style={landingNote}>
-                    {q.items[0]!.title} — {landingWaitText(landingOf(q))}
-                  </p>
+                {blocked.map((q) => (
+                  <div key={q.id} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                    <span data-testid={`landing-wait-${q.id}`} style={{ ...landingNote, flex: 1, minWidth: 0, margin: 0 }}>
+                      {[q.items[0]!.title, landingWaitText(landingOf(q))].filter(Boolean).join(' — ')}
+                    </span>
+                    {q.conversationId && <Button variant="secondary" size="sm" onClick={() => onOpenConversation(q.conversationId!)}>会話を開く</Button>}
+                  </div>
                 ))}
                 {/* 盤面の blocked_by で拒否文を捨てない(#3204)—— ADR 0371 決定11: 拒否文は conflict の直し方を運ぶ */}
                 {blocked.filter((q) => refusals[q.id]).map((q) => (

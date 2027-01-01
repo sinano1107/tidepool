@@ -4,7 +4,7 @@ import { listBoard, recordPrOpened, registerTask, type Task } from "../src/tasks
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { fakeHead } from "../tests/fakes.js";
 import { completedWork, git, HOUR, logLine, registerQuestion, registerWork, settleReviews, type Tidepool } from "../tests/harness.js";
-import { expect, test } from "./fixtures.js";
+import { expect, objectInConversation, test } from "./fixtures.js";
 
 /** 着地 question を盤面の DB へ直に立てる — `registerLocalMergeQuestion` と同じ形
  *  (`pending_local_merge_task_id` を持つ question)。着地の門そのものは vitest 側
@@ -69,17 +69,31 @@ test("会話で異議を打ったタスクの着地 question は、件数と理�
 
   // 異議はこの面に来るまでに打たれる — 凍結した snapshot ではなく、merge 判断に
   // 入る瞬間の盤面が回答可否を答えなければ、押せば 409 になる merge ボタンが出る
-  await page.getByRole("button", { name: "the objected branch" }).click();
-  await page.getByRole("button", { name: "異議を打たれる判断" }).click();
-  await page.getByRole("textbox", { name: "異議" }).fill("この判断のまま着地させたくない");
-  await page.getByRole("button", { name: "異議を送る" }).click();
-  await expect(page.getByText("コミット待ち · この判断のまま着地させたくない")).toBeVisible();
-  await page.getByRole("button", { name: "会話を閉じる" }).click();
+  await objectInConversation(page, page.getByRole("button", { name: "the objected branch" }), "異議を打たれる判断", "この判断のまま着地させたくない");
 
   await page.getByRole("button", { name: "Merge decisions" }).click();
 
   await expect(page.getByText("1 landing question not yet answerable — objections await commit")).toBeVisible();
-  await expect(page.getByText("land completed task:")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^merge/ })).toHaveCount(0);
+  // 答えられなくても、題が見え、会話は開ける(#5678)
+  await expect(page.getByText("land completed task: the objected branch")).toBeVisible();
+  await page.getByRole("button", { name: "会話を開く" }).click();
+  await expect(page.getByTestId("conversation").getByText("異議を打たれる判断")).toBeVisible();
+});
+
+test("merge 判断のカードから開いた会話で異議を打って閉じると、段を移らなくてもカードは答えられない行になる(ADR 0092 決定5)", async ({ boot, page }) => {
+  const t = await boot();
+  const work = await registerWork(t, "the objected branch");
+  await t.clock.advance(HOUR);
+  logLine(t, work.id, "異議を打たれる判断");
+  const question = landQuestion(t, work.id, "land completed task: the objected branch");
+
+  await page.goto(t.baseUrl);
+  await page.getByRole("button", { name: "Merge decisions" }).click();
+  const card = page.getByTestId(`question-card-${question.id}`);
+  await objectInConversation(page, card.getByRole("button", { name: "会話を開く" }), "異議を打たれる判断", "この判断のまま着地させたくない");
+
+  await expect(page.getByText("1 landing question not yet answerable — objections await commit")).toBeVisible();
   await expect(page.getByRole("button", { name: /^merge/ })).toHaveCount(0);
 });
 

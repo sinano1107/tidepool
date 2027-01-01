@@ -1839,7 +1839,8 @@ function MemoryCasePicker({ workspace, value, onChange, onQuote }: {
   }
   const shown = Array.isArray(conversations) ? conversations.filter((c) => !workspace || c.workspace === workspace) : [];
   const picked = shown.find(({ id }) => id === opened);
-  const loading = picked ? conversation : conversations;
+  const fetched = picked ? conversation : conversations; // string → load error
+  const citable = typeof conversation === 'string' || !conversation ? [] : conversation.entries.flatMap((e) => ('objections' in e ? [e] : []));
   return (
     <div data-testid="memory-case-picker" style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 360, overflowY: 'auto' }}>
       {picked && (
@@ -1848,11 +1849,12 @@ function MemoryCasePicker({ workspace, value, onChange, onQuote }: {
           <Button variant="ghost" size="sm" onClick={() => setOpened(null)}>Pick another conversation</Button>
         </div>
       )}
-      {loading === null && <p style={muted}>loading…</p>}
-      {typeof loading === 'string' && <p style={muted}>{loading}</p>}
+      {fetched === null && <p style={muted}>loading…</p>}
+      {typeof fetched === 'string' && <p style={muted}>{fetched}</p>}
       {Array.isArray(conversations) && shown.length === 0 && <p style={muted}>no conversations</p>}
       {!picked && shown.length > 0 && <TpConversationRows conversations={shown} onOpen={setOpened} />}
-      {picked && conversation !== null && typeof conversation !== 'string' && conversation.entries.map((e) => 'objections' in e && (
+      {picked && conversation !== null && typeof conversation !== 'string' && citable.length === 0 && <p style={muted}>no entry to cite in this conversation</p>}
+      {picked && conversation !== null && typeof conversation !== 'string' && citable.map((e) => (
         <div key={e.id} data-testid={`memory-case-row-${e.id}`}>
           <TpEntryAuthor entry={e} taskTitle={conversation.tasks.find(({ id }) => id === e.task_id)?.title} style={{ marginTop: 6 }} />
           {/* scroll only, not the MemoryCard focus: that one fires once per visit, and the draft stays as it is */}

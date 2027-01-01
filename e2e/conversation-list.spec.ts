@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { appendEvent, type TaskScopedPayload } from "../src/events.js";
-import { api, completedWork, queueWork, registerQuestion, type Tidepool } from "../tests/harness.js";
+import { api, completedWork, interviewExaminee, queueWork, registerQuestion, type Tidepool } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
 // triage の会話の一覧(#5678 / ADR 0552 決定2・3・10)。状態・並び・未読の数え方は tests/conversation-list.test.ts が言う。
@@ -100,4 +100,41 @@ test("最後の未読を読み終えると未読なしと出て、triage はそ�
     await expect(row(page, "chart the shoals")).toBeHidden();
     await expect(list(page).getByText("既読 1")).toBeVisible();
   }
+});
+
+test("別のタブに居る間に届いた質問があれば、triage はその質問の段から始まる", async ({ boot, page }) => {
+  const t = await boot();
+  decides(t, queueWork(t, "chart the shoals").id, "use low water");
+  await page.goto(t.baseUrl);
+  await tab(page, "board").click();
+  await expect(page.getByText("progress overview")).toBeVisible();
+  // タブを移った時の読み直しが済んでから届く
+  await page.waitForLoadState("networkidle");
+  registerQuestion(t, { title: "which colour?", purpose: "p", completion_criteria: "c", question: [{ title: "which colour?", options: ["red", "blue"], recommendation: "red" }] });
+
+  await tab(page, "triage").click();
+  await expect(page.getByText("1 / 5 — questions")).toBeVisible();
+  await expect(page.getByText("which colour?").first()).toBeVisible();
+});
+
+test("表示済みの報告が断られても、会話を閉じれば一覧は読み直される", async ({ boot, page }) => {
+  const t = await boot();
+  decides(t, queueWork(t, "chart the shoals").id, "use low water");
+  await page.route("**/api/triage/displayed", (route) => route.fulfill({ status: 409, json: { error: "not a log entry" } }));
+  await page.goto(t.baseUrl);
+  await row(page, "chart the shoals").click();
+  await expect(page.getByTestId("conversation").getByText("use low water")).toBeInViewport();
+  decides(t, queueWork(t, "paint the hull").id, "use white");
+
+  await page.getByRole("button", { name: "会話を閉じる" }).click();
+  await expect(row(page, "paint the hull")).toBeVisible();
+});
+
+test("Interview の会話は、一覧と会話の見出しで Interview と分かる(ADR 0268 決定6)", async ({ boot, page }) => {
+  const t = await boot();
+  interviewExaminee(t.db, t.clock.now());
+  await page.goto(t.baseUrl);
+  await expect(row(page, "add a parser")).toContainText("interview · ");
+  await row(page, "add a parser").click();
+  await expect(page.getByTestId("conversation").getByText(/^interview · /)).toBeVisible();
 });

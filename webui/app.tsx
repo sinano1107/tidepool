@@ -1521,7 +1521,22 @@ function App() {
     }
   };
 
-  const refreshFull = () => fetchData().then(setData).catch(() => {});
+  // triage に入ってから読んだ盤面が届くまで、フローを始めない —— 始まりの段は、始まる時の質問の有無で決まる
+  const [enteringTriage, setEnteringTriage] = React.useState(false);
+  const lastRead = React.useRef(0);
+  const readBoard = async (show: (fresh: AppData, shown: AppData | null) => AppData) => {
+    const read = ++lastRead.current;
+    // 後に始めた読みがあれば、先の読みは出さない
+    const isLast = () => read === lastRead.current;
+    try {
+      const fresh = await fetchData();
+      if (isLast()) setData((shown) => show(fresh, shown));
+      return fresh;
+    } finally {
+      if (isLast()) setEnteringTriage(false);
+    }
+  };
+  const refreshFull = () => readBoard((fresh) => fresh).then(() => {}, () => {});
 
   // every tab entry takes a fresh snapshot; screens remount per tab (key)
   const applyTab = (next: string) => {
@@ -1529,6 +1544,7 @@ function App() {
       if (next !== prev) setTabDir(tabOrder.indexOf(next) > tabOrder.indexOf(prev) ? 'right' : 'left');
       return next;
     });
+    if (next === 'triage' && tabRef.current !== 'triage') setEnteringTriage(true);
     refreshFull();
   };
   // a tab switch unmounts the screen it leaves, so a screen holding an open
@@ -1585,13 +1601,7 @@ function App() {
   };
 
   // a data refresh mid-triage must not shift the snapshot under the flow
-  const refresh = async () => {
-    const fresh = await fetchData();
-    setData((d) => (tab === 'triage' && d
-      ? { ...fresh, questions: d.questions }
-      : fresh));
-    return fresh;
-  };
+  const refresh = () => readBoard((fresh, shown) => (tab === 'triage' && !enteringTriage && shown ? { ...fresh, questions: shown.questions } : fresh));
 
   // S1 — the last tap in a bundle persists every item's answer atomically;
   // the unblocked parent is staged server-side (issue #30: `a` is one answer
@@ -1848,7 +1858,7 @@ function App() {
   // 読んだ分が盤面に届いてから、一覧と未読の数を読み直す
   const closeConversation = () => {
     setConversationId(null);
-    (displayedSending ?? Promise.resolve())
+    displayedReported()
       .then(() => api('GET /api/conversations'))
       .then(({ conversations }) => setData((d) => d && { ...d, conversations }))
       .catch(() => {});
@@ -1889,6 +1899,7 @@ function App() {
         onDone={(answeredTask) => {
           if (answeredTask?.blocking) markFront(answeredTask.blocking);
           leaveDeepLink();
+          setEnteringTriage(true);
           refreshFull();
         }}
         onOpenSettings={() => {
@@ -1941,8 +1952,8 @@ function App() {
 
       <main className="tp-scroll" style={{ flex: 1, minHeight: 0, overflowY: tab === 'board' ? 'hidden' : 'auto', paddingBottom: tab === 'board' ? 56 : 76, boxSizing: 'border-box' }}>
         <div key={tab} className={tabDir === 'right' ? 'tp-tab-right' : 'tp-tab-left'} style={tab === 'board' ? { height: '100%' } : { minHeight: '100%' }}>
-        {tab === 'triage' && (data.questions.length || data.conversations.length || data.scratchpad.length || data.triageActive
-          ? <TriageScreen data={data} onCommit={commitTriage}
+        {tab === 'triage' && !enteringTriage && (data.questions.length || data.conversations.length || data.scratchpad.length || data.triageActive
+          ? <TriageScreen data={data} conversationOpen={conversationId !== null} onCommit={commitTriage}
               onAnswer={answerNow} onScratchAdd={scratchAdd} loadPreview={loadPreview} loadLanding={loadLanding}
               onTranslate={onTranslateProp}
               onOpenConversation={setConversationId}

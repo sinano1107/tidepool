@@ -578,7 +578,7 @@ export interface WireContract {
   /** 会話の一覧(ADR 0552 決定3)。盤面が並べた順。 */
   "GET /api/conversations": {
     conversations: Array<
-      Pick<WireContract["GET /api/conversations/:id"], "title" | "state" | "waiting_for_answer" | "cancelled"> & {
+      Pick<WireContract["GET /api/conversations/:id"], "title" | "type" | "state" | "waiting_for_answer" | "cancelled"> & {
         /** 根の task の id。 */
         id: string;
         workspace: string | null;
@@ -592,6 +592,8 @@ export interface WireContract {
   /** 根の task 1つの会話(ADR 0552 決定1)。`entries` は書かれた順。 */
   "GET /api/conversations/:id": {
     title: string;
+    /** 根の task の種類。 */
+    type: BoardTask["type"];
     state: "landing_decision" | "ended" | "in_progress";
     /** 着地の question のほかに、答えを待つ question が開いている。 */
     waiting_for_answer: boolean;

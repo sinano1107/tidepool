@@ -1,5 +1,7 @@
 # 事例(Exemplar)は記憶の第4種であり、表現の選択は condensation の仕事で、Behavior の読み出しは依拠した事例を返す
 
+**Status 追記: 決定1・3 の人間が引ける事例の Episode は、異議を打てる記録の全部(決定・指摘・完了と、1行のまま残る行)か `worker_spawned` になる(2027-01-01、issue #5678)。**
+
 **Status 追記: 決定3 の case 描画と anchor の field は、実装とレビューの session では作業記録の種類(判明・決定・指摘・完了)に置き換わる。結ぶ単位は実装の spec が決める([ADR 0551](0551-a-worker-notes-open-points-while-working-and-ends-with-a-typed-task-log-and-the-why-is-written-there-alone.md) 決定5・9、2026-12-30、issue #5247)。**
 
 **Status 追記: 決定3 の case 描画の「Episode の handoff / result」と anchor の field `handoff` / `result` は、木の文脈 / 完了報告に置き換わる —— 木の文脈は欄ごとの構造の記録になり、anchor をどの単位(記録全体か欄か)に結ぶかは実装の spec が決める([ADR 0453](0453-the-handoff-splits-into-a-completion-report-a-tree-context-and-a-pr-body-and-a-workspace-declares-the-shape-of-the-latter-two.md) 決定1・4、2026-12-02、issue #4141)。**

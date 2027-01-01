@@ -35,8 +35,9 @@ const tpMessageCard = { borderRadius: 'var(--radius-md)', boxShadow: 'var(--shad
 const tpList = { margin: 0, paddingLeft: 18, overflowWrap: 'anywhere' } as const;
 const tpLinkButton = { background: 'none', border: 'none', padding: 0, color: 'var(--tide-4)', fontFamily: 'var(--font-ui)', fontSize: 'var(--text-xs)', textAlign: 'left', cursor: 'pointer', overflowWrap: 'anywhere' } as const;
 
-const tpConversationState = ({ state, waiting_for_answer, cancelled }: Pick<TpConversation, 'state' | 'waiting_for_answer' | 'cancelled'>) =>
-  [CONVERSATION_STATE_COPY[state], waiting_for_answer && '回答待ち', cancelled && '取りやめ'].filter(Boolean).join(' · ');
+const tpConversationState = ({ type, state, waiting_for_answer, cancelled }: Pick<TpConversation, 'type' | 'state' | 'waiting_for_answer' | 'cancelled'>) =>
+  // 題は出題の題なので、印が無ければ普通の仕事に見える(ADR 0268 決定6)
+  [type === 'interview' && 'interview', CONVERSATION_STATE_COPY[state], waiting_for_answer && '回答待ち', cancelled && '取りやめ'].filter(Boolean).join(' · ');
 
 const hasUnread = ({ unread }: TpConversationSummary) => unread.entries > 0;
 
@@ -97,10 +98,11 @@ const tpEntryTime = (iso: string) => new Date(iso).toLocaleString('ja-JP', { mon
 
 /** 画面に出たが、盤面がまだ記録していない記録。 */
 const displayedUnrecorded = new Set<number>();
-/** 走っている報告。無ければ、出た記録は全部盤面に届いている。 */
-// biome-ignore lint/correctness/noUnusedVariables: read by webui/app.tsx — one concatenated bundle
 let displayedSending: Promise<void> | undefined;
-/** 表示済みの報告。1度に1つだけ送り、まだ記録されていないものを毎回全部載せて、届くまで送り直す(会話を閉じた後も続ける)—— 既読の位置は表示済みの一番
+/** 走っている報告が終わるのを待つ。 */
+// biome-ignore lint/correctness/noUnusedVariables: called by webui/app.tsx — one concatenated bundle
+const displayedReported = () => displayedSending ?? Promise.resolve();
+/** 表示済みの報告。1度に1つだけ送り、まだ記録されていないものを毎回全部載せて、届くまで送り直す(会話を閉じた後も続ける。送り直しても通らない拒否は、その分をあきらめる)—— 既読の位置は表示済みの一番
  *  大きい id なので、後の id だけが先に届けば、前のものは出たと数えられないまま既読になる(ADR 0552 決定2)。盤面は1つの報告を1つの transaction で書く。 */
 function reportDisplayed(ids: number[]) {
   for (const id of ids) displayedUnrecorded.add(id);
@@ -111,10 +113,13 @@ async function sendDisplayed() {
     const batch = [...displayedUnrecorded];
     try {
       await api('/api/triage/displayed', { entry_ids: batch });
-      for (const id of batch) displayedUnrecorded.delete(id);
-    } catch {
-      await new Promise((done) => setTimeout(done, 3000));
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status >= 400 && err.status < 500)) {
+        await new Promise((done) => setTimeout(done, 3000));
+        continue;
+      }
     }
+    for (const id of batch) displayedUnrecorded.delete(id);
   }
   displayedSending = undefined;
 }

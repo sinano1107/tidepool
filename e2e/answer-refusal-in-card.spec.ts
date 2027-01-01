@@ -1,6 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import { api, HOUR, logLine, registerQuestion, registerWork, type Tidepool } from "../tests/harness.js";
-import { expect, test } from "./fixtures.js";
+import { expect, objectInConversation, test } from "./fixtures.js";
 
 // #3204: 回答の拒否文は消える toast でなく、拒まれた question のカードの中に次の送信まで残る(方向は #3191)。
 
@@ -81,12 +81,7 @@ test("拒否を持つ着地 question が merge の段に入り直して回答不
   await expect(card.getByRole("alert")).toHaveText(error);
 
   await page.getByRole("button", { name: "Back" }).click();
-  await page.getByRole("button", { name: "the objected branch" }).click();
-  await page.getByRole("button", { name: "異議を打たれる判断" }).click();
-  await page.getByRole("textbox", { name: "異議" }).fill("この判断のまま着地させたくない");
-  await page.getByRole("button", { name: "異議を送る" }).click();
-  await expect(page.getByText("コミット待ち · この判断のまま着地させたくない")).toBeVisible();
-  await page.getByRole("button", { name: "会話を閉じる" }).click();
+  await objectInConversation(page, page.getByRole("button", { name: "the objected branch" }), "異議を打たれる判断", "この判断のまま着地させたくない");
   await page.getByRole("button", { name: "Merge decisions" }).click();
 
   await expect(page.getByText("1 landing question not yet answerable — objections await commit")).toBeVisible();

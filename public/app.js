@@ -945,7 +945,7 @@ const TP_LANDING_BLOCKED = {
   objections: "objections await commit"
 };
 const countObjected = (entries, key) => new Set(entries.map((entry) => entry[key])).size;
-function TriageScreen({ data, onCommit, onAnswer, onScratchAdd, loadPreview, loadLanding, onTranslate, onOpenConversation, onOpenSettings }) {
+function TriageScreen({ data, conversationOpen, onCommit, onAnswer, onScratchAdd, loadPreview, loadLanding, onTranslate, onOpenConversation, onOpenSettings }) {
   const { Button } = window.TidepoolDesignSystem_8a0ead;
   const generalQuestions = data.questions.filter((q) => !q.landing);
   const landingQuestions = data.questions.filter((q) => q.landing);
@@ -992,9 +992,9 @@ function TriageScreen({ data, onCommit, onAnswer, onScratchAdd, loadPreview, loa
     });
   }, [section]);
   React.useEffect(() => {
-    if (section === S_MERGE) loadLanding().then(setLandingNow).catch(() => {
+    if (section === S_MERGE && !conversationOpen) loadLanding().then(setLandingNow).catch(() => {
     });
-  }, [section]);
+  }, [section, conversationOpen]);
   const answered = generalQuestions.filter((q) => answers[q.id]).length;
   const nObjections = countObjected(data.objectedEntries, "entry_id");
   const progress = (section + (section === S_QUESTIONS ? answered / Math.max(1, nQuestions) : 0)) / (S_COMMIT + 1);
@@ -1029,7 +1029,7 @@ function TriageScreen({ data, onCommit, onAnswer, onScratchAdd, loadPreview, loa
   return /* @__PURE__ */ React.createElement("div", { key: section, style: { padding: "20px 16px 28px" } }, /* @__PURE__ */ React.createElement("div", { className: "tp-rise", style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--tide-4)", letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 8 } }, cur.step), /* @__PURE__ */ React.createElement("h1", { className: "tp-rise", style: { fontFamily: "var(--font-display)", fontStyle: section === S_CONVERSATIONS ? "normal" : "italic", fontSize: "var(--text-2xl)", fontWeight: 400, color: "var(--tide-5)", margin: "0 0 4px", lineHeight: 1.15, animationDelay: "60ms" } }, cur.title), "sub" in cur && /* @__PURE__ */ React.createElement("p", { className: "tp-rise", style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 20px", animationDelay: "120ms" } }, cur.sub), section === S_QUESTIONS ? /* @__PURE__ */ React.createElement(TpSegmentGauge, { total: nQuestions, filled: answered }) : /* @__PURE__ */ React.createElement(TpWaterline, { progress }), /* @__PURE__ */ React.createElement("div", { style: { height: 20 } }), section === S_QUESTIONS && /* @__PURE__ */ React.createElement("div", null, generalQuestions.map((q, i) => /* @__PURE__ */ React.createElement("div", { key: q.id, className: "tp-rise", style: { animationDelay: `${180 + i * 90}ms` } }, /* @__PURE__ */ React.createElement(TpQuestionCard, { key: `${q.id}-${reopened[q.id]?.n ?? 0}`, q: shown(q), answer: answers[q.id], onAnswer: (a, amendment, comment) => answerQ(q, a, amendment, comment), locked: !!answers[q.id], refusal: refusals[q.id], onTranslate, onOpenSettings, onOpenConversation })))), section === S_CONVERSATIONS && /* @__PURE__ */ React.createElement(TpConversationList, { conversations: data.conversations, onOpen: onOpenConversation }), section === S_MERGE && /* @__PURE__ */ React.createElement("div", null, landingReady.map((q, i) => /* @__PURE__ */ React.createElement("div", { key: q.id, className: "tp-rise", style: { animationDelay: `${180 + i * 90}ms` } }, /* @__PURE__ */ React.createElement(TpQuestionCard, { key: `${q.id}-${reopened[q.id]?.n ?? 0}`, q: shown(q), answer: answers[q.id], onAnswer: (a, amendment, comment) => answerQ(q, a, amendment, comment), locked: !!answers[q.id], refusal: refusals[q.id], onTranslate, onOpenConversation }), landingWaits.includes(q) && /* @__PURE__ */ React.createElement("p", { "data-testid": `landing-wait-${q.id}`, style: landingNote }, landingWaitNote(q)), !answers[q.id] && landingOf(q).conflict_awaits_merge && /* @__PURE__ */ React.createElement("p", { "data-testid": `landing-conflict-${q.id}`, style: landingNote }, "this PR ", LANDING_CONFLICT_COPY))), Object.keys(TP_LANDING_BLOCKED).map((kind) => {
     const blocked = landingBlocked.filter((q) => landingBlockOf(q) === kind);
     if (blocked.length === 0) return null;
-    return /* @__PURE__ */ React.createElement(React.Fragment, { key: kind }, /* @__PURE__ */ React.createElement("p", { style: landingNote }, blocked.length, " landing question", blocked.length > 1 ? "s" : "", " not yet answerable \u2014 ", TP_LANDING_BLOCKED[kind]), blocked.filter((q) => landingWaitText(landingOf(q))).map((q) => /* @__PURE__ */ React.createElement("p", { key: q.id, "data-testid": `landing-wait-${q.id}`, style: landingNote }, q.items[0].title, " \u2014 ", landingWaitText(landingOf(q)))), blocked.filter((q) => refusals[q.id]).map((q) => /* @__PURE__ */ React.createElement("div", { key: q.id, "data-testid": `landing-refusal-${q.id}` }, /* @__PURE__ */ React.createElement("div", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", marginBottom: 4, overflowWrap: "anywhere" } }, q.id), /* @__PURE__ */ React.createElement(TpRefusal, { text: refusals[q.id] }))));
+    return /* @__PURE__ */ React.createElement(React.Fragment, { key: kind }, /* @__PURE__ */ React.createElement("p", { style: landingNote }, blocked.length, " landing question", blocked.length > 1 ? "s" : "", " not yet answerable \u2014 ", TP_LANDING_BLOCKED[kind]), blocked.map((q) => /* @__PURE__ */ React.createElement("div", { key: q.id, style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 8 } }, /* @__PURE__ */ React.createElement("span", { "data-testid": `landing-wait-${q.id}`, style: { ...landingNote, flex: 1, minWidth: 0, margin: 0 } }, [q.items[0].title, landingWaitText(landingOf(q))].filter(Boolean).join(" \u2014 ")), q.conversationId && /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: () => onOpenConversation(q.conversationId) }, "\u4F1A\u8A71\u3092\u958B\u304F"))), blocked.filter((q) => refusals[q.id]).map((q) => /* @__PURE__ */ React.createElement("div", { key: q.id, "data-testid": `landing-refusal-${q.id}` }, /* @__PURE__ */ React.createElement("div", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", marginBottom: 4, overflowWrap: "anywhere" } }, q.id), /* @__PURE__ */ React.createElement(TpRefusal, { text: refusals[q.id] }))));
   })), section === S_QUEUE && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 6 } }, /* @__PURE__ */ React.createElement(TpQueueList, { tasks: preview ?? [] })), section === S_COMMIT && (() => {
     return /* @__PURE__ */ React.createElement("div", null, nObjections > 0 && /* @__PURE__ */ React.createElement("p", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", margin: 0 } }, nObjections, " objection", nObjections > 1 ? "s" : "", " bundle at commit. For each task, the board groups eligible rows into a work, memory, or routing repair for each kind present. If a repair needs an assignee, a question keeps it pending until you choose who takes it or decline it."), scratch.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 20, background: "var(--surface-card)", border: "1px solid var(--border-hairline)", borderRadius: "var(--radius-md)", padding: 14 } }, /* @__PURE__ */ React.createElement("div", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--tide-4)", textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 10 } }, "scratchpad \u2014 triage before commit"), scratch.map((l) => /* @__PURE__ */ React.createElement("div", { key: l.id, style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" } }, /* @__PURE__ */ React.createElement("span", { style: { flex: "1 1 100%", fontSize: "var(--text-sm)", color: (scratchKinds[l.id] || "task") === "discard" ? "var(--text-muted)" : "var(--text-body)", textDecoration: (scratchKinds[l.id] || "task") === "discard" ? "line-through" : "none" } }, l.text), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 4 } }, TP_SCRATCH_KINDS.map((k) => {
       const picked = (scratchKinds[l.id] || "task") === k.key;
@@ -1110,7 +1110,10 @@ const tpSecondary = { ...tpProse, fontSize: "var(--text-sm)", color: "var(--text
 const tpMessageCard = { borderRadius: "var(--radius-md)", boxShadow: "var(--shadow-card)", marginBottom: 8 };
 const tpList = { margin: 0, paddingLeft: 18, overflowWrap: "anywhere" };
 const tpLinkButton = { background: "none", border: "none", padding: 0, color: "var(--tide-4)", fontFamily: "var(--font-ui)", fontSize: "var(--text-xs)", textAlign: "left", cursor: "pointer", overflowWrap: "anywhere" };
-const tpConversationState = ({ state, waiting_for_answer, cancelled }) => [CONVERSATION_STATE_COPY[state], waiting_for_answer && "\u56DE\u7B54\u5F85\u3061", cancelled && "\u53D6\u308A\u3084\u3081"].filter(Boolean).join(" \xB7 ");
+const tpConversationState = ({ type, state, waiting_for_answer, cancelled }) => (
+  // 題は出題の題なので、印が無ければ普通の仕事に見える(ADR 0268 決定6)
+  [type === "interview" && "interview", CONVERSATION_STATE_COPY[state], waiting_for_answer && "\u56DE\u7B54\u5F85\u3061", cancelled && "\u53D6\u308A\u3084\u3081"].filter(Boolean).join(" \xB7 ")
+);
 const hasUnread = ({ unread }) => unread.entries > 0;
 function TpConversationRows({ conversations, onOpen }) {
   const clamped = { display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", overflowWrap: "anywhere" };
@@ -1142,6 +1145,7 @@ function TpConversationList({ conversations, onOpen }) {
 const tpEntryTime = (iso) => new Date(iso).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const displayedUnrecorded = /* @__PURE__ */ new Set();
 let displayedSending;
+const displayedReported = () => displayedSending ?? Promise.resolve();
 function reportDisplayed(ids) {
   for (const id of ids) displayedUnrecorded.add(id);
   displayedSending ??= sendDisplayed();
@@ -1151,10 +1155,13 @@ async function sendDisplayed() {
     const batch = [...displayedUnrecorded];
     try {
       await api("/api/triage/displayed", { entry_ids: batch });
-      for (const id of batch) displayedUnrecorded.delete(id);
-    } catch {
-      await new Promise((done) => setTimeout(done, 3e3));
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status >= 400 && err.status < 500)) {
+        await new Promise((done) => setTimeout(done, 3e3));
+        continue;
+      }
     }
+    for (const id of batch) displayedUnrecorded.delete(id);
   }
   displayedSending = void 0;
 }
@@ -3001,8 +3008,9 @@ function MemoryCasePicker({ workspace, value, onChange, onQuote }) {
   }
   const shown = Array.isArray(conversations) ? conversations.filter((c) => !workspace || c.workspace === workspace) : [];
   const picked = shown.find(({ id }) => id === opened);
-  const loading = picked ? conversation : conversations;
-  return /* @__PURE__ */ React.createElement("div", { "data-testid": "memory-case-picker", style: { display: "flex", flexDirection: "column", gap: 6, maxHeight: 360, overflowY: "auto" } }, picked && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8 } }, /* @__PURE__ */ React.createElement("span", { style: { ...muted, flex: 1, minWidth: 0, overflowWrap: "anywhere" } }, picked.title), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => setOpened(null) }, "Pick another conversation")), loading === null && /* @__PURE__ */ React.createElement("p", { style: muted }, "loading\u2026"), typeof loading === "string" && /* @__PURE__ */ React.createElement("p", { style: muted }, loading), Array.isArray(conversations) && shown.length === 0 && /* @__PURE__ */ React.createElement("p", { style: muted }, "no conversations"), !picked && shown.length > 0 && /* @__PURE__ */ React.createElement(TpConversationRows, { conversations: shown, onOpen: setOpened }), picked && conversation !== null && typeof conversation !== "string" && conversation.entries.map((e) => "objections" in e && /* @__PURE__ */ React.createElement("div", { key: e.id, "data-testid": `memory-case-row-${e.id}` }, /* @__PURE__ */ React.createElement(TpEntryAuthor, { entry: e, taskTitle: conversation.tasks.find(({ id }) => id === e.task_id)?.title, style: { marginTop: 6 } }), /* @__PURE__ */ React.createElement(
+  const fetched = picked ? conversation : conversations;
+  const citable = typeof conversation === "string" || !conversation ? [] : conversation.entries.flatMap((e) => "objections" in e ? [e] : []);
+  return /* @__PURE__ */ React.createElement("div", { "data-testid": "memory-case-picker", style: { display: "flex", flexDirection: "column", gap: 6, maxHeight: 360, overflowY: "auto" } }, picked && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8 } }, /* @__PURE__ */ React.createElement("span", { style: { ...muted, flex: 1, minWidth: 0, overflowWrap: "anywhere" } }, picked.title), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => setOpened(null) }, "Pick another conversation")), fetched === null && /* @__PURE__ */ React.createElement("p", { style: muted }, "loading\u2026"), typeof fetched === "string" && /* @__PURE__ */ React.createElement("p", { style: muted }, fetched), Array.isArray(conversations) && shown.length === 0 && /* @__PURE__ */ React.createElement("p", { style: muted }, "no conversations"), !picked && shown.length > 0 && /* @__PURE__ */ React.createElement(TpConversationRows, { conversations: shown, onOpen: setOpened }), picked && conversation !== null && typeof conversation !== "string" && citable.length === 0 && /* @__PURE__ */ React.createElement("p", { style: muted }, "no entry to cite in this conversation"), picked && conversation !== null && typeof conversation !== "string" && citable.map((e) => /* @__PURE__ */ React.createElement("div", { key: e.id, "data-testid": `memory-case-row-${e.id}` }, /* @__PURE__ */ React.createElement(TpEntryAuthor, { entry: e, taskTitle: conversation.tasks.find(({ id }) => id === e.task_id)?.title, style: { marginTop: 6 } }), /* @__PURE__ */ React.createElement(
     TpEntryRow,
     {
       entry: e,
@@ -5701,13 +5709,28 @@ function App() {
       say("danger", "failed to enable notifications", String(err.message || err));
     }
   };
-  const refreshFull = () => fetchData().then(setData).catch(() => {
+  const [enteringTriage, setEnteringTriage] = React.useState(false);
+  const lastRead = React.useRef(0);
+  const readBoard = async (show) => {
+    const read = ++lastRead.current;
+    const isLast = () => read === lastRead.current;
+    try {
+      const fresh = await fetchData();
+      if (isLast()) setData((shown) => show(fresh, shown));
+      return fresh;
+    } finally {
+      if (isLast()) setEnteringTriage(false);
+    }
+  };
+  const refreshFull = () => readBoard((fresh) => fresh).then(() => {
+  }, () => {
   });
   const applyTab = (next) => {
     setTabRaw((prev) => {
       if (next !== prev) setTabDir(tabOrder.indexOf(next) > tabOrder.indexOf(prev) ? "right" : "left");
       return next;
     });
+    if (next === "triage" && tabRef.current !== "triage") setEnteringTriage(true);
     refreshFull();
   };
   const leaveGuard = React.useRef(null);
@@ -5762,11 +5785,7 @@ function App() {
     setTimeout(apply, WASH_MS * 0.4);
     setTimeout(() => setWash(null), WASH_MS + 50);
   };
-  const refresh = async () => {
-    const fresh = await fetchData();
-    setData((d) => tab === "triage" && d ? { ...fresh, questions: d.questions } : fresh);
-    return fresh;
-  };
+  const refresh = () => readBoard((fresh, shown) => tab === "triage" && !enteringTriage && shown ? { ...fresh, questions: shown.questions } : fresh);
   const answerNow = async (q, a, amendment, comment) => {
     const answered = await api("POST /api/tasks/:id/answer", { params: { id: q.id }, body: { answers: a, triage: true, amendment, comment } });
     if (answered.settled_by_observation) say("warn", "settled by the board, not by your answer", SETTLED_BY_OBSERVATION_COPY[answered.settled_by_observation]);
@@ -5967,7 +5986,7 @@ function App() {
   };
   const closeConversation = () => {
     setConversationId(null);
-    (displayedSending ?? Promise.resolve()).then(() => api("GET /api/conversations")).then(({ conversations }) => setData((d) => d && { ...d, conversations })).catch(() => {
+    displayedReported().then(() => api("GET /api/conversations")).then(({ conversations }) => setData((d) => d && { ...d, conversations })).catch(() => {
     });
   };
   const openMemoryEntry = (id) => {
@@ -6006,6 +6025,7 @@ function App() {
         onDone: (answeredTask) => {
           if (answeredTask?.blocking) markFront(answeredTask.blocking);
           leaveDeepLink();
+          setEnteringTriage(true);
           refreshFull();
         },
         onOpenSettings: () => {
@@ -6020,10 +6040,11 @@ function App() {
     return /* @__PURE__ */ React.createElement("div", { style: { height: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "var(--surface-page)" } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-display)", fontStyle: "italic", fontSize: "var(--text-2xl)", color: "var(--tide-5)" } }, "tidepool"));
   }
   const unreadCount = data.conversations.filter(hasUnread).length;
-  return /* @__PURE__ */ React.createElement("div", { style: { height: "100vh", display: "flex", flexDirection: "column", background: "var(--surface-page)", boxShadow: "0 0 40px rgba(23,33,30,0.12)", position: "relative", overflow: "hidden" } }, wash && /* @__PURE__ */ React.createElement(TpTideWash, { label: wash.label, emoji: wash.emoji, duration: WASH_MS }), /* @__PURE__ */ React.createElement("header", { style: { display: "flex", alignItems: "center", gap: 8, padding: "14px 16px 10px", borderBottom: "1px solid var(--border-hairline)", position: "sticky", top: 0, background: "var(--surface-page)", zIndex: 10 } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-display)", fontStyle: "italic", fontSize: 22, color: "var(--tide-5)" } }, "tidepool"), /* @__PURE__ */ React.createElement("span", { style: { marginLeft: "auto", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: data.paused ? "var(--rock-4)" : "var(--text-muted)" } }, data.paused ? "pickup paused \xB7 " : "", data.questions.length, " questions \xB7 ", unreadCount, " unread \xB7 queue ", data.queue.length)), data.triageActive && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 10, padding: "10px 16px", borderBottom: "1px solid var(--sun-2)", background: "var(--sun-1)" } }, /* @__PURE__ */ React.createElement("span", { style: { flex: 1, fontSize: "var(--text-sm)", color: "var(--text-body)" } }, "triage in progress \u2014 pickup is stopped"), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", onClick: closeTriageSession }, "close triage session")), notifPermission === "default" && "serviceWorker" in navigator && "PushManager" in window && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 10, padding: "10px 16px", borderBottom: "1px solid var(--border-hairline)", background: "var(--rock-2)" } }, /* @__PURE__ */ React.createElement("span", { style: { flex: 1, fontSize: "var(--text-sm)", color: "var(--text-secondary)" } }, "Enable notifications to get questions outside quiet hours the moment they're asked."), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", onClick: enableNotifications }, "Enable")), /* @__PURE__ */ React.createElement("main", { className: "tp-scroll", style: { flex: 1, minHeight: 0, overflowY: tab === "board" ? "hidden" : "auto", paddingBottom: tab === "board" ? 56 : 76, boxSizing: "border-box" } }, /* @__PURE__ */ React.createElement("div", { key: tab, className: tabDir === "right" ? "tp-tab-right" : "tp-tab-left", style: tab === "board" ? { height: "100%" } : { minHeight: "100%" } }, tab === "triage" && (data.questions.length || data.conversations.length || data.scratchpad.length || data.triageActive ? /* @__PURE__ */ React.createElement(
+  return /* @__PURE__ */ React.createElement("div", { style: { height: "100vh", display: "flex", flexDirection: "column", background: "var(--surface-page)", boxShadow: "0 0 40px rgba(23,33,30,0.12)", position: "relative", overflow: "hidden" } }, wash && /* @__PURE__ */ React.createElement(TpTideWash, { label: wash.label, emoji: wash.emoji, duration: WASH_MS }), /* @__PURE__ */ React.createElement("header", { style: { display: "flex", alignItems: "center", gap: 8, padding: "14px 16px 10px", borderBottom: "1px solid var(--border-hairline)", position: "sticky", top: 0, background: "var(--surface-page)", zIndex: 10 } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-display)", fontStyle: "italic", fontSize: 22, color: "var(--tide-5)" } }, "tidepool"), /* @__PURE__ */ React.createElement("span", { style: { marginLeft: "auto", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: data.paused ? "var(--rock-4)" : "var(--text-muted)" } }, data.paused ? "pickup paused \xB7 " : "", data.questions.length, " questions \xB7 ", unreadCount, " unread \xB7 queue ", data.queue.length)), data.triageActive && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 10, padding: "10px 16px", borderBottom: "1px solid var(--sun-2)", background: "var(--sun-1)" } }, /* @__PURE__ */ React.createElement("span", { style: { flex: 1, fontSize: "var(--text-sm)", color: "var(--text-body)" } }, "triage in progress \u2014 pickup is stopped"), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", onClick: closeTriageSession }, "close triage session")), notifPermission === "default" && "serviceWorker" in navigator && "PushManager" in window && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 10, padding: "10px 16px", borderBottom: "1px solid var(--border-hairline)", background: "var(--rock-2)" } }, /* @__PURE__ */ React.createElement("span", { style: { flex: 1, fontSize: "var(--text-sm)", color: "var(--text-secondary)" } }, "Enable notifications to get questions outside quiet hours the moment they're asked."), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", onClick: enableNotifications }, "Enable")), /* @__PURE__ */ React.createElement("main", { className: "tp-scroll", style: { flex: 1, minHeight: 0, overflowY: tab === "board" ? "hidden" : "auto", paddingBottom: tab === "board" ? 56 : 76, boxSizing: "border-box" } }, /* @__PURE__ */ React.createElement("div", { key: tab, className: tabDir === "right" ? "tp-tab-right" : "tp-tab-left", style: tab === "board" ? { height: "100%" } : { minHeight: "100%" } }, tab === "triage" && !enteringTriage && (data.questions.length || data.conversations.length || data.scratchpad.length || data.triageActive ? /* @__PURE__ */ React.createElement(
     TriageScreen,
     {
       data,
+      conversationOpen: conversationId !== null,
       onCommit: commitTriage,
       onAnswer: answerNow,
       onScratchAdd: scratchAdd,

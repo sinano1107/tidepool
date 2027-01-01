@@ -77,6 +77,16 @@ test("会話を選ぶと、異議を打てる記録はどの種類も「This ent
   expect((await api(t.baseUrl, "GET", "/api/conversations")).json.conversations[0].unread.entries).toBe(3);
 });
 
+test("記憶ケース選択で、事例に選べる記録の無い会話は、無いと言う", async ({ boot, page }) => {
+  const t = await boot();
+  const work = queueWork(t, "chart the shoals");
+  appendEvent(t.db, { taskId: work.id, actorId: "deckhand", origin: "worker", at: t.clock.now(), payload: { kind: "fact_recorded", name: "f1", fact: "the ink is dry" } });
+
+  await openExemplarForm(page, t.baseUrl);
+  await openCaseConversation(page, "chart the shoals");
+  await expect(page.getByTestId("memory-case-picker").getByText("no entry to cite in this conversation")).toBeVisible();
+});
+
 test("記憶ケース選択の会話は workspace で絞られ、別の会話へ戻れる", async ({ boot, page }) => {
   const WORKSPACES = ["reef", "lagoon"].map((name) => ({ name, path: `/mnt/workspaces/${name}`, merge: "escalate", branch: "main", protected: false }));
   const t = await boot({ workspaceAdmin: { list: () => workspaceList(WORKSPACES) as any } as any });

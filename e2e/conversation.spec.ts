@@ -529,7 +529,11 @@ test("スマホの幅で、空白の無い長い文が入っても、会話も�
   await gotoBoard(page, t);
   const note = rememberedNote(t, "Squash before merge");
   says(t, root, { kind: "decision_logged", line: long, decision: { decision: `decide ${long}`, why: long, caution: long, rejected: [{ option: long, why: long }] } });
-  await memoryAttributedObjection(t, root, decides(t, root, "objected", long), [note], long);
+  const objected = decides(t, root, "objected", long);
+  // 渡した異議とコミット待ちの異議の、両方の帯に長い文を入れる
+  await object(t, objected, long);
+  await memoryAttributedObjection(t, root, objected, [note], long);
+  await object(t, objected, long);
   finds(t, root, `find ${long}`, "repair", { where: long, repair_instruction: long });
   completes(t, root, { conclusion: `conclude ${long}`, checked: [{ check: long }], not_done: [long] });
   registerQuestion(t, { title: `ask ${long}`, purpose: long, completion_criteria: "c", parent_id: root, question: [{ title: long, options: [long, "no"], recommendation: long }] });

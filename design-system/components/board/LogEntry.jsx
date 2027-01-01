@@ -1,16 +1,5 @@
-import { AgentChip } from './AgentChip.jsx';
-import { IdChip } from './IdChip.jsx';
-
-const kindColors = {
-  decision: 'var(--text-body)',
-  completion: 'var(--grass-4)',
-  escalation: 'var(--sun-4)',
-  objection: 'var(--coral-4)',
-};
-
 export function LogEntry({ entry = {}, onObject, onOpenMemoryEntry, objectionLabels = {}, style, children }) {
-  const { time, taskId, agent, agentIcon, human = false, kind = 'decision', text, objection, bundledObjection, cause, causeEntries = [], causeEvidence, memoryEntries = [] } = entry;
-  const completion = kind === 'completion';
+  const { kind = 'decision', objection, bundledObjection, cause, causeEntries = [], causeEvidence, memoryEntries = [] } = entry;
   const clickable = !!onObject;
   const causeText = cause === 'uncertain' ? 'cause: not yet determined (uncertain)' : cause ? `cause: ${cause}` : null;
   // memory の帰責は名指された entry へ、記憶の書き込みの行は触った entry へのリンクを添える
@@ -32,7 +21,7 @@ export function LogEntry({ entry = {}, onObject, onOpenMemoryEntry, objectionLab
       data-clickable={clickable ? '' : undefined}
       style={{
         padding: '10px 12px',
-        background: completion ? 'var(--grass-1)' : undefined,
+        background: kind === 'completion' ? 'var(--grass-1)' : undefined,
         borderBottom: '1px solid var(--border-hairline)',
         ...style,
       }}
@@ -44,17 +33,7 @@ export function LogEntry({ entry = {}, onObject, onOpenMemoryEntry, objectionLab
         onKeyDown={clickable ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onObject(); } } : undefined}
         style={{ minWidth: 0 }}
       >
-        {children ?? <>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)' }}>
-            <span>{time}</span>
-            <AgentChip name={agent} icon={agentIcon} human={human} size="sm" />
-            <IdChip id={taskId} />
-          </div>
-          <div style={{ fontSize: 'var(--text-sm)', color: kindColors[kind], lineHeight: 'var(--leading-normal)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-            {completion && <strong style={{ fontWeight: 'var(--weight-semibold)', marginRight: 4 }}>done —</strong>}
-            {text}
-          </div>
-        </>}
+        {children}
       </div>
       {memoryEntries.length > 0 && (
         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>

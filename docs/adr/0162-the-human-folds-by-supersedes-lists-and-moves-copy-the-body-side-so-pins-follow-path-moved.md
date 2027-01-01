@@ -1,5 +1,7 @@
 # 人間の畳みは書き込みの supersedes と既存の後継への畳みに分かれ、移動の複製は本文の側を継ぐので pin は path_moved をたどる
 
+**Status 追記: 追記(issue #1047)の「事例の引用は decision_logged / worker_spawned の event だけを受ける」は、異議を打てる記録の全部か `worker_spawned` に広がる。複製の出所の決定は変わらない(2027-01-01、issue #5678)。**
+
 2026-09-28 の grilling(issue #1037)で決定。ADR 0161 決定4 が人間の面に畳むと移動を作ると決めたので、その形を決めた。
 今の人間の口と domain の関数の調査は #1037 のコメントに置く。
 

@@ -13,16 +13,20 @@ import { getCachedTranslation, hashSource, saveTranslation } from "./translation
  *  in-authority-but-rejected shape `DomainError` covers (400/409 there). */
 export class TranslationTargetError extends Error {}
 
+/** How many fragments one translation call carries at most (ADR 0296 決定4) —
+ *  a target with more is split into calls of this size, fired one after another. */
+const TRANSLATION_FRAGMENTS_PER_CALL = 20;
+
 export type TranslationOutcome =
   | { status: "translated"; text: string; cached: boolean }
   | { status: "throttled" };
 
 /** One display target's fragments, cache-first (issue #47 / ADR 0296 決定4):
- *  only the fragments not yet cached go out, in one call (the largest target is a
- *  question's purpose and its 4 items); each fragment is cached and the call
+ *  only the fragments not yet cached go out, in calls of at most
+ *  TRANSLATION_FRAGMENTS_PER_CALL; each fragment is cached and each call
  *  leaves one `translation` row in `board_calls`. A cache hit never touches the client
  *  or the throttle gate (an already-paid-for translation costs nothing to
- *  show again, even while throttled); the call is skipped while the Anthropic
+ *  show again, even while throttled); a call is skipped while the Anthropic
  *  Board call is unavailable (`isAnthropicBoardCallBlocked`), and then the
  *  whole target reports throttled — a target reads as one coherent unit,
  *  never a partly translated blob. A call that fails caches nothing, but
@@ -41,20 +45,21 @@ async function translateFragments(
     if (hit !== undefined) translated.set(source, hit);
   }
   const misses = [...new Set(sources)].filter((source) => !translated.has(source));
-  if (misses.length > 0) {
+  for (let at = 0; at < misses.length; at += TRANSLATION_FRAGMENTS_PER_CALL) {
     if (isAnthropicBoardCallBlocked(db, now(), startedBy)) return { status: "throttled" };
-    const answer = await client.translate(misses, language).catch((err: unknown) => {
-      if (err instanceof BoardCallUsageError) recordBoardCall(db, "translation", err.setting, err.usage, now(), misses.length, err);
+    const chunk = misses.slice(at, at + TRANSLATION_FRAGMENTS_PER_CALL);
+    const answer = await client.translate(chunk, language).catch((err: unknown) => {
+      if (err instanceof BoardCallUsageError) recordBoardCall(db, "translation", err.setting, err.usage, now(), chunk.length, err);
       throw err;
     });
     const { texts, usage, setting } = answer;
     // ADR 0404 決定7: 答えが届いてから読む —— 重なったリクエストの行が答えの順に並ぶ(#1006)
     const answeredAt = now();
-    misses.forEach((source, i) => {
+    chunk.forEach((source, i) => {
       saveTranslation(db, hashSource(source), language, texts[i]!, answeredAt);
       translated.set(source, texts[i]!);
     });
-    recordBoardCall(db, "translation", setting, usage, answeredAt, misses.length, answer);
+    recordBoardCall(db, "translation", setting, usage, answeredAt, chunk.length, answer);
   }
   return { status: "translated", texts: sources.map((source) => translated.get(source)!), cached: misses.length === 0 };
 }

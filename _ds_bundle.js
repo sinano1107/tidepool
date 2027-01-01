@@ -166,15 +166,8 @@ Object.assign(__ds_scope, { IdChip });
 
 // design-system/components/board/LogEntry.jsx
 try { (() => {
-const kindColors = {
-  decision: "var(--text-body)",
-  completion: "var(--grass-4)",
-  escalation: "var(--sun-4)",
-  objection: "var(--coral-4)"
-};
 function LogEntry({ entry = {}, onObject, onOpenMemoryEntry, objectionLabels = {}, style, children }) {
-  const { time, taskId, agent, agentIcon, human = false, kind = "decision", text, objection, bundledObjection, cause, causeEntries = [], causeEvidence, memoryEntries = [] } = entry;
-  const completion = kind === "completion";
+  const { kind = "decision", objection, bundledObjection, cause, causeEntries = [], causeEvidence, memoryEntries = [] } = entry;
   const clickable = !!onObject;
   const causeText = cause === "uncertain" ? "cause: not yet determined (uncertain)" : cause ? `cause: ${cause}` : null;
   const entryLinks = (ids) => ids.map((id) => /* @__PURE__ */ React.createElement(React.Fragment, { key: id }, " ", /* @__PURE__ */ React.createElement(
@@ -198,7 +191,7 @@ function LogEntry({ entry = {}, onObject, onOpenMemoryEntry, objectionLabels = {
       "data-clickable": clickable ? "" : void 0,
       style: {
         padding: "10px 12px",
-        background: completion ? "var(--grass-1)" : void 0,
+        background: kind === "completion" ? "var(--grass-1)" : void 0,
         borderBottom: "1px solid var(--border-hairline)",
         ...style
       }
@@ -217,7 +210,7 @@ function LogEntry({ entry = {}, onObject, onOpenMemoryEntry, objectionLabels = {
         } : void 0,
         style: { minWidth: 0 }
       },
-      children ?? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 6, fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, /* @__PURE__ */ React.createElement("span", null, time), /* @__PURE__ */ React.createElement(__ds_scope.AgentChip, { name: agent, icon: agentIcon, human, size: "sm" }), /* @__PURE__ */ React.createElement(__ds_scope.IdChip, { id: taskId })), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: kindColors[kind], lineHeight: "var(--leading-normal)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, completion && /* @__PURE__ */ React.createElement("strong", { style: { fontWeight: "var(--weight-semibold)", marginRight: 4 } }, "done \u2014"), text))
+      children
     ),
     memoryEntries.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, /* @__PURE__ */ React.createElement("span", null, "entries:"), entryLinks(memoryEntries)),
     (objection || bundledObjection) && /* @__PURE__ */ React.createElement("div", null, objection && /* @__PURE__ */ React.createElement("div", { style: { ...band, background: "var(--coral-1)", color: "var(--coral-4)" } }, /* @__PURE__ */ React.createElement("span", null, objectionLabels.pending ?? "objection", ": ", objection), causeNote), bundledObjection && /* @__PURE__ */ React.createElement("div", { style: { ...band, background: "var(--surface-recessed)", color: "var(--text-muted)" } }, /* @__PURE__ */ React.createElement("span", null, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", textTransform: "uppercase", letterSpacing: "0.06em", marginRight: 6 } }, objectionLabels.bundled ?? "bundled"), bundledObjection), !objection && causeNote))

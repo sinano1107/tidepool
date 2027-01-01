@@ -244,7 +244,7 @@ function resolveSource(db: Db, source: SourceInput | undefined): MemorySource {
   return { kind: event.kind === "decision_logged" ? "decision" : "event", ref: event.id };
 }
 
-/** 事例の Episode を指す出所(ADR 0153 決定1・3): 異議を打てる記録か worker_spawned の event で、decision でも型は
+/** 事例の Episode を指す出所(ADR 0153 決定1・3 と Status 追記): 異議を打てる記録(決定・指摘・完了と、1行のまま残る行)か worker_spawned の event で、decision でも型は
  *  event(書き手の推論ではなく記録を指す)。人間の Behavior の出所と Exemplar の出所が通る。 */
 function citedEpisode(db: Db, eventId: number): MemorySource {
   const event = getEvent(db, eventId);

@@ -48,7 +48,7 @@ export function completionReportRecords(report: string | undefined): CompletionR
 }
 
 /** ADR 0453 決定4: 保存した欄名だけで描く。agent の読み手はすべてこれを通る —— Exemplar の quote はこの描画の逐語部分文字列。 */
-export function renderTreeContext(fields: TreeContextField[] | null): string | null {
+function renderTreeContext(fields: TreeContextField[] | null): string | null {
   return fields?.map(({ title, text }) => `## ${title}\n\n${text}`).join("\n\n") || null;
 }
 
