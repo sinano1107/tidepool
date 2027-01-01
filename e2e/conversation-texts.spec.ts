@@ -17,7 +17,7 @@ test("作れなかった文は会話を開くと頼まれ、できるまでは�
   const note = appendEvent(t.db, { taskId: root, actorId: "deckhand", origin: "worker", at, payload: { kind: "note_written", body: "which datum?" } });
   appendEvent(t.db, {
     taskId: root, actorId: "deckhand", origin: "worker", at,
-    payload: { kind: "decision_logged", line: "use low water", decision: { decision: "use low water", why: "the pilots do", rejected: [{ option: "mean sea level", why: "nobody reads it" }], notes: [note] } },
+    payload: { kind: "decision_logged", decision: { decision: "use low water", why: "the pilots do", rejected: [{ option: "mean sea level", why: "nobody reads it" }], notes: [note] } },
   });
   appendEvent(t.db, { taskId: root, actorId: "deckhand", origin: "board", at, payload: { kind: "worker_exited", ...QUIET_EXIT, model_swaps: [], refusals: [], usage: null, output_closed: true, worker_spawned_event_id: spawned } });
   await page.setViewportSize({ width: 390, height: 844 });

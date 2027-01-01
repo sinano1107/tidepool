@@ -5,7 +5,7 @@ import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { listEvents } from "../src/events.js";
 import { ITEMS_TO_ANSWER } from "../src/task-log.js";
-import { assertCompletable, finishTask, getTask, registerTask } from "../src/tasks.js";
+import { assertCompletable, completeTask, completionOutsideHistory, finishTask, getTask, registerTask, taskHistoryRows } from "../src/tasks.js";
 import { HUMAN_WEBUI, recordTaskBranchCreated } from "./harness.js";
 
 // 人間の完了が書く作業記録(ADR 0551 帰結 / spec #5662「人間の完了と PR」)。2つの扉の写像は tests/complete-human-task-endpoint.test.ts。
@@ -51,6 +51,15 @@ it("答えた項目は項目を名指す判明1件ずつになり、完了を出
     expect.objectContaining({ kind: "completion_reported", completion: { conclusion: "charted", checked: [{ check: "sounded the bar" }], not_done: ["the north basin"] } }),
     { kind: "task_completed" },
   ]);
+});
+
+it("人間が完了した、作業記録を書かない種類の task の結論も作業記録の完了として残り、history の行だけが運ぶ", () => {
+  const { db, task: parent } = board();
+  const task = registerTask(db, { type: "memory_repair", title: "repair", purpose: "p", completion_criteria: "c", parent_id: parent.id, assignee: HUMAN_ACTOR_ID }, at, ...HUMAN_WEBUI);
+  completeTask(db, task, { conclusion: "repaired" }, HUMAN_ACTOR_ID, at, "webui");
+
+  expect(taskHistoryRows(db, task.id).map(({ entry }) => entry)).toEqual([{ id: expect.any(Number), completion: "repaired", checked: [], not_done: [] }]);
+  expect(completionOutsideHistory(db, getTask(db, task.id)!)).toEqual({});
 });
 
 it("人間が完了したレビューは、直すものがあるかを訊かれていないので、受理の値を持たない", () => {

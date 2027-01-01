@@ -169,18 +169,13 @@ it("decision マーカーの outcome は読み出し時に entry_id で結ばれ
 
   const [episode] = listEpisodes(db, { workspace: "sandbox", agent: "tako" });
   const decisions = episode!.markers.filter((m) => m.kind === "decision");
-  expect(episode!.extractorVersion).toBe("12");
-  expect(decisions.map((m) => [m.eventId, m.line, m.displayed, m.objections, m.cause])).toEqual([
-    [6, "kept the note to three bullets", true, [], null],
-    [7, "kept the note to three bullets", true, ["2回目は要らない"], "preference"],
-    [8, "subagent reported notes.md word count as 62", true, [], null],
+  expect(episode!.extractorVersion).toBe("13");
+  expect(decisions.map((m) => [m.eventId, m.displayed, m.objections, m.cause])).toEqual([
+    [6, true, [], null],
+    [7, true, ["2回目は要らない"], "preference"],
+    [8, true, [], null],
   ]);
   expect(episode!.prMerged).toBe(42);
-  expect(episode!.completed).toEqual({
-    completionReport:
-      "Created notes.md with 3 bullets on tide pools; logged 3 decisions (2 identical); used 1 subagent and 1 advisor consult.",
-    treeContextPresent: true,
-  });
   expect(episode!.exitCode).toBe(0);
 });
 

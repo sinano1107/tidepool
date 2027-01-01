@@ -46,7 +46,6 @@ import {
   STAGING_FAILURES,
   seedTaskBranch,
   shimGit,
-  WORK_COMPLETION,
   withHistoryOnlyBlob,
   withLooseSub,
 } from "./harness.js";
@@ -174,7 +173,7 @@ it("names a hidden declaration when a read-only release records visible residue"
   }
 });
 
-it("完了報告後の commit は観測し、merge back は完了の門が記録した tip を運ぶ(ADR 0359 決定2・3)", async () => {
+it("完了を出した後の commit は観測し、merge back は完了の門が記録した tip を運ぶ(ADR 0359 決定2・3)", async () => {
   const { db, task, ws, place, tip, parentBranch } = await completedChild();
   try {
     commitWork(place.path, "after-done.txt", "late commit\n");
@@ -196,7 +195,7 @@ it("完了報告後の commit は観測し、merge back は完了の門が記録
   }
 });
 
-it("完了報告後に detach して積んだ commit は committed でなく HEAD の項目を持つ beyond_branch で観測し、運ばず取り置かない(ADR 0481 決定7)", async () => {
+it("完了を出した後に detach して積んだ commit は committed でなく HEAD の項目を持つ beyond_branch で観測し、運ばず取り置かない(ADR 0481 決定7)", async () => {
   const { db, task, ws, place, tip } = await completedChild();
   try {
     // タスクブランチも進める —— 進んだ tip だけなら committed だが、ブランチ外の作業が先に判じられる
@@ -219,7 +218,7 @@ it("完了報告後に detach して積んだ commit は committed でなく HEA
   }
 });
 
-it("完了報告後に worker の .git が無くなっても記録の tip を運び、checkout を削除する(ADR 0359 決定2・3)", async () => {
+it("完了を出した後に worker の .git が無くなっても記録の tip を運び、checkout を削除する(ADR 0359 決定2・3)", async () => {
   const { db, task, ws, place, parentBranch } = await completedChild();
   try {
     rmSync(join(place.path, ".git"), { recursive: true });
@@ -476,7 +475,7 @@ it.each(STAGING_FAILURES)("完了した Interview root の解放で $shape が�
   const db = openDb(":memory:");
   try {
     const { root, room, place } = await pickedInterviewRoot(db, "release-staging-failure", NOW);
-    const completed = finishTask(db, root, { completion_report: WORK_COMPLETION.completion.conclusion, tree_context: null }, "worker", NOW, "worker");
+    const completed = finishTask(db, root, { completion_report: "done" }, "worker", NOW, "worker");
     breakCheckoutStaging(place.path, failure);
 
     releaseAfterCompletion(db, place, completed);
@@ -564,7 +563,7 @@ it("完了した Interview root の退避の基準にある nested tree が読�
     commitWork(place.path, "nested/recorded.txt", "already recorded\n");
     const recorded = placeUngatedTip(db, place, root.id);
     git(place.path, "reset", "--hard", workerTip);
-    const completed = finishTask(db, root, { completion_report: WORK_COMPLETION.completion.conclusion, tree_context: null }, "worker", NOW, "worker");
+    const completed = finishTask(db, root, { completion_report: "done" }, "worker", NOW, "worker");
     writeFileSync(join(place.path, "wip.txt"), "only worker copy\n");
     const tree = git(room.path, "rev-parse", `${recorded}:nested`);
     rmSync(join(room.path, ".git", "objects", tree.slice(0, 2), tree.slice(2)));
@@ -651,7 +650,7 @@ it("pickup は名前の場所の ignored の生成物を消さず、task の che
   expect(treeIsDirty(db, place, task)).toBe(false);
 });
 
-it("完了報告後の未コミットの書き込みは退避せず、記録の tip を merge back する(ADR 0359 決定3)", async () => {
+it("完了を出した後の未コミットの書き込みは退避せず、記録の tip を merge back する(ADR 0359 決定3)", async () => {
   const { db, task, ws, place, tip, parentBranch } = await completedChild();
   try {
     writeFileSync(join(place.path, "after-the-report.txt"), "written after completion\n");

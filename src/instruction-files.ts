@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import type { CompletionRecords } from "./completion-records.js";
+import type { CompletedFields } from "./completion-records.js";
 import type { TreeDeltaEntry } from "./git.js";
 
 /** ADR 0448 決定2: 指示の file の集合は、深さを問わないこの2つの列と root だけの2つの列(`ROOT_FILES`・`ROOT_DIRS`)で1度だけ綴る ——
@@ -175,7 +175,7 @@ export const INSTRUCTION_STOP_POLICY: Readonly<
 
 /** 承認 question が立てた止まり(ADR 0448 決定4)。①は完了の門で、②③も同じ種類と記録を使う(④は子の登録の承認 question が `PendingInstructionFiles` を運ぶ)。`base` は木が分かれた時点(①は fork 元と tip の、
  *  ②③は保護ブランチと tip の merge-base)、`entries` は信頼できない版とその書き手の commit、`moves` は中身が同じで path だけ
- *  変わったもの。`completion_records` は①で worker が出した記録と門が判じた fork 元(ADR 0457 決定2)—— approve と revert and continue がこのまま書く(ADR 0453 決定4)。 */
+ *  変わったもの。`completion_records` は①で worker が書いた PR 本文と門が判じた fork 元(ADR 0457 決定2)—— approve と revert and continue がこのまま書く(ADR 0453 決定4)。作業記録は止めた時に書いてある(ADR 0466 決定1)。 */
 export interface InstructionStop {
   raised_at: InstructionStopSite;
   task_id: string;
@@ -184,7 +184,7 @@ export interface InstructionStop {
   base: string;
   entries: Array<InstructionVersion & InstructionWrite>;
   moves: Array<{ from: string; to: string }>;
-  completion_records?: Omit<CompletionRecords, "task_log">;
+  completion_records?: CompletedFields;
 }
 
 /** ④(ADR 0448 決定4): 承認待ちの子が受け継ぐ系譜にある、信頼できない指示の file。子の登録の承認 question が保留中の子と一緒に運ぶ。 */

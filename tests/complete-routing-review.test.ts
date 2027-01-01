@@ -225,7 +225,7 @@ it("no_change の対象ごとに対象を名指す型つきの decision_logged �
 
   const done = complete(db, review, [{ ...injected[0]!, reason: "  still fits " }, ...injected.slice(1)]);
 
-  expect(done).toMatchObject({ status: "done", completion_report: null, tree_context: null });
+  expect(done).toMatchObject({ status: "done", completion_report: null });
   expect(judgmentRows(db, review.id)).toEqual([
     { kind: "decision_logged", line: "no_change: anthropic / claude-opus-5-6 at effort medium (standard) — still fits", judgment: { kind: "routing", row: OPUS_ROW, value: "no_change", reason: "still fits" } },
     { kind: "decision_logged", line: "no_change: agent deckhand", judgment: { kind: "routing", agent: "deckhand", value: "no_change" } },

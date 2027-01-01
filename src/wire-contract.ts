@@ -6,7 +6,7 @@
  *  import してよいのは leaf の語彙だけ(ADR 0133 決定3)。動的セグメントはテンプレート形(`:id`)を
  *  キーにする。 */
 import type { Cause } from "./cause.js";
-import type { HumanTaskLogInput, InstructionFilesReverted, PrBodyDeclaration, TreeContextField } from "./completion-records.js";
+import type { HumanTaskLogInput, InstructionFilesReverted, PrBodyDeclaration } from "./completion-records.js";
 import type { HaltKind } from "./halt-kind.js";
 import type { IssueTextVerdict } from "./issue-text-verdict.js";
 import type { CompletionRecord, DecisionRecord, FactRecord, FindingRecord, ItemToAnswer } from "./task-log.js";
@@ -477,7 +477,7 @@ type ConversationContent =
       (
         | ({ kind: "decision" } & Noted<DecisionRecord>)
         | ({ kind: "finding" } & Noted<FindingRecord>)
-        /** `instruction_files_reverted_by_board` は、盤面がその完了の後に戻した指示の file。`commits` は work だけで、null は読めなかった。まだ作業記録に移っていない種類の task の完了は `line` の1行。 */
+        /** `instruction_files_reverted_by_board` は、盤面がその完了の後に戻した指示の file。`commits` は work だけで、null は読めなかった。作業記録を書かない種類の task の完了は `line` の1行。 */
         | ({
             kind: "completion";
             passed_completion: boolean;
@@ -588,16 +588,10 @@ export interface WireContract {
     completion_criteria: string;
     review_flag: number;
     review_by: string[] | null;
-    /** ADR 0453 決定1: 完了の3つの記録。木の文脈は保存した欄名のまま、書かれた欄だけを宣言の順に持つ。 */
-    completion_report: string | null;
-    tree_context: TreeContextField[] | null;
     /** ADR 0453 決定4: 人間担当の未決着の task(question を除く)だけ —— その完了に見せる答える項目(宣言の順)。宣言が不正か読めなければ null。 */
     items_to_answer?: readonly ItemToAnswer[] | null;
     /** ADR 0453 決定6: `items_to_answer` を持つ task のうち、PR で着地する根で workspace が宣言しているときだけ —— その PR 本文の形。 */
     pr_body_form?: PrBodyDeclaration;
-    /** ADR 0466 決定9: 報告の後に盤面が戻した指示の file。task が完了した側で写す。 */
-    instruction_files_reverted_by_board: InstructionFilesReverted | null;
-    pr_body: string | null;
     /** Interview の root だけ: 面接室のホスト上の在り処(まだ開いていなければ null)と最新の出題の head(出題前は null)(ADR 0273 決定1・3)。 */
     interview_room?: string | null;
     posed_head?: string | null;

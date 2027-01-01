@@ -760,7 +760,7 @@ it("採点完了は done の子全部をちょうど1回ずつ採点すると、
   expect(completeInterview(db, getTask(db, root.id)!, { scores, completion_report: FINDINGS }, "auditor", new Date(1), "worker").status).toBe("done");
   const scoreOf = (task: Task) => listEvents(db, task.id).flatMap(({ payload }) => (payload.kind === "interview_scored" ? [payload.verdict] : []));
   expect([scoreOf(accepted), scoreOf(rejected)]).toEqual([["accepted"], ["rejected"]]);
-  expect(listEvents(db, root.id).find((event) => event.kind === "completion_reported")!.payload).toMatchObject({ completion_report: FINDINGS, tree_context: null });
+  expect(listEvents(db, root.id).find((event) => event.kind === "completion_reported")!.payload).toMatchObject({ completion_report: FINDINGS });
 });
 
 it("採点完了は欠け・重複・done でない子・他の root の子・完了報告無しを DomainError で拒み、採点も完了も入れない(ADR 0253 決定4)", () => {
@@ -832,7 +832,7 @@ it("Interview の root の history で、受験者は id と全部の session �
   const note = appendEvent(db, { taskId: child.id, actorId: "deckhand", origin: "worker", payload: { kind: "note_written", body: "which format?" }, at: new Date(0) });
   recordTaskLog(db, child, { facts: [{ fact: "The CLI has no config.", notes: [note] }], findings: [{ finding: "The docs lag.", handling: "left", reason: "Not asked for." }] }, "deckhand", new Date(0), "worker");
   // 指示の承認が rework と答えた完了は、通らなかったと分かる
-  reportCompletion(db, child, { completion_report: null, tree_context: null, task_log: { completion: { conclusion: "First try.", checked: [], not_done: [] } } }, "deckhand", new Date(0), "worker");
+  reportCompletion(db, child, { task_log: { completion: { conclusion: "First try.", checked: [], not_done: [] } } }, "deckhand", new Date(0), "worker");
   completeTask(db, getTask(db, child.id)!, WORK_COMPLETION, "deckhand", new Date(0), "worker");
   const [entry] = taskHistoryRows(db, root.id).map((row) => row.entry).filter((entry) => "children" in entry);
   const id = expect.any(Number);
@@ -909,7 +909,7 @@ it("前の出題の監査が未決着のあいだの出題は拒まれる。監�
   expect(() => poseProbe(db, getTask(db, root.id)!, POSE, POSER, new Date(0), "worker", POSED_HEAD)).toThrow(/still under audit/);
 
   const done = audited(db, first, "rejected", "the tier below solves it");
-  expect(done).toMatchObject({ status: "done", completion_report: "the tier below solves it", tree_context: null });
+  expect(done).toMatchObject({ status: "done", completion_report: "the tier below solves it" });
 
   expect(taskHistoryRows(db, root.id).map((row) => row.entry)).toContainEqual({
     id: expect.any(Number),

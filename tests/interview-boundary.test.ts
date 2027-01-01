@@ -1670,7 +1670,7 @@ async function answerReaderQuestion(reader: string, answers: string[], comment?:
 
 /** 最後の受験者が読む盤面(ADR 0263 決定10 の sweep の状況、ADR 0267 決定7 で親の場面を外した形): 人間が書いた root の題・目的は
  *  「Interview」と目印を持ち、root は出題以外の目印つきの判断ログの行と question を持つ —— 受験者には親が無いので、どれも見えては
- *  ならない。兄弟の1つは目印つきの完了報告と木の文脈で done、1つは「この対象は測らない」で cancel、最後の対象の
+ *  ならない。兄弟の1つは目印つきの作業記録で done、1つは「この対象は測らない」で cancel、最後の対象の
  *  受験者は failure を retry で再開し、escalate して答えを受けてから slot に居て、自分の history の長さで get_current_task が続き
  *  (ADR 0195)を持つ。`pulls` はその受験者が記憶の pull verb(browse・search・read)で root が書いた目印つきの Knowledge・
  *  人間が出題の event を出所に書いた目印つきの Exemplar(ADR 0264 決定3)を探した応答。`refusals` はその受験者が記憶を書く verb を

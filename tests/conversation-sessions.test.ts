@@ -16,7 +16,7 @@ const work = (db: Db, title: string, parent_id?: string): Task =>
   registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c", ...(parent_id && { parent_id }) }, AT, ...HUMAN_WEBUI);
 const says = (db: Db, task: { id: string }, payload: TaskScopedPayload, actorId = "deckhand", origin: EventOrigin = "worker") =>
   appendEvent(db, { taskId: task.id, actorId, origin, at: AT, payload });
-const decision = (what: string, more: { notes?: number[] } = {}) => ({ kind: "decision_logged" as const, line: what, decision: { decision: what, why: "because", ...more } });
+const decision = (what: string, more: { notes?: number[] } = {}) => ({ kind: "decision_logged" as const, decision: { decision: what, why: "because", ...more } });
 const entriesOf = (db: Db, task: Task) => readConversation({ db }, task.id)!.entries;
 const sessionsOf = (db: Db, task: Task) => readConversation({ db }, task.id)!.sessions;
 /** 経緯を1行ずつの文にしたもの。 */
@@ -159,7 +159,7 @@ it("完了は、盤面がその後に戻した指示の file を持つ。まだ1
   const db = openDb(":memory:");
   const [root, old] = [work(db, "chart the shoals"), work(db, "paint the hull")];
   const completes = (task: Task, typed: boolean) =>
-    says(db, task, { kind: "completion_reported", completion_report: "done", tree_context: null, ...(typed && { completion: { conclusion: "done", checked: [], not_done: [] } }) });
+    says(db, task, typed ? { kind: "completion_reported", completion: { conclusion: "done", checked: [], not_done: [] } } : { kind: "completion_reported", completion_report: "done" });
   const reverts = (task: Task, commit: string) => says(db, task, { kind: "instruction_reverted", commit, paths: ["AGENTS.md"], question_id: "q" }, BOARD_ACTOR_ID, "board");
   completes(root, true);
   markPickedUp(db, root.id, AT);

@@ -3,9 +3,9 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { resolveBoardPlaces } from "../src/board-home.js";
 import { openDb } from "../src/db.js";
 import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
-import { appendEvent, listEvents } from "../src/events.js";
+import { appendEvent, latestEventOfTask, listEvents } from "../src/events.js";
 import { completeTask, getTask, listChildren, registerTask } from "../src/tasks.js";
-import { bootTidepool, bridgedTreeContext, callAsTask, HOUR, HUMAN_WEBUI, quarantineTestAgent, registerWork, type Tidepool, WORK_COMPLETION, workCompletion } from "./harness.js";
+import { bootTidepool, callAsTask, HOUR, HUMAN_WEBUI, quarantineTestAgent, registerWork, type Tidepool, WORK_COMPLETION, workCompletion } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -16,7 +16,8 @@ it("work を完了すると slot が空いて次の task を拾い、完了の�
   const [first, second] = [await registerWork(t, "wire the moisture sensor"), await registerWork(t, "calibrate the sensor")];
   await t.clock.advance(HOUR);
 
-  const ok = await callAsTask(t, first.id, "complete_task", workCompletion("The dashboard shows the live reading.", "Compared the dashboard to the manual probe."));
+  const log = workCompletion("The dashboard shows the live reading.", "Compared the dashboard to the manual probe.");
+  const ok = await callAsTask(t, first.id, "complete_task", log);
   expect(ok.isError ?? false, JSON.stringify(ok.content)).toBe(false);
   await t.clock.advance(HOUR);
   expect(t.worker.started.map((x) => x.id)).toEqual([first.id, second.id]);
@@ -26,16 +27,16 @@ it("work を完了すると slot が空いて次の task を拾い、完了の�
   try {
     expect(getTask(db, first.id)).toMatchObject({
       status: "done",
-      completion_report: "The dashboard shows the live reading.",
-      tree_context: bridgedTreeContext("Compared the dashboard to the manual probe."),
+      completion_report: null, // the task log keeps the conclusion, and no line is drawn from it
     });
+    expect(latestEventOfTask(db, first.id, "completion_reported")?.payload.completion).toMatchObject(log.completion);
   } finally {
     db.close();
   }
 });
 
-// ADR 0466 決定1・2: 完了を出した記録は完了報告と木の文脈を持ち、task が完了した記録は状態の側だけを持つ。普段の完了は両方を続けて書く
-it("普段の完了は、出した主体の completion_reported(完了報告と木の文脈)と、状態だけの task_completed を続けて書く", () => {
+// ADR 0466 決定1・2: 完了を出した記録は作業記録の完了を持ち、task が完了した記録は状態の側だけを持つ。普段の完了は両方を続けて書く
+it("普段の完了は、出した主体の completion_reported(作業記録の完了)と、状態だけの task_completed を続けて書く", () => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-02T00:00:00.000Z");
   const task = registerTask(db, { type: "work", title: "root", purpose: "p", completion_criteria: "c", assignee: "deckhand" }, at, ...HUMAN_WEBUI);
@@ -43,15 +44,8 @@ it("普段の完了は、出した主体の completion_reported(完了報告と�
   completeTask(db, task, WORK_COMPLETION, "deckhand", at, "worker");
 
   const [reported, completed] = listEvents(db, task.id).filter((e) => e.kind === "completion_reported" || e.kind === "task_completed");
-  expect(reported).toMatchObject({
-    actor_id: "deckhand",
-    origin: "worker",
-    payload: {
-      kind: "completion_reported",
-      completion_report: WORK_COMPLETION.completion.conclusion,
-      tree_context: bridgedTreeContext(WORK_COMPLETION.completion.checked[0]!.check),
-    },
-  });
+  expect(reported).toMatchObject({ actor_id: "deckhand", origin: "worker" });
+  expect(reported!.payload).toEqual({ kind: "completion_reported", ...WORK_COMPLETION });
   expect(completed).toMatchObject({ id: reported!.id + 1, actor_id: "deckhand", origin: "worker", payload: { kind: "task_completed" } });
   expect(completed!.payload).toEqual({ kind: "task_completed" });
 });

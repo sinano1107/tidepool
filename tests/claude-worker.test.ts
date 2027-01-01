@@ -123,7 +123,6 @@ function makeTask(
     sort_key: 1,
     pr_body: null,
     completion_report: null,
-    tree_context: null,
     instruction_files_reverted_by_board: null,
     pr_number: null,
     question_items: null,
@@ -692,7 +691,7 @@ describe("ClaudeCodeWorker", () => {
       taskId: reviewed.id,
       actorId: "deckhand",
       origin: "worker",
-      payload: { kind: "completion_reported", completion_report: "done", tree_context: null },
+      payload: { kind: "completion_reported", completion_report: "done" },
       at: new FakeClock().now(),
     });
     const review: Task = {
@@ -727,7 +726,7 @@ describe("ClaudeCodeWorker", () => {
       taskId: reviewed.id,
       actorId: "ghost",
       origin: "worker",
-      payload: { kind: "completion_reported", completion_report: "done", tree_context: null },
+      payload: { kind: "completion_reported", completion_report: "done" },
       at: new FakeClock().now(),
     });
     const review: Task = {

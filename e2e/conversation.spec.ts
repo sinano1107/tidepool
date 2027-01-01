@@ -15,9 +15,9 @@ import { expect, test } from "./fixtures.js";
 const PHONE = { width: 390, height: 844 };
 const says = (t: Tidepool, taskId: string, payload: TaskScopedPayload, actorId = "deckhand") =>
   appendEvent(t.db, { taskId, actorId, origin: actorId === "human" ? "webui" : "worker", at: t.clock.now(), payload });
-const decides = (t: Tidepool, taskId: string, what: string, why = "because") => says(t, taskId, { kind: "decision_logged", line: what, decision: { decision: what, why } });
+const decides = (t: Tidepool, taskId: string, what: string, why = "because") => says(t, taskId, { kind: "decision_logged", decision: { decision: what, why } });
 const completes = (t: Tidepool, taskId: string, completion: { conclusion: string; checked: Array<{ check: string; confidence?: "high" }>; not_done: string[] }, actorId?: string) =>
-  says(t, taskId, { kind: "completion_reported", completion_report: completion.conclusion, tree_context: null, completion }, actorId);
+  says(t, taskId, { kind: "completion_reported", completion }, actorId);
 const finds = (t: Tidepool, taskId: string, finding: string, handling: "repair" | "left", more = {}) => says(t, taskId, { kind: "finding_recorded", finding, handling, reason: "because", ...more });
 const displayed = (t: Tidepool, ids: number[]) => api(t.baseUrl, "POST", "/api/triage/displayed", { entry_ids: ids });
 /** まだ未読の記録の id。 */
@@ -191,7 +191,7 @@ test("発言を押すと元の記録と最初は出さない欄が開き、決�
   const { id: root } = queueWork(t, "review the chart");
   await gotoBoard(page, t);
   says(t, root, {
-    kind: "decision_logged", line: "use low water",
+    kind: "decision_logged",
     decision: { decision: "use low water", why: "the pilots do", caution: "the old charts differ", rejected: [{ option: "mean water", why: "nobody reads it" }] },
   });
   finds(t, root, "the datum is wrong", "repair", { repair_instruction: "correct the datum in the legend" });
@@ -365,7 +365,7 @@ test("決定が基づく判明だけが最初から見え、ほかは人間が�
   await gotoBoard(page, t);
   const basis = says(t, root, { kind: "fact_recorded", name: "f1", fact: "the pilots read low water" });
   says(t, root, { kind: "fact_recorded", name: "f2", fact: "the ink is dry" });
-  says(t, root, { kind: "decision_logged", line: "use low water", decision: { decision: "use low water", why: "the pilots do", based_on: [basis] } });
+  says(t, root, { kind: "decision_logged", decision: { decision: "use low water", why: "the pilots do", based_on: [basis] } });
   registerQuestion(t, { title: "which colour?", purpose: "two inks are left", completion_criteria: "c", parent_id: root, question: [{ title: "which colour?", options: ["red", "blue"], recommendation: "red" }] });
   const asked = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((row: any) => row.type === "question").id;
   await api(t.baseUrl, "POST", `/api/tasks/${asked}/answer`, { answers: ["blue"], comment: "red fades" });
@@ -510,7 +510,7 @@ test("何件か打った異議を「修理へ渡す」でまとめて渡すと�
   const repair = listChildren(t.db, root).find(({ type }) => type === "work")!;
   const answers = [`objection_${objections[0]!.id}`];
   says(t, repair.id, { kind: "fact_recorded", fact: "the legend names no datum", answers });
-  says(t, repair.id, { kind: "decision_logged", line: "use mean water", decision: { decision: "switch to mean water", why: TALL, amends: decided, answers } });
+  says(t, repair.id, { kind: "decision_logged", decision: { decision: "switch to mean water", why: TALL, amends: decided, answers } });
   await page.getByRole("button", { name: "会話を閉じる" }).click();
   await page.getByRole("button", { name: "会話を開く" }).click();
 
@@ -573,7 +573,7 @@ test("スマホの幅で、空白の無い長い文が入っても、会話も�
   const { id: root } = queueWork(t, `chart ${long}`);
   await gotoBoard(page, t);
   const note = rememberedNote(t, "Squash before merge");
-  says(t, root, { kind: "decision_logged", line: long, decision: { decision: `decide ${long}`, why: long, caution: long, rejected: [{ option: long, why: long }] } });
+  says(t, root, { kind: "decision_logged", decision: { decision: `decide ${long}`, why: long, caution: long, rejected: [{ option: long, why: long }] } });
   const objected = decides(t, root, "objected", long);
   // 渡した異議と渡す前の異議の、両方の帯に長い文を入れる
   await object(t, objected, long);
@@ -603,7 +603,7 @@ test("畳みを開くと、ほかの判明と、番号つきのメモと、操�
   recordedSession(t.db, root, t.clock.now(), t.dir, [{ note: "Which datum?" }, { tool: "Bash", input: { command } }, { note: "Low water, says the pilot." }, { tool: "Read", input: { file_path: "missing.txt" }, failed: true }, { tool: "Grep", input: { pattern: "datum" } }], {
     during: ([, answered]) => {
       says(t, root, { kind: "fact_recorded", fact: "the ink is dry" });
-      says(t, root, { kind: "decision_logged", line: "use low water", decision: { decision: "use low water", why: "the pilots do", notes: [answered!] } });
+      says(t, root, { kind: "decision_logged", decision: { decision: "use low water", why: "the pilots do", notes: [answered!] } });
     },
   });
 
@@ -634,7 +634,7 @@ test("後の決定が改めた決定は、決めたことの文にだけ取消�
   const { id: root } = queueWork(t, "chart the shoals");
   await gotoBoard(page, t);
   const first = says(t, root, { kind: "decision_logged", line: "use red" });
-  for (const what of ["use blue", "use black"]) says(t, root, { kind: "decision_logged", line: what, decision: { decision: what, why: TALL, amends: first } });
+  for (const what of ["use blue", "use black"]) says(t, root, { kind: "decision_logged", decision: { decision: what, why: TALL, amends: first } });
 
   await openFromBoard(page, "chart the shoals");
   const opened = conversation(page);

@@ -2,8 +2,8 @@ import { expect, it } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
 import { describeRows, type LogRow, rowText, taskLogRows, withoutNotes } from "../src/task-log-rows.js";
-import { finishTask, getTask, logDecision, recordTaskLog, reportCompletion } from "../src/tasks.js";
-import { markPickedUp, writerTask } from "./harness.js";
+import { finishTask, getTask, logDecision, recordTaskLog, registerTask, reportCompletion } from "../src/tasks.js";
+import { HUMAN_WEBUI, markPickedUp, writerTask } from "./harness.js";
 
 const AT = new Date("2026-12-31T00:00:00.000Z");
 const REJECTED = [{ option: "Vendoring", why: "It doubles the tree." }];
@@ -20,7 +20,7 @@ function writtenLog(db: Db) {
     completion: COMPLETION,
     nothing_to_report: ["dead_ends"],
   };
-  finishTask(db, task, { completion_report: "bridge", tree_context: null, task_log }, "deckhand", AT, "worker");
+  finishTask(db, task, { task_log }, "deckhand", AT, "worker");
   return { task, note };
 }
 
@@ -38,6 +38,16 @@ it("a reader gets each record of the task log with its own fields, in the order 
   expect(last).toEqual({ id, line: "kept the flag" });
   expect(taskLogRows(db, task.id, decision!.id)).toEqual([fact]);
   expect(withoutNotes([decision!])[0]).not.toHaveProperty("notes");
+});
+
+it("a completion of a kind of task that writes no task log reads as one line, and says when it reported nothing", () => {
+  const db = openDb(":memory:");
+  const review = registerTask(db, { type: "review", title: "t", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, AT, ...HUMAN_WEBUI);
+  const id = expect.any(Number);
+  for (const [completion_report, line] of [["sound", "completion report: sound"], [null, "completion report: (no outcome recorded)"]] as const) {
+    reportCompletion(db, review, { completion_report }, "auditor", AT, "worker");
+    expect(taskLogRows(db, review.id).at(-1)).toEqual({ id, line });
+  }
 });
 
 it("a record reads as labelled text that holds every field but the ids", () => {
@@ -90,7 +100,7 @@ it("a completion the board did not let through is marked, and the one that compl
   const db = openDb(":memory:");
   const task = getTask(db, writerTask(db))!;
   markPickedUp(db, task.id, AT);
-  const records = { completion_report: null, tree_context: null, task_log: { completion: COMPLETION } };
+  const records = { task_log: { completion: COMPLETION } };
   const marks = () => taskLogRows(db, task.id).map((row) => "not_accepted" in row);
   reportCompletion(db, task, records, "deckhand", AT, "worker");
   expect(marks()).toEqual([true]);

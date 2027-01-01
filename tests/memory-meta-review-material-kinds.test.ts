@@ -126,7 +126,7 @@ function objectedRowOf(db: Db, kind: "decision_logged" | "completion_reported" |
   const worker = (payload: TaskScopedPayload) => appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "worker", at, payload });
   const objected = (entry: number, line: string) => ({ ...objectedEntry(db, task.id, entry), line });
   if (kind === "decision_logged") return objected(logDecision(db, task, "deleted the fixtures", "deckhand", at, "worker"), "deleted the fixtures");
-  if (kind === "completion_reported") return objected(worker({ kind: "completion_reported", completion_report: "parsed the charts", tree_context: null }), "completion report: parsed the charts");
+  if (kind === "completion_reported") return objected(worker({ kind: "completion_reported", completion_report: "parsed the charts" }), "completion report: parsed the charts");
   if (kind === "premise_breached") {
     const based_on_decision = logDecision(db, task, "module M parses", "deckhand", at, "worker");
     return objected(worker({ kind: "premise_breached", line: "module M is broken", based_on_decision }), "module M is broken");

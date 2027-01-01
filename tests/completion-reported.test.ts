@@ -7,7 +7,6 @@ import {
   api,
   boardAdvancesTaskBranch,
   bootTidepool,
-  bridgedTreeContext,
   callAsTask,
   checkoutOf,
   commitWork,
@@ -28,7 +27,7 @@ import {
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 /** ADR 0466: 完了を出した記録(completion_reported)と task が完了した記録(task_completed)を分ける —— 完了の門(ADR 0448 決定4)が
- *  止めた完了の4つの出口で、session の読み手・実行の事実・task の行の成果がどちらを読むか。 */
+ *  止めた完了の4つの出口で、session の読み手・実行の事実・task の成果がどちらを読むか。 */
 
 let t: Tidepool;
 afterEach(async () => {
@@ -81,12 +80,12 @@ it("完了の門が止めた完了は、止めた時点で worker の session �
   expect(await logEntryOf(task.id)).toEqual([
     expect.objectContaining({ actor_id: t.worker.id, worker_spawned_event_id: spawned, passed_completion: false, ...REPORTED.completion }),
   ]);
-  expect((await taskOf(task.id)).completion_report).toBeNull();
+  expect((await taskOf(task.id)).status).not.toBe("done");
   // 完了時レビューは task が完了した側にだけ掛かる
   expect(await reviewOf(task.id)).toBeUndefined();
 });
 
-it("approve は盤面の task_completed だけを書いて task の行に報告を写し、case と帰責の入力は完了を出した worker の session を読む(ADR 0466 決定2・3・6)", async () => {
+it("approve は盤面の task_completed だけを書いて worker の完了をそのまま通し、case と帰責の入力は完了を出した worker の session を読む(ADR 0466 決定2・3・6)", async () => {
   const attributionClient = new FakeAttributionClient();
   const { task, checkout, spawned } = await pickedUp("completion-reported-approve", { attributionClient });
   const stop = await stoppedCompletion(task.id, checkout);
@@ -97,15 +96,12 @@ it("approve は盤面の task_completed だけを書いて task の行に報告�
     { kind: "completion_reported", actor_id: t.worker.id, origin: "worker" },
     { kind: "task_completed", actor_id: BOARD_ACTOR_ID, origin: "board" },
   ]);
-  expect(await taskOf(task.id)).toMatchObject({
-    status: "done",
-    completion_report: REPORTED.completion.conclusion,
-    tree_context: bridgedTreeContext("Read the docs back."),
-  });
+  expect((await taskOf(task.id)).status).toBe("done");
   expect(await caseOf(spawned)).toEqual({ task_log: [caseText(REPORTED, "Read the docs back.")] });
   expect(await reviewOf(task.id)).toBeDefined();
 
   const [entry] = await logEntryOf(task.id);
+  expect(entry).toMatchObject({ passed_completion: true, ...REPORTED.completion });
   await object(t, entry.id, "the house rules were not yours to change");
   await handOver(t);
 
@@ -130,7 +126,7 @@ it("根が直接 revert and continue で通ると、戻した指示の file が 
     { kind: "completion_reported", actor_id: t.worker.id, origin: "worker" },
     { kind: "task_completed", actor_id: BOARD_ACTOR_ID, origin: "board" },
   ]);
-  expect(await taskOf(task.id)).toMatchObject({ completion_report: REPORTED.completion.conclusion, instruction_files_reverted_by_board: reverted });
+  expect(await taskOf(task.id)).toMatchObject({ status: "done", instruction_files_reverted_by_board: reverted });
   expect(await caseOf(spawned)).toEqual({ task_log: [caseText(REPORTED, "Read the docs back.")] });
 
   const review = await reviewOf(task.id);
@@ -165,7 +161,7 @@ it("分解した子が revert and continue で通ると、統合に戻った親�
   ]);
 });
 
-it("rework では最初の session の完了報告と木の文脈が最初の session の case に残り、task の行は戻した後の session の報告で通る(ADR 0466 決定1・6)", async () => {
+it("rework では最初の session の作業記録が最初の session の case に残り、task は戻した後の session の完了で通る(ADR 0466 決定1・6)", async () => {
   const { task, checkout, spawned } = await pickedUp("completion-reported-rework");
   const stop = await stoppedCompletion(task.id, checkout);
 
@@ -183,9 +179,8 @@ it("rework では最初の session の完了報告と木の文脈が最初の se
   ]);
   expect(await caseOf(spawned)).toEqual({ task_log: [caseText(REPORTED, "Read the docs back.")] });
   expect(await caseOf(second)).toEqual({ task_log: [caseText(SECOND, "Read the docs again.")] });
-  // 通した完了の印は、task の行が持つ報告の行にだけ付く
-  expect((await logEntryOf(task.id)).map((e: any) => e.passed_completion)).toEqual([false, true]);
-  expect(await taskOf(task.id)).toMatchObject({ completion_report: SECOND.completion.conclusion });
+  // 通した完了の印は、通った完了の行にだけ付く
+  expect((await logEntryOf(task.id)).map((e: any) => [e.conclusion, e.passed_completion])).toEqual([[REPORTED.completion.conclusion, false], [SECOND.completion.conclusion, true]]);
 });
 
 it("答えの時点で tip が動いていれば、completion_reported を書き直さず、queue に戻した task の最初の session の報告はその case に残る(ADR 0466 決定2 / ADR 0483 決定2)", async () => {
@@ -205,5 +200,5 @@ it("答えの時点で tip が動いていれば、completion_reported を書き
   spawn(task.id);
   expect((await callAsTask(t, task.id, "complete_task", SECOND)).isError ?? false).toBe(false);
   expect(await caseOf(spawned)).toEqual({ task_log: [caseText(REPORTED, "Read the docs back.")] });
-  expect(await taskOf(task.id)).toMatchObject({ status: "done", completion_report: SECOND.completion.conclusion });
+  expect((await logEntryOf(task.id)).map((e: any) => [e.conclusion, e.passed_completion])).toEqual([[REPORTED.completion.conclusion, false], [SECOND.completion.conclusion, true]]);
 });

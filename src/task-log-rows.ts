@@ -4,7 +4,7 @@ import type { CompletionRecord, DecisionRecord, FactRecord, FindingRecord } from
 import type { TaskStatus } from "./task-status.js";
 
 /** A record of the task log as its readers get it, named by its event id (ADR 0551 決定1), or a decision-log row that is still one line: the
- *  memory writes, the premise breaches and the rows of the kinds of task that have not moved to the task log (決定9). What a worker had nothing
+ *  memory writes, the premise breaches and the rows of the kinds of task that write no task log (決定9). What a worker had nothing
  *  to report for is not in it, because it means the worker did not write (決定4). */
 export type LogRow = { id: number } & (Omit<FactRecord, "name"> | DecisionRecord | FindingRecord | (CompletionRecord & { not_accepted?: true }) | { line: string });
 

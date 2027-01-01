@@ -146,7 +146,7 @@ it("rejecting a risk-approval question leaves the child unregistered and the par
   expect(updatedParent.status).toBe("in_progress");
 });
 
-/** Complete the slot task via MCP with a completion report and a tree context. */
+/** Complete the slot task via MCP with a task log. */
 async function completeVia(t: Tidepool, taskId: string) {
   const client = await mcpClient(t.mcpBaseUrl, taskId);
   await client.callTool({

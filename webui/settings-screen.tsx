@@ -354,7 +354,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
           )}
           <FieldRow label="PR body form" kind={declaredPrBody.skill || declaredPrBody.text ? 'text' : 'unset'}
             value={[declaredPrBody.skill && `skill ${declaredPrBody.skill}`, declaredPrBody.text].filter(Boolean).join(' · ')}
-            unsetLabel={ws.pr_body === undefined ? 'rendered by the board from the completion report and tree context' : 'the declaration in the registry names no form'} />
+            unsetLabel={ws.pr_body === undefined ? 'rendered by the board from the task log' : 'the declaration in the registry names no form'} />
           {ws.repo && (
             <FieldRow label="head repo" kind={ws.head_repo ? 'mono' : 'unset'} value={ws.head_repo ?? ''}
               unsetLabel="no fork declared" />

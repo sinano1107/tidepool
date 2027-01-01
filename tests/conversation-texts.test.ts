@@ -27,7 +27,7 @@ async function boot(client = new FakeConversationTextClient(), dir?: string) {
 
 const says = (t: Tidepool, taskId: string, payload: TaskScopedPayload, actorId = "deckhand") =>
   appendEvent(t.db, { taskId, actorId, origin: actorId === HUMAN_ACTOR_ID ? "webui" : actorId === BOARD_ACTOR_ID ? "board" : "worker", at: t.clock.now(), payload });
-const decides = (t: Tidepool, taskId: string, decision: string) => says(t, taskId, { kind: "decision_logged", line: decision, decision: { decision, why: "because" } });
+const decides = (t: Tidepool, taskId: string, decision: string) => says(t, taskId, { kind: "decision_logged", decision: { decision, why: "because" } });
 /** session を1つ走らせ始める。 */
 function starts(t: Tidepool, taskId: string): number {
   markPickedUp(t.db, taskId, t.clock.now());
@@ -66,7 +66,7 @@ it("session が終わると、畳む分とメモも含めた文が、読まれ�
   const folded = says(t, root, { kind: "fact_recorded", fact: "a buoy is gone" });
   const basis = says(t, root, { kind: "fact_recorded", fact: "the pilots use low water" });
   const decision = says(t, root, {
-    kind: "decision_logged", line: "use low water",
+    kind: "decision_logged",
     decision: { decision: "use low water", why: "the pilots do", rejected: [{ option: "mean sea level", why: "nobody reads it" }], caution: "the old charts differ", based_on: [basis], notes: [note] },
   });
   const left = says(t, root, { kind: "finding_recorded", finding: "the key is faded", handling: "left", reason: "still legible" });
@@ -76,7 +76,7 @@ it("session が終わると、畳む分とメモも含めた文が、読まれ�
   const breach = says(t, root, { kind: "premise_breached", line: "there is one channel", based_on_decision: decision });
   const line = says(t, root, { kind: "decision_logged", line: "carry on with the split" });
   const completion = says(t, root, {
-    kind: "completion_reported", completion_report: "charted", tree_context: null,
+    kind: "completion_reported",
     completion: { conclusion: "charted", checked: [{ check: "sounded twice", confidence: "high" }], not_done: ["the north arm"] },
   });
   expect(client.calls).toEqual([]);
@@ -237,7 +237,7 @@ it("人間が書いた文・盤面の文・質問は渡さない。Interview の
   says(t, root, { kind: "decision_logged", line: "a human's reason" }, HUMAN_ACTOR_ID);
   says(t, root, { kind: "fact_recorded", fact: "a human's fact" }, HUMAN_ACTOR_ID);
   // 報告の無い完了の行は、盤面の定型文
-  says(t, root, { kind: "completion_reported", completion_report: null, tree_context: null });
+  says(t, root, { kind: "completion_reported", completion_report: null });
   exits(t, root, spawned);
   await open(t, root);
   expect(client.calls.map(({ items }) => items.map(({ text }) => text))).toEqual([["use low water", "because"]]);

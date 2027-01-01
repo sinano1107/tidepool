@@ -538,7 +538,7 @@ it("まだ修理へ渡していない異議は、着地 question への merge �
   const entry = await completionEntry(t, task.id);
   await api(t.baseUrl, "POST", "/api/triage/objection", {
     entry_id: entry.id,
-    comment: "この完了報告の判断に異議がある",
+    comment: "この完了の判断に異議がある",
   });
 
   const answered = await api(t.baseUrl, "POST", `/api/tasks/${landing.id}/answer`, {

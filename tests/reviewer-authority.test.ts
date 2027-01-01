@@ -225,7 +225,7 @@ it("assignee の無い被レビュータスクの Executor は、最後の picku
   const write = (actorId: string, payload: TaskScopedPayload) =>
     appendEvent(db, { taskId: work.id, actorId, origin: "board", at, payload });
   write("worker-a", { kind: "task_picked_up" });
-  write("worker-b", { kind: "completion_reported", completion_report: null, tree_context: null });
+  write("worker-b", { kind: "completion_reported", completion_report: null });
   write("worker-c", { kind: "task_picked_up" });
   const review = registerTask(db, { type: "review", title: "r", purpose: "p", completion_criteria: "c", parent_id: work.id }, at, ...HUMAN_WEBUI);
 
@@ -240,12 +240,12 @@ it("完了の門を通した盤面の task_completed は実行の事実ではな
   const write = (actorId: string, payload: TaskScopedPayload) => appendEvent(db, { taskId: work.id, actorId, origin: actorId === BOARD_ACTOR_ID ? "board" : "worker", at, payload });
   const review = () => registerTask(db, { type: "review", title: "r", purpose: "p", completion_criteria: "c", parent_id: work.id }, at, ...HUMAN_WEBUI);
   write("worker-a", { kind: "task_picked_up" });
-  write("worker-a", { kind: "completion_reported", completion_report: "first", tree_context: null });
+  write("worker-a", { kind: "completion_reported", completion_report: "first" });
   write(BOARD_ACTOR_ID, { kind: "task_completed" });
   expect(reviewedTaskExecutor(db, review())).toBe("worker-a");
 
   write("worker-b", { kind: "task_picked_up" });
-  write("worker-b", { kind: "completion_reported", completion_report: "second", tree_context: null });
+  write("worker-b", { kind: "completion_reported", completion_report: "second" });
   expect(reviewedTaskExecutor(db, review())).toBe("worker-b");
 });
 

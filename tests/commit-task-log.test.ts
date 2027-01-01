@@ -263,15 +263,13 @@ it("作業記録の完了は、門が止めたものには通っていないと�
   const own = commit(ws, "own.txt");
   recordWrite(ws, task.id, fork, own);
   const reported = (conclusion: string) => {
-    const records = { completion_report: conclusion, tree_context: null, task_log: { completion: { conclusion, checked: [], not_done: [] } } };
-    reportCompletion(db, task, records, "tako", NOW, "worker");
-    return records;
+    reportCompletion(db, task, { task_log: { completion: { conclusion, checked: [], not_done: [] } } }, "tako", NOW, "worker");
   };
   reported("first try");
-  const passed = reported("second try");
+  reported("second try");
   const reverted = { commit: "abc123", paths: ["CLAUDE.md"] };
   appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", at: NOW, payload: { kind: "instruction_reverted", ...reverted, question_id: "q" } });
-  completeReportedTask(db, task, passed, BOARD_ACTOR_ID, NOW, "board");
+  completeReportedTask(db, task, {}, BOARD_ACTOR_ID, NOW, "board");
 
   const id = expect.any(Number);
   const found = taskLogOfCommit(db, ws, own);

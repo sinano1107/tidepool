@@ -1896,7 +1896,7 @@ it("人間の完了の扉は cancelled の task を拒否し、status も event 
   }).toEqual({ kind: "domain_error", status: "cancelled", completed: 0 });
 });
 
-it("人間の完了の扉は done の task の再完了を拒否し、完了報告を上書きしない", async () => {
+it("人間の完了の扉は done の task の再完了を拒否し、結論を上書きしない", async () => {
   db = openDb(":memory:");
   const task = registerHumanTask(db);
   await completeHumanTask(db, task.id, "signed");
@@ -1905,9 +1905,9 @@ it("人間の完了の扉は done の task の再完了を拒否し、完了報�
 
   expect({
     kind: result.ok ? "ok" : result.failure.kind,
-    completion_report: getTask(db, task.id)?.completion_report,
+    conclusions: listEvents(db, task.id).flatMap(({ payload }) => (payload.kind === "completion_reported" ? [payload.completion?.conclusion] : [])),
     completed: completedEvents(db, task.id).length,
-  }).toEqual({ kind: "domain_error", completion_report: "signed", completed: 1 });
+  }).toEqual({ kind: "domain_error", conclusions: ["signed"], completed: 1 });
 });
 
 it("人間の完了の扉は todo の人間担当 task を完了できる", async () => {

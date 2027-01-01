@@ -53,7 +53,7 @@ async function unsetAssigneeBoard(t: Tidepool) {
   };
 }
 
-const NO_RECORDS = { completion_report: null, tree_context: null, instruction_files_reverted_by_board: null, pr_body: null };
+const NO_RECORDS = { instruction_files_reverted_by_board: null, pr_body: null };
 
 it("GET /api/tasks/:id は assignee 未指定のタスクを一覧と同じ解決後の assignee と保存値の raw_assignee で返す(issue #1208)", async () => {
   t = await bootTidepool({ auditorName: AUDITOR });
@@ -67,7 +67,7 @@ it("GET /api/tasks/:id は assignee 未指定のタスクを一覧と同じ解�
     // タスクブランチの有無と着手済みは単体の読みだけが運ぶ(ADR 0374 決定2)—— どの行もタスクブランチを持たない
     // 分解元から置いた根の一覧も単体の読みだけが運ぶ(ADR 0384 決定3)—— どの行も分解元でない
     // GitHub の verb で書いたものの一覧も単体の読みだけが運ぶ(ADR 0450 決定7)—— どの行も書いていない
-    // 完了の3つの記録も単体の読みだけが運ぶ(ADR 0453 決定1)—— どの行も完了していない
+    // PR 本文と、盤面が戻した指示の file も単体の読みだけが運ぶ(ADR 0453 決定1)—— どの行も完了していない
     // 着地がまだかも単体の読みの、question でない行だけが運ぶ(ADR 0516 決定8、#4924)—— どの行も完了していない
     expect(single).toEqual({ ...list.find((x: any) => x.id === id), ...(single.type !== "question" && { yet_to_land: false }), discards: single.discards, falling_roots: [], human_stops: [], placed_roots: [], github_writes: [], has_task_branch: false, started: false, delivery_stopped_by: null, ...NO_RECORDS });
   }
@@ -89,7 +89,7 @@ it("管理MCP の get_task は assignee 未指定のタスクを list_board と�
     for (const [id, resolved] of listed) {
       const { events: _events, ...single } = await read("get_task", { task_id: id });
       expect(single).toMatchObject({ assignee: resolved });
-      // タスクブランチの有無と着手済み、完了の3つの記録は単体の読みだけが運ぶ(ADR 0374 決定2 / ADR 0453 決定1)
+      // タスクブランチの有無と着手済み、PR 本文と、盤面が戻した指示の file は単体の読みだけが運ぶ(ADR 0374 決定2 / ADR 0453 決定1)
       expect(single).toEqual({ ...list.find((x: any) => x.id === id), has_task_branch: false, started: false, delivery_stopped_by: null, ...NO_RECORDS });
     }
     expect(await read("get_task", { task_id: cancelled })).toMatchObject({

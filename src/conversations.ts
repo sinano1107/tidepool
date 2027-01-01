@@ -26,8 +26,8 @@ type LandingResult = "merged" | "merge_observed" | "close_observed" | "nothing_t
 /** 完了に、読む時に添える欄。`instruction_files_reverted_by_board` は、盤面がその完了の後に戻した指示の file(ADR 0466 決定9)。`commits` はその完了までに task のブランチに載った commit の題で、work だけ —— null は読めなかった。 */
 type CompletionMarks = { passed_completion: boolean; allowlist_refusals: AllowlistRefusalSummary | null; commits?: string[] | null; instruction_files_reverted_by_board?: InstructionFilesReverted };
 
-/** 異議を打てる1件(ADR 0552 決定12): 作業記録の決定・指摘・完了と、1行のまま残る行。`line` は盤面の告知・続行の判断・人間が分解した理由・まだ移って
- *  いない種類の行。 */
+/** 異議を打てる1件(ADR 0552 決定12): 作業記録の決定・指摘・完了と、1行のまま残る行。`line` は盤面の告知・続行の判断・人間が分解した理由・作業記録を
+ *  書かない種類の task の行。 */
 type ObjectableContent = Omit<EntryAnnotations, "objections"> & { objections: Array<EntryAnnotations["objections"][number] & ObjectionProgress> } &
   (
     | ({ kind: "decision" } & DecisionRecord)

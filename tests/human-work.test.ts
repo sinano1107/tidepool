@@ -1525,7 +1525,7 @@ it("親が別の workspace に固定された H は根として完了する —�
   expect(!result.ok && result.failure.error).toMatch(new RegExp(`^task/${h.id} does not merge cleanly into 'main'\\. In the workbench at ${path}, on task/${h.id}, run \`git merge board/main\``));
 });
 
-it("子が走った後に assignee を human に替えた根は、タスクブランチを持つので完了に 完了報告と検証が要り、取り込まずに閉じて子の成果は task/<根> に残り、registry の盤面でも purely-local の local merge question で着地する(#3418 のレビューの形 1a、pin C8・C16)", async () => {
+it("子が走った後に assignee を human に替えた根は、タスクブランチを持つので完了に結論と確かめたことが要り、取り込まずに閉じて子の成果は task/<根> に残り、registry の盤面でも purely-local の local merge question で着地する(#3418 のレビューの形 1a、pin C8・C16)", async () => {
   const b = await board("root-switched-to-human");
   const root = work(b, "plan");
   await completedAgentChild(b, root, "child.txt", "child\n");

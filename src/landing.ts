@@ -1458,7 +1458,7 @@ function openPrVerdict(verdict: LandingVerdict | undefined): verdict is { kind: 
   return verdict?.kind === "up_to_date" || (verdict?.kind === "landed" && (verdict.form === "pull_request_opened" || verdict.form === "open_pull_request_updated"));
 }
 
-/** #4152: 根の部分木(review の下の修理子も parent_id でたどる)で根より後に完了した done の work と統合レビュー(完了報告は結論 ——
+/** #4152: 根の部分木(review の下の修理子も parent_id でたどる)で根より後に完了した done の work と統合レビュー(載るのは作業記録で、結論が先頭 ——
  *  見届けの結論を人間が PR で読む、ADR 0455 決定6)のうち、根の今の PR にまだ載せていないもの —— 完了の順。「後」は event id で比べる(時刻は同じでありうる)。RCA と人間向けの review は
  *  載せない。author は実行の事実(最新の完了を出した記録の主体、ADR 0466 決定5 —— review の空の assignee は Auditor、人間は human)。 */
 function laterWorkToPost(db: Db, rootId: string): Array<{ id: string; author: string }> {

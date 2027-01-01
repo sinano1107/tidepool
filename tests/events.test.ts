@@ -175,7 +175,7 @@ it("遅れて書かれた前の session の exit は次の session の窓に入�
   expect(window.exited).toBeUndefined();
 });
 
-const REPORTED = (completion_report: string | null): EventPayload => ({ kind: "completion_reported", completion_report, tree_context: null });
+const REPORTED = (completion_report: string | null): EventPayload => ({ kind: "completion_reported", completion_report });
 
 it("session の完了は窓の中の最初の completion_reported —— 完了の門を通した盤面の task_completed は exit の後で、どの窓にも入らない(ADR 0466 決定1・3)", () => {
   const events = taskEvents(WORKER_SPAWNED, REPORTED("tidied the docs"), exitOf(1), { kind: "task_completed" });
