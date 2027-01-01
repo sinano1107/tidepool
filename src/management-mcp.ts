@@ -3,7 +3,7 @@ import type { Router } from "express";
 import { z } from "zod";
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import { definitionsOf, withDefinitions } from "./board-terms.js";
-import { listConversations, noConversation, readConversation } from "./conversations.js";
+import { listConversations, noConversation, noConversationSession, readConversation, readConversationSession } from "./conversations.js";
 import { SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
 import { listEventsForHumans } from "./events.js";
@@ -386,22 +386,37 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         "`waiting_for_answer` says that some other question in it is open, `cancelled` that its root task was cancelled, and `conclusion` is what the root task's own completion concluded, null until it is completed. " +
         "`unread` counts what the human has not read yet: `entries` in all, and of those the workers' `decisions` and `findings`, and the decisions that carry a caution as `cautions`; a count of zero is left out. " +
         "With root_task_id, returns that conversation: the same fields; `origin`, the task in another conversation that placed this root in this workspace; `placed_roots`, the roots its tasks placed in other workspaces, each a conversation of its own; " +
-        "`tasks`, the tasks its entries name by `task_id`; and `entries`, oldest first. `kind` says what an entry is. `fact`, `decision`, `finding` and `completion` are the records of a task log. On a completion, `passed_completion` says that it is the one that completed the task, " +
+        "`tasks`, the tasks its entries name by `task_id`; `sessions`, the worker sessions of its tasks in the order they started; and `entries`, oldest first. " +
+        "A session has the `provider`, `model` and `effort` it ran on, when it `started_at`, the number of its `notes`, and `operations`, which holds the `count` of its tool calls other than those that wrote a note (only those before the record reached its size limit when `cut` is true) " +
+        "or says in `missing` why the board has no list of them: `not_yet` until the session has ended and its record is read, `no_list`, or `unreadable`. A missing list does not mean that the worker did nothing. " +
+        "An entry's `worker_spawned_event_id` is the `id` of the session that wrote it, and its `notes` are the notes it comes from, each with its text and its `number` within the session that wrote it. " +
+        "`kind` says what an entry is. `fact`, `decision`, `finding` and `completion` are the records of a task log. On a completion, `passed_completion` says that it is the one that completed the task (false also while a human has yet to approve it), " +
+        "`instruction_files_reverted_by_board` names the commit and the paths with which the board put instruction files back after it, " +
         "`commits` lists the titles of the commits the task had put on its branch by then (null when the board could not read them), and `allowlist_refusals` holds the allowlist refusals of the task's sessions, under `command` for shell commands and under `domain` for network destinations; " +
         "`unobserved` means that some session was not observed. `line` is one line of text: a notice of the board, the reason a human gave for a split, a parent's choice to continue after a premise breach, or a decision of a task of a kind that writes no task log. " +
         "`premise_breach` and `memory_write` are one line too, and the completion of a task of such a kind has `line` in place of its fields. All of these except facts carry `objections`, every objection ever raised against the entry, each with its `status` — `awaiting_commit` until the human commits it in the WebUI or the board does so after a while, then `handed_to_repair`, or `no_repair` when no repair was filed for it — and once one is judged `cause` and `evidence`; " +
         "`no_work_repair` means that an objection to it files no repair of the work. The other kinds are for reading only: `question` and `answer`; `landing`, whose `result` says how a landing went; `cancelled`; and `session_ended`, a session that ended before any call that ends it, with what ended it in `by`. " +
-        nextDescription("read_decision_log", "conversations or entries", "The other fields of a conversation come"),
+        "With session_id as well, returns that session: the same fields as in `sessions`, and `steps`, those notes and tool calls in the order they happened. A `note` is a short text the worker wrote while working, on a point still open or on what answered it; " +
+        "one whose place among the tool calls is unknown stays next to the note before it. An `operation` is one tool call, with `args` as the worker wrote them (null for a tool whose arguments the board does not copy) and whether it `failed`. " +
+        nextDescription("read_decision_log", "conversations, entries or steps", "The other fields of a conversation or session come"),
         "objection", "premiseBreach", "allowlistRefusal"),
       inputSchema: {
         root_task_id: z.string().optional().describe("The `id` of a conversation in the list, which is its root task's id. Any other task in a conversation opens the same conversation."),
+        session_id: z.int().optional().describe("The `id` of one of that conversation's `sessions`."),
         next: z.string().optional(),
       },
     },
     async (input) =>
       readBudgeted("read_decision_log", input, (read) => {
-        const { root_task_id } = read.args;
+        const { root_task_id, session_id } = read.args;
+        if (root_task_id === undefined && session_id !== undefined) throw new DomainError("pass root_task_id with session_id");
         if (root_task_id === undefined) return packItems(read, "conversations", listConversations(deps));
+        if (session_id !== undefined) {
+          const session = readConversationSession(deps, root_task_id, session_id);
+          if (!session) throw new DomainError(noConversationSession(root_task_id, session_id));
+          const { steps, ...envelope } = session;
+          return packItems(read, "steps", steps, envelope, { keyOf: (step) => (step.kind === "note" ? `note ${step.id}` : `operation ${step.index}`) });
+        }
         const conversation = readConversation(deps, root_task_id);
         if (!conversation) throw new DomainError(noConversation(root_task_id));
         const { entries, ...envelope } = conversation;

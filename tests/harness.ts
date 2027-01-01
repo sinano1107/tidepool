@@ -49,7 +49,7 @@ import { registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { recordShadow, type TrackRecord } from "../src/learner.js";
 import { approveMemoryProposal, buildMetaReviewMaterial, completeMemoryReview, currentDeclarations, listMemoryEntries, moveMemoryByMetaReview, recordKnowledge, recordMetaReviewMaterial, routingPrecedents } from "../src/memory.js";
 import { type MetaReviewSubject, registerMetaReview } from "../src/meta-review.js";
-import { EXTRACTOR_VERSION, type FollowedSkill } from "../src/precedent.js";
+import { EXTRACTOR_VERSION, type FollowedSkill, projectAndPersist } from "../src/precedent.js";
 import type { ContainerRuntime, ProcessContainers } from "../src/process-container.js";
 import type { ProfileAdmin } from "../src/profile-create.js";
 import type { Provider } from "../src/provider.js";
@@ -2779,6 +2779,38 @@ export const skillCall = (n: number, name: string, body: string) => [
   `{"type":"user","uuid":"r${n}","tool_use_result":{"success":true,"commandName":"${name}"},"message":{"content":[{"type":"tool_result","tool_use_id":"t${n}","content":"Launching skill: ${name}"}]}}`,
   JSON.stringify({ type: "user", uuid: `s${n}`, isSynthetic: true, message: { content: [{ type: "text", text: `Base directory for this skill: /w/.claude/skills/${name}\n\n${body}` }] } }),
 ];
+
+/** 終わった worker session 1つ(setup): spawn・メモ・`during` が書く記録・exit を記録し、`steps` の順の transcript を `dir` に書いて本物の投影に掛ける。
+ *  `unbound` のメモは transcript に id が写らない。`tail` は transcript の末尾に足す行。 */
+export function recordedSession(
+  db: Db,
+  taskId: string,
+  at: Date,
+  dir: string,
+  steps: Array<{ note: string; unbound?: true } | { tool: string; input: Record<string, unknown>; failed?: true }>,
+  { during = () => {}, tail = [] }: { during?: (notes: number[]) => void; tail?: string[] } = {},
+): { spawned: number; notes: number[] } {
+  markPickedUp(db, taskId, at);
+  const spawned = appendEvent(db, { taskId, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
+  const notes: number[] = [];
+  const lines = steps.flatMap((step, n) => {
+    if ("note" in step) {
+      const id = appendEvent(db, { taskId, actorId: "deckhand", origin: "worker", at, payload: { kind: "note_written", body: step.note } });
+      notes.push(id);
+      return step.unbound ? [] : toolCall(n, "mcp__tidepool__note", id);
+    }
+    return [
+      JSON.stringify({ type: "assistant", uuid: `a${n}`, message: { content: [{ type: "tool_use", id: `t${n}`, name: step.tool, input: step.input }] } }),
+      JSON.stringify({ type: "user", uuid: `r${n}`, message: { content: [{ type: "tool_result", tool_use_id: `t${n}`, is_error: step.failed === true }] } }),
+    ];
+  });
+  during(notes);
+  appendEvent(db, { taskId, actorId: "deckhand", origin: "board", at, payload: { kind: "worker_exited", ...QUIET_EXIT, model_swaps: [], refusals: [], usage: null, output_closed: true, worker_spawned_event_id: spawned } });
+  const transcriptPath = join(dir, `${taskId}.${spawned}.stream.jsonl`);
+  writeFileSync(transcriptPath, [...lines, ...tail].join("\n"));
+  projectAndPersist(db, { workerSpawnedEventId: spawned, transcriptPath });
+  return { spawned, notes };
+}
 
 /** 従った skill の行から出所の行動を落とした形 —— tool / args の釘は tests/precedent-projection.test.ts にだけ置く(ADR 0107 決定3)。 */
 export const followedRows = (rows: FollowedSkill[] | null) => rows?.map(({ name, position, text }) => ({ name, position, text })) ?? null;

@@ -13,6 +13,9 @@ export interface AgentChipProps {
   human?: boolean;
   /** The board itself (tidepool) — its own mark on a sea-glass circle, labeled with `name`. */
   board?: boolean;
+  /** Degrees on the color wheel: tints the circle, with dark initials, to tell
+   *  apart chips that carry the same name. The human and the board keep theirs. */
+  hue?: number;
   /** sm = 20px circle only, md = 26px + name. */
   size?: 'sm' | 'md';
   style?: React.CSSProperties;

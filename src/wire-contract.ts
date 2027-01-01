@@ -441,19 +441,48 @@ type ConversationAnnotations = {
   no_work_repair: boolean;
 };
 
+/** worker session 1つ(ADR 0552 決定7)。`id` はその `worker_spawned` の event の id。 */
+export interface ConversationSession {
+  id: number;
+  task_id: string;
+  agent: string;
+  started_at: string;
+  provider: string;
+  model: string;
+  effort: string | null;
+  notes: number;
+  /** 操作の数。メモを書いた呼び出しは `notes` が数える。`cut` は記録が上限で切れていて、数えたのは頭の部分だけ。一覧が無いのは「何もしなかった」ではない: まだ session が終わっていないか記録を読み終えていない
+   *  (`not_yet`)、盤面に一覧が無い(`no_list`)、記録の形を読めない(`unreadable`)。 */
+  operations: { count: number; cut: boolean } | { missing: "not_yet" | "no_list" | "unreadable" };
+}
+
+/** 記録が指すメモ1つ。`number` は、書いた session の中の番号。 */
+export type ConversationNote = { id: number; number: number; note: string; worker_spawned_event_id: number };
+
+/** session の経緯の1つ: メモか、道具の呼び出し1回。`args` は引数を写さない道具では null。 */
+export type ConversationStep = { kind: "note"; id: number; number: number; note: string } | { kind: "operation"; index: number; tool: string; args: string | null; failed: boolean };
+
+type Noted<Row> = Omit<Row, "notes"> & { notes?: ConversationNote[] };
+
 /** 会話の1件の中身(src/conversations.ts の ConversationEntry)。`objections` を持つものだけが異議を打てる(ADR 0552 決定9・12)。 */
 type ConversationContent =
   | (ConversationAnnotations &
       (
-        | ({ kind: "decision" } & DecisionRecord)
-        | ({ kind: "finding" } & FindingRecord)
-        /** `commits` は work だけで、null は読めなかった。まだ作業記録に移っていない種類の task の完了は `line` の1行。 */
-        | ({ kind: "completion"; allowlist_refusals: AllowlistRefusalSummary | null; commits?: string[] | null } & (CompletionRecord | { line: string }))
+        | ({ kind: "decision" } & Noted<DecisionRecord>)
+        | ({ kind: "finding" } & Noted<FindingRecord>)
+        /** `instruction_files_reverted_by_board` は、盤面がその完了の後に戻した指示の file。`commits` は work だけで、null は読めなかった。まだ作業記録に移っていない種類の task の完了は `line` の1行。 */
+        | ({
+            kind: "completion";
+            passed_completion: boolean;
+            instruction_files_reverted_by_board?: InstructionFilesReverted;
+            allowlist_refusals: AllowlistRefusalSummary | null;
+            commits?: string[] | null;
+          } & (Noted<CompletionRecord> | { line: string }))
         | { kind: "line" | "premise_breach"; line: string }
         | { kind: "memory_write"; line: string; created: number[]; invalidated: number[] }
       ))
-  | ({ kind: "fact"; worker_spawned_event_id: number | null } & Omit<FactRecord, "name">)
-  | ({ kind: "question"; title: string; context: string; items: NonNullable<BoardTask["question_items"]>; status: QueueTask["status"] } & SettledMark)
+  | ({ kind: "fact"; worker_spawned_event_id: number | null } & Noted<Omit<FactRecord, "name">>)
+  | ({ kind: "question"; title: string; context: string; items: NonNullable<BoardTask["question_items"]>; status: QueueTask["status"]; worker_spawned_event_id: number | null } & SettledMark)
   | { kind: "answer"; answers: string[]; comment?: string }
   | { kind: "landing"; result: "merged" | "merge_observed" | "close_observed" | "nothing_to_land" | "landed" | "dropped" | "workspace_deleted" | "branch_lost"; pr_number?: number }
   | { kind: "cancelled"; reason: string | null }
@@ -598,6 +627,8 @@ export interface WireContract {
   };
   /** 根の task 1つの会話(ADR 0552 決定1)。`entries` は書かれた順。 */
   "GET /api/conversations/:id": {
+    /** 根の task の id。 */
+    id: string;
     title: string;
     /** 根の task の種類。 */
     type: BoardTask["type"];
@@ -609,8 +640,12 @@ export interface WireContract {
     origin: { conversation_id: string; title: string } | null;
     placed_roots: Array<{ id: string; title: string }>;
     tasks: Array<{ id: string; title: string }>;
+    /** 走り始めた順。 */
+    sessions: ConversationSession[];
     entries: Array<{ id: number; created_at: string; task_id: string; actor_id: string; unread: boolean } & ConversationContent>;
   };
+  /** 会話の session 1つの経緯。`steps` は起きた順。 */
+  "GET /api/conversations/:id/sessions/:session": Pick<ConversationSession, "notes" | "operations"> & { steps: ConversationStep[] };
   "GET /api/triage": {
     session: { id: number } | null;
     queue: Array<QueueTask & { front_inserted: boolean }>;

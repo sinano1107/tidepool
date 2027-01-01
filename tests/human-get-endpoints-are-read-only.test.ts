@@ -14,6 +14,7 @@ import {
   makeWorkspace,
   registerWork,
   type Tidepool,
+  WORKER_SPAWNED,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -58,6 +59,7 @@ it("人間面の全 GET エンドポイントは盤面 DB を1行も変異させ
   // ADR 0485 決定3: 盤面が持つ checkout の読み口は、取り置きの question が名指す持たれた checkout を読む
   const at = t.clock.now();
   const pickup = appendEvent(t.db, { taskId: task.id, actorId: "deckhand", origin: "board", payload: { kind: "task_picked_up" }, at });
+  const session = appendEvent(t.db, { taskId: task.id, actorId: "deckhand", origin: "board", payload: WORKER_SPAWNED, at });
   // 規約の番地(基点 / task id / pickup の event id)
   const held = join(t.dir, "workspaces", task.id, String(pickup));
   mkdirSync(held, { recursive: true });
@@ -80,10 +82,11 @@ it("人間面の全 GET エンドポイントは盤面 DB を1行も変異させ
   // 弾く番犬。総数は下限ではなく実数で固定する — 下限だと1本消えても気づけず、
   // ルートが増減したときに人間がこの数字を意図して更新することに意味がある
   expect(routes).toContain("/tasks/:id");
-  expect(routes.length).toBe(37);
+  expect(routes.length).toBe(38);
 
   // task の id を差すだけでは読み取り経路に届かないルート(必須クエリ、別の id)の path
   const pathOf: Record<string, string> = {
+    "/conversations/:id/sessions/:session": `/conversations/${task.id}/sessions/${session}`,
     "/github-issues": "/github-issues?workspace=board-ws",
     "/settings/memory/cases/:event_id": `/settings/memory/cases/${decision}`,
     "/tasks/:id/held-checkout": `/tasks/${keptQuestion}/held-checkout`,

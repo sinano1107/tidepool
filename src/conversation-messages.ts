@@ -2,18 +2,22 @@
 import type { Handling } from "./task-log.js";
 import type { WireContract } from "./wire-contract.js";
 
-export type ConversationEntry = WireContract["GET /api/conversations/:id"]["entries"][number];
+type Conversation = WireContract["GET /api/conversations/:id"];
+export type ConversationEntry = Conversation["entries"][number];
 type EntryOf<K extends ConversationEntry["kind"]> = Extract<ConversationEntry, { kind: K }>;
 
 /** 発言1つ: 記録1件か、1つの session の指摘を扱いごとに分けたもの(ADR 0552 決定4・6)。 */
 type ConversationMessage = Exclude<ConversationEntry, { kind: "finding" }> | { kind: "findings"; groups: Array<{ handling: Handling; findings: EntryOf<"finding">[] }> };
 
-/** 1つの session の記録。session を言わない記録(質問・回答・着地の結果・取りやめ)は、1件で1つ。`folded` は、決定が基づかない判明。 */
+/** 1つの session の続いた記録。`first` は最初の記録で、記録の無い session では、走り始めたことが代わる(`kind` は無い)。質問と、session を言わない記録(回答・着地の結果・取りやめ)は、1件で1つ。`session` は書いた session で、人間と盤面の行には無い。
+ *  `fold` は畳み(ADR 0552 決定7): `facts` は決定が基づかない判明で、メモと操作は `fold.session` が数だけを言う。 */
 interface ConversationBlock {
-  first: ConversationEntry;
-  folded: EntryOf<"fact">[];
+  first: Pick<ConversationEntry, "id" | "task_id" | "actor_id" | "created_at"> & { kind?: ConversationEntry["kind"] };
+  session: BlockSession | undefined;
+  fold: { session: BlockSession | undefined; facts: EntryOf<"fact">[] } | undefined;
   messages: ConversationMessage[];
 }
+type BlockSession = Conversation["sessions"][number] & { hue: number };
 
 const HANDLINGS: readonly Handling[] = ["repair", "fixed", "tracked", "left", "not_a_problem"];
 
@@ -21,8 +25,32 @@ const isKind = <K extends ConversationEntry["kind"]>(kind: K) => (entry: Convers
 
 const blockKey = (entry: ConversationEntry) => ("worker_spawned_event_id" in entry ? `${entry.task_id} ${entry.actor_id} ${entry.worker_spawned_event_id}` : entry.id);
 
-/** 書かれた順の記録を、session ごとの発言にまとめる。 */
-export function conversationBlocks(entries: readonly ConversationEntry[]): ConversationBlock[] {
+/** 会話の `index` 番目に走り始めた session の色相(度)。黄金角ずつ回すので、続く session ほど離れ、後の session が増えても変わらない。 */
+export function sessionHue(rootId: string, index: number): number {
+  const start = [...rootId].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) % 360, 0);
+  return (start + index * 137.508) % 360;
+}
+
+/** 改められた記録の id → 改めた決定の id(書かれた順)。会話の外の決定を改めたものは入らない —— 飛ぶ先が無い。 */
+export function amendments(entries: readonly ConversationEntry[]): Map<number, number[]> {
+  const shown = new Set(entries.map(({ id }) => id));
+  const amended = new Map<number, number[]>();
+  for (const entry of entries) {
+    if (entry.kind !== "decision" || entry.amends === undefined || !shown.has(entry.amends)) continue;
+    amended.set(entry.amends, [...(amended.get(entry.amends) ?? []), entry.id]);
+  }
+  return amended;
+}
+
+/** メモか操作があるか、操作の記録が切れているか読めない。一覧が無いだけの session(走っている、1度も走らなかった)は当たらない。 */
+const hasEvidence = ({ notes, operations }: Conversation["sessions"][number]) => notes > 0 || ("count" in operations ? operations.count > 0 || operations.cut : operations.missing === "unreadable");
+
+/** 書かれた順の記録を、session ごとの発言にまとめる。畳みは session に1つで、その最初のまとまりに付く。記録の無い session も、畳みに読むものか知らせるものがあれば、
+ *  走り始めた所にまとまりを持つ。 */
+export function conversationBlocks({ id: rootId, sessions, entries }: Pick<Conversation, "id" | "sessions" | "entries">): ConversationBlock[] {
+  const colored = sessions.map((session, i) => ({ ...session, hue: sessionHue(rootId, i) }));
+  // 盤面も worker の session の間に行を書く
+  const writerOf = (entry: ConversationEntry) => ("worker_spawned_event_id" in entry ? colored.find(({ id, agent }) => id === entry.worker_spawned_event_id && agent === entry.actor_id) : undefined);
   const basis = new Set(entries.flatMap((entry) => (entry.kind === "decision" ? entry.based_on ?? [] : [])));
   const runs: [ConversationEntry, ...ConversationEntry[]][] = [];
   for (const entry of entries) {
@@ -30,8 +58,14 @@ export function conversationBlocks(entries: readonly ConversationEntry[]): Conve
     if (run && blockKey(run[0]) === blockKey(entry)) run.push(entry);
     else runs.push([entry]);
   }
-  return runs.map((run) => {
-    const folded = run.filter(isKind("fact")).filter(({ id }) => !basis.has(id));
+  const sessionFold = (run: ConversationEntry[], session: BlockSession | undefined): ConversationBlock["fold"] => {
+    const ofSession = session ? runs.filter(([first]) => writerOf(first) === session) : [run];
+    if (ofSession[0] !== run) return undefined;
+    const facts = ofSession.flat().filter(isKind("fact")).filter(({ id }) => !basis.has(id));
+    return facts.length > 0 || (session && (hasEvidence(session) || "missing" in session.operations)) ? { session, facts } : undefined;
+  };
+  const blocks = runs.map((run): ConversationBlock => {
+    const session = writerOf(run[0]);
     const findings = run.filter(isKind("finding"));
     const groups = HANDLINGS.flatMap((handling) => {
       const handled = findings.filter((finding) => finding.handling === handling);
@@ -39,13 +73,18 @@ export function conversationBlocks(entries: readonly ConversationEntry[]): Conve
     });
     return {
       first: run[0],
-      folded,
+      session,
+      fold: sessionFold(run, session),
       messages: run.flatMap((entry): ConversationMessage[] => {
         if (entry.kind === "finding") return entry === findings[0] ? [{ kind: "findings", groups }] : [];
         return entry.kind === "fact" && !basis.has(entry.id) ? [] : [entry];
       }),
     };
   });
+  const silent = colored
+    .filter((session) => hasEvidence(session) && !runs.some(([first]) => writerOf(first) === session))
+    .map((session): ConversationBlock => ({ first: { id: session.id, task_id: session.task_id, actor_id: session.agent, created_at: session.started_at }, session, fold: { session, facts: [] }, messages: [] }));
+  return [...blocks.filter(({ fold, messages }) => fold || messages.length > 0), ...silent].sort((a, b) => a.first.id - b.first.id);
 }
 
 /** 発言が持つ記録の id を、画面に並ぶ順に。 */

@@ -1063,6 +1063,38 @@ export function hasEpisodeOfAnyVersion(db: Db, workerSpawnedEventId: number): bo
   return db.prepare("SELECT 1 FROM episodes WHERE worker_spawned_event_id = ?").get(workerSpawnedEventId) !== undefined;
 }
 
+/** 1 session の一番新しい Episode 行。人間に見せる読みは投影器の版を問わない —— 起動時の復旧は、どれかの版の Episode がある session を投影し直さない(ADR 0315 決定4)。 */
+function newestEpisode(db: Db, workerSpawnedEventId: number) {
+  return db.prepare("SELECT id, lines, unrecognized_format FROM episodes WHERE worker_spawned_event_id = ? ORDER BY id DESC LIMIT 1").get(workerSpawnedEventId) as
+    | Pick<EpisodeRow, "id" | "lines" | "unrecognized_format">
+    | undefined;
+}
+
+/** 1 session の行動の数(メモを書いた呼び出しは、メモとして数えるので除く)と、行動列が読めているか。行動を1行ずつは読まない。episode 行が無ければ undefined。 */
+export function episodeActionCount(db: Db, workerSpawnedEventId: number): { count: number; cut: boolean; unrecognizedFormat: boolean } | undefined {
+  const episode = newestEpisode(db, workerSpawnedEventId);
+  if (!episode) return undefined;
+  const count = db
+    .prepare(
+      `SELECT (SELECT COUNT(*) FROM episode_actions WHERE episode_id = @id)
+            - (SELECT COUNT(*) FROM episode_markers WHERE episode_id = @id AND kind = 'note' AND position IS NOT NULL)`,
+    )
+    .pluck()
+    .get({ id: episode.id }) as number;
+  return { count, cut: (JSON.parse(episode.lines) as EpisodeLineStats).cut === true, unrecognizedFormat: episode.unrecognized_format === 1 };
+}
+
+/** 1 session の行動と、transcript に結べたメモの event の id → それを書いた行動の位置。`episodeActionCount` と同じ Episode を読む。 */
+export function episodeActionsAndNotes(db: Db, workerSpawnedEventId: number): { actions: Array<Pick<EpisodeAction, "index" | "tool" | "args" | "failed">>; notes: Map<number, number> } {
+  const id = newestEpisode(db, workerSpawnedEventId)?.id ?? null;
+  const actions = db.prepare("SELECT idx, tool, args, failed FROM episode_actions WHERE episode_id = ? ORDER BY idx").all(id) as Array<Pick<ActionRow, "idx" | "tool" | "args" | "failed">>;
+  const notes = db.prepare("SELECT event_id, position FROM episode_markers WHERE episode_id = ? AND kind = 'note' AND position IS NOT NULL").all(id) as Array<{ event_id: number; position: number }>;
+  return {
+    actions: actions.map(({ idx, tool, args, failed }) => ({ index: idx, tool, args, failed: failed === 1 })),
+    notes: new Map(notes.map(({ event_id, position }) => [event_id, position])),
+  };
+}
+
 /** 1 session の行動列マーカーの種別だけを順に返す(配分評価の入力、ADR 0111
  *  決定4)。episode 行が無ければ null —— 投影前の session を「マーカーが1つも無かった」と混ぜない。上限で切れた記録も null:
  *  数えれば、切れた先の compaction と commit を「無かった」と言う(ADR 0477 決定3)。 */

@@ -1558,11 +1558,12 @@ export function sessionRan(events: readonly EventRow[], spawned: EventRow, turns
   return turnsBySpawn.get(spawned.id) ?? (turnsBySpawn.has(spawned.id) || !sessionWindow(events, spawned).neverRan);
 }
 
+export const isSpawn = (e: EventRow): e is EventRowOf<"worker_spawned"> => e.payload.kind === "worker_spawned";
+
 /** `anchor` を含む session を開いた `worker_spawned`: anchor 自身が spawn ならそれ、そうでなければ anchor より前で最後に
  *  開いた同じ task の session で、その窓に anchor が入るもの —— 窓の外(session 無しに書かれた entry)なら undefined。
  *  `events` は同じ task の、payload を解いた event(pickup・spawn・exit・never-ran の決着があれば足りる —— `SESSION_WINDOW_KINDS`)。`sessionOf` と決定ログの一覧が共有する。 */
 export function sessionSpawnOf(events: readonly EventRow[], anchor: EventRow): EventRowOf<"worker_spawned"> | undefined {
-  const isSpawn = (e: EventRow): e is EventRowOf<"worker_spawned"> => e.payload.kind === "worker_spawned";
   if (isSpawn(anchor)) return anchor;
   const spawned = events.filter(isSpawn).filter((e) => e.task_id === anchor.task_id && e.id < anchor.id).at(-1);
   return spawned && sessionWindow(events, spawned).inSession(anchor) ? spawned : undefined;

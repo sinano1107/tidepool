@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { api, bootTidepool, callAsTask, GIT_FIXTURE_TEST_TIMEOUT, HOUR, loggedEntry, makeWorkspace, managementMcpClient, readFollowingNext, registerWork, type Tidepool, workCompletion } from "./harness.js";
+import { api, bootTidepool, callAsTask, GIT_FIXTURE_TEST_TIMEOUT, HOUR, loggedEntry, makeWorkspace, managementMcpClient, RESPONSE_BUDGET_BYTES, readFollowingNext, recordedSession, registerWork, type Tidepool, tempDirSync, workCompletion } from "./harness.js";
 
 // 会話の読みの2つの口(ADR 0525 / ADR 0552 決定11)。中身と一覧の規則は tests/conversations.test.ts と tests/conversation-list.test.ts。
 
@@ -60,4 +60,35 @@ it("コミットしても、開いていない会話は未読のまま一覧に�
 
   const { conversations } = (await api(baseUrl, "GET", "/api/conversations")).json;
   expect(conversations.map(({ id, unread }: any) => [id, unread.entries])).toEqual([[unopened.id, 1], [opened.id, 0]]);
+});
+
+it("会話の session 1つの経緯を、GET と read_decision_log が同じ中身で返し、管理 MCP は応答予算を超えた分を next で運ぶ。会話に居ない session は 404 と tool の拒否", async () => {
+  t = await bootTidepool();
+  const root = await registerWork(t, "chart the shoals");
+  const { spawned } = recordedSession(t.db, root.id, t.clock.now(), tempDirSync("tidepool-transcripts-"), [
+    { note: "Which datum?" },
+    ...Array.from({ length: 300 }, (_, i) => ({ tool: "Bash", input: { command: `sound ${i} ${"x".repeat(200)}` } })),
+  ]);
+  const { baseUrl } = t;
+  t.db.pragma("query_only = ON");
+  const client = await managementMcpClient(baseUrl);
+  try {
+    const { json } = await api(baseUrl, "GET", `/api/conversations/${root.id}/sessions/${spawned}`);
+    expect(json).toMatchObject({ id: spawned, provider: "anthropic", model: "opus", effort: "high", notes: 1, operations: { count: 300, cut: false } });
+    expect([json.steps.length, json.steps[0]]).toEqual([301, { kind: "note", id: expect.any(Number), number: 1, note: "Which datum?" }]);
+
+    const pages = await readFollowingNext(client, "read_decision_log", { root_task_id: root.id, session_id: spawned });
+    expect(pages.length).toBeGreaterThan(1);
+    for (const { bytes } of pages) expect(bytes).toBeLessThanOrEqual(RESPONSE_BUDGET_BYTES);
+    const { next: _, remaining: __, ...first } = pages[0]!.payload;
+    expect({ ...first, steps: pages.flatMap(({ payload }) => payload.steps) }).toEqual(json);
+
+    const refusal = `no session 999 in the conversation that holds task ${root.id}`;
+    expect(await api(baseUrl, "GET", `/api/conversations/${root.id}/sessions/999`)).toMatchObject({ status: 404, json: { error: refusal } });
+    const refused = async (args: object) => ((await client.callTool({ name: "read_decision_log", arguments: { ...args } })) as any).content[0].text;
+    expect(await refused({ root_task_id: root.id, session_id: 999 })).toBe(refusal);
+    expect(await refused({ session_id: spawned })).toBe("pass root_task_id with session_id");
+  } finally {
+    await client.close();
+  }
 });

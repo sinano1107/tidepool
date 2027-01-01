@@ -1,15 +1,17 @@
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import { allowlistRefusalSummary } from "./allowlist-refusals.js";
+import type { InstructionFilesReverted } from "./completion-records.js";
 import type { Db } from "./db.js";
-import { type EventKind, type EventOrigin, type EventRow, type EventRowOf, getEvent, hideCheckoutLocationsIn, isObjectableEntry, isWorkerEvent, latestEventOfTask, listEvents, OBJECTABLE_KINDS, type ObjectableEntry, passedCompletionId, SESSION_WINDOW_KINDS, sessionSpawnOf } from "./events.js";
+import { type EventKind, type EventOrigin, type EventRow, type EventRowOf, getEvent, hideCheckoutLocationsIn, isObjectableEntry, isSpawn, isWorkerEvent, latestEventOfTask, listEvents, OBJECTABLE_KINDS, type ObjectableEntry, passedCompletionId, SESSION_WINDOW_KINDS, sessionSpawnOf, sessionWindow } from "./events.js";
 import { settledByObservation, stillToLand } from "./landing.js";
+import { episodeActionCount, episodeActionsAndNotes, projectionPending } from "./precedent.js";
 import { questionKindOf } from "./question-kind.js";
 import type { CompletionRecord, DecisionRecord, FactRecord, FindingRecord } from "./task-log.js";
-import { logRow } from "./task-log-rows.js";
+import { logRow, sessionNoteRows } from "./task-log-rows.js";
 import { isSettled } from "./task-status.js";
-import { type CommitSubjects, carriesOwnWork, getTask, isLandingQuestion, latestPosedProbe, namedTaskOf, prTitleOf, type QuestionItem, type SessionCutBy, sessionCutShort, type Task } from "./tasks.js";
+import { type CommitSubjects, carriesOwnWork, getTask, isLandingQuestion, latestPosedProbe, namedTaskOf, prTitleOf, type QuestionItem, revertedAfter, type SessionCutBy, sessionCutShort, type Task } from "./tasks.js";
 import { activeTriageSession, type EntryAnnotations, entryAnnotator } from "./triage.js";
-import type { AllowlistRefusalSummary, ObjectionStatus, SettledMark } from "./wire-contract.js";
+import type { AllowlistRefusalSummary, ConversationNote, ConversationSession, ConversationStep, ObjectionStatus, SettledMark } from "./wire-contract.js";
 import { buildWorkspaceResolver, commitSubjects, type WorkspaceConfig } from "./workspace.js";
 
 /** 会話の読みが使う依存。`workspace` と `resolveWorkspace` は commit の題を読む場所の解決。 */
@@ -18,8 +20,8 @@ export type ConversationReadDeps = { db: Db; workspace?: WorkspaceConfig; resolv
 /** 着地の結果。`nothing_to_land` のほかは `LandingState` の語。 */
 type LandingResult = "merged" | "merge_observed" | "close_observed" | "nothing_to_land" | "landed" | "dropped" | "workspace_deleted" | "branch_lost";
 
-/** 完了に、読む時に添える欄。`commits` はその完了までに task のブランチに載った commit の題で、work だけ —— null は読めなかった。 */
-type CompletionMarks = { passed_completion: boolean; allowlist_refusals: AllowlistRefusalSummary | null; commits?: string[] | null };
+/** 完了に、読む時に添える欄。`instruction_files_reverted_by_board` は、盤面がその完了の後に戻した指示の file(ADR 0466 決定9)。`commits` はその完了までに task のブランチに載った commit の題で、work だけ —— null は読めなかった。 */
+type CompletionMarks = { passed_completion: boolean; allowlist_refusals: AllowlistRefusalSummary | null; commits?: string[] | null; instruction_files_reverted_by_board?: InstructionFilesReverted };
 
 /** 異議を打てる1件(ADR 0552 決定12): 作業記録の決定・指摘・完了と、1行のまま残る行。`line` は盤面の告知・続行の判断・人間が分解した理由・まだ移って
  *  いない種類の行。 */
@@ -35,14 +37,18 @@ type ObjectableContent = Omit<EntryAnnotations, "objections"> & { objections: Ar
 /** 読むだけの1件(ADR 0552 決定9): 判明、質問と回答、着地の結果・取りやめ・途中で終わった session を言う盤面の行。 */
 type ReadOnlyContent =
   | ({ kind: "fact" } & Omit<FactRecord, "name"> & Pick<EntryAnnotations, "worker_spawned_event_id">)
-  | ({ kind: "question"; title: string; context: string; items: QuestionItem[]; status: Task["status"] } & SettledMark)
+  /** `worker_spawned_event_id` は質問を出した session。盤面が出した質問では null。 */
+  | ({ kind: "question"; title: string; context: string; items: QuestionItem[]; status: Task["status"]; worker_spawned_event_id: number | null } & SettledMark)
   | { kind: "answer"; answers: string[]; comment?: string }
   | { kind: "landing"; result: LandingResult; pr_number?: number }
   | { kind: "cancelled"; reason: string | null; question_id?: string }
   | { kind: "session_ended"; by: SessionCutBy; reason?: string; worker_spawned_event_id: number };
 
+/** 記録が指すメモを、id だけでなく本文ごと持つ形。 */
+type WithNotes<Content> = Content extends unknown ? Omit<Content, "notes"> & { notes?: ConversationNote[] } : never;
+
 /** 会話の1件 —— ADR 0552 決定4 の発言の元の記録。`id` は event の id。`unread` は `unreadEntries` の答えで、読むだけの1件はいつも偽。 */
-export type ConversationEntry = { id: number; created_at: string; task_id: string; actor_id: string; unread: boolean } & (ObjectableContent | ReadOnlyContent);
+export type ConversationEntry = { id: number; created_at: string; task_id: string; actor_id: string; unread: boolean } & WithNotes<ObjectableContent | ReadOnlyContent>;
 
 /** 着地の判断待ち(人間が答える着地の question が開いている)、終了(もう進まない)、進行中(残り全部)。一覧の並びの順(ADR 0552 決定3)。 */
 const STATES = ["landing_decision", "ended", "in_progress"] as const;
@@ -249,6 +255,12 @@ function commitsUpTo(task: Task, events: readonly EventRow[], completed: EventRo
   return read.includes(null) ? null : read.flatMap((titles) => titles!.split("\n").filter(Boolean));
 }
 
+/** worker が親 `parentId` の session で出した質問の、その session。登録の記録は質問の task のものなので、親の記録の窓で引く。会話に居ない受験者の session は言わない。 */
+function raisingSession(db: Db, registered: EventRow, parentId: string | null): number | null {
+  if (!isWorkerEvent(registered) || parentId === null || getTask(db, parentId)!.interview_target_id !== null) return null;
+  return sessionSpawnOf(listEvents(db, parentId), { ...registered, task_id: parentId })?.id ?? null;
+}
+
 /** event が会話に出す、読むだけの1件。出ないものは undefined。`events` は同じ task の event。 */
 function readOnlyContent(db: Db, task: Task, event: EventRow, events: () => readonly EventRow[]): ReadOnlyContent | undefined {
   const { payload } = event;
@@ -259,7 +271,7 @@ function readOnlyContent(db: Db, task: Task, event: EventRow, events: () => read
     }
     case "task_registered":
       if (task.type !== "question") return undefined;
-      return { kind: "question", title: task.title, context: task.purpose, items: task.question_items ?? [], status: task.status, settled_by_observation: settledByObservation(db, task) };
+      return { kind: "question", title: task.title, context: task.purpose, items: task.question_items ?? [], status: task.status, settled_by_observation: settledByObservation(db, task), worker_spawned_event_id: raisingSession(db, event, task.parent_id) };
     case "question_answered":
       return { kind: "answer", answers: payload.answers.map(({ answer }) => answer), ...(payload.comment !== undefined && { comment: payload.comment }) };
     case "task_cancelled_directly":
@@ -292,8 +304,41 @@ function objectionStatuses(db: Db, tasks: readonly Task[], events: readonly Even
     sessionId === open ? "awaiting_commit" : repaired.has(bundle(entryId, sessionId)) ? "handed_to_repair" : "no_repair";
 }
 
+/** session 1つと、そのメモ。`events` は同じ task の event。 */
+function sessionWithNotes(db: Db, events: readonly EventRow[], spawned: EventRowOf<"worker_spawned">): { session: ConversationSession; notes: ConversationNote[] } {
+  const { exited, neverRan, hasNextSpawn, inSession } = sessionWindow(events, spawned);
+  const notes = sessionNoteRows({ events, inSession }).map(({ id, note }, i) => ({ id, number: i + 1, note, worker_spawned_event_id: spawned.id }));
+  const episode = episodeActionCount(db, spawned.id);
+  const ending = (!exited && !neverRan && !hasNextSpawn) || projectionPending(db, spawned.id);
+  const { provider, model, effort } = spawned.payload;
+  return {
+    session: {
+      id: spawned.id, task_id: spawned.task_id!, agent: spawned.actor_id, started_at: spawned.created_at, provider, model, effort, notes: notes.length,
+      operations: !episode ? { missing: ending ? "not_yet" : "no_list" } : episode.unrecognizedFormat ? { missing: "unreadable" } : { count: episode.count, cut: episode.cut },
+    },
+    notes,
+  };
+}
+
+/** メモを、書いた呼び出しの所に、ほかの操作と並べる。位置の分からないメモは前のメモの所に(無ければ次のメモの所に)残す —— 切れた記録の最後のメモより後なら、
+ *  切れた先で書かれている。 */
+function interleave(db: Db, session: ConversationSession, notes: readonly ConversationNote[]): ConversationStep[] {
+  // 読めない記録では、台帳からだけ読めた操作があっても並べない —— 一覧が無いと言う `operations` と食い違う
+  const { actions, notes: placed } = "count" in session.operations ? episodeActionsAndNotes(db, session.id) : { actions: [], notes: new Map<number, number>() };
+  const cut = "count" in session.operations && session.operations.cut;
+  const wroteNote = new Set(placed.values());
+  const lastPlaced = notes.map(({ id }) => placed.has(id)).lastIndexOf(true);
+  let at = placed.get(notes.find(({ id }) => placed.has(id))?.id ?? -1) ?? 0;
+  const before = new Map<number, ConversationStep[]>();
+  notes.forEach(({ id, number, note }, i) => {
+    at = Math.max(at, placed.get(id) ?? (i > lastPlaced && cut ? actions.length : at));
+    before.set(at, [...(before.get(at) ?? []), { kind: "note", id, number, note }]);
+  });
+  return [...actions.flatMap(({ index, tool, args, failed }): ConversationStep[] => [...(before.get(index) ?? []), ...(wroteNote.has(index) ? [] : [{ kind: "operation" as const, index, tool, args, failed }])]), ...(before.get(actions.length) ?? [])];
+}
+
 /** task 1つの記録 `events` のうち、会話に出るもの。 */
-function taskEntries(db: Db, task: Task, events: readonly EventRow[], annotate: ReturnType<typeof entryAnnotator>, subjects: CommitSubjects, statusOf: ReturnType<typeof objectionStatuses>, unread: ReadonlySet<number>): ConversationEntry[] {
+function taskEntries(db: Db, task: Task, events: readonly EventRow[], annotate: ReturnType<typeof entryAnnotator>, subjects: CommitSubjects, statusOf: ReturnType<typeof objectionStatuses>, unread: ReadonlySet<number>, noteOf: ReadonlyMap<number, ConversationNote>): ConversationEntry[] {
   const passed = passedCompletionId(db, task);
 
   const objectable = (entry: ObjectableEntry): ObjectableContent => {
@@ -302,11 +347,13 @@ function taskEntries(db: Db, task: Task, events: readonly EventRow[], annotate: 
     const annotated = annotate(entry);
     const annotations = { ...annotated, objections: annotated.objections.map((objection) => ({ ...objection, status: statusOf(entry.id, objection.session_id) })) };
     if (payload.kind === "completion_reported") {
+      const reverted = revertedAfter(events, entry);
       return {
         kind: "completion",
         ...(row as CompletionRecord | { line: string }),
         ...annotations,
         passed_completion: entry.id === passed,
+        ...(reverted && { instruction_files_reverted_by_board: reverted }),
         // ADR 0490 決定5: 完了の行は、その task の全 session の許可リストの拒否を載せる
         allowlist_refusals: allowlistRefusalSummary(db, task.id),
         ...(task.type === "work" && { commits: commitsUpTo(task, events, entry, subjects) }),
@@ -321,7 +368,9 @@ function taskEntries(db: Db, task: Task, events: readonly EventRow[], annotate: 
 
   return events.flatMap((event): ConversationEntry[] => {
     const content = isObjectableEntry(event) ? objectable(event) : readOnlyContent(db, task, event, () => events);
-    return content ? [{ id: event.id, created_at: event.created_at, task_id: task.id, actor_id: event.actor_id, unread: unread.has(event.id), ...content }] : [];
+    if (!content) return [];
+    const notes = "notes" in content && content.notes?.flatMap((id) => noteOf.get(id) ?? []);
+    return [{ id: event.id, created_at: event.created_at, task_id: task.id, actor_id: event.actor_id, unread: unread.has(event.id), ...content, ...(notes && { notes }) } as ConversationEntry];
   });
 }
 
@@ -330,6 +379,8 @@ const titleOf = (db: Db, task: Task): string => (task.type === "interview" ? lat
 
 /** どの会話にも居ない id を渡されたときに、2つの口が断る文。 */
 export const noConversation = (taskId: string): string => `no conversation holds task ${taskId}`;
+/** 会話に居ない session の id を渡されたときに、2つの口が断る文。 */
+export const noConversationSession = (taskId: string, session: number | string): string => `no session ${session} in the conversation that holds task ${taskId}`;
 
 /** 1つの会話の中身を書かれた順に(ADR 0552 決定1・9・12)。`taskId` は会話に居るどの task でもよい。どの会話にも居なければ undefined。同期で、何も書かない。 */
 export function readConversation(deps: ConversationReadDeps, taskId: string) {
@@ -347,6 +398,8 @@ export function readConversation(deps: ConversationReadDeps, taskId: string) {
   const all = logs.flatMap(({ events }) => events);
   const annotate = entryAnnotator(db, all.filter(({ kind }) => SESSION_WINDOW_KINDS.includes(kind)), all.filter(isObjectableEntry).map(({ id }) => id));
   const statusOf = objectionStatuses(db, tasks, all);
+  const sessions = logs.flatMap(({ events }) => events.filter(isSpawn).map((spawned) => sessionWithNotes(db, events, spawned))).sort((a, b) => a.session.id - b.session.id);
+  const noteOf = new Map(sessions.flatMap(({ notes }) => notes.map((note) => [note.id, note])));
   const placed = db.prepare("SELECT id, origin_task_id FROM tasks WHERE origin_task_id IS NOT NULL ORDER BY rowid").all() as Array<{ id: string; origin_task_id: string }>;
   const nameOf = (id: string) => titleOf(db, getTask(db, id)!);
   return hideCheckoutLocationsIn(db, tasks.map(({ id }) => id), {
@@ -356,6 +409,22 @@ export function readConversation(deps: ConversationReadDeps, taskId: string) {
     placed_roots: placed.flatMap(({ id, origin_task_id }) => (roots.get(origin_task_id) === rootId ? [{ id, title: nameOf(id), placed_by: origin_task_id }] : [])),
     /** 行の `task_id` が名指す task。質問は行が自分の題を持ち、受験者は行を持たない。 */
     tasks: tasks.flatMap((task) => (task.type === "question" || task.interview_target_id !== null ? [] : [{ id: task.id, title: prTitleOf(db, task), type: task.type, status: task.status }])),
-    entries: logs.flatMap(({ task, events }) => taskEntries(db, task, events, annotate, subjects, statusOf, unread)).sort((a, b) => a.id - b.id),
+    /** 走り始めた順。1度も走らなかった session も入る —— 後から抜ければ、並びで決まる画面の色が変わる。 */
+    sessions: sessions.map(({ session }) => session),
+    entries: logs.flatMap(({ task, events }) => taskEntries(db, task, events, annotate, subjects, statusOf, unread, noteOf)).sort((a, b) => a.id - b.id),
   });
+}
+
+/** 会話の session 1つの経緯(ADR 0552 決定7): `readConversation` の `sessions` の1つと、そのメモと操作を起きた順に。`taskId` の会話に居る session でなければ undefined。
+ *  同期で、何も書かない。 */
+export function readConversationSession({ db }: Pick<ConversationReadDeps, "db">, taskId: string, sessionId: number): (ConversationSession & { steps: ConversationStep[] }) | undefined {
+  const roots = conversationRoots(db);
+  const spawned = getEvent(db, sessionId);
+  const root = roots.get(taskId);
+  // ADR 0268 決定1: 受験者の session は出さない
+  if (root === undefined || !spawned || !isSpawn(spawned) || roots.get(spawned.task_id!) !== root || getTask(db, spawned.task_id!)!.interview_target_id !== null) return undefined;
+  const { session, notes } = sessionWithNotes(db, listEvents(db, spawned.task_id!), spawned);
+  const shown = hideCheckoutLocationsIn(db, [...roots].flatMap(([id, of]) => (of === root ? [id] : [])), { session, notes });
+  // 操作の引数は worker が書いたデータで、ADR 0485 決定3 が伏せるのは盤面が組む文の在り処である
+  return { ...shown.session, steps: interleave(db, session, shown.notes) };
 }
