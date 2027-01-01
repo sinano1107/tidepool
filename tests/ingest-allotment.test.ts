@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -427,7 +427,7 @@ it.each([
 /** 解放を記録した後の ref の比較だけを、disk の満杯で落とす。返り値で戻す。 */
 async function fillDiskAtTheComparison(workspace: { path: string }): Promise<() => void> {
   const path = process.env.PATH;
-  await shimGit({ fails: ["symbolic-ref -q HEAD", "fatal: write error: No space left on device", realpathSync(workspace.path)] });
+  await shimGit({ fails: ["symbolic-ref -q HEAD", "fatal: write error: No space left on device", workspace.path] });
   return () => { process.env.PATH = path; };
 }
 

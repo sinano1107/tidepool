@@ -249,7 +249,7 @@ async function releaseFailingAt(argument: string, stderr: string) {
   const scene = { ...picked, task: completeOnTaskBranch(db, task, "deckhand", NOW) };
   const release = () => releaseWorkspace(db, place, scene.task, NOW, false, undefined, undefined, true);
   const path = process.env.PATH;
-  await shimGit({ fails: [argument, stderr, realpathSync(named.path)] });
+  await shimGit({ fails: [argument, stderr, named.path] });
   const thrown = thrownBy(release);
   process.env.PATH = path;
   return { scene, thrown, release };
@@ -709,13 +709,13 @@ it("失われたタスクブランチの解放が、名前の場所に object �
   loseTaskBranch(db, named, task.id, NOW);
   const path = process.env.PATH;
 
-  await shimGit({ fails: ["cat-file --batch-check", "fatal: bad object", realpathSync(named.path)] });
+  await shimGit({ fails: ["cat-file --batch-check", "fatal: bad object", named.path] });
   thenTakenBack(db, () => {
     releaseWorkspace(db, place, task, NOW);
     expectOwed(scene, "could not tell whether");
   });
   process.env.PATH = path;
-  await shimGit({ fails: ["cat-file --batch-check", "fatal: write error: No space left on device", realpathSync(named.path)] });
+  await shimGit({ fails: ["cat-file --batch-check", "fatal: write error: No space left on device", named.path] });
   releaseWorkspace(db, place, task, NOW);
 
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
