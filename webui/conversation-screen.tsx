@@ -16,7 +16,7 @@ const ENTRY_KIND_COPY = {
 const HANDLING_COPY = { repair: '直す', fixed: '直した', tracked: '別で追う', left: '残す', not_a_problem: '問題でない' } satisfies Record<TpEntryOf<'finding'>['handling'], string>;
 const LANDING_RESULT_COPY = {
   merged: 'merge 済み', merge_observed: '盤面の外で merge 済み', close_observed: 'PR は merge されずに閉じた', nothing_to_land: '着地するものなし', landed: '着地済み',
-  pr_left: 'PR を残して終了', workspace_deleted: 'workspace の登録削除で終了', branch_lost: 'task のブランチを失って終了',
+  dropped: '打ち切り', workspace_deleted: 'workspace の登録削除で終了', branch_lost: 'task のブランチを失って終了',
 } satisfies Record<TpEntryOf<'landing'>['result'], string>;
 const SESSION_CUT_COPY = {
   human: '人間が停止', usage_limit: '使用量の上限', resource: '必要な資源の不足', provider_refusal: 'Provider の拒否', failure: '失敗',

@@ -9,7 +9,7 @@ import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { DeclaredRepoMismatchError, stampTaskRecord, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError, withRememberedRepoCheck } from "../src/workspace.js";
 import { FakeGitHubClient } from "./fakes.js";
-import { blockingRootTree, completedWork, GIT_FIXTURE_TEST_TIMEOUT, git, leaveBaseline, makeLandingWorkspace, shimGit, whenPrepared } from "./harness.js";
+import { blockingRootTree, completedWork, DROPPED_ROOT, GIT_FIXTURE_TEST_TIMEOUT, git, leaveBaseline, makeLandingWorkspace, shimGit, whenPrepared } from "./harness.js";
 import { attachUnsettledChild, convergeOn, finish, forkHead, landingWork, openBoard, openPushedPr, promotionFailures, pushOutsideBoard } from "./landing-fixture.js";
 
 // What the landing's reads answer when they fail, for the families no other test covers (ADR 0522 決定6). This pins today's behaviour:
@@ -45,22 +45,22 @@ function failingOnceArmed(db: Db, workspace: WorkspaceConfig, failure: Error): {
   };
 }
 
-/** A child under a root that blocks it: the root's PR was closed outside the board, or a human ended its landing. */
+/** A child under a root that blocks it: the root's PR was closed outside the board, or a human dropped it. */
 async function strandedChild(name: string, ended: boolean) {
   const { db, workspace, root, repairs } = await blockingRootTree(name, { closed: !ended });
   onTestFinished(() => void db.close());
   if (ended) {
     db.prepare("UPDATE tasks SET pr_number = 1 WHERE id = ?").run(root.id);
-    appendEvent(db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "landing_ended_pr_left", question_ids: [] }, at: new Date() });
+    appendEvent(db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: DROPPED_ROOT, at: new Date() });
   }
   const child = repairs.find(({ type }) => type === "work")!;
-  const block = { task_id: root.id, pr_number: 1, kind: ended ? "landing_ended" : "pr_closed" };
+  const block = { task_id: root.id, pr_number: 1, kind: ended ? "landing_dropped" : "pr_closed" };
   expect(blockingRootOf(db, () => workspace)(child)).toEqual(block);
   return { db, workspace, child, block };
 }
 
 // ADR 0413 決定5 / ADR 0399 決定6
-it.each(named(DRIFT, REGISTRY_STOP, BUG))("%s で workspace を解決できなければ、閉じた PR の根の子は塞がれていないと読み、着地を終えた根の子は塞がれたまま", async (_, failure) => {
+it.each(named(DRIFT, REGISTRY_STOP, BUG))("%s で workspace を解決できなければ、閉じた PR の根の子は塞がれていないと読み、打ち切った根の子は塞がれたまま", async (_, failure) => {
   const resolve = () => { throw failure; };
   const closed = await strandedChild("blocking-root-unresolved-closed", false);
   const ended = await strandedChild("blocking-root-unresolved-ended", true);
@@ -72,7 +72,7 @@ it.each(named(DRIFT, REGISTRY_STOP, BUG))("%s で workspace を解決できな�
 it.each([
   ["git の道具の失敗", "fatal: the object store cannot be read"],
   ["host の失敗", "fatal: write error: No space left on device"],
-])("%sで lineage を読めなければ、閉じた PR の根の子は塞がれていないと読み、着地を終えた根の子は塞がれたまま", async (_, stderr) => {
+])("%sで lineage を読めなければ、閉じた PR の根の子は塞がれていないと読み、打ち切った根の子は塞がれたまま", async (_, stderr) => {
   const closed = await strandedChild("blocking-root-git-closed", false);
   const ended = await strandedChild("blocking-root-git-ended", true);
   await shimGit({ fails: ["rev-list", stderr] });

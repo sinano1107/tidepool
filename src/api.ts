@@ -1244,11 +1244,12 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
         "webui",
         parsed.data.triage,
         parsed.data.amendment,
+        parsed.data.stop_approval,
       );
       sendJson(res, question satisfies WireContract["POST /api/tasks/:id/answer"]);
     } catch (err) {
       if (err instanceof DomainError) {
-        sendJson(res.status(409), { error: err.message });
+        sendJson(res.status(409), (err.details ? { ...err.details, error: err.message } : { error: err.message }) satisfies WireContract["POST /api/tasks/:id/answer 409"]);
         return;
       }
       throw err;

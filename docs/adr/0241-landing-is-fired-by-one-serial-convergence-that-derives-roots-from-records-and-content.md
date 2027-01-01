@@ -1,6 +1,6 @@
 # 着地は入口が撃たず、記録と内容から根を導く1本の収束が撃つ
 
-**Status 追記: 決定3 の「閉じた PR には push しない」は今のまま。閉じた後に残った仕事は question で問い、「新しい PR を開く」と答えた根だけを、収束が新しい PR で運ぶ([ADR 0555](0555-work-left-under-a-root-whose-pr-was-closed-is-asked-about-and-goes-on-in-a-new-pr-or-is-dropped.md) 決定1・3、2027-01-01、issue #5694)。**
+**Status 追記: 決定3 の「閉じた PR には push しない」は今のまま。閉じた後に残った仕事は question で問い、「新しい PR で続ける」と答えた根だけを、収束が新しい PR で運ぶ([ADR 0555](0555-work-left-under-a-root-whose-pr-was-closed-is-asked-about-and-goes-on-in-a-new-pr-or-is-dropped.md) 決定1・3、2027-01-01、issue #5694)。**
 
 **Status 追記: 決定3 の「断念した根には PR の有無によらず撃たない」は、merge を記録した根には当たらない —— 着地を終える記録は内容を運ばないので、断念によらず書く([ADR 0500](0500-a-finished-landing-records-the-tip-that-landed-and-the-board-never-rereads-it-by-content-descendants-outside-that-tip-land-as-their-own-roots.md) 決定9、2026-12-15、issue #4752)。**
 

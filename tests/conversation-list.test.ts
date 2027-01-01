@@ -8,7 +8,7 @@ import type { QuestionKind } from "../src/question-kind.js";
 import { cancelTaskDirectly, listChildren, logDecision, type RegisterTaskInput, recordPrOpened, registerTask, type Task } from "../src/tasks.js";
 import { recordDisplayedEntries } from "../src/triage.js";
 import { fakeHead } from "./fakes.js";
-import { answerQuestionViaWebui, completeOnTaskBranch, failureQuestion, HUMAN_WEBUI, interviewExaminee, markPickedUp, QUIET_EXIT, settleReview, WORKER_SPAWNED } from "./harness.js";
+import { answerQuestionViaWebui, completeOnTaskBranch, DROPPED_ROOT, failureQuestion, HUMAN_WEBUI, interviewExaminee, markPickedUp, QUIET_EXIT, settleReview, WORKER_SPAWNED } from "./harness.js";
 
 // 会話の一覧の状態と並び、未読と既読の位置(ADR 0552 決定2・3・10)。domain 層の釘(ADR 0107)。中身は tests/conversations.test.ts。
 
@@ -116,7 +116,7 @@ it.each<[state: string, situation: string, arrange: (db: Db) => { id: string }, 
     return root;
   }],
   ["ended", "PR が閉じられた根の下で修理が終わった", repairedAfter({ kind: "pr_close_observed", pr_number: 1 })],
-  ["ended", "人間が着地を終えた根の下で修理が終わった", repairedAfter({ kind: "landing_ended_pr_left", question_ids: [] })],
+  ["ended", "人間が打ち切った根の下で修理が終わった", repairedAfter(DROPPED_ROOT)],
   ["ended", "取りやめた根の下に、完了した work がある", (db) => {
     const root = work(db, "x");
     finished(db, "child", root);

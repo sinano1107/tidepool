@@ -4,14 +4,14 @@
 
 ## 決定
 
-1. **完了した根に届いていない内容があるなら、盤面が運んでいるか、question が開いているか、人間が断った記録があるかの、どれかである。** 根の失敗は昇格失敗の question に落ちる([ADR 0403](0403-a-landing-roots-failure-always-reaches-a-human-and-an-unreadable-resource-stops-once-on-its-own-axis.md))が、閉じた PR だけは、収束が失敗と読みながら question にしていなかった。新しい種類は作らず、**昇格失敗の question の理由に「PR が閉じられた」を足す**。
+1. **完了した根に届いていない内容があるなら、盤面が運んでいるか、question が開いているか、GitHub で人間の merge を待っているか(`external` の PR)、人間が届けないと決めた記録があるかの、どれかである。** 根の失敗は昇格失敗の question に落ちる([ADR 0403](0403-a-landing-roots-failure-always-reaches-a-human-and-an-unreadable-resource-stops-once-on-its-own-axis.md))が、閉じた PR だけは、収束が失敗と読みながら question にしていなかった。新しい種類は作らず、**昇格失敗の question の理由に「PR が閉じられた」を足す**。
    ほかの理由と違い、残った仕事 —— 未決着の task(question を除く)か、PR に入っていない完了済みの内容 —— がある時だけ立てる。閉じたと観測した時だけでなく、後から現れた時にも立て、答える前に無くなれば盤面が閉じる。内容を git から読めなければ、読めなかったと書いて立てる。未着手の task は今どおり「閉じた根に塞がれている」として pickup が飛ばし、走っている子は完了できる。
    閉じる判断を問い返すのではない —— 閉じた後に出来上がったものは、閉じた時の判断に含まれていない。
-2. **答えは「新しい PR を開く」と「打ち切る」の2つである。** 前者は昇格失敗の question の `retry` で、この理由では起きることを名前で言う。まだ決めないなら答えない —— 答えるまで何も捨てられず、何も走り出さない。
-3. **「新しい PR を開く」は、根のブランチの今の内容全部を新しい PR で届け、止まっていた task を動かす。** 子のブランチは根から切られているので、閉じた PR の内容も入る。根は同時に1つの PR を持ち、PR の決着はその PR のものとして読む。答えを受けた時に元の PR を読み、merge されていればそれを記録して新しい PR は開かず、開き直されていればその PR を使う。新しい PR もまた閉じられれば、決定1 でもう一度問う。
-4. **新しい PR の merge は、`auto_if_ci_green` の根でも merge question で問う。** 続けるという答えは、一度閉じた内容を見ずに merge してよいという判断ではない。`external` は今どおり GitHub に任せる。
+2. **答えは「新しい PR で続ける」と「打ち切る」の2つである。** 前者は昇格失敗の question の `retry` で、この理由では起きることを名前で言う。まだ決めないなら答えない —— 答えるまで何も捨てられず、何も走り出さない。
+3. **「新しい PR で続ける」は、止まっていた task を動かし、根のブランチの内容全部を新しい PR で届ける。** PR が開くのは、ほかの着地と同じく残った修理とレビューが決着してからである(着地の門、[ADR 0092](0092-landing-waits-for-attached-children-and-the-merge-decision-follows-the-log.md))。残りがある間も答えは受理し、塞ぎはその時に外れる —— PR が開くまで塞いだままだと、残りは PR を待ち、PR は残りを待って、どちらも進まない。 子のブランチは根から切られているので、閉じた PR の内容も入る。根は同時に1つの PR を持ち、PR の決着はその PR のものとして読む。どちらの答えも、受けた時に元の PR を読む。merge されていればそれを記録して question を閉じ、答えは実行せずに merge されたことを伝える。開き直されていれば、続ける答えはその PR を使う。新しい PR もまた閉じられれば、決定1 でもう一度問う。
+4. **続けた根の PR(新しい PR も、開き直された元の PR も)の merge は、`auto_if_ci_green` の根でも merge question で問う。** 続けるという答えは、一度閉じた内容を見ずに merge してよいという判断ではない。`external` は今どおり GitHub に任せる。
 5. **「打ち切る」(`drop this work`)は、残った未決着の task を cancel し、届いていない内容を届けないと決める。** 走っている子は、停止承認を付けた時だけ止めて cancel する。昇格失敗の question の「この根の着地を終える」(`end landing`)も同じ答えになり、名前を揃える。「着地を終えた」は正常に終わった着地も含む語なので、人間が届けないと決めたことには使わない。着地の状態は、閉じた観測より打ち切りを先に言う。
-6. **打ち切りは、後から未決のものが現れれば決定1 でもう一度問われる。** 完了した内容はブランチに残っているので、異議で修理が登録されたら、新しい PR を開いて根ごと再開できる。打ち切りで cancel した task は戻らない。前の答えの時にあったものだけでは問い直さない —— 断った内容を記録して変わったら問い直す仕組み([ADR 0225](0225-abandon-promotion-gives-up-the-content-of-that-moment-and-a-later-change-re-asks.md)・[ADR 0394](0394-a-merge-question-carries-what-it-asks-about-an-answer-executes-only-on-that-and-a-hold-or-abandon-declines-that-through-one-record.md) 決定5)に、後から登録された task を足す。
+6. **打ち切りは、後から未決のものが現れれば決定1 でもう一度問われる。** 完了した内容はブランチに残っているので、異議で修理が登録されたら、新しい PR で根ごと再開できる。打ち切りで cancel した task は戻らない。前の答えの時にあったものだけでは問い直さない —— 断った内容を記録して変わったら問い直す仕組み([ADR 0225](0225-abandon-promotion-gives-up-the-content-of-that-moment-and-a-later-change-re-asks.md)・[ADR 0394](0394-a-merge-question-carries-what-it-asks-about-an-answer-executes-only-on-that-and-a-hold-or-abandon-declines-that-through-one-record.md) 決定5)に、後から登録された task を足す。
 7. **新しい PR を開けない根(記録した repo が今の宣言と食い違うなど)では、「打ち切る」だけを出し、理由を書く。**
 8. **閉じたと記録した PR を走査が読むのは、question が開いている間だけである。** merge されていれば記録し、question を閉じ、残りは自分で根になって着地する。reopen されただけなら何も変えない。読み続けていることは question が示し、答えれば止まる。
 9. **PR が閉じたと観測したら、盤面はその PR の CI 修理子を cancel し、走っていれば session も止める。残った仕事には数えない。** CI 修理子はその PR を緑にするためだけの task で、`hold` の時に止める規則([ADR 0516](0516-a-red-ci-on-the-boards-pr-is-rerun-once-checked-against-main-and-then-repaired-by-the-roots-executor-at-most-twice.md) 決定9)と同じである。数えると、赤い PR を見限って閉じるたびに question が立つ。新しい PR の CI が赤ければ、今の規則で新しく立つ。
@@ -35,4 +35,4 @@
 - 答えない question は triage に残り続ける。頻度がまれなので受け入れる。
 - merge された根の下に残った子を、登録者によらず人間が直接 cancel できるようにすることは、別の issue に分ける。
 - cancel した task を戻せないのは cancel 全体の性質で、ここでは変えない。
-- 閉じた PR と同じブランチから新しい PR を作れることは、本物の GitHub では確かめていない。実装の前に測る。
+- 閉じた PR と同じブランチから新しい PR を作れることは、本物の GitHub の記録で確かめた(#5694)。

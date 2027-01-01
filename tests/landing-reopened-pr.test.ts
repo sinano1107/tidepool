@@ -112,7 +112,7 @@ it("走査が閉じた PR を読む間に別の走査が merge を刻めば、me
   expect(boardEvents(c.db, c.work.id, "pr_merge_observed")).toHaveLength(1);
 });
 
-it("走査が閉じた PR を読む間に人間が根の着地を終えたら、走査は merge の観測を刻まない", async () => {
+it("走査が閉じた PR を読む間に人間が根を打ち切ったら、走査は merge の観測を刻まない", async () => {
   const c = await closedPr("reopened-ended-while-reading");
   registerPrPromotionFailureQuestion(c.db, c.work, "push failed", c.clock.now());
   const [question] = promotionFailures(c.db, c.work.id);
@@ -128,7 +128,7 @@ it("走査が閉じた PR を読む間に人間が根の着地を終えたら、
   const scan = c.landing.tick("outside_merge");
   await window.entered;
   try {
-    await answerPromotion(c.db, c.clock, c.landing, c.workspace, question!, "end landing");
+    await answerPromotion(c.db, c.clock, c.landing, c.workspace, question!, "drop this work");
   } finally {
     window.open();
     await scan;

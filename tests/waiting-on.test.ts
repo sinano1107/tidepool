@@ -10,7 +10,7 @@ import { RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { cancelTaskDirectly, getTask, pickupTask, placeInAnotherWorkspace, type RegisterTaskInput, registerTask, type Task } from "../src/tasks.js";
 import { FakeClock, FakeGitHubClient } from "./fakes.js";
-import { blockingRootTree, commitWork, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, humanDecomposeTaskViaWebui, makeIssueWorkspace, recordTaskBranchCreated, seedTaskBranch } from "./harness.js";
+import { blockingRootTree, commitWork, completeOnTaskBranch, DROPPED_ROOT, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, humanDecomposeTaskViaWebui, makeIssueWorkspace, recordTaskBranchCreated, seedTaskBranch } from "./harness.js";
 import { mergeQuestion, recordPrOpenedOutsideConvergence } from "./landing-fixture.js";
 
 // 待っている相手の一覧(ADR 0528 決定8 / ADR 0543 決定2)。どの行に何が載るかは人間面の読みの seam で言い、2つの口に同じ一覧が出ることは
@@ -341,18 +341,18 @@ it("閉じた根の内容が保護ブランチに届いた後は、下の子は 
   }
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
-it("着地を終えた根と依存の両方を待つ行は、キューでも詳細でも、読むたびに、根を先に両方を並べる。人間担当の行には依存だけが載る(ADR 0543 決定3・9)", async () => {
+it("打ち切った根と依存の両方を待つ行は、キューでも詳細でも、読むたびに、根を先に両方を並べる。人間担当の行には依存だけが載る(ADR 0543 決定3・9)", async () => {
   const root = issueRoot(48);
   recordTaskBranchCreated(db, root.id);
   recordPrOpenedOutsideConvergence(db, completeOnTaskBranch(db, root, "deckhand", clock.now()), 1, clock.now());
   const repair = registerTask(db, { type: "work", title: "repair", ...TEXT, parent_id: root.id }, clock.now(), ...HUMAN_WEBUI);
   const child = issueUnder(repair, 49);
   const byHand = issueRoot(50, { parent_id: repair.id, decompose_reason: "split", assignee: HUMAN_ACTOR_ID });
-  appendEvent(db, { taskId: root.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "landing_ended_pr_left", question_ids: [] }, at: clock.now() });
+  appendEvent(db, { taskId: root.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: DROPPED_ROOT, at: clock.now() });
   for (const number of [49, 50]) github.scriptWaitingOn(number, [blocker(1)]);
 
   const dependency = { kind: "issue", reason: "open", repo: REPO, number: 1, task: null };
-  const waiting_on = [{ kind: "root", reason: "landing_ended", task_id: root.id, pr_number: 1 }, dependency];
+  const waiting_on = [{ kind: "root", reason: "landing_dropped", task_id: root.id, pr_number: 1 }, dependency];
   for (let read = 0; read < 2; read++) {
     expect(await queued(child)).toEqual({ status: "skipped", waiting_on });
     expect(await detail(child)).toEqual({ status: "todo", waiting_on });

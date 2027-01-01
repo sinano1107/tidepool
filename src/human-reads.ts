@@ -139,7 +139,7 @@ function rankOf(waited: WaitedFor): number {
     case "question":
       return NEEDS_HUMAN;
     case "root":
-      return waited.reason === "pr_closed" || waited.reason === "landing_ended" ? NEEDS_HUMAN : PASSES;
+      return waited.reason === "pr_closed" || waited.reason === "landing_dropped" ? NEEDS_HUMAN : PASSES;
     case "mcp_server":
       return waited.reason === "not_configured" ? NEEDS_HUMAN : PASSES;
     case "execution":

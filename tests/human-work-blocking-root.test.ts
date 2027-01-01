@@ -24,11 +24,11 @@ async function reefWithHumanDoors() {
   const deps = (githubAuth?: GitHubAuth) => ({ db, pollNow: () => {}, landing, resolveWorkspace: reef.resolve, github, workspacesDir, githubAuth });
   const humanChild = () =>
     registerTask(db, { type: "work", title: "by hand", purpose: "p", completion_criteria: "c", parent_id: root.id, assignee: HUMAN_ACTOR_ID }, clock.now(), ...HUMAN_WEBUI);
-  /** 人間が R の昇格失敗の question に「end landing」と答える。 */
-  const endLanding = async () => {
+  /** 人間が R の昇格失敗の question に「drop this work」と答える。 */
+  const drop = async () => {
     registerPrPromotionFailureQuestion(db, root, "push rejected", clock.now());
     const question = promotionFailures(db, root.id).find(({ status }) => status === "todo")!;
-    await submitAnswer(deps(), getTask(db, question.id)!, ["end landing"], undefined, () => clock.now(), "webui");
+    await submitAnswer(deps(), getTask(db, question.id)!, ["drop this work"], undefined, () => clock.now(), "webui");
   };
   /** R の PR が GitHub で閉じられ、盤面がそれを観測する。 */
   const closeOutside = async () => {
@@ -51,24 +51,24 @@ async function reefWithHumanDoors() {
     expect(before.workbench).toBe(false);
     expect(openQuarantineQuestion(db, "workspace", "reef")).toBeUndefined();
   };
-  return { ...c, deps, humanChild, endLanding, closeOutside, start, state, expectRefusedUntouched };
+  return { ...c, deps, humanChild, drop, closeOutside, start, state, expectRefusedUntouched };
 }
 
-const endedRefusal = (root: Task) =>
-  `cannot start work: this task's work returns to the branch of task ${root.id}, whose landing was ended with PR #1 left as it was, so it would not land. ` +
+const droppedRefusal = (root: Task) =>
+  `cannot start work: this task's work returns to the branch of task ${root.id}, which a human dropped with PR #1 left as it was, so it would not land. ` +
   "Cancel this task; register the work again if it is still wanted.";
 const closedRefusal = (root: Task) =>
   `cannot start work: this task's work returns to the branch of task ${root.id}, whose PR #1 was closed outside the board, so it would not land. ` +
   "To go on, reopen the PR on GitHub and merge it. The board checks the PR about every ten minutes, so this task can stay blocked for that long after the merge; " +
   "start work again once the board has seen the merge. To stop, cancel this task.";
 
-it("人間が着地を終えた根の下の人間担当の work の start_work は、根と PR と cancel の出口を言って拒まれ、何も書かない", async () => {
+it("人間が打ち切った根の下の人間担当の work の start_work は、根と PR と cancel の出口を言って拒まれ、何も書かない", async () => {
   const c = await reefWithHumanDoors();
+  await c.drop();
   const h = c.humanChild();
-  await c.endLanding();
   const before = c.state(h);
 
-  c.expectRefusedUntouched(h, await c.start(h), endedRefusal(c.root), before);
+  c.expectRefusedUntouched(h, await c.start(h), droppedRefusal(c.root), before);
 });
 
 it("盤面の外で PR が閉じられた根の下の人間担当の work の start_work は、開き直して merge する出口と cancel の出口を言って拒まれ、何も書かない", async () => {
@@ -96,7 +96,7 @@ it("閉じた PR が開き直されて merge され、走査がその merge を�
 it.each([
   ["PR が開いたままの根", false],
   ["PR が merge 済みの根", true],
-] as const)("%s の着地を人間が終え、根のブランチの無い checkout で登録し直した名前でも、根の下に足した人間担当の work の start_work は拒まれ、workspace の Quarantine は立たない", async (_root, merged) => {
+] as const)("%s を人間が打ち切り、根のブランチの無い checkout で登録し直した名前でも、根の下に足した人間担当の work の start_work は拒まれ、workspace の Quarantine は立たない", async (_root, merged) => {
   const c = await reefWithHumanDoors();
   if (merged) {
     await mergeOnGitHub(c.workspace, c.root.id);
@@ -104,12 +104,12 @@ it.each([
     await c.landing.tick("outside_merge");
     expect(landingState(c.db, getTask(c.db, c.root.id)!)).toBe("merge_observed");
   }
-  await c.endLanding();
+  await c.drop();
   await reRegisterOnFreshClone(c);
   const h = c.humanChild();
   const before = c.state(h);
 
-  c.expectRefusedUntouched(h, await c.start(h), endedRefusal(c.root), before);
+  c.expectRefusedUntouched(h, await c.start(h), droppedRefusal(c.root), before);
 });
 
 // 削除の扉は PR の閉じた根の着地も終えるので、記録だけで読む帰り先なし(ADR 0421 決定3)が塞ぎより先に拒む —— 根のブランチが無くても git に届かない

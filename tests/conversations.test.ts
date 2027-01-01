@@ -24,6 +24,7 @@ import {
   answerQuestionViaWebui,
   attributedObjection,
   completeOnTaskBranch,
+  DROPPED_ROOT,
   decomposeTaskViaWorker,
   failureQuestion,
   GIT_FIXTURE_TEST_TIMEOUT,
@@ -190,7 +191,7 @@ it("着地の結果と取りやめが、盤面の行として入る。質問の�
     [{ kind: "local_merge_executed", sha: "s" }, { result: "merged" }],
     [{ kind: "nothing_to_land", base: "main", landed_tip: "t" }, { result: "nothing_to_land" }],
     [{ kind: "landing_finished", pr_number: 1, basis: "content", landed_tip: "t" }, { result: "landed", pr_number: 1 }],
-    [{ kind: "landing_ended_pr_left", question_ids: [] }, { result: "pr_left" }],
+    [DROPPED_ROOT, { result: "dropped" }],
     [{ kind: "landing_ended_workspace_deleted", workspace: "reef" }, { result: "workspace_deleted" }],
     [{ kind: "task_branch_lost", sha: "s" }, { result: "branch_lost" }],
   ];

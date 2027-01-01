@@ -18,7 +18,7 @@ import { reportProviderUsage } from "../src/throttle.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
 import { resolveExecutionWorkspace } from "../src/workspace.js";
 import { FakeClock, FakeContainerRuntime, recordingSpawn } from "./fakes.js";
-import { api, attachChild, completeOnTaskBranch, decomposeTaskViaWorker, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, holdChildren, interviewExaminee, makeWorkspace, managementMcpClient, QUIET_EXIT, queueChild, readFollowingNext, recordTaskBranchCreated, type Tidepool } from "./harness.js";
+import { api, attachChild, completeOnTaskBranch, DROPPED_ROOT, decomposeTaskViaWorker, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, holdChildren, interviewExaminee, makeWorkspace, managementMcpClient, QUIET_EXIT, queueChild, readFollowingNext, recordTaskBranchCreated, type Tidepool } from "./harness.js";
 import { recordPrOpenedOutsideConvergence } from "./landing-fixture.js";
 import { bootWithDefaults, elsewhere, issueBacked, ROW_STOPPED_BY } from "./pickup-input-fixture.js";
 import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
@@ -129,7 +129,7 @@ it("塞ぐ根は、保存された status が todo で人間担当でない行�
   decomposeTaskViaWorker(db, waiting, { reason: "split", children: [{ title: "part", purpose: "p", completion_criteria: "c" }] }, "deckhand", at);
   completeOnTaskBranch(db, finished, "deckhand", at);
   recordPrOpenedOutsideConvergence(db, completeOnTaskBranch(db, root, "deckhand", at), 1, at);
-  appendEvent(db, { taskId: root.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "landing_ended_pr_left", question_ids: [] }, at });
+  appendEvent(db, { taskId: root.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: DROPPED_ROOT, at });
 
   const [held] = decomposeTaskViaWorker(db, asking, { reason: "split", children: [{ title: "held", purpose: "p", completion_criteria: "c" }] }, "deckhand", at);
   failureQuestion(db, asking.id, at);
@@ -139,7 +139,7 @@ it("塞ぐ根は、保存された status が todo で人間担当でない行�
   const inQueue = shown.map((task) => tasks.find(({ id }) => id === task.id));
   const details = await Promise.all(shown.map((task) => single({ db, workspace }, task)));
 
-  const waiting_on = [{ kind: "root", reason: "landing_ended", task_id: root.id, pr_number: 1 }];
+  const waiting_on = [{ kind: "root", reason: "landing_dropped", task_id: root.id, pr_number: 1 }];
   expect(inQueue.map((row) => row && [row.status, row.waiting_on])).toEqual([["skipped", waiting_on], ["blocked", waiting_on], ["held", waiting_on], undefined, ["done", undefined]]);
   expect(details.map((row) => [row.status, row.waiting_on])).toEqual([["todo", waiting_on], ["blocked", waiting_on], ["held", waiting_on], ["todo", undefined], ["done", undefined]]);
 });
@@ -165,7 +165,7 @@ it("行の読みが registry を読めずに立てた盤面全体の停止は、
   const root = refusedWork(db);
   registerTask(db, { type: "work", title: "repair", purpose: "p", completion_criteria: "c", parent_id: root.id }, at, ...HUMAN_WEBUI);
   recordPrOpenedOutsideConvergence(db, completeOnTaskBranch(db, root, "deckhand", at), 1, at);
-  appendEvent(db, { taskId: root.id, actorId: HUMAN_ACTOR_ID, origin: "webui", at, payload: { kind: "landing_ended_pr_left", question_ids: [] } });
+  appendEvent(db, { taskId: root.id, actorId: HUMAN_ACTOR_ID, origin: "webui", at, payload: DROPPED_ROOT });
   const resolveWorkspace = () => {
     throw new RegistryUnreadableError(registerResourceStop(db, "registryUnreadable", null, "the registry is broken", at), { cause: new Error("broken") });
   };

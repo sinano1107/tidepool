@@ -38,13 +38,14 @@ import { type Db, openDb } from "../src/db.js";
 import type { Declarations } from "../src/declarations.js";
 import { DomainError } from "../src/domain-error.js";
 import type { DraftClient } from "../src/draft.js";
-import { appendEvent, type EventKind, type EventOrigin, type EventPayload, type EventRow, getEvent, type Judgment, latestEventOfTask, listEvents, type ReadCheckout } from "../src/events.js";
+import { appendEvent, type EventKind, type EventOrigin, type EventPayload, type EventRow, getEvent, type Judgment, latestEventOfTask, listEvents, type ReadCheckout, type TaskScopedPayload } from "../src/events.js";
 import { applyExecutionSettingsChange, type ExecutionSetting, matchesRowKey, readExecutionSettings } from "../src/execution-setting.js";
 import { GH_CLI_VERSION } from "../src/gh-cli-version.js";
 import type { GitHubClient } from "../src/github.js";
 import { type GitHubAuth, HEAD_REPO_REMOTE, headRepoRecordRef } from "../src/github-auth.js";
 import type { HarnessContainmentCheck } from "../src/harness-containment.js";
 import { IssueContentCache } from "../src/issue-view.js";
+import { registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { recordShadow, type TrackRecord } from "../src/learner.js";
 import { approveMemoryProposal, buildMetaReviewMaterial, completeMemoryReview, currentDeclarations, listMemoryEntries, moveMemoryByMetaReview, recordKnowledge, recordMetaReviewMaterial, routingPrecedents } from "../src/memory.js";
 import { type MetaReviewSubject, registerMetaReview } from "../src/meta-review.js";
@@ -1415,6 +1416,21 @@ export function abandonRepair(db: Db, repair: Task, now: Date): void {
   answerQuestionViaWebui(db, listChildren(db, repair.id)[0]!, ["abandon"], now);
 }
 
+/** setup のみ: 人間が打ち切った根の記録(ADR 0555 決定5)。 */
+export const DROPPED_ROOT: TaskScopedPayload = { kind: "landing_declined", question_id: "promotion-question", tip: null, outside: null, missing_branches: null, closed_question_ids: [], dropped: true };
+
+/** setup のみ: PR #1 の昇格に失敗した done の根の下で、修理 `running` の session が slot で走っている場面。 */
+export async function runningUnderFailedPromotion(t: Tidepool) {
+  const now = t.clock.now();
+  const root = completeTask(t.db, registerTask(t.db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c" }, now, ...HUMAN_WEBUI), WORK_COMPLETION, "deckhand", now, "worker");
+  recordPrOpened(t.db, root, 1, "a".repeat(40), now, undefined, undefined);
+  registerPrPromotionFailureQuestion(t.db, getTask(t.db, root.id)!, "push rejected", now);
+  const question = listBoard(t.db).find((q) => q.question_pending_pr_promotion_task_id === root.id)!;
+  const running = registerTask(t.db, { type: "work", title: "late repair", purpose: "p", completion_criteria: "c", parent_id: root.id }, now, ...HUMAN_WEBUI);
+  await runNow(t, running.id);
+  return { root, question, running };
+}
+
 /** setup のみ: 削除の扉が、到達の記録の無い `taskId` の着地を終えた —— その下の系譜は帰り先を失う(ADR 0421 決定3)。 */
 export function endLandingByWorkspaceDeletion(db: Db, taskId: string, workspace: string, now: Date): void {
   recordTaskBranchCreated(db, taskId);
@@ -1663,7 +1679,8 @@ export async function shimGit(
   writeFileSync(log, "");
   const [from, to] = options.route ?? [];
   const failCwd = options.fails?.[2];
-  const inFailCwd = failCwd === undefined ? "true" : `[ "$PWD" = '${failCwd.replaceAll("'", "'\"'\"'")}' ]`;
+  // `$PWD` は symlink を解いた path で、macOS の tmpdir は symlink の下にある。渡された場所は後で作られることもあるので、呼び出しのたびに解く
+  const inFailCwd = failCwd === undefined ? "true" : `[ "$PWD" = "$(cd '${failCwd.replaceAll("'", "'\"'\"'")}' 2>/dev/null && pwd -P)" ]`;
   const fake = (options.fake ?? []).map((verb) => `*" ${verb} "*`).join("|");
   writeFileSync(
     join(dir, "git"),

@@ -319,10 +319,6 @@ export type EventPayload =
   // protected branch. This is a board-observed fact, not a human decision.
   // ADR 0500 決定1: `landed_tip` は着地した tip —— そのときの根の tip(`base` は保護ブランチの ref 名で commit ではない)
   | { kind: "nothing_to_land"; base: string; landed_tip: string }
-  // ADR 0399 決定5・6: 人間が PR を持ちうる根(番号の無い根も、ADR 0431 決定2)の昇格失敗の question に「end landing」と答えた —— 以後この根は収束の候補に入らず、PR は在れば記録の repo に
-  // 残る(merge も close も刻まない)。question_ids は同じ回答が PR の観測を刻まずに閉じた根の着地の question(merge・他の昇格失敗・local 着地 ——
-  // 失われた ref の give-up と同じ片づけ `retireLandingDecisions` を通るので local 着地の question も閉じる)
-  | { kind: "landing_ended_pr_left"; question_ids: string[] }
   // ADR 0421 決定1・2: 削除の扉が通るとき、その名前の着地が終わっていない完了 task —— PR の有無も根かどうかも問わない —— に1つずつ書く。
   // 以後この task は収束の候補に入らない。PR は GitHub に残り、盤面は merge も close も刻まない
   | { kind: "landing_ended_workspace_deleted"; workspace: string }
@@ -453,7 +449,7 @@ export type EventPayload =
   | { kind: "pair_retired_observed"; retired: PairRetired }
   // ADR 0421 決定1 / ADR 0407 決定2: 削除の扉が着地を終えた task を指す着地の question を回答なしで閉じた —— 閉じた理由を question 自身に刻む
   | { kind: "workspace_deleted_observed"; workspace: string }
-  // ADR 0394 決定5: 断る回答(`pr_merge` と local_merge の hold、abandon promotion)が断った question と、その question が問うた
+  // ADR 0394 決定5: 断る回答(`pr_merge` と local_merge の hold、abandon promotion、ADR 0555 決定5・6 の打ち切り)が断った question と、その question が問うた
   // 内容の写し —— 盤面の部分(tip、書き換えの question では欠けたブランチも)と、`pr_merge` では外の部分。判断は question の decision log に、
   // 断った内容はこの事実として根に残る(ADR 0073 決定2)。何を止め、いつ効かなくなるかは question の種類で読む(決定6)。tip が null は「変わった」
   | {
@@ -462,8 +458,11 @@ export type EventPayload =
       tip: string | null;
       outside: PrMergeQuestionContent["outside"];
       missing_branches: string[] | null;
-      /** ADR 0225 の Status 追記: 断念が回答なしで閉じた、同じ根の他の昇格失敗の question。hold は何も閉じず、欄も無い —— この欄より前の断念の行にも無い。 */
+      /** ADR 0225 の Status 追記: 断念が回答なしで閉じた、同じ根の他の昇格失敗の question。打ち切りは根の着地の question を全部閉じる(`retireLandingDecisions`)。
+       *  hold は何も閉じず、欄も無い —— この欄より前の断念の行にも無い。 */
       closed_question_ids?: string[];
+      /** ADR 0555 決定5: 昇格失敗の question を断った記録のうち、断念でなく打ち切り —— 根の着地は終わり、PR は在れば記録の repo に残る(merge も close も刻まない)。 */
+      dropped?: true;
     }
   // ADR 0289 決定1: ローカル着地の merge 回答が保護ブランチに置いた commit(盤面名義の、第1親が旧値の merge commit か、
   // 取り込みの包む commit —— ADR 0418 決定1)。回答と同じ transaction で根に刻み、収束はこれで根を終わらせる。`pr_merged` のローカルの対

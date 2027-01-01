@@ -14,7 +14,7 @@ import { DomainError } from "../src/domain-error.js";
 import { appendEvent, listEvents, taskDecisionLog } from "../src/events.js";
 import { applyExecutionSettingsChange } from "../src/execution-setting.js";
 import { completeThroughHumanDoor } from "../src/human-verbs.js";
-import { announceBlockingRoot } from "../src/landing.js";
+import { writePrOutcome } from "../src/landing.js";
 import { buildMemoryInjection, defineMemoryBranch, HUMAN_AUTHOR, humanEntryInput, listMemoryEntries, listPrecedents, readMemory, readMemoryEntries, recordBehavior, recordKnowledge, recordMemoryInjection, searchMemory } from "../src/memory.js";
 import { attributeObjections, completeRca, type GatedJudgment, listHaltedRefires, markHaltedRefire, type RetrospectiveCallDeps, refireRetrospectiveCalls } from "../src/retrospective.js";
 import { cancelTaskDirectly, completeTask, getTask, listBoard, listChildren, logDecision, moveTask, pickupTask, recordPrOpened, recordTaskLog, registerTask, type Task } from "../src/tasks.js";
@@ -749,10 +749,7 @@ it("着地の根への告知は worker が走行中でも会話の行に spawn �
   const root = completeTask(db, work, WORK_COMPLETION, "deckhand", at, "worker");
   recordPrOpened(db, root, 42, "f".repeat(40), at, undefined, false);
   registerTask(db, { type: "work", title: "pending follow-up", purpose: "p", completion_criteria: "c", parent_id: root.id }, at, ...HUMAN_WEBUI);
-  db.transaction(() => {
-    appendEvent(db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "pr_close_observed", pr_number: 42 } });
-    announceBlockingRoot(db, root.id, at);
-  })();
+  writePrOutcome(db, root.id, { kind: "pr_close_observed", pr_number: 42 }, at);
   const notice = taskDecisionLog(db, root.id).find((e) => e.payload.kind === "decision_logged")!;
   const priorChildren = new Set(listChildren(db, root.id).map((child) => child.id));
   const session = startTriage(db, at);

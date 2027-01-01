@@ -5,16 +5,16 @@
 // fires onAnswer once every item in the bundle has a pick, same as triage
 // (issue #1233).
 
-// onAnswer(answers, amendment, comment) receives one array entry per item, in
+// onAnswer(answers, amendment, comment, stopApproval) receives one array entry per item, in
 // item order, fired by TpQuestionCard's Submit — a live caller POSTs them
 // straight to /api/tasks/:id/answer.
 // q の形は webui/app.tsx の toQuestionCardShape が作る —— 写しを書かずにそこから引く。
 // onTranslate も同様に実体から引く。
 interface TpSingleQuestionProps {
   q: ReturnType<typeof toQuestionCardShape>;
-  onAnswer: (answers: string[], amendment?: TpAmendment, comment?: string) => Promise<void>;
+  onAnswer: (answers: string[], amendment?: TpAmendment, comment?: string, stopApproval?: string) => Promise<void>;
   /** 拒まれた直前の回答の拒否文 —— カードの中に次の送信まで出す(#3204)。 */
-  refusal: string | null;
+  refusal: TpAnswerRefusal | null;
   onClose: () => void;
   onTranslate?: typeof translateTarget;
   onOpenSettings?: () => void;

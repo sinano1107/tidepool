@@ -797,12 +797,12 @@ export async function deleteWorkspace(
   if (workbenchLeft !== undefined) reasons.push({ code: "human_content_workbench", ...workbenchLeft });
   if (reasons.length > 0) throw new DeletionBlockedError("workspace", input.name, reasons);
   if (input.confirm !== true) {
-    // ADR 0421 決定1: 確認は着地が終わる task を名指す。通すときの集合は transaction の中で読み直す(この一覧と違ってよい)
+    // ADR 0421 決定1: 確認は着地が終わる task を名指す —— 人間がもう打ち切った根の下のものは除く(ADR 0555 決定5)。通すときの集合は transaction の中で読み直す(この一覧と違ってよい)
     const lacking = deps.listPrRootIdsLackingUnpushedContent(input.name);
     throw new DeletionConfirmationRequiredError(
       "workspace",
       input.name,
-      tasksLandingEndsOnDeletion(deps.db, input.name).map(({ id, title, pr_number }) => ({ id, title, pr_number, pr_head_lacks_unpushed_content: lacking.includes(id) })),
+      tasksLandingEndsOnDeletion(deps.db, input.name, { awaited: true }).map(({ id, title, pr_number }) => ({ id, title, pr_number, pr_head_lacks_unpushed_content: lacking.includes(id) })),
     );
   }
   // 作業台は entry と行より先に消す —— 行が先に消えて作業台が残ると、登録の扉(ADR 0401 決定5)は同じ名前の登録し直しを止めず、残った作業台が使い続けられる

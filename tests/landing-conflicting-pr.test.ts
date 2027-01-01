@@ -1591,10 +1591,10 @@ it.each([
   expect(git(c.workspace.path, "merge-base", "--is-ancestor", outside, forkHead(c.workspace, c.work.id))).toBe("");
 });
 
-// ADR 0503 決定3: 断念も「end landing」も作業台を取り込まない —— workspace を解けなくても答えられる
+// ADR 0503 決定3: 断念も「drop this work」も作業台を取り込まない —— workspace を解けなくても答えられる
 it.each([
   ["workspace が registry に無くても", "abandon promotion", "landing_declined", new UnknownWorkspaceError("workspace is not registered")],
-  ["registry を読めなくても", "end landing", "landing_ended_pr_left", new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "the registry does not parse" })],
+  ["registry を読めなくても", "drop this work", "landing_declined", new RegistryUnreadableError({ quarantine: "registryUnreadable", value: null, reason: "the registry does not parse" })],
 ] as const)("%s、追いつきの作業台の question への `%s` は受理される", async (_, answer, recorded, error) => {
   const c = await prOnMovedProtected(`workbench-unresolved-${recorded}`, "external", { assigneeDeps: { agentRegistered: () => false } });
   c.github.scriptMergeable(1, "CONFLICTING");

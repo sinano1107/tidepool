@@ -18,6 +18,7 @@ import {
   commitWork,
   completeAtGate,
   completeOnTaskBranch,
+  DROPPED_ROOT,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HUMAN_WEBUI,
@@ -1033,7 +1034,7 @@ it.each([
 
 it.each([
   ["PR が決着した", { kind: "pr_close_observed", pr_number: 1 }],
-  ["人間が着地を終えた", { kind: "landing_ended_pr_left", question_ids: [] }],
+  ["人間が打ち切った", DROPPED_ROOT],
 ] satisfies Array<[string, EventPayload]>)("%s根は、待ちの記録が残っていても何も運ばない", async (_, payload) => {
   const scene = await prRoot("landing-wait-ended", "external");
   failOnBase(scene);
