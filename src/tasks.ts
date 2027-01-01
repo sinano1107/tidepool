@@ -6908,7 +6908,7 @@ export const carriesOwnWork = (task: Pick<Task, "id" | "type">, payload: EventRo
 
 /** 完了 `completed` の後に盤面が戻した指示の file(ADR 0466 決定9)—— 次の pickup か次の完了より後のものは、この完了の後と数えない。worker が読む history では、
  *  通らなかった完了の行にも付ける(ADR 0466 Status 追記 / ADR 0551 決定5)。 */
-function revertedAfter(events: readonly EventRow[], completed: EventRow): InstructionFilesReverted | undefined {
+export function revertedAfter(events: readonly EventRow[], completed: EventRow): InstructionFilesReverted | undefined {
   const later = events.filter(({ id }) => id > completed.id);
   const end = later.findIndex(({ kind }) => kind === "task_picked_up" || kind === "completion_reported");
   return later.slice(0, end === -1 ? undefined : end).flatMap(({ payload }) => (payload.kind === "instruction_reverted" ? [{ commit: payload.commit, paths: payload.paths }] : [])).at(-1);

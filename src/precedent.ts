@@ -1063,6 +1063,18 @@ export function hasEpisodeOfAnyVersion(db: Db, workerSpawnedEventId: number): bo
   return db.prepare("SELECT 1 FROM episodes WHERE worker_spawned_event_id = ?").get(workerSpawnedEventId) !== undefined;
 }
 
+/** 1 session の行動の数(メモを書いた呼び出しは、メモとして数えるので除く)と、行動列が読めているか。行動を1行ずつは読まない。episode 行が無ければ undefined。 */
+export function episodeActionCount(db: Db, workerSpawnedEventId: number): { count: number; cut: boolean; unrecognizedFormat: boolean } | undefined {
+  const row = db
+    .prepare(
+      `SELECT lines, unrecognized_format, (SELECT COUNT(*) FROM episode_actions WHERE episode_id = episodes.id)
+              - (SELECT COUNT(*) FROM episode_markers WHERE episode_id = episodes.id AND kind = 'note' AND position IS NOT NULL) AS count
+         FROM episodes WHERE worker_spawned_event_id = ? AND extractor_version = ?`,
+    )
+    .get(workerSpawnedEventId, EXTRACTOR_VERSION) as { lines: string; unrecognized_format: number; count: number } | undefined;
+  return row && { count: row.count, cut: (JSON.parse(row.lines) as EpisodeLineStats).cut === true, unrecognizedFormat: row.unrecognized_format === 1 };
+}
+
 /** 1 session の行動列マーカーの種別だけを順に返す(配分評価の入力、ADR 0111
  *  決定4)。episode 行が無ければ null —— 投影前の session を「マーカーが1つも無かった」と混ぜない。上限で切れた記録も null:
  *  数えれば、切れた先の compaction と commit を「無かった」と言う(ADR 0477 決定3)。 */

@@ -21,6 +21,15 @@ export const Fallback = () => (
   </div>
 );
 
+// hue tells apart several runs of one agent; initials go dark on it.
+export const Tinted = () => (
+  <div style={row}>
+    <AgentChip name="tako" icon="🐙" hue={20} />
+    <AgentChip name="tako" icon="🐙" hue={157} />
+    <AgentChip name="reef-crab" hue={295} />
+  </div>
+);
+
 // sm = 20px circle only, md = 26px + name.
 export const Sizes = () => (
   <div style={row}>

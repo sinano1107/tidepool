@@ -5,7 +5,7 @@ import { listTranslationUsage } from "./board-call-usage.js";
 import { quarantineCliAuthFailure } from "./cli-auth.js";
 import { whyInvalidClockTime } from "./clock-time.js";
 import { completionDeclarationOf, prBodyInstructions } from "./completion-declaration.js";
-import { listConversations, noConversation, readConversation } from "./conversations.js";
+import { listConversations, noConversation, noConversationSession, readConversation, readConversationSession } from "./conversations.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import {
   getDisplayLanguage,
@@ -1390,6 +1390,16 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       return;
     }
     sendJson(res, conversation satisfies WireContract["GET /api/conversations/:id"]);
+  });
+
+  router.get("/conversations/:id/sessions/:session", (req, res) => {
+    const { id, session } = req.params;
+    const steps = readConversationSession(deps, id, Number(session));
+    if (!steps) {
+      sendJson(res.status(404), { error: noConversationSession(id, session) });
+      return;
+    }
+    sendJson(res, steps satisfies WireContract["GET /api/conversations/:id/sessions/:session"]);
   });
 
   router.get("/push/vapid-public-key", (_req, res) => {
