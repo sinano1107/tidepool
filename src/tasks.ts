@@ -5691,7 +5691,7 @@ export function runningInCiRepairOf(db: Db, rootId: string): string | undefined 
   return repair && unsettledCancelScope(db, [repair]).find((id) => getTask(db, id)!.status === "in_progress");
 }
 
-/** ADR 0516 決定9: 人間が CI の赤を追うのを止めたので、決着していない CI 修理子(か宛先の question)を盤面の名義で cancel する。走っている task は、
+/** ADR 0516 決定9: CI の赤を追うのを止めたので(`reason`)、決着していない CI 修理子(か宛先の question)を盤面の名義で cancel する。走っている task は、
  *  その session を止める手(`approvedStopTaskId`)の中でだけ cancel できる。 */
 export function cancelCiRepairByBoard(db: Db, repairId: string, reason: CiPursuitStop, now: Date, approvedStopTaskId?: string): void {
   cancelUnsettledSubtree(db, [repairId], BOARD_ACTOR_ID, now, { kind: "task_cancelled", ci_pursuit_stopped: reason }, "board", approvedStopTaskId);

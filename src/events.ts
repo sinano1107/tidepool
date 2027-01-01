@@ -130,8 +130,9 @@ export type TaskCheckoutWriteObservation =
 
 export type HiddenGitignoreObservation = { paths: string[] } | { reason: string };
 
-/** ADR 0516 決定9: what made the board stop pursuing a PR's red CI —— a `hold` answer, or the root's `leave_ci_red`. */
-export type CiPursuitStop = "held" | "leave_ci_red";
+/** ADR 0516 決定9: what made the board stop pursuing a PR's red CI —— a `hold` answer, the root's `leave_ci_red`, or the PR closed
+ *  outside the board (ADR 0555 決定9). */
+export type CiPursuitStop = "held" | "leave_ci_red" | "pr_closed";
 
 /** CI 修理子の印(ADR 0516 決定5): 直す PR と、コードの失敗を読んだ head。登録の event と、宛先を問う question の保留中の子が運ぶ。 */
 export interface CiRepairMark {
@@ -385,8 +386,8 @@ export type EventPayload =
   // 根が「CI の赤を追わない」を持つか(`leave_ci_red`)。question か(`external` なら)PR のコメントと同じ時に根へ刻み、同じ head では倒し直さない ——
   // `leave_ci_red` は、印が外れれば同じ head でも追い直す
   | { kind: "ci_red_fell"; pr_number: number; head: string; failed_checks: string[]; reason: "repaired_red" | "limit" | "leave_ci_red" }
-  // ADR 0516 決定9: 盤面が最後に push した head の赤を追うのを、人間の hold か「CI の赤を追わない」の印で止めた —— 再実行・保護ブランチの待ちと再実行・
-  // 走らせ直しを捨て、`cancelled_task_id` は一緒に cancel した CI 修理子(か宛先の question)。止めた行為と同じ transaction で根へ刻む。
+  // ADR 0516 決定9: 盤面が最後に push した head の赤を追うのを、人間の hold か「CI の赤を追わない」の印か、PR が盤面の外で閉じられたこと(ADR 0555 決定9)で止めた —— 再実行・保護ブランチの待ちと再実行・
+  // 走らせ直しを捨て、`cancelled_task_id` は一緒に cancel した CI 修理子(か宛先の question)。人間が止めた行為とは同じ transaction で根へ刻む。
   // head の CI はもう緑かもしれない —— 撃った再実行の結果を盤面がまだ読んでいなくても、再実行で緑になったと読んだ後でも刻む
   | { kind: "ci_pursuit_stopped"; pr_number: number; head: string; reason: CiPursuitStop; cancelled_task_id?: string }
   // ADR 0227 決定2: 盤面が開いている PR へ修理を push した —— 盤面名義の外向きの行為で、`pr_opened` と並んで
@@ -483,7 +484,7 @@ export type EventPayload =
   | { kind: "task_cancelled"; origin_breach_task_id: string }
   // 盤面の名義の解き手の cancel(`ResolverBoardCancel`)—— 倒れでなく、作業台を開かない
   | ({ kind: "task_cancelled" } & ResolverBoardCancel)
-  // ADR 0516 決定9: 盤面の名義の CI 修理子(と宛先の question、その配下)の cancel —— 人間が CI の赤を追うのを止めた
+  // ADR 0516 決定9: 盤面の名義の CI 修理子(と宛先の question、その配下)の cancel —— CI の赤を追うのを止めた(理由は `CiPursuitStop`)
   | { kind: "task_cancelled"; ci_pursuit_stopped: CiPursuitStop }
   | { kind: "task_cancelled"; resolver_handoff: { question_id: string; tip: string } }
   // issue #130: a human's direct cancel — the second cancel path (GLOSSARY.md's
