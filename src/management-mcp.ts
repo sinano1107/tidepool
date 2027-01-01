@@ -192,8 +192,8 @@ const QUESTION_ANNOTATION_DESCRIPTIONS: Record<keyof ReturnType<typeof questionA
   held_checkout: "on a question the board raised after setting a task checkout's work aside: `held`, whether the board holds this question's task checkout — while it does, the question takes only `discard` or `redo_set_aside`, and neither closes it — and `board`, how many task checkouts the board holds and their total size in bytes as recorded when it took them, `at_least` when a count stopped at its limit; otherwise null",
   allowlist_refusals: "for an escalation, failure or premise-breach question, those of its parent's worker sessions; for a stop-reason question, those of the stopped task: `command` for shell commands and `domain` for network destinations, each present only when some session could be refused that way, with `refused`, each refused text and how many times it was refused, and `unobserved`, true when the board did not observe some session for it; null when none was observed or for any other question",
   recipient: "for a recipient question: `candidates`, the assignees that can take it now with the default agent first as the initial choice, and `description`, what answering with one of them does; answer_question takes one of `candidates` or the item's option, and refuses any other name; otherwise null",
-  falling_roots: "placed roots the cancel option cancels, by id and title, including nested placements",
-  discards: "for a failure or premise-breach question, the done work that holds an artifact on its task branch, as `id` and `title`, which its cancel option discards; otherwise empty",
+  falling_roots: "placed roots the cancel option, or `drop this work` on a PR promotion question, cancels, by id and title, including nested placements",
+  discards: "for a failure or premise-breach question, the done work that holds an artifact on its task branch, as `id` and `title`, which its cancel option discards; for a PR promotion question that offers `drop this work`, the same for the tasks that answer cancels; otherwise empty",
   only_this_target: "true when the question's parent is an Interview examinee: the answer and comment reach only this target of the Interview — tell the human so; otherwise false",
   cancel_may_end_interview: "true when, in addition, the question has a cancel option: if no other target of this Interview is done or still unsettled, the Interview ends too — tell the human so; otherwise false",
   settled_by_observation: { kind: "undecided", issue: 4277 },
@@ -279,8 +279,8 @@ const WAITING_ON_DESCRIPTION =
   "A `remote` entry means that the board gets no answer from the remote `repo`. `issue_read` means it keeps failing to read that repo's issues, and this task reads GitHub at pickup; while one repo cannot be read, tasks that read another wait too. The board tries the failed read again every minute, and the entry goes away once GitHub answers it. " +
   "`workspace_fetch` means it cannot fetch a workspace this task opens. The board checks that remote every minute and fetches again once it answers; when the remote answers but the fetch still fails, the next fetch is ten minutes later. The entry goes away once the board can fetch again. " +
   "`since` is the first failure, `cause` what the latest one said, and `question_id` names the question the board opens after ten minutes of failures, null before that. " +
-  "A `root` entry with `reason` `pr_closed` or `landing_ended` names a finished task above this one (`task_id`) whose branch this task returns to, and its pull request (`pr_number`, null when a human ended the landing before the board recorded one). `pr_closed` means the pull request was closed outside the board; " +
-  "the entry goes away once that branch's content reaches the protected branch, or once the board sees that a human reopened the pull request and merged it. The board checks that pull request about every ten minutes, so the entry can stay for that long after the merge. `landing_ended` means a human ended that landing and left any pull request as it was; merging the pull request may not clear the entry. " +
+  "A `root` entry with `reason` `pr_closed` or `landing_dropped` names a finished task above this one (`task_id`) whose branch this task returns to, and its pull request (`pr_number`, null when a human dropped that task before the board recorded one). `pr_closed` means the pull request was closed outside the board; " +
+  "the entry goes away once that branch's content reaches the protected branch, or once the board sees that a human reopened the pull request and merged it. The board checks that pull request about every ten minutes, so the entry can stay for that long after the merge. `landing_dropped` means a human dropped that task: its work that has not landed will not be delivered, and any pull request was left as it was; merging the pull request may not clear the entry. " +
   "The other two reasons are on a task that resolves a merge conflict with the protected branch. `overlap_landing` names a finished task that changes some of the same files and whose pull request the board merges by itself; " +
   "the entry goes away once that pull request is merged or leaves the auto-merge queue, or once that landing waits for something other than CI and the merge. `overlap_resolver` names (`task_id`) an earlier task that resolves a conflict over some of the same files; the entry goes away once that task ends. " +
   "An `undelivered` entry is finished work that has yet to reach the branch this task starts from. `reason` `below` means the work of a task below this one, and `dependency` the work of a dependency that is already met; " +
@@ -1015,7 +1015,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
   server.registerTool(
     "cancel_task",
     {
-      description: withDefinitions(`Cancel a task and its unsettled descendants. The task must be human-authored, a board-registered root other than a question, a conflict resolver, or a task stranded under a root whose PR was closed outside the board or whose landing a human ended. A running task refuses with its id; after the human explicitly approves stopping it, call again with that id as stop_approval. A running conflict resolver under the task needs no approval: the board stops it and cancels it with the task. ${TASK_ACK_DESCRIPTION} The ack also carries \`discarded\`: the done work (\`id\`, \`title\`) whose artifact on its task branch this cancel discarded — relay it to the human.`, "settled", "conflictResolver"),
+      description: withDefinitions(`Cancel a task and its unsettled descendants. The task must be human-authored, a board-registered root other than a question, a conflict resolver, or a task stranded under a root whose PR was closed outside the board or that a human dropped. A running task refuses with its id; after the human explicitly approves stopping it, call again with that id as stop_approval. A running conflict resolver under the task needs no approval: the board stops it and cancels it with the task. ${TASK_ACK_DESCRIPTION} The ack also carries \`discarded\`: the done work (\`id\`, \`title\`) whose artifact on its task branch this cancel discarded — relay it to the human.`, "settled", "conflictResolver"),
       inputSchema: { task_id: z.string(), reason: requiredTextSchema.optional(), stop_approval: requiredTextSchema.optional() },
     },
     async ({ task_id, reason, stop_approval }) => {
@@ -1316,10 +1316,12 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         "addressee and/or annotations (the whole list, each quote verbatim in its case — see preview_case; an annotation's original needs its " +
         "own original_language) instead of text and originals; a knowledge candidate takes no addressee, and a definition candidate only text, with original_text and original_language. An amended " +
         "memory approval is written as your own approved entry and supersedes the candidate. The answers in the question's needs_comment require a " +
-        "non-blank comment: why for a reject on any proposal or approval question, what is still undecided for a defer on a memory proposal. Every other answer takes an optional comment.", "tier", "exemplar", "interview", "knowledge", "definition"),
+        "non-blank comment: why for a reject on any proposal or approval question, what is still undecided for a defer on a memory proposal. Every other answer takes an optional comment. " +
+        "`drop this work` on a PR promotion question cancels every unsettled task under the root. While one of them is running it refuses with that task's id and changes nothing; " +
+        "after the human explicitly approves stopping it, answer again with that id as stop_approval, which no other answer takes. The comment is recorded as the reason of that stop.", "tier", "settled", "exemplar", "interview", "knowledge", "definition"),
       inputSchema: answerInputSchema.extend({ task_id: z.string() }),
     },
-    async ({ task_id, answers, comment, amendment }) => {
+    async ({ task_id, answers, comment, amendment, stop_approval }) => {
       const task = getTask(deps.db, task_id);
       if (!task) return toolError("task not found");
       try {
@@ -1334,6 +1336,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
             "mcp",
             false,
             amendment,
+            stop_approval,
           ),
         );
       } catch (err) {

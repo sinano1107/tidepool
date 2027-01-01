@@ -249,7 +249,7 @@ it("保護ブランチの先端を読む間に断念と答えれば、受けら�
   expect(asked(pr)).toEqual([["promotion_abandoned", "hold"]]);
 });
 
-it("盤面が gh の merge を撃った後の断念は、着地を終える回答と同じ文で拒まれ、断念の記録を残さない", async () => {
+it("盤面が gh の merge を撃った後の断念は、打ち切る回答と同じ文で拒まれ、断念の記録を残さない", async () => {
   const pr = await queuedWithOpenFailure("abandoned-after-fire");
   const window = awaitWindow();
   holdAfterMerge(pr.github, window.hold);

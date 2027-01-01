@@ -1,7 +1,7 @@
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import type { Db } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { GhCliClient, GhProcessError } from "../src/github.js";
@@ -9,11 +9,11 @@ import { HEAD_REPO_REMOTE } from "../src/github-auth.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import { blockingRootOf, createLanding, type Landing, landingState, registerPrPromotionFailureQuestion, rootPrOutcome, settledByObservation } from "../src/landing.js";
 import { openQuarantineQuestion, registerQuarantine } from "../src/quarantine.js";
-import { getTask, listBoard, nextSlotTask, registerMergeQuestion } from "../src/tasks.js";
+import { cancelTaskDirectly, getTask, listBoard, nextSlotTask, registerMergeQuestion, registerTask } from "../src/tasks.js";
 import { quarantineWorkspace, type WorkspaceConfig } from "../src/workspace.js";
 import { afterCiRead, awaitWindow, FakeGitHubClient, heldInPrepareMerge, holdAfterMerge } from "./fakes.js";
-import { checkoutTaskBranch, commitWork, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, git, MATCHING_GH, makeLandingWorkspace } from "./harness.js";
-import { attachUnsettledChild, boardEvents, commitThroughTaskCheckout, fetchHeldAtToken, finish, giveHeadRepo, landingWork, openBoard, profile, promotionFailures, pushOutsideBoard, pushPrHead, type RegisteredReef, recordPrOpenedOutsideConvergence, reDeclareOutsideDoor, registeredReef, reRegister } from "./landing-fixture.js";
+import { checkoutTaskBranch, commitWork, DROPPED_ROOT, GIT_FIXTURE_TEST_TIMEOUT, git, MATCHING_GH, makeLandingWorkspace } from "./harness.js";
+import { boardEvents, commitThroughTaskCheckout, fetchHeldAtToken, finish, giveHeadRepo, landingWork, openBoard, profile, promotionFailures, pushOutsideBoard, pushPrHead, type RegisteredReef, recordPrOpenedOutsideConvergence, reDeclareOutsideDoor, registeredReef, reRegister } from "./landing-fixture.js";
 import { setWorkspaceEntry } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -155,7 +155,7 @@ const repoReaders = {
 } as const;
 const stoppedReads = Object.keys(openStops).flatMap((stop) => Object.keys(repoReaders).map((reader) => [stop, reader] as [keyof typeof openStops, keyof typeof repoReaders]));
 
-it.each(stoppedReads)("%s が開いていても、%s は食い違った根を問い、「end landing」は受理される", async (stop, reader) => {
+it.each(stoppedReads)("%s が開いていても、%s は食い違った根を問い、「drop this work」は受理される", async (stop, reader) => {
   const { merge, read } = repoReaders[reader];
   const { db, clock, old, moved, root, landing, move, answerFailure } = await reefWithPr(merge);
   await move();
@@ -169,9 +169,9 @@ it.each(stoppedReads)("%s が開いていても、%s は食い違った根を問
   expect(failure?.purpose).toContain(`recorded repo ${old.repo}`);
   expect(failure?.purpose).toContain(`now declares repo ${moved.repo}`);
 
-  await answerFailure("end landing");
+  await answerFailure("drop this work");
 
-  expect(landingState(db, getTask(db, root.id)!)).toBe("pr_left");
+  expect(landingState(db, getTask(db, root.id)!)).toBe("dropped");
   expect(stopQuestions()).toBe(1);
 });
 
@@ -404,8 +404,8 @@ it("merge の回答が執行用 token を待つ間に登録し直すと、取得
   expect(rootPrOutcome(db, root.id)).toBeNull();
 });
 
-// ADR 0399 決定5・6: 止まった PR のある根の出口「この根の着地を終える」(spec #3595 の振る舞い 4)
-/** 着地を終えた根に、収束・両方の tick・無人 merge の観測をもう一度流す —— どれも問い直さず GitHub を撃たない(#3604 のコメント)。 */
+// ADR 0399 決定5・6 / ADR 0555 決定5: 止まった PR のある根の出口「打ち切る」
+/** 打ち切った根に、収束・両方の tick・無人 merge の観測をもう一度流す —— どれも問い直さず GitHub を撃たない(#3604 のコメント)。 */
 async function expectNothingReasked({ db, root, github, landing }: Awaited<ReturnType<typeof reefWithPr>>) {
   const calls = () => [github.stateChecks.length, github.ciChecks.length, github.merged.length, github.pushes.length, github.requests.length];
   const before = calls();
@@ -418,120 +418,92 @@ async function expectNothingReasked({ db, root, github, landing }: Awaited<Retur
   expect(rootPrOutcome(db, root.id)).toBeNull();
 }
 
-it("無人 merge キューで止まった PR のある根は「end landing」で着地を終え、キューから外れ、収束も tick も問い直さない", async () => {
+it("無人 merge キューで止まった PR のある根は「drop this work」で打ち切られ、キューから外れ、収束も tick も問い直さない", async () => {
   const fixture = await reefWithPr("auto_if_ci_green");
   const { db, root, landing, move, answerFailure } = fixture;
   await move();
   await landing.tick("auto_merge");
   // ADR 0399 決定5: 食い違いで止まった PR の根には断念を出さない —— 断念はキューの行を残し、次の tick が同じ食い違いを問い直す
-  expect(promotionFailures(db, root.id).map((task) => task.question_items?.[0]?.options)).toEqual([["retry", "end landing"]]);
+  expect(promotionFailures(db, root.id).map((task) => task.question_items?.[0]?.options)).toEqual([["retry", "drop this work"]]);
 
-  const answered = await answerFailure("end landing");
+  const answered = await answerFailure("drop this work");
 
-  expect(getTask(db, answered.id)?.question_answer).toEqual(["end landing"]);
-  expect(boardEvents(db, root.id, "landing_ended_pr_left")).toEqual([
-    { actor_id: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "landing_ended_pr_left", question_ids: [] } },
+  expect(getTask(db, answered.id)?.question_answer).toEqual(["drop this work"]);
+  expect(boardEvents(db, root.id, "landing_declined")).toEqual([
+    { actor_id: HUMAN_ACTOR_ID, origin: "webui", payload: { ...DROPPED_ROOT, question_id: answered.id } },
   ]);
-  expect(boardEvents(db, root.id, "landing_declined")).toEqual([]);
-  expect(landingState(db, getTask(db, root.id)!)).toBe("pr_left");
+  expect(landingState(db, getTask(db, root.id)!)).toBe("dropped");
   await expectNothingReasked(fixture);
 });
 
-it("merge question で止まった PR のある根は「end landing」で、merge question を PR の観測を刻まずに引退させる", async () => {
+it("merge question で止まった PR のある根は「drop this work」で、merge question を PR の観測を刻まずに引退させる", async () => {
   const fixture = await reefWithPr("escalate");
   const { db, root, landing, move, answerFailure } = fixture;
   await move();
   await landing.tick("outside_merge");
   const merge = listBoard(db).find((task) => task.status === "todo" && task.question_pending_merge_task_id === root.id)!;
 
-  await answerFailure("end landing");
+  await answerFailure("drop this work");
 
   const retired = getTask(db, merge.id)!;
   expect([retired.status, retired.question_answer]).toEqual(["done", null]);
   expect(settledByObservation(db, retired)).toBeNull();
-  expect(boardEvents(db, root.id, "landing_ended_pr_left").map(({ payload }) => payload)).toEqual([{ kind: "landing_ended_pr_left", question_ids: [merge.id] }]);
-  expect(landingState(db, getTask(db, root.id)!)).toBe("pr_left");
+  expect(boardEvents(db, root.id, "landing_declined").map(({ payload }) => payload)).toEqual([expect.objectContaining({ dropped: true, closed_question_ids: [merge.id] })]);
+  expect(landingState(db, getTask(db, root.id)!)).toBe("dropped");
   await expectNothingReasked(fixture);
 });
 
-it("merge 中の印が付いた根への「end landing」は拒まれ、根の着地は終わらない", async () => {
+it("merge 中の印が付いた根への「drop this work」は拒まれ、根の着地は終わらない", async () => {
   const { db, clock, root, landing, answerFailure } = await reefWithPr("auto_if_ci_green");
   registerPrPromotionFailureQuestion(db, root, "push rejected", clock.now());
   const release = landing.takeInFlightMark(root.id)!;
 
-  await expect(answerFailure("end landing")).rejects.toThrow("PR #1 is being merged or pushed to by the board right now");
+  await expect(answerFailure("drop this work")).rejects.toThrow("PR #1 is being merged or pushed to by the board right now");
 
   release();
-  expect(boardEvents(db, root.id, "landing_ended_pr_left")).toEqual([]);
+  expect(boardEvents(db, root.id, "landing_declined")).toEqual([]);
   expect(landingState(db, getTask(db, root.id)!)).toBe("auto_merge_queue");
 });
 
-// ADR 0413 決定2: 人間が着地を終えた根にも、根の下に未決着の子があれば盤面名義の告知を回答と同じ transaction で書く(ADR 0405 決定2)
-const ENDED_NOTICE =
-  "Landing of this task was ended with PR #1 left as it was. Tasks under it that return to its branch will not run " +
-  "— the queue marks them skipped. Cancel them; register the work again if it is still wanted.";
-
-it("根の下に未決着の子があれば、「end landing」の回答は盤面名義の告知を根に1行書き、出口は cancel だけを言う", async () => {
-  const { db, clock, root, answerFailure } = await reefWithPr("auto_if_ci_green");
-  attachUnsettledChild(db, clock, root.id);
-  registerPrPromotionFailureQuestion(db, root, "push rejected", clock.now());
-
-  const answered = await answerFailure("end landing");
-
-  expect(answered).not.toHaveProperty("notice");
-  expect(boardEvents(db, root.id, "decision_logged")).toEqual([
-    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "decision_logged", line: ENDED_NOTICE } },
-  ]);
-});
-
-it("「end landing」の告知が書けなければ回答ごと巻き戻り、根の着地は終わらず question も開いたまま", async () => {
-  const { db, clock, root, answerFailure } = await reefWithPr("auto_if_ci_green");
-  attachUnsettledChild(db, clock, root.id);
-  registerPrPromotionFailureQuestion(db, root, "push rejected", clock.now());
-  failEventInsert(db, "decision_logged");
-
-  await expect(answerFailure("end landing")).rejects.toThrow("decision_logged write failed");
-
-  expect(boardEvents(db, root.id, "landing_ended_pr_left")).toEqual([]);
-  expect(promotionFailures(db, root.id).map((task) => task.status)).toEqual(["todo"]);
-});
-
-it("食い違い以外で止まった PR の根(修理の push が拒まれた)は、断念も着地を終える出口も出す(ADR 0241 決定3 / ADR 0399 決定5)", async () => {
+it("食い違い以外で止まった PR の根(修理の push が拒まれた)は、断念も打ち切る出口も出す(ADR 0241 決定3 / ADR 0399 決定5)", async () => {
   const { db, clock, reef, root, github, landing, answerFailure } = await reefWithPr("escalate");
   await commitThroughTaskCheckout(db, clock, reef.resolve("reef"), root, "repair.txt", "repair\n");
   github.scriptPushFailure(new Error("push rejected"));
 
   await landing.converge();
 
-  expect(promotionFailures(db, root.id).map((task) => task.question_items?.[0]?.options)).toEqual([["retry", "abandon promotion", "end landing"]]);
-  await answerFailure("end landing");
-  expect(landingState(db, getTask(db, root.id)!)).toBe("pr_left");
+  expect(promotionFailures(db, root.id).map((task) => task.question_items?.[0]?.options)).toEqual([["retry", "abandon promotion", "drop this work"]]);
+  await answerFailure("drop this work");
+  expect(landingState(db, getTask(db, root.id)!)).toBe("dropped");
 });
 
-it("同じ根に開いた別の昇格失敗の question も「end landing」の回答が閉じ、記録が名指す", async () => {
+it("同じ根に開いた別の昇格失敗の question も「drop this work」の回答が閉じ、記録が名指す", async () => {
   const { db, clock, root, landing, move, answerFailure } = await reefWithPr("auto_if_ci_green");
   await move();
   await landing.tick("auto_merge");
   registerPrPromotionFailureQuestion(db, root, "push rejected", clock.now());
   const [answering, second] = promotionFailures(db, root.id);
 
-  await answerFailure("end landing");
+  await answerFailure("drop this work");
 
-  expect(getTask(db, answering!.id)?.question_answer).toEqual(["end landing"]);
+  expect(getTask(db, answering!.id)?.question_answer).toEqual(["drop this work"]);
   expect([getTask(db, second!.id)?.status, getTask(db, second!.id)?.question_answer]).toEqual(["done", null]);
-  expect(boardEvents(db, root.id, "landing_ended_pr_left").map(({ payload }) => payload)).toEqual([{ kind: "landing_ended_pr_left", question_ids: [second!.id] }]);
+  expect(boardEvents(db, root.id, "landing_declined").map(({ payload }) => payload)).toEqual([expect.objectContaining({ dropped: true, closed_question_ids: [second!.id] })]);
 });
 
-it("別の checkout で登録し直した名前でも、着地を終えた根の下の子は塞がれて拾われない —— 根のブランチが読めなくても塞ぐ(ADR 0399 決定5・6)", async () => {
+it("別の checkout で登録し直した名前でも、打ち切った後に登録した子は塞がれて拾われず、直接 cancel できる —— 根のブランチが読めなくても塞ぐ(ADR 0399 決定5・6)", async () => {
   const { db, clock, reef, root, landing, move, answerFailure } = await reefWithPr("escalate");
-  const child = attachUnsettledChild(db, clock, root.id);
   await move();
   await landing.tick("outside_merge");
 
-  await answerFailure("end landing");
+  await answerFailure("drop this work");
+  const child = registerTask(db, { type: "work", title: "late", purpose: "p", completion_criteria: "c", parent_id: root.id }, clock.now(), "deckhand", "worker");
 
-  expect(blockingRootOf(db, reef.resolve)(getTask(db, child.id)!)).toEqual({ task_id: root.id, pr_number: 1, kind: "landing_ended" });
+  expect(blockingRootOf(db, reef.resolve)(getTask(db, child.id)!)).toEqual({ task_id: root.id, pr_number: 1, kind: "landing_dropped" });
   expect(nextSlotTask(db, "reef", undefined, undefined, undefined, undefined, blockingRootOf(db, reef.resolve))).toBeUndefined();
+
+  cancelTaskDirectly(db, child, null, clock.now(), { blockingRootOf: blockingRootOf(db, reef.resolve) }, "webui");
+  expect(getTask(db, child.id)!.status).toBe("cancelled");
 });
 
 /** PR の無い根の PR 作成で、`createPullRequest` が宣言を読んで PR を作った後の await(本物では作成の応答待ち)で1回止める盤面。

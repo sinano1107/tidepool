@@ -1018,7 +1018,7 @@ export function answerPromotion(
   landing: ReturnType<typeof createLanding>,
   workspace: WorkspaceConfig | undefined,
   question: { id: string },
-  answer: "retry" | "abandon promotion" | "end landing",
+  answer: "retry" | "abandon promotion" | "drop this work",
   pollNow: () => void = () => {},
 ) {
   return submitAnswer(

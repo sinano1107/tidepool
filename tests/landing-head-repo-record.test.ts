@@ -236,23 +236,23 @@ it("PR の作成に落ちても出元 repo へ push した根は記録を持ち�
   expect(github.requests).toHaveLength(1);
 });
 
-// ADR 0399 決定5・6: 出元 repo の食い違いで止まった PR のある根にも「この根の着地を終える」を出す(#3604 のコメント)
-it("出元 repo の食い違いで止まった PR のある根は「end landing」で着地を終え、下の子は閉じた根の子と同じく塞がれる(ADR 0265 決定6)", async () => {
+// ADR 0399 決定5・6: 出元 repo の食い違いで止まった PR のある根にも「打ち切る」を出す(#3604 のコメント)
+it("出元 repo の食い違いで止まった PR のある根は「drop this work」で打ち切られ、その後の下の子は閉じた根の子と同じく塞がれる(ADR 0265 決定6)", async () => {
   const { db, clock, github, landing, resolve, root } = await prOnReplacedFork("escalate");
   const child = attachUnsettledChild(db, clock, root.id);
   await landing.tick("outside_merge");
   const [failure] = promotionFailures(db, root.id);
-  expect(failure?.question_items?.[0]?.options).toEqual(["retry", "end landing"]);
+  expect(failure?.question_items?.[0]?.options).toEqual(["retry", "drop this work"]);
   expect(blockingRootOf(db, resolve)(child)).toBeNull();
 
-  await submitAnswer({ db, pollNow: () => {}, landing, resolveWorkspace: resolve, github }, getTask(db, failure!.id)!, ["end landing"], undefined, () => clock.now(), "webui");
+  await submitAnswer({ db, pollNow: () => {}, landing, resolveWorkspace: resolve, github }, getTask(db, failure!.id)!, ["drop this work"], undefined, () => clock.now(), "webui");
 
-  expect(landingState(db, getTask(db, root.id)!)).toBe("pr_left");
-  expect(blockingRootOf(db, resolve)(child)).toEqual({ task_id: root.id, pr_number: 1, kind: "landing_ended" });
+  expect(landingState(db, getTask(db, root.id)!)).toBe("dropped");
+  expect(blockingRootOf(db, resolve)(child)).toEqual({ task_id: root.id, pr_number: 1, kind: "landing_dropped" });
   expect(nextSlotTask(db, "lagoon", undefined, undefined, undefined, undefined, blockingRootOf(db, resolve))).toBeUndefined();
 });
 
-it("収束が出元 repo の食い違いで止めた PR の根の question も、断念を出さず retry と「end landing」だけを出す(ADR 0399 決定5)", async () => {
+it("収束が出元 repo の食い違いで止めた PR の根の question も、断念を出さず retry と「drop this work」だけを出す(ADR 0399 決定5)", async () => {
   const { db, clock, landing, resolve, root, setHeadRepo } = await lagoonWithDoneRoot();
   await setHeadRepo("acme/fork");
   await expect(convergeOn(landing, root.id)).resolves.toMatchObject({ prNumber: 1 });
@@ -262,7 +262,7 @@ it("収束が出元 repo の食い違いで止めた PR の根の question も�
   await landing.converge();
 
   expectStoppedNamingBoth(db, root.id);
-  expect(promotionFailures(db, root.id)[0]?.question_items?.[0]?.options).toEqual(["retry", "end landing"]);
+  expect(promotionFailures(db, root.id)[0]?.question_items?.[0]?.options).toEqual(["retry", "drop this work"]);
 });
 
 /** hold した PR #1 を持ち、出元 repo を acme/fork から another/fork へ差し替えた根 —— 収束は食い違いを問うかを、hold した内容と比べて決める。 */
@@ -287,7 +287,7 @@ it("hold した PR の根は、出元 repo を差し替えても内容が hold �
   await landing.converge();
 
   expectStoppedNamingBoth(db, root.id);
-  expect(promotionFailures(db, root.id)[0]?.question_items?.[0]?.options).toEqual(["retry", "end landing"]);
+  expect(promotionFailures(db, root.id)[0]?.question_items?.[0]?.options).toEqual(["retry", "drop this work"]);
 });
 
 // ADR 0419 決定1 / ADR 0545 決定2
@@ -299,7 +299,7 @@ it.each(UNVERIFIED_REFS)("hold した PR の根の食い違いは、ref が%sで
 
   expectStoppedNamingBoth(db, root.id);
   expect(promotionFailures(db, root.id)).toEqual([expect.objectContaining({ question_pr_promotion_repo_mismatch: 1 })]);
-  expect(promotionFailures(db, root.id)[0]?.question_items?.[0]?.options).toEqual(["retry", "end landing"]);
+  expect(promotionFailures(db, root.id)[0]?.question_items?.[0]?.options).toEqual(["retry", "drop this work"]);
   expect(openQuarantineQuestion(db, "workspace", "lagoon")).toBeUndefined();
 });
 
@@ -335,10 +335,10 @@ it("昇格を断念した PR の根は、出元 repo を差し替えても内容
   const [asked, ...rest] = promotionFailures(db, root.id).filter(({ status }) => status === "todo");
   expect(rest).toEqual([]);
   expect(asked?.purpose).toContain("now declares head repo another/fork");
-  expect(asked?.question_items?.[0]?.options).toEqual(["retry", "end landing"]);
+  expect(asked?.question_items?.[0]?.options).toEqual(["retry", "drop this work"]);
 });
 
-it("出元 repo へ push の届いていない根の昇格失敗の question は retry と断念だけを出し、「end landing」を受けない(ADR 0431 決定2)", async () => {
+it("出元 repo へ push の届いていない根の昇格失敗の question は retry と断念だけを出し、「drop this work」を受けない(ADR 0431 決定2)", async () => {
   const { db, clock, github, landing, resolve, root, setHeadRepo } = await lagoonWithDoneRoot();
   await setHeadRepo("acme/fork", { rejecting: true });
   await landing.converge();
@@ -346,10 +346,10 @@ it("出元 repo へ push の届いていない根の昇格失敗の question は
   expect(failure?.question_items?.[0]?.options).toEqual(["retry", "abandon promotion"]);
 
   await expect(
-    submitAnswer({ db, pollNow: () => {}, landing, resolveWorkspace: resolve, github }, getTask(db, failure!.id)!, ["end landing"], undefined, () => clock.now(), "webui"),
+    submitAnswer({ db, pollNow: () => {}, landing, resolveWorkspace: resolve, github }, getTask(db, failure!.id)!, ["drop this work"], undefined, () => clock.now(), "webui"),
   ).rejects.toThrow(DomainError);
 
-  expect(boardEvents(db, root.id, "landing_ended_pr_left")).toEqual([]);
+  expect(boardEvents(db, root.id, "landing_declined")).toEqual([]);
   expect(getTask(db, failure!.id)?.status).toBe("todo");
 });
 
@@ -375,14 +375,14 @@ function answerFailure({ db, clock, landing, resolve, root }: Pick<Awaited<Retur
 
 const failureOptions = (db: Parameters<typeof promotionFailures>[0], rootId: string) => promotionFailures(db, rootId).map((task) => task.question_items?.[0]?.options);
 
-it("PR を作って番号を記録する前に盤面が落ちた根が出元 repo の食い違いで止まると、question は断念を出さず retry と「end landing」だけを出す", async () => {
+it("PR を作って番号を記録する前に盤面が落ちた根が出元 repo の食い違いで止まると、question は断念を出さず retry と「drop this work」だけを出す", async () => {
   const { db, landing, root, setHeadRepo } = await crashedBeforeRecordingPr();
   await setHeadRepo("another/fork");
 
   await landing.converge();
 
   expectStoppedNamingBoth(db, root.id);
-  expect(failureOptions(db, root.id)).toEqual([["retry", "end landing"]]);
+  expect(failureOptions(db, root.id)).toEqual([["retry", "drop this work"]]);
 });
 
 /** 出元 repo acme/fork へ push は届き、PR の作成の要求が失敗と報告された根。`opened` なら GitHub は PR #1 を作っている。 */
@@ -400,10 +400,10 @@ async function creationReportedFailed({ opened = false } = {}) {
   return board;
 }
 
-it("出元 repo へ push した根が食い違い以外の失敗で止まると、PR 番号が無くても question は断念も「end landing」も出す", async () => {
+it("出元 repo へ push した根が食い違い以外の失敗で止まると、PR 番号が無くても question は断念も「drop this work」も出す", async () => {
   const { db, root } = await creationReportedFailed();
 
-  expect(failureOptions(db, root.id)).toEqual([["retry", "abandon promotion", "end landing"]]);
+  expect(failureOptions(db, root.id)).toEqual([["retry", "abandon promotion", "drop this work"]]);
 });
 
 it("PR 番号の無い根の断念は、タスクブランチに開いた PR が見つかれば retry を名指して拒まれ、その retry が PR を記録する", async () => {
@@ -614,20 +614,16 @@ it.each([
   expect(boardEvents(db, root.id, "landing_declined")).toEqual([]);
 });
 
-it("PR 番号の無い根の「end landing」も下の子を塞ぎ、番号の代わりにタスクブランチを名指す告知を書く(ADR 0431 決定4)", async () => {
+it("PR 番号の無い根を打ち切った後の子も塞ぐ(ADR 0431 決定4)", async () => {
   const board = await creationReportedFailed();
   const { db, clock, resolve, root } = board;
+
+  await answerFailure(board, "drop this work");
+
   const child = attachUnsettledChild(db, clock, root.id);
-  expect(blockingRootOf(db, resolve)(child)).toBeNull();
 
-  await answerFailure(board, "end landing");
-
-  expect(landingState(db, getTask(db, root.id)!)).toBe("pr_left");
-  expect(blockingRootOf(db, resolve)(child)).toEqual({ task_id: root.id, pr_number: null, kind: "landing_ended" });
-  const line =
-    `Landing of this task was ended with its branch task/${root.id} left as it was. Tasks under it that return to its branch will not run ` +
-    "— the queue marks them skipped. Cancel them; register the work again if it is still wanted.";
-  expect(boardEvents(db, root.id, "decision_logged").map(({ payload }) => payload)).toEqual([{ kind: "decision_logged", line }]);
+  expect(landingState(db, getTask(db, root.id)!)).toBe("dropped");
+  expect(blockingRootOf(db, resolve)(child)).toEqual({ task_id: root.id, pr_number: null, kind: "landing_dropped" });
 });
 
 async function lagoonWithPurelyLocalDoneRoot() {
