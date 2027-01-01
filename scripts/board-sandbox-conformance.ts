@@ -283,7 +283,7 @@ const rows: Array<[string, () => Promise<Verdict>]> = [
     })],
   ["program_stop lets what a compound command started finish its shutdown", () =>
     inSession(async (session) => {
-      const program = await session.start(`true && node -e "process.on('SIGTERM', () => setTimeout(() => { console.log('closed'); process.exit() }, 300)); setInterval(() => {}, 1000); console.log('up')"`);
+      const program = await session.start(`node -e "process.on('SIGTERM', () => setTimeout(() => { console.log('closed'); process.exit() }, 300)); setInterval(() => {}, 1000); console.log('up')"; true`);
       for (let text = ""; !text.includes("up"); { text } = await sandboxes.output(session.id, program, 0)) await sleep(50);
       await sandboxes.stop(session.id, program);
       return lines((await sandboxes.output(session.id, program, 0)).text.trim(), ["up", "closed"]);

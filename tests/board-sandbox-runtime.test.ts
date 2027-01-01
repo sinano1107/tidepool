@@ -57,9 +57,10 @@ it("runner: 起こしたプログラムは次の要求でも動いていて、�
 });
 
 // 先頭の shell は SIGTERM ですぐ終わる —— その終わりだけを待つと、後ろのサーバーは片付けの途中で殺される
+// 末尾の `; true` が shell を残す —— 最後のコマンドなら、bash は自分をそれに置き換える
 it("runner: 複合コマンドを止めると、起こした子が自分の片付けを終えるまで待つ", async () => {
   const { start, output, showing, stop } = runner();
-  await start(`true && ${node("process.on('SIGTERM', () => setTimeout(() => { console.log('closed'); process.exit(); }, 300)); setInterval(() => {}, 1000); console.log('up')")}`);
+  await start(`${node("process.on('SIGTERM', () => setTimeout(() => { console.log('closed'); process.exit(); }, 300)); setInterval(() => {}, 1000); console.log('up')")}; true`);
   await showing("up");
 
   expect(await stop()).toEqual({ code: null, signal: "SIGTERM" });
@@ -68,7 +69,7 @@ it("runner: 複合コマンドを止めると、起こした子が自分の片�
 
 it("runner: SIGTERM を無視する子は、猶予の後に殺す", async () => {
   const { start, output, showing, stop } = runner({ graceMs: 200 });
-  await start(`true && ${node("process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); console.log(process.pid)")}`);
+  await start(`${node("process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); console.log(process.pid)")}; true`);
   await showing("\n");
   const pid = Number((await output()).text);
 
