@@ -58,7 +58,7 @@ function board() {
     recordKnowledge(db, fixtureMemoryWrites(declared), { scope, path, title, text: `${title}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   /** 束ねが立てた `type` の修理子(最後の1本)—— 記憶の書き込みの行への異議なら memory_repair、判断の行なら work。 */
   const repairChild = (objected: string, type: "work" | "memory_repair" = "memory_repair"): Task => listChildren(db, objected).filter((c) => c.type === type).at(-1)!;
-  /** 決定ログの行に異議を打って triage を閉じ、その異議を材料にした修理 task を返す。 */
+  /** 決定ログの行に異議を打って修理へ渡し、その異議を材料にした修理 task を返す。 */
   const repairOf = (rowId: number, objected: string): Task => {
     raiseObjection(db, rowId, "undo it", at);
     handOverAll(db, at);

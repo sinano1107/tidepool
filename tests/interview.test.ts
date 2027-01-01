@@ -947,7 +947,7 @@ it.each(["直接 cancel", "retry"] as const)("監査が未決着の root の%s�
   expect(getTask(db, audit.id)!.status).toBe("cancelled");
 });
 
-it("監査の判断行への異議を commit すると監査の下に RCA(self / auditor)だけが立ち、修理子は立たない —— 監査の成果は残らない(ADR 0273 決定3)", () => {
+it("監査の判断行への異議を修理へ渡すと監査の下に RCA(self / auditor)だけが立ち、修理子は立たない —— 監査の成果は残らない(ADR 0273 決定3)", () => {
   const { db, root } = registerInterview();
   const audit = poseProbe(db, root, POSE, POSER, new Date(0), "worker", POSED_HEAD);
   audited(db, audit, "accepted");
@@ -1038,7 +1038,7 @@ it("受験者を親にした work と review の登録は扉を問わず拒ま�
   expect(() => registerTask(db, { type: "review", ...CHILD, parent_id: root.id }, new Date(0), ...HUMAN_WEBUI)).toThrow(/root is an Interview/);
 });
 
-/** その task の最後の行への異議を commit して立つ auditor の RCA。 */
+/** その task の最後の行への異議を修理へ渡して立つ auditor の RCA。 */
 function rcaOf(db: Db, taskId: string, at = new Date(1)): Task {
   const entry = taskDecisionLog(db, taskId).at(-1)!.id;
   raiseObjection(db, entry, "the call is wrong", at);
@@ -1163,7 +1163,7 @@ it("開いた memory_repair を持つ root は、最後の受験者を失敗 que
   expect(getTask(db, root.id)!.status).not.toBe("cancelled");
 });
 
-it.each(["出題", "採点"] as const)("root の%sの行への異議を commit すると root の下に RCA(self / auditor)だけが立ち、修理子は立たない —— 帰責 event は今どおり(ADR 0268 決定3)", (line) => {
+it.each(["出題", "採点"] as const)("root の%sの行への異議を修理へ渡すと root の下に RCA(self / auditor)だけが立ち、修理子は立たない —— 帰責 event は今どおり(ADR 0268 決定3)", (line) => {
   const { db, root, children } = scoringRoot();
   if (line === "採点") {
     const scores = children.map((child) => ({ child_id: child.id, verdict: "accepted" as const }));

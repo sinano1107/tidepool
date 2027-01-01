@@ -556,7 +556,7 @@ export function attachUnsettledChild(db: Db, clock: FakeClock, parentId: string)
   );
 }
 
-export function raiseUnbundledObjection(db: Db, clock: FakeClock, taskId: string) {
+export function raiseUnhandedObjection(db: Db, clock: FakeClock, taskId: string) {
   const entryId = appendEvent(db, {
     taskId,
     actorId: "worker",

@@ -510,7 +510,7 @@ it("Interview の root の書き込みへの異議で root の下に立った me
   const author = { activity: "worker_verb" as const, name: "suzumedai" };
   markPickedUp(db, root.id, at, author.name);
   const rootNote = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "tidepool", path: "parser", title: "parser probe note", text: "the parser", source: { commit: "0a46a46" }, author }, "worker", at, root.id);
-  /** `objectedId` の書き込み `written` に異議を打って commit し、束ねが立てた memory_repair でそのエントリを置き換える。 */
+  /** `objectedId` の書き込み `written` に異議を打って修理へ渡し、そこから立った memory_repair でそのエントリを置き換える。 */
   const repairedBy = (objectedId: string, written: { entry_id: number; event_id: number }, title: string) => {
     raiseObjection(db, written.event_id, "rewrite the note", at);
     handOverAll(db, at);

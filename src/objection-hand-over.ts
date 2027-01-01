@@ -3,10 +3,7 @@ import { conversationRoots } from "./conversation-roots.js";
 import type { Db } from "./db.js";
 import { causeMessage } from "./lasting-failures.js";
 import { attributeObjections, type RetrospectiveCallDeps } from "./retrospective.js";
-import { handOverObjections, objectedEntries, unhandedObjections } from "./triage.js";
-
-/** ADR 0552 決定13: 押されなければ、会話の最後の異議からこれだけ経った時に盤面が渡す。 */
-export const HAND_OVER_AFTER = 30 * 60 * 1000;
+import { HAND_OVER_AFTER, handOverObjections, objectedEntries, unhandedObjections } from "./triage.js";
 
 export interface HandOverDeps {
   db: Db;

@@ -37,7 +37,7 @@ const objected = (db: Db, parent: Task, cause: Cause, worker = "deckhand"): numb
   attribute(db, parent.id, entry, cause);
   return entry;
 };
-/** 親の entry ごとの最後の異議群の異議 id —— commit が立てる RCA 子と同じく、1本の RCA 子が覆う異議群は entry ごとに1つ(ADR 0171 決定1)。 */
+/** 親の entry ごとの最後の異議群の異議 id —— 渡した異議から立つ RCA 子と同じく、1本の RCA 子が覆う異議群は entry ごとに1つ(ADR 0171 決定1)。 */
 const material = (db: Db, parentId: string): number[] =>
   [...objectionBundles(db).values()].flatMap((bundles) => (bundles.at(-1)!.task_id === parentId ? bundles.at(-1)!.objection_event_ids : []));
 /** 親のいまの異議群を材料にした RCA 子。 */

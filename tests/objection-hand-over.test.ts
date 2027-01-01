@@ -1,16 +1,17 @@
 import { expect, it, onTestFinished } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
+import { boardHalts } from "../src/board-halt.js";
 import { completionDeclarationOf } from "../src/completion-declaration.js";
 import { amendments } from "../src/conversation-messages.js";
 import { readConversation } from "../src/conversations.js";
 import { type Db, openDb } from "../src/db.js";
 import { currentAttributions } from "../src/events.js";
 import { landingBlock, registerPrPromotionFailureQuestion } from "../src/landing.js";
-import { HAND_OVER_AFTER, type HandOverDeps, handOverConversation, handOverOverdue } from "../src/objection-hand-over.js";
+import { type HandOverDeps, handOverConversation, handOverOverdue } from "../src/objection-hand-over.js";
 import { completeTask, getTask, listChildren, logDecision, openPrPromotionQuestionIds, pickupTask, type RegisterTaskInput, registerTask, type Task } from "../src/tasks.js";
-import { raiseObjection } from "../src/triage.js";
+import { activeTriageSession, closeStaleTriage, closeTriageSessionOnly, commitTriage, HAND_OVER_AFTER, raiseObjection, startTriage, TRIAGE_TIMEOUT } from "../src/triage.js";
 import { FakeAttributionClient, noRetrospectiveCalls } from "./fakes.js";
-import { conversationEntry, HUMAN_WEBUI, markPickedUp, settleReview, WORK_COMPLETION, workCompletion } from "./harness.js";
+import { conversationEntry, decomposeTaskViaWorker, HUMAN_WEBUI, markPickedUp, settleReview, WORK_COMPLETION, workCompletion } from "./harness.js";
 
 // 異議を会話ごとに修理へ渡すこと(ADR 0552 決定8・13)。domain 層の釘(ADR 0107)。何が立つかの束ね方は tests/triage.test.ts、HTTP と時計の配線は
 // tests/objection-hand-over-boundary.test.ts。
@@ -60,16 +61,52 @@ it("渡すのは、その会話の根とその下の task への異議の全部�
   expect([judge.calls.length, polls()]).toEqual([2, 1]);
 });
 
-it("根を名指す、親を持たない質問の行への異議も、その根の会話に入り、着地を止める", async () => {
+it("異議を打っても triage session は開かず、盤面は止まらない。triage の終わり方のどれも、異議を渡さない", () => {
+  const { db, work, says } = board();
+  const entry = says(work("chart the shoals"), "use low water");
+  raiseObjection(db, entry, "use mean water", AT);
+  expect([activeTriageSession(db), boardHalts(db)]).toEqual([undefined, []]);
+
+  for (const end of [() => commitTriage(db, AT), () => closeTriageSessionOnly(db, AT, "commit"), () => closeStaleTriage(db, new Date(AT.getTime() + TRIAGE_TIMEOUT))]) {
+    startTriage(db, AT);
+    end();
+    expect([activeTriageSession(db), statusesOf(db, entry)]).toEqual([undefined, ["awaiting_hand_over"]]);
+  }
+});
+
+it("渡していない異議が止めるのは、異議された task とその祖先の着地だけ。自分で着地する子孫は、祖先や兄弟への異議を待たない", () => {
+  const { db, work, says } = board();
+  const root = work("chart the shoals");
+  // 着地を待つ付帯子でなく、渡していない異議だけが止める形にする
+  const childOf = (parent: Task, title: string) => {
+    decomposeTaskViaWorker(db, parent, { reason: "split", children: [{ title, purpose: "p", completion_criteria: "c" }] }, "deckhand", AT);
+    const child = listChildren(db, parent.id).find((task) => task.title === title)!;
+    markPickedUp(db, child.id, AT, "deckhand");
+    return getTask(db, child.id)!;
+  };
+  const lander = childOf(root, "sound the channel");
+  const below = childOf(lander, "sound the north");
+  const sibling = childOf(root, "paint the buoy");
+  const blocked = () => [root, lander, below, sibling].map((task) => landingBlock(db, task.id));
+
+  raiseObjection(db, says(root, "use low water"), "redo it", AT);
+  expect(blocked()).toEqual([waiting(1), null, null, null]);
+  raiseObjection(db, says(sibling, "use red"), "redo it", AT);
+  expect(blocked()).toEqual([waiting(2), null, null, waiting(1)]);
+  raiseObjection(db, says(below, "sound twice"), "redo it", AT);
+  expect(blocked()).toEqual([waiting(3), waiting(1), waiting(1), waiting(1)]);
+});
+
+it("木の中の task を名指す、親を持たない質問の行への異議も、その根の会話に入り、着地を止める", async () => {
   const { db, deps, work } = board();
   const root = work("chart the shoals");
-  completeTask(db, root, WORK_COMPLETION, "deckhand", AT, "worker");
-  for (const review of listChildren(db, root.id)) settleReview(db, review, "auditor", AT);
-  registerPrPromotionFailureQuestion(db, root, "token expired", AT);
-  const question = getTask(db, openPrPromotionQuestionIds(db, root.id)[0]!)!;
+  decomposeTaskViaWorker(db, root, { reason: "split", children: [{ title: "sound the channel", purpose: "p", completion_criteria: "c" }] }, "deckhand", AT);
+  const [child] = listChildren(db, root.id) as [Task];
+  registerPrPromotionFailureQuestion(db, child, "token expired", AT);
+  const question = getTask(db, openPrPromotionQuestionIds(db, child.id)[0]!)!;
   const notice = logDecision(db, question, "tried again", BOARD_ACTOR_ID, AT, "board");
   raiseObjection(db, notice, "say why", AT);
-  expect(landingBlock(db, root.id)).toEqual(waiting(1));
+  expect([root, child].map(({ id }) => landingBlock(db, id))).toEqual([waiting(1), waiting(1)]);
 
   expect(await handOverConversation(deps, root.id, "webui")).toBe(1);
   expect(landingBlock(db, root.id)).toBeNull();

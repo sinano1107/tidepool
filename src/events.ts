@@ -1309,11 +1309,12 @@ export function objectionBundles(db: Db, entryIds?: number[], upTo = Number.MAX_
   const only = (column: string) => (entryIds ? `AND json_extract(${column}, '$.entry_id') IN (${entryIds.map(() => "?").join(", ")})` : "");
   const params = [upTo, ...(entryIds ?? [])];
   const byHandOver = new Map<string, ObjectionBundle>();
+  // CROSS JOIN が順を固定する —— 任せると、渡した記録ごとに event の全部を読む
   for (const o of db
     .prepare(
       `SELECT o.id, o.task_id, entry.id AS entry_id, entry.origin AS entry_origin, handed.id AS hand_over_id
-         FROM events handed JOIN json_each(handed.payload, '$.objection_event_ids') material JOIN events o ON o.id = material.value
-         JOIN events entry ON entry.id = json_extract(o.payload, '$.entry_id')
+         FROM events handed CROSS JOIN json_each(handed.payload, '$.objection_event_ids') material CROSS JOIN events o ON o.id = material.value
+         CROSS JOIN events entry ON entry.id = json_extract(o.payload, '$.entry_id')
         WHERE handed.kind = 'objections_handed_over' AND handed.id <= ? ${only("o.payload")} ORDER BY o.id`,
     )
     .all(...params) as Array<{ id: number; task_id: string; entry_id: number; entry_origin: EventOrigin; hand_over_id: number }>) {

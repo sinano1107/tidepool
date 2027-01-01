@@ -356,7 +356,7 @@ export interface BootOptions {
    *  default) — integration reviews complete without an annotation. */
   allocationClient?: AllocationClient;
   /** The attribution's Board call seam (issue #574). Absent (the default) —
-   *  every objection bundles as `uncertain`, the pre-#574 shape. */
+   *  every objection is handed over unattributed (ADR 0168). */
   attributionClient?: AttributionClient;
   /** The Behavior candidate drafting Board call seam (issue #617). Absent (the
    *  default) — no candidate is drafted from an attributed objection. */
@@ -2145,7 +2145,7 @@ export function handOverAll(db: Db, at: Date, judgments: Map<number, InitialJudg
   handOverObjections(db, unhandedPairs(db), judgments, at, origin, assigneeDeps);
 }
 
-/** 渡していない異議のある会話の全部で「修理へ渡す」を押し、答えを返す。 */
+/** 渡していない異議のある会話の全部で「修理へ渡す」を押す。 */
 export async function handOver(t: Tidepool) {
   const roots = conversationRoots(t.db);
   const waiting = [...new Set(unhandedObjections(t.db).map(({ task_id }) => roots.get(task_id)!))];
@@ -2892,7 +2892,7 @@ export function driftable(workspace: WorkspaceConfig, ...others: WorkspaceConfig
   return registry;
 }
 
-/** 起草 client つきの盤面で、work(既定 workspace charts)に1行 log → 完了 → 異議まで進める(commit は呼び手)。
+/** 起草 client つきの盤面で、work(既定 workspace charts)に1行 log → 完了 → 異議まで進める(修理へ渡すのは呼び手)。
  *  `registrant` を渡すと agent が登録した task(decompose と同じ登録者の形)。
  *  `allocationClient` を渡すと work に worker session を置き、統合点レビューの完了で配分評価が撃たれる。 */
 export async function objectedForDraft(

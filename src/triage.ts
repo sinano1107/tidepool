@@ -58,6 +58,10 @@ export interface TriageCommitResult {
 /** Leave a session alone this long and the watchdog closes it. */
 export const TRIAGE_TIMEOUT = 30 * 60 * 1000;
 
+/** ADR 0552 決定13: a conversation's objections are handed over to repair by the board this long after the last one, unless the human does it first. */
+export const HAND_OVER_AFTER = 30 * 60 * 1000;
+export const HAND_OVER_AFTER_TEXT = `${HAND_OVER_AFTER / 60_000} minutes`;
+
 /** The one open session, if any — the system is single-human, so at most one
  *  triage session is ever open. */
 export function activeTriageSession(db: Db): TriageSession | undefined {
@@ -238,13 +242,13 @@ function renderObjectionPairs(
   );
 }
 
-/** The objections nobody has handed over to repair yet (ADR 0552 決定13), in the order they were raised. Joined from `tasks`, which is what lets
- *  the event index serve both kinds. */
+/** The objections nobody has handed over to repair yet (ADR 0552 決定13), in the order they were raised. CROSS JOIN makes SQLite
+ *  start from `tasks`, so that the index on (task_id, kind) finds both kinds of event. */
 export function unhandedObjections(db: Db): Array<{ id: number; task_id: string; raised_at: string }> {
   return db
     .prepare(
       `SELECT raised.id, raised.task_id, raised.created_at AS raised_at
-         FROM tasks JOIN events raised ON raised.task_id = tasks.id AND raised.kind = 'objection_raised'
+         FROM tasks CROSS JOIN events raised ON raised.task_id = tasks.id AND raised.kind = 'objection_raised'
         WHERE NOT EXISTS (SELECT 1 FROM events handed, json_each(handed.payload, '$.objection_event_ids') material
                            WHERE handed.task_id = tasks.id AND handed.kind = 'objections_handed_over' AND material.value = raised.id)
         ORDER BY raised.id`,
@@ -379,138 +383,129 @@ export function handOverObjections(
   origin: EventOrigin,
   assigneeDeps: AssigneeDeps,
 ): void {
-  db.transaction(() => handOverPerTask(db, pairs, judgments, now, origin, assigneeDeps))();
-}
-
-function handOverPerTask(
-  db: Db,
-  all: readonly ObjectionPair[],
-  judgments: Map<number, InitialJudgment>,
-  now: Date,
-  origin: EventOrigin,
-  assigneeDeps: AssigneeDeps,
-): void {
   const byTask = new Map<string, ObjectionPair[]>();
-  for (const pair of all) {
+  for (const pair of pairs) {
     byTask.set(pair.entry.task_id, [...(byTask.get(pair.entry.task_id) ?? []), pair]);
   }
-  for (const [taskId, pairs] of byTask) {
-    const objected = getTask(db, taskId);
-    if (!objected) continue;
-    appendEvent(db, {
-      taskId,
-      actorId: origin === "board" ? BOARD_ACTOR_ID : HUMAN_ACTOR_ID,
-      origin,
-      payload: { kind: "objections_handed_over", objection_event_ids: pairs.flatMap((pair) => pair.objection_event_ids).sort((a, b) => a - b) },
-      at: now,
-    });
-    const rcaPairs: ObjectionPair[] = [];
-    const acceptedJudgments = new Map<number, GatedJudgment>();
-    for (const pair of pairs) {
-      // ADR 0437 決定2: 帰責の対象外の行は RCA の門で未帰責として扱わない。
-      if (!isWorkerEvent(pair.entry)) continue;
-      const judgment = judgments.get(pair.entry.id);
-      if (!judgment) {
-        rcaPairs.push(pair);
-        continue;
-      }
-      const { decision_log_through, ...judged } = judgment;
-      acceptedJudgments.set(pair.entry.id, judged);
-      if (RCA_CAUSES.includes(judged.cause)) rcaPairs.push(pair);
-      // 判定の後に log が伸びていなければ、この event の id で切っても判定が読んだ範囲と同じ —— 欄を持たない(#1572)
-      const grown = decision_log_through !== undefined && taskLogRows(db, taskId).at(-1)!.id !== decision_log_through;
+  db.transaction(() => {
+    for (const [taskId, ofTask] of byTask) {
+      const objected = getTask(db, taskId);
+      if (!objected) continue;
       appendEvent(db, {
         taskId,
-        actorId: BOARD_ACTOR_ID,
-        origin: "board",
-        payload: {
-          kind: "objection_attributed",
-          entry_id: pair.entry.id,
-          objection_event_ids: pair.objection_event_ids,
-          ...judged,
-          round: "initial",
-          ...(grown ? { decision_log_through } : {}),
-        },
+        actorId: origin === "board" ? BOARD_ACTOR_ID : HUMAN_ACTOR_ID,
+        origin,
+        payload: { kind: "objections_handed_over", objection_event_ids: ofTask.flatMap((pair) => pair.objection_event_ids).sort((a, b) => a - b) },
         at: now,
       });
-    }
-    const registerRepair = (type: "work" | RepairType, titlePrefix: string, rows: string, group: ObjectionPair[]): void => {
-      // ADR 0459 決定1〜3: 異議の修理もほかの書き込む子と同じ担い手を読む。question の修理は人間が取る(ADR 0237 決定3)。
-      const carrier = objected.type === "question" ? undefined : lineageCarrier(db, objected, type);
-      const assignee = objected.type === "question" ? HUMAN_ACTOR_ID : carrier?.kind === "executor" ? carrier.name : undefined;
-      const pending = {
-        title: `${titlePrefix}: ${objected.title}`,
-        purpose: repairPurpose(renderObjectionPairs(`objections raised against ${rows} of "${objected.title}"`, group, { judgments: acceptedJudgments })),
-        completion_criteria: "every objection direction above is addressed",
-      };
-      const opened_on_event_ids = group.flatMap((p) => p.objection_event_ids);
-      const message = whyAssigneeRefused(assigneeDeps, assignee, type);
-      const reason: RecipientReason | undefined = carrier?.kind === "unexecuted" ? { not_executed: true }
-        : message !== undefined && carrier?.kind === "executor" ? { name: carrier.name, message, from_lineage: true } : undefined;
-      if (reason) {
-        raiseRecipientQuestion(db, objected, { ...pending, objection_repair: { type, opened_on_event_ids } }, reason, HUMAN_ACTOR_ID, now, origin);
-        return;
+      const rcaPairs: ObjectionPair[] = [];
+      const acceptedJudgments = new Map<number, GatedJudgment>();
+      for (const pair of ofTask) {
+        // ADR 0437 決定2: 帰責の対象外の行は RCA の門で未帰責として扱わない。
+        if (!isWorkerEvent(pair.entry)) continue;
+        const judgment = judgments.get(pair.entry.id);
+        if (!judgment) {
+          rcaPairs.push(pair);
+          continue;
+        }
+        const { decision_log_through, ...judged } = judgment;
+        acceptedJudgments.set(pair.entry.id, judged);
+        if (RCA_CAUSES.includes(judged.cause)) rcaPairs.push(pair);
+        // 判定の後に log が伸びていなければ、この event の id で切っても判定が読んだ範囲と同じ —— 欄を持たない(#1572)
+        const grown = decision_log_through !== undefined && taskLogRows(db, taskId).at(-1)!.id !== decision_log_through;
+        appendEvent(db, {
+          taskId,
+          actorId: BOARD_ACTOR_ID,
+          origin: "board",
+          payload: {
+            kind: "objection_attributed",
+            entry_id: pair.entry.id,
+            objection_event_ids: pair.objection_event_ids,
+            ...judged,
+            round: "initial",
+            ...(grown ? { decision_log_through } : {}),
+          },
+          at: now,
+        });
       }
-      registerTask(
-        db,
-        {
-          ...pending,
-          type,
-          parent_id: taskId,
-          assignee,
-          assignee_from_lineage: carrier?.kind === "executor" ? { name: carrier.name, ancestor_id: carrier.ancestor_id } : undefined,
-          opened_on_event_ids,
-        },
-        now,
-        HUMAN_ACTOR_ID,
-        origin,
-      );
-    };
-    // 判断の行の成果はブランチに帰り、記憶の書き込みの行の成果は記憶の店に残る(ADR 0272 決定1・2)。meta-review の型つきの判断の行は
-    // 対象を名指すので主題の修理子に束ねる —— memory は書き込みの行と同じ memory_repair 1本、routing は routing_repair(ADR 0279 決定3・4)
-    const judges = (pair: ObjectionPair, kind: MetaReviewSubject) => pair.entry.payload.kind === "decision_logged" && pair.entry.payload.judgment?.kind === kind;
-    const judgesMemory = (pair: ObjectionPair) => judges(pair, "memory");
-    const memoryRows = pairs.filter((pair) => pair.entry.kind === "memory_written" || judgesMemory(pair));
-    const routingRows = pairs.filter((pair) => judges(pair, "routing"));
-    const decisionRows = pairs.filter((pair) => isDecisionRow(pair.entry));
-    // 判断の行の work の修理子は異議された task の子 —— その子に帰り先が無ければ立てない(ADR 0301 決定3)。
-    if (decisionRows.length > 0 && whyNoReturnDestination(db, taskId) === undefined) {
-      registerRepair("work", "repair", "decisions", decisionRows);
-    }
-    if (memoryRows.length > 0) {
-      const kinds = [...(memoryRows.some((pair) => !judgesMemory(pair)) ? ["memory writes"] : []), ...(memoryRows.some(judgesMemory) ? ["memory judgments"] : [])];
-      registerRepair("memory_repair", "memory repair", kinds.join(" and "), memoryRows);
-    }
-    if (routingRows.length > 0) registerRepair("routing_repair", "routing repair", "routing judgments", routingRows);
-    if (rcaPairs.length === 0) continue;
-    const byActor = new Map<string, ObjectionPair[]>();
-    for (const pair of rcaPairs) {
-      byActor.set(pair.entry.actor_id, [...(byActor.get(pair.entry.actor_id) ?? []), pair]);
-    }
-    for (const [actorId, actorPairs] of byActor) {
+      const registerRepair = (type: "work" | RepairType, titlePrefix: string, rows: string, group: ObjectionPair[]): void => {
+        // ADR 0459 決定1〜3: 異議の修理もほかの書き込む子と同じ担い手を読む。question の修理は人間が取る(ADR 0237 決定3)。
+        const carrier = objected.type === "question" ? undefined : lineageCarrier(db, objected, type);
+        const assignee = objected.type === "question" ? HUMAN_ACTOR_ID : carrier?.kind === "executor" ? carrier.name : undefined;
+        const pending = {
+          title: `${titlePrefix}: ${objected.title}`,
+          purpose: repairPurpose(renderObjectionPairs(`objections raised against ${rows} of "${objected.title}"`, group, { judgments: acceptedJudgments })),
+          completion_criteria: "every objection direction above is addressed",
+        };
+        const opened_on_event_ids = group.flatMap((p) => p.objection_event_ids);
+        const message = whyAssigneeRefused(assigneeDeps, assignee, type);
+        const reason: RecipientReason | undefined = carrier?.kind === "unexecuted" ? { not_executed: true }
+          : message !== undefined && carrier?.kind === "executor" ? { name: carrier.name, message, from_lineage: true } : undefined;
+        if (reason) {
+          raiseRecipientQuestion(db, objected, { ...pending, objection_repair: { type, opened_on_event_ids } }, reason, HUMAN_ACTOR_ID, now, origin);
+          return;
+        }
+        registerTask(
+          db,
+          {
+            ...pending,
+            type,
+            parent_id: taskId,
+            assignee,
+            assignee_from_lineage: carrier?.kind === "executor" ? { name: carrier.name, ancestor_id: carrier.ancestor_id } : undefined,
+            opened_on_event_ids,
+          },
+          now,
+          HUMAN_ACTOR_ID,
+          origin,
+        );
+      };
+      // 判断の行の成果はブランチに帰り、記憶の書き込みの行の成果は記憶の店に残る(ADR 0272 決定1・2)。meta-review の型つきの判断の行は
+      // 対象を名指すので主題の修理子に束ねる —— memory は書き込みの行と同じ memory_repair 1本、routing は routing_repair(ADR 0279 決定3・4)
+      const judges = (pair: ObjectionPair, kind: MetaReviewSubject) => pair.entry.payload.kind === "decision_logged" && pair.entry.payload.judgment?.kind === kind;
+      const judgesMemory = (pair: ObjectionPair) => judges(pair, "memory");
+      const memoryRows = ofTask.filter((pair) => pair.entry.kind === "memory_written" || judgesMemory(pair));
+      const routingRows = ofTask.filter((pair) => judges(pair, "routing"));
+      const decisionRows = ofTask.filter((pair) => isDecisionRow(pair.entry));
+      // 判断の行の work の修理子は異議された task の子 —— その子に帰り先が無ければ立てない(ADR 0301 決定3)。
+      if (decisionRows.length > 0 && whyNoReturnDestination(db, taskId) === undefined) {
+        registerRepair("work", "repair", "decisions", decisionRows);
+      }
+      if (memoryRows.length > 0) {
+        const kinds = [...(memoryRows.some((pair) => !judgesMemory(pair)) ? ["memory writes"] : []), ...(memoryRows.some(judgesMemory) ? ["memory judgments"] : [])];
+        registerRepair("memory_repair", "memory repair", kinds.join(" and "), memoryRows);
+      }
+      if (routingRows.length > 0) registerRepair("routing_repair", "routing repair", "routing judgments", routingRows);
+      if (rcaPairs.length === 0) continue;
+      const byActor = new Map<string, ObjectionPair[]>();
+      for (const pair of rcaPairs) {
+        byActor.set(pair.entry.actor_id, [...(byActor.get(pair.entry.actor_id) ?? []), pair]);
+      }
+      for (const [actorId, actorPairs] of byActor) {
+        registerRcaReview(
+          db,
+          taskId,
+          {
+            title: `rca (self): ${objected.title}`,
+            purpose: renderObjectionPairs(`objections raised against decisions ${actorId} made on "${objected.title}"`, actorPairs, { entryIds: true }),
+            opened_on_event_ids: actorPairs.flatMap((p) => p.objection_event_ids),
+            assignee: actorId,
+          },
+          now,
+        );
+      }
       registerRcaReview(
         db,
         taskId,
         {
-          title: `rca (self): ${objected.title}`,
-          purpose: renderObjectionPairs(`objections raised against decisions ${actorId} made on "${objected.title}"`, actorPairs, { entryIds: true }),
-          opened_on_event_ids: actorPairs.flatMap((p) => p.objection_event_ids),
-          assignee: actorId,
+          title: `rca (auditor): ${objected.title}`,
+          purpose: renderObjectionPairs(`objections raised against decisions of "${objected.title}"`, rcaPairs, { entryIds: true }),
+          opened_on_event_ids: rcaPairs.flatMap((p) => p.objection_event_ids),
         },
         now,
       );
     }
-    registerRcaReview(
-      db,
-      taskId,
-      {
-        title: `rca (auditor): ${objected.title}`,
-        purpose: renderObjectionPairs(`objections raised against decisions of "${objected.title}"`, rcaPairs, { entryIds: true }),
-        opened_on_event_ids: rcaPairs.flatMap((p) => p.objection_event_ids),
-      },
-      now,
-    );
-  }
+  })();
 }
 
 export interface ScratchpadLine {

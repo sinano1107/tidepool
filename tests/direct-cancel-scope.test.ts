@@ -309,8 +309,8 @@ it("carriesHumanWords は承認で実体化した子では false、人間の roo
 
 // cancel の cascade は修理子を倒し、RCA review は残す(ADR 0268 決定4 / ADR 0271 決定3)
 
-/** 人間が登録した work の判断行に異議を打って commit し、修理子と RCA(self / auditor)を付ける。 */
-function objectedAndCommitted(db: Db) {
+/** 人間が登録した work の判断行に異議を打って修理へ渡し、修理子と RCA(self / auditor)を付ける。 */
+function objectedAndHandedOver(db: Db) {
   const parent = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
   markPickedUp(db, parent.id, NOW, "deckhand");
   const entry = logDecision(db, parent, "deckhand's call", "deckhand", NOW, "worker");
@@ -321,10 +321,10 @@ function objectedAndCommitted(db: Db) {
 }
 
 it.each(["直接 cancel", "failure question の abandon"] as const)(
-  "異議 → commit の後の親の%sで、修理子は cancelled、RCA は todo のまま pickup 候補に残り、親の判断ログを読んで完了できる(ADR 0268 決定4 / ADR 0271 決定3)",
+  "異議を渡した後の親の%sで、修理子は cancelled、RCA は todo のまま pickup 候補に残り、親の判断ログを読んで完了できる(ADR 0268 決定4 / ADR 0271 決定3)",
   (path) => {
     db = openDb(":memory:");
-    const { parent, repair, rcas } = objectedAndCommitted(db);
+    const { parent, repair, rcas } = objectedAndHandedOver(db);
     expect(rcas.map((rca) => rca.title)).toEqual(["rca (self): t", "rca (auditor): t"]);
 
     if (path === "直接 cancel") cancelTaskDirectly(db, parent, null, NOW, {}, "webui");
@@ -344,7 +344,7 @@ it.each((["直接 cancel", "failure question の abandon"] as const).flatMap((pa
   "親の%sで、親の下の %s は todo のまま pickup 候補に残り、同じ親の work の修理子は cancelled —— 記憶の行の成果は店に残る(ADR 0272 決定1・6 / ADR 0279 決定4)",
   (path, type) => {
     db = openDb(":memory:");
-    const { parent, repair } = objectedAndCommitted(db);
+    const { parent, repair } = objectedAndHandedOver(db);
     // 立てるのは異議の束ね(#2175)。残るのは型で決まるので、異議の id は持たせない
     const memoryRepair = registerTask(db, { type, title: "memory repair: t", purpose: "p", completion_criteria: "c", parent_id: parent.id }, NOW, ...HUMAN_WEBUI);
 
@@ -360,7 +360,7 @@ it.each((["直接 cancel", "failure question の abandon"] as const).flatMap((pa
 
 it.each(["開いた failure question", "資源の quarantine"] as const)("残る RCA の下の%sは、親の直接 cancel を塞がない —— cascade と同じ範囲(ADR 0271 決定3)", (gate) => {
   db = openDb(":memory:");
-  const { parent, rcas } = objectedAndCommitted(db);
+  const { parent, rcas } = objectedAndHandedOver(db);
   const auditorRca = rcas.find((rca) => rca.assignee === null)!;
   const question = gate === "開いた failure question" ? failureQuestion(db, auditorRca.id, NOW) : undefined;
   const quarantined = gate === "資源の quarantine" ? [{ scope: "agent" as const, name: "fugu", by: { question_id: "q" } }] : undefined;

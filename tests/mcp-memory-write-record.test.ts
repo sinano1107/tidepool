@@ -107,7 +107,7 @@ it("記憶の修理 verb は memory_repair の修理 task にだけ登録され�
   );
   await completeViaMcp(t, objected.id);
   await completeIntegrationReviews(t, objected.id);
-  /** 異議を打って triage を閉じ、束ねが立てた `type` の修理子と異議の id を返す。 */
+  /** 異議を打って修理へ渡し、そこから立った `type` の修理子と異議の id を返す。 */
   const repairOf = async (entryId: number, type: "work" | "memory_repair") => {
     const objection = await object(t, entryId, "undo it");
     await handOver(t);

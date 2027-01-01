@@ -57,7 +57,7 @@ interface Objected {
   registrant?: string;
 }
 
-/** task ごとに cause を台本にしたエントリを1つ作り、1つの triage session で全エントリに異議を commit する。 */
+/** task ごとに cause を台本にしたエントリを1つ作り、全エントリに異議を打ってから修理へ渡す。 */
 async function objectedTasks(attributionClient: FakeAttributionClient, specs: Objected[]): Promise<any[]> {
   const made = [];
   for (const spec of specs) {

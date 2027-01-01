@@ -10,13 +10,12 @@ import { submitAnswer } from "../src/human-verbs.js";
 import { landingBlock, registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { completeMemoryReview, moveMemoryByMetaReview, recordKnowledge, repairReplace } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
-import { HAND_OVER_AFTER } from "../src/objection-hand-over.js";
 import { questionKindOf } from "../src/question-kind.js";
 import { loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
 import { attributeObjections, completeRca, type InitialJudgment } from "../src/retrospective.js";
 import { boardVerbsOf } from "../src/task-verbs.js";
 import { answerQuestion, cancelTaskDirectly, completeTask, finishTask, getTask, humanDecomposeTask, listBoard, listChildren, logDecision, nextSlotTask, openPrPromotionQuestionIds, optionDescriptions, pickupTask, questionBlocking, registerTask, type Task } from "../src/tasks.js";
-import { closeStaleTriage, closeTriageSessionOnly, commitTriage, entryObjections, objectionsById, raiseObjection, recordDisplayedEntries, stageFrontInsert, startTriage, TRIAGE_TIMEOUT, TriageError } from "../src/triage.js";
+import { closeStaleTriage, closeTriageSessionOnly, commitTriage, entryObjections, HAND_OVER_AFTER, objectionsById, raiseObjection, recordDisplayedEntries, stageFrontInsert, startTriage, TRIAGE_TIMEOUT, TriageError } from "../src/triage.js";
 import { resolveTaskBranchLineage } from "../src/workspace.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import { FakeAttributionClient, noRetrospectiveCalls, unusedLanding } from "./fakes.js";
@@ -1055,7 +1054,7 @@ it.each([
   ["混在", "in_progress", "", ["repair: t", "memory repair: t", "rca (self): t", "rca (auditor): t"]],
   ["混在", "done", "・cancelled の祖先あり", ["memory repair: t", "rca (self): t", "rca (auditor): t"]],
   ["混在", "Interview の root", "", ["memory repair: interview", "rca (self): interview", "rca (auditor): interview"]],
-] as const)("%sの行への、%s%s の task の異議の commit が立てる子は %j —— 記憶の行は親を問わず memory_repair、判断の行は捨てた成果には work の修理子を立てず、どちらの修理子も自分の群の異議だけを運び、帰責 event と RCA は群を分けず状態に依らない(ADR 0268 決定3 / ADR 0271 決定1・2 / ADR 0272 決定1・2)", (rows, status, ancestor, titles) => {
+] as const)("%sの行への、%s%s の task の異議を渡すと立つ子は %j —— 記憶の行は親を問わず memory_repair、判断の行は捨てた成果には work の修理子を立てず、どちらの修理子も自分の群の異議だけを運び、帰責 event と RCA は群を分けず状態に依らない(ADR 0268 決定3 / ADR 0271 決定1・2 / ADR 0272 決定1・2)", (rows, status, ancestor, titles) => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-16T00:00:00.000Z");
   const spec = { assignee: "deckhand", title: "t", purpose: "p", completion_criteria: "c" };
@@ -1082,9 +1081,9 @@ it.each([
   };
   const objected = ([[decision, objections.decision], [memory, objections.memory]] as const).filter(([, ids]) => ids.length > 0);
 
-  handOverAll(db, at, new Map(objected.map(([entry, objection_event_ids]) => [entry, { cause: "capability", evidence: "e", wrong_memory_entries: null, objection_event_ids }])));
+  handOverAll(db, at, new Map(objected.map(([entry]) => [entry, { cause: "capability", evidence: "e", wrong_memory_entries: null }])));
 
-  // done の work には完了時レビューも付くので、異議の束ねが立てた子だけを見る
+  // done の work には完了時レビューも付くので、渡した異議から立った子だけを見る
   const bundled = listChildren(db, registered.id).filter((child) => child.type !== "review" || child.title.startsWith("rca"));
   expect(bundled.map((child) => child.title)).toEqual(titles);
   const groups = {
@@ -1119,7 +1118,7 @@ it.each([
   ["memory", "完了の行"],
   ["routing", "判断の行"],
   ["routing", "完了の行"],
-] as const)("%s の meta-review の%sへの異議の commit は work の修理子を立てず(対象を名指す memory の型つきの行は memory_repair)、帰責 event と RCA は立つ(ADR 0279 決定1・3・4)", (subject, rowKind) => {
+] as const)("%s の meta-review の%sへの異議を渡しても work の修理子は立たず(対象を名指す memory の型つきの行は memory_repair)、帰責 event と RCA は立つ(ADR 0279 決定1・3・4)", (subject, rowKind) => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-20T00:00:00.000Z");
   let review: Task;
@@ -1190,7 +1189,7 @@ it.each([
   ["memory", "RCA", "型つきの所見の行(RCA は done)"],
   ["routing", "RCA", "自由文の行"],
   ["routing", "RCA", "型つきの所見の行(RCA は done)"],
-] as const)("%s の meta-review の下の%sの%sへの異議の commit は work の修理子を立てず、帰責 event と RCA は立つ(ADR 0283 決定2)", (subject, kind, rowKind) => {
+] as const)("%s の meta-review の下の%sの%sへの異議を渡しても work の修理子は立たず、帰責 event と RCA は立つ(ADR 0283 決定2)", (subject, kind, rowKind) => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-20T00:00:00.000Z");
   const objected = lineageTask(db, at, subject, kind);
@@ -1222,9 +1221,8 @@ it("meta-review の下の memory_repair の記憶の書き込みの行への異�
   const workerRca = lineageTask(db, at, null, "RCA");
   raiseObjection(db, recordNote(db, at, subjectRepair.id).event_id, "drop the note", at);
   const rows = [workerRepair, workerRca].map((task) => logDecision(db, task, "auditor's call", "auditor", at, "worker"));
-  const judgments = new Map(rows.map((row) => [
-    row, { cause: "capability" as const, evidence: "e", wrong_memory_entries: null, objection_event_ids: [raiseObjection(db, row, "redo it", at)] },
-  ]));
+  for (const row of rows) raiseObjection(db, row, "redo it", at);
+  const judgments = new Map(rows.map((row) => [row, { cause: "capability" as const, evidence: "e", wrong_memory_entries: null }]));
   handOverAll(db, at, judgments);
 
   expect(listChildren(db, subjectRepair.id).map((child) => child.type).filter((type) => type !== "review")).toEqual(["memory_repair"]);

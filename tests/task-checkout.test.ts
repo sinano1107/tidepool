@@ -940,7 +940,7 @@ const failedReleases = (taskId: string) => listEvents(db, taskId).filter((e) => 
 /** review が分解した修理子(ADR 0455 決定6)。 */
 const decomposedRepair = (review: Task): Task =>
   decomposeTaskViaWorker(db, getTask(db, review.id)!, { reason: "repair the findings", children: [{ title: "repair", purpose: "why", completion_criteria: "done" }] }, "deckhand", NOW)[0]!;
-/** `objected` の判断ログ1行への異議と、異議から triage が立てる work の子(分解の判断に乗らない)。 */
+/** `objected` の判断ログ1行への異議と、渡した異議から立つ work の子(分解の判断に乗らない)。 */
 function objectionRepair(objected: Task): Task {
   const entryId = logDecision(db, getTask(db, objected.id)!, "kept the old index", "deckhand", NOW, "worker");
   const objection = appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: NOW, payload: { kind: "objection_raised", entry_id: entryId, comment: "why?" } });

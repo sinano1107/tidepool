@@ -598,11 +598,11 @@ function writeRepairTask(db: ReturnType<typeof openDb>) {
   const { event_id } = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "work", path: "build", title: "t", text: "x.", source: { commit: "0a46a46" }, author }, "worker", at, objected.id);
   raiseObjection(db, event_id, "undo it", at);
   handOverAll(db, at);
-  // 束ねが立てた memory_repair(assignee は異議された task の列 codex-agent を写す)
+  // 渡した異議から立った memory_repair(assignee は異議された task の列 codex-agent を写す)
   return listChildren(db, objected.id).find((child) => child.type === "memory_repair")!;
 }
 
-/** routing meta-review の判断の行への異議の修理 task(routing_repair、ADR 0279 決定4)。束ねは後続の ticket なので、束ねと同じ人間の名義で立てる。 */
+/** routing meta-review の判断の行への異議の修理 task(routing_repair、ADR 0279 決定4)。渡した異議から立つのと同じ人間の名義で直に立てる。 */
 function routingRepairTask(db: ReturnType<typeof openDb>) {
   const at = new Date("2026-08-24T00:00:00.000Z");
   const objected = task(db, "judged the routing table");
@@ -622,7 +622,7 @@ function discardedRca(db: ReturnType<typeof openDb>) {
   return listChildren(db, child!.id).find((c) => c.title.startsWith("rca (self)"))!;
 }
 
-/** 異議の commit が立てた RCA(self は異議された行の書き手 codex-agent、auditor は Auditor の pointer)—— complete_task の代わりに
+/** 渡した異議から立った RCA(self は異議された行の書き手 codex-agent、auditor は Auditor の pointer)—— complete_task の代わりに
  *  complete_rca を持つ(ADR 0278 決定1)。異議された task が meta-review なら行の主題を持つ RCA(ADR 0283 追記1)。 */
 function rca(kind: "self" | "auditor", objectedTask: (db: ReturnType<typeof openDb>) => Task = (db) => task(db, `objected for ${kind}`)) {
   return (db: ReturnType<typeof openDb>) => {

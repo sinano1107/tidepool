@@ -17,7 +17,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { EFFORT_LEVELS } from "./effort.js";
-import { appendEvent, INTERVIEW_VERDICTS, pickupSpawn } from "./events.js";
+import { appendEvent, getEvent, INTERVIEW_VERDICTS, pickupSpawn } from "./events.js";
 import { PRIORITY_FIELD_DESCRIPTION, rowKeySchema, tierFieldDescriptions } from "./execution-setting.js";
 import { CheckoutUnreadableError, CopyOverLimitError, displayWorktreePath, WorktreeStatusError } from "./git.js";
 import type { GitHubClient } from "./github.js";
@@ -859,10 +859,7 @@ function howToAnswer(deps: McpDeps, task: Task, verb: TaskLogVerb, items: readon
   if (!review) {
     return "A record answers an item by naming it in its answers field; put the names of items you have nothing to report for in nothing_to_report." +
       (givenFindings ? " An item about a finding you were given takes a record, not nothing_to_report." : "") +
-      (items.some(({ objection }) => objection !== undefined)
-        ? " An item about an objection takes a record, not nothing_to_report; when it asks for more than one thing, write one record for each and name the item in all of them. " +
-          "When you change the decision it is about, write the new one as a decision with amends set to the id of the entry the item names, so that the old one reads as replaced."
-        : "");
+      howToAnswerObjections(deps.db, items);
   }
   if (givenFindings) {
     const repair = review.repairVerb ? `If any of them is to repair, end the session with ${review.repairVerb}, not complete_task: it files the findings to repair as one repair task.`
@@ -873,6 +870,18 @@ function howToAnswer(deps: McpDeps, task: Task, verb: TaskLogVerb, items: readon
     ? `If the answer is yes, end the session with ${review.repairVerb}, not complete_task: it files the findings to repair as one repair task.`
     : "This review can file no repair, so it completes with yes too, and each finding is tracked or left.";
   return `Pass needs_repair as yes or no. ${yes}`;
+}
+
+/** 異議の項目への答え方。改めうるのは決定だけなので、`amends` は決定への異議の項目を名指して頼む —— 盤面の告知も同じ kind の行だが、決定ではない。 */
+function howToAnswerObjections(db: Db, items: readonly ItemToAnswer[]): string {
+  const objected = items.flatMap(({ item, objection }) => {
+    const raised = objection === undefined ? undefined : getEvent(db, objection)?.payload;
+    return raised?.kind === "objection_raised" ? [{ item, entry: getEvent(db, raised.entry_id)! }] : [];
+  });
+  if (objected.length === 0) return "";
+  const decisions = objected.filter(({ entry }) => entry.kind === "decision_logged" && entry.origin !== "board").map(({ item, entry }) => `${entry.id} for ${item}`);
+  return " An item about an objection takes a record, not nothing_to_report; when it asks for more than one thing, write one record for each and name the item in all of them." +
+    (decisions.length === 0 ? "" : ` Only if your answer changes the decision objected to, write what you decided instead as a decision with amends set to the old one's id, so that the old one reads as replaced: ${decisions.join(", ")}.`);
 }
 
 /** 分解の子のうち、登録の前の検査が読む欄 —— レビューの修理(`repairInputSchema`)も同じ検査を通る。 */

@@ -366,7 +366,7 @@ it("requirement_change / environment だけを渡しても修理だけが立つ"
 
 /** 完了済みの work に異議を打って修理へ渡すまで進める(`initial` 未指定 = Fake は未スクリプトの
  *  まま = 初回は uncertain)。完了時に立った統合 review は残る(slot を使う test が片付ける)。 */
-async function objectedAndCommitted(title: string, initial?: { cause: Cause; evidence: string }) {
+async function objectedAndHandedOver(title: string, initial?: { cause: Cause; evidence: string }) {
   const attributionClient = new FakeAttributionClient();
   const t = await bootTidepool({ attributionClient });
   const task = await registerWork(t, title);
@@ -408,7 +408,7 @@ async function settleRca(t: Tidepool, reviewId: string, finding: string, outcome
 }
 
 it("uncertain の entry は RCA 子がすべて決着した後に1度だけ第2回が走り、RCA の findings を証拠にした cause が追記される(初回は消えず、1つでも未決着なら走らない)", async () => {
-  const s = await objectedAndCommitted("uncertain");
+  const s = await objectedAndHandedOver("uncertain");
   t = s.t;
   await lineUpSelfRca(t, s.self.id, s.auditor.id);
   await completeIntegrationReviews(t, s.task.id);
@@ -458,7 +458,7 @@ it("uncertain の entry は RCA 子がすべて決着した後に1度だけ第2�
 });
 
 it("初回で uncertain が無いタスクでは RCA 子がすべて決着しても第2回は走らない", async () => {
-  const s = await objectedAndCommitted("decided", { cause: "capability", evidence: "clear" });
+  const s = await objectedAndHandedOver("decided", { cause: "capability", evidence: "clear" });
   t = s.t;
 
   await settleRcaByWorker(t, s.self.id);
@@ -472,7 +472,7 @@ it("初回で uncertain が無いタスクでは RCA 子がすべて決着して
 });
 
 it("会話の HTTP 読取は異議の隣に最新の cause を返す", async () => {
-  const s = await objectedAndCommitted("read attribution");
+  const s = await objectedAndHandedOver("read attribution");
   t = s.t;
   s.attributionClient.scriptJudgment(s.entry.id, {
     cause: "capability",
@@ -1390,7 +1390,7 @@ it("throttle の間は第2回の帰責を撃たず、失敗 event も after_rca 
 
 
 it("第2回の帰責が確定した entry は、同じタスクに新しい RCA 群が決着しても問い直されず、新しい entry だけが問われる", async () => {
-  const s = await objectedAndCommitted("settled-rca");
+  const s = await objectedAndHandedOver("settled-rca");
   t = s.t;
   s.attributionClient.scriptJudgment(s.entry.id, { cause: "capability", evidence: "the RCA decided it" });
   await settleRcaByWorker(t, s.self.id);

@@ -1,12 +1,13 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { latestEventOfTask } from "../src/events.js";
-import { HAND_OVER_AFTER } from "../src/objection-hand-over.js";
 import { getTask } from "../src/tasks.js";
+import { HAND_OVER_AFTER } from "../src/triage.js";
+import { FakeAttributionClient } from "./fakes.js";
 import {
   api,
   attachChild,
-  bootTidepool,
-  checkoutOf,
+  bootTidepool, 
+  checkoutOf,children,
   commitWork,
   completeByKindViaMcp,
   completeIntegrationReviews,
@@ -370,7 +371,7 @@ it("着地済みの根の下で自分が着地の根になった付帯子も、�
 /** 異議は log entry に対して出る — 完了を出した記録(`completion_reported`)がそのエントリ。 */
 const completionEntry = async (pool: Tidepool, taskId: string): Promise<any> => latestEventOfTask(pool.db, taskId, "completion_reported");
 
-/** commit が束ねた子(修理 + RCA レビュー)を全部決着させる。commit の即時 poll が
+/** 渡した異議から立った子(修理 + RCA レビュー)を全部決着させる。渡すことが促す poll が
  *  すでに1つを slot へ入れているので、in_progress のものから順に完了させる。 */
 async function settleAttachedChildren(pool: Tidepool, taskId: string): Promise<void> {
   for (let round = 0; ; round++) {
@@ -418,6 +419,28 @@ it("remote-backed(external): 異議中の完了は PR を開かず、修理へ�
   await settleAttachedChildren(t, task.id);
 
   expect(t.github.requests).toHaveLength(1);
+});
+
+it("渡しても修理も RCA も立たない異議なら、渡すことが促す poll の収束が、待たせていた着地を時計を進めずに進める", async () => {
+  const attributionClient = new FakeAttributionClient();
+  t = await bootTidepool({ workspace: await makeWorkspace("sandbox"), attributionClient });
+  const task = await registerWork(t, "ship the feature");
+  await t.clock.advance(HOUR);
+  // 取りやめた子の判断に直す成果は無く、好みの異議は RCA を要さない
+  const dropped = attachChild(t, task.id, "the dropped part");
+  const entry = logLine(t, dropped.id, "use red");
+  await api(t.baseUrl, "POST", `/api/tasks/${dropped.id}/cancel`, {});
+  attributionClient.scriptJudgment(entry, { cause: "preference", evidence: "taste" });
+  await api(t.baseUrl, "POST", "/api/triage/objection", { entry_id: entry, comment: "use blue" });
+  commitWork(checkoutOf(t.db, task.id), "feature.txt", "finished\n");
+  await completeViaMcp(t, task.id);
+  await completeIntegrationReviews(t, task.id);
+  expect(await questions(t)).toEqual([]);
+
+  await handOver(t);
+
+  await vi.waitFor(async () => expect(await questions(t)).toMatchObject([{ question_pending_local_merge_task_id: task.id }]));
+  expect(await children(t, dropped.id)).toEqual([]);
 });
 
 it("remote-backed(external): 期限で渡った異議でも付帯子の決着後に PR が開く", async () => {
@@ -524,7 +547,7 @@ it("まだ修理へ渡していない異議は、着地 question への merge �
 
   expect(answered).toMatchObject({
     status: 409,
-    json: { error: "cannot merge yet: 1 objection(s) in its conversation are not handed over to repair yet; hand them over there, or the board does it 30 minutes after the last one" },
+    json: { error: "cannot merge yet: 1 objection(s) to this work are not handed over to repair yet; hand them over in the conversation, or the board does it 30 minutes after the last one" },
   });
   expect((await api(t.baseUrl, "GET", `/api/tasks/${landing.id}`)).json).toMatchObject({
     status: "todo",
@@ -574,7 +597,7 @@ it("分解子の判断への異議も親の着地 question を 409 にし、渡�
 
   expect(objected).toMatchObject({
     status: 409,
-    json: { error: "cannot merge yet: 1 objection(s) in its conversation are not handed over to repair yet; hand them over there, or the board does it 30 minutes after the last one" },
+    json: { error: "cannot merge yet: 1 objection(s) to this work are not handed over to repair yet; hand them over in the conversation, or the board does it 30 minutes after the last one" },
   });
 
   // 渡せば修理子になる — 以後は (b) ではなく (a) の付帯子側で捕まる

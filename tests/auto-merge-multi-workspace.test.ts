@@ -117,7 +117,7 @@ it("CI を読んでいる間に付帯子が付いたら merge 直前の門で止
   expect(t.github.merged).toEqual([{ path: workspace.path, number: 1 }]);
 });
 
-it("PR open 後の未束ね異議は CI を読まず行を残し、commit された修理の決着後に merge する", async () => {
+it("PR open 後のまだ渡していない異議は CI を読まず行を残し、渡して立った修理の決着後に merge する", async () => {
   const { workspace } = await makeLandingWorkspace("objection-gate");
   t = await bootTidepool({
     workspace,

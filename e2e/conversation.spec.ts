@@ -439,7 +439,7 @@ const landQuestion = (t: Tidepool, taskId: string) =>
     question_kind: { kind: "local_merge", task_id: taskId, tip: null },
   });
 
-test("根に属する質問のカードから会話が開き、閉じると答えの下書きと triage の段が元のまま残る。打った異議は triage のコミットでは渡らず、止まりのバナーも出ない。どの根にも属さない質問には出ない", async ({ boot, page }) => {
+test("根に属する質問のカードから会話が開き、閉じると答えの下書きと triage の段が元のまま残る。どの根にも属さない質問には出ない", async ({ boot, page }) => {
   const t = await boot();
   const { id: root } = queueWork(t, "chart the shoals");
   const asked = registerQuestion(t, { title: "which colour?", purpose: "two inks are left", completion_criteria: "c", parent_id: root, question: [{ title: "which colour?", options: ["red", "blue"], recommendation: "red" }] });
@@ -470,14 +470,6 @@ test("根に属する質問のカードから会話が開き、閉じると答�
   }
   await page.getByRole("button", { name: "会話を閉じる" }).click();
   await expect(page.getByText("3 / 5 — merge decisions")).toBeVisible();
-  await page.getByRole("button", { name: "Queue check" }).click();
-  await page.getByRole("button", { name: "Wrap up" }).click();
-  await page.getByRole("button", { name: "Commit" }).click();
-  await expect(page.getByText("triage committed", { exact: true })).toBeVisible();
-  await expect(page.getByText("triage in progress")).toHaveCount(0);
-  await page.getByRole("button", { name: "Board" }).click();
-  await openFromBoard(page, "chart the shoals");
-  await expect(page.getByRole("button", { name: "修理へ渡す(2件)" })).toBeVisible();
 });
 
 test("何件か打った異議を「修理へ渡す」でまとめて渡すと、状態が変わり、答えの全部へ飛べる。畳まれた判明の答えは、畳みが開く。断られたら理由を出してやり直せる", async ({ boot, page }) => {
@@ -502,6 +494,11 @@ test("何件か打った異議を「修理へ渡す」でまとめて渡すと�
   await expect(press).toHaveText("修理へ渡す(2件)");
   await press.click();
   await expect(opened.getByRole("alert")).toHaveText("the registry cannot be read");
+  await page.unroute("**/hand-over");
+  // 別の画面が渡している間は、盤面は渡す前のまま 0 件と答える
+  await page.route("**/hand-over", (route) => route.fulfill({ json: { handed: 0 } }));
+  await press.click();
+  await expect(opened.getByText("すでに修理へ渡しているところです")).toBeVisible();
   await page.unroute("**/hand-over");
   await press.click();
 

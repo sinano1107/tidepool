@@ -432,6 +432,8 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
   const [error, setError] = React.useState<string | null>(null);
   const [pressed, setPressed] = React.useState<number | null>(null);
   const [handingOver, setHandingOver] = React.useState(false);
+  // 別の画面か期限が渡している間に押した —— 盤面は判事の答えを待つまで、渡す前のまま出す
+  const [handedElsewhere, setHandedElsewhere] = React.useState(false);
   const [handOverRefusal, setHandOverRefusal] = React.useState<string | null>(null);
 
   const load = () => api('GET /api/conversations/:id', { params: { id: rootId } })
@@ -493,8 +495,10 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
   const handOver = async () => {
     setHandingOver(true);
     setHandOverRefusal(null);
+    setHandedElsewhere(false);
     try {
-      await api('POST /api/conversations/:id/hand-over', { params: { id: rootId } });
+      const { handed } = await api('POST /api/conversations/:id/hand-over', { params: { id: rootId } });
+      setHandedElsewhere(handed === 0);
     } catch (err) {
       setHandOverRefusal(String((err as Error).message || err));
     }
@@ -627,6 +631,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
         </div>
         {(waiting > 0 || handOverRefusal) && (
           <footer style={{ padding: '10px 12px', borderTop: '1px solid var(--border-hairline)' }}>
+            {handedElsewhere && <div style={{ ...tpSecondary, margin: '0 0 8px' }}>すでに修理へ渡しているところです</div>}
             {handOverRefusal && <div style={{ marginBottom: 8 }}><TpRefusal text={handOverRefusal} /></div>}
             <Button variant="primary" size="lg" full disabled={handingOver || waiting === 0} onClick={handOver}>{handingOver ? '修理へ渡しています' : `修理へ渡す(${waiting}件)`}</Button>
           </footer>
@@ -638,6 +643,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
           onClose={() => setPressed(null)}
           onObjected={() => {
             onObjected(pressedEntry);
+            setHandedElsewhere(false);
             setPressed(null);
             load();
           }} />

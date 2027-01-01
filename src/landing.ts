@@ -8,7 +8,7 @@ import { withDefinitions } from "./board-terms.js";
 import { type CiFailureLogs, checkoutMergeBase, ciFailureExcerpts } from "./ci-log.js";
 import type { Clock } from "./clock.js";
 import { commitsWithUnwrappedReferences, type MergeReferenceWarning } from "./commit-references.js";
-import { conversationRoots } from "./conversation-roots.js";
+import { isUnder } from "./conversation-roots.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import {
@@ -218,13 +218,9 @@ export async function actIfGateOpen<T, Refusal>(
   return refusal === null ? act() : refusal;
 }
 
-/** ADR 0552 決定13: 根の会話の中の、まだ修理へ渡していない異議の数。 */
-function countUnhandedObjections(db: Db, rootId: string): number {
-  const unhanded = unhandedObjections(db);
-  if (unhanded.length === 0) return 0;
-  const roots = conversationRoots(db);
-  return unhanded.filter(({ task_id }) => roots.get(task_id) === roots.get(rootId)).length;
-}
+/** ADR 0092 決定1 / ADR 0552 決定13: 着地する task とその子孫への、まだ修理へ渡していない異議の数。その中の task を名指す質問の行への異議も入る。 */
+const countUnhandedObjections = (db: Db, landingTaskId: string): number =>
+  unhandedObjections(db).filter(({ task_id }) => isUnder(db, task_id, landingTaskId)).length;
 
 /** 着地を待つ完了タスクの id を agent 名の参照で返す(ADR 0217 決定4)—— agent 名の quarantine の解除と agent 削除の扉。
  *  集合の定義は `tasksAwaitingLanding` にある。 */
