@@ -8,6 +8,8 @@ test.use({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true
 type Point = { x: number; y: number; id?: number };
 
 const ROWS = Array.from({ length: 15 }, (_, i) => `row ${String(i + 1).padStart(2, "0")}`);
+/** row 02 を row 04 の位置まで引いて落とした後の順。 */
+const ROW_02_BELOW_04 = ["row 01", "row 03", "row 04", "row 02", ...ROWS.slice(4)];
 
 /** 画面に収まらない queue を開く。pause は、先頭へ動かした行が走り出して queue を出ないため。 */
 async function openQueue(t: Tidepool, page: Page) {
@@ -53,6 +55,11 @@ async function fingers(page: Page) {
         await send("touchMove", [{ x: from.x + ((to.x - from.x) * i) / 10, y: from.y + ((to.y - from.y) * i) / 10 }]);
         await page.waitForTimeout(16);
       }
+    },
+    /** 時計を止めてから離す —— 落ちる動きの間に居続ける。`page.clock.install()` が要る。 */
+    async releaseWithClockPaused() {
+      await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+      await send("touchEnd", []);
     },
   };
 }
@@ -110,9 +117,8 @@ test("ハンドルから引くと並べ替わり、画面の順と保存され�
   await touch.drag(await handleOf(page, "row 02"), await handleOf(page, "row 04"));
   await touch.send("touchEnd", []);
 
-  const order = ["row 01", "row 03", "row 04", "row 02", ...ROWS.slice(4)];
-  await expect.poll(() => savedOrder(t)).toEqual(order);
-  await expect(rows(page)).toHaveText(order);
+  await expect.poll(() => savedOrder(t)).toEqual(ROW_02_BELOW_04);
+  await expect(rows(page)).toHaveText(ROW_02_BELOW_04);
   expect(moves).toHaveLength(1);
 });
 
@@ -130,9 +136,8 @@ test("マウスでも、タイトルから引くと動かず、ハンドルか�
   await expectNothingMoved(t, page, moves);
 
   await drag(await handleOf(page, "row 02"), await handleOf(page, "row 04"));
-  const order = ["row 01", "row 03", "row 04", "row 02", ...ROWS.slice(4)];
-  await expect.poll(() => savedOrder(t)).toEqual(order);
-  await expect(rows(page)).toHaveText(order);
+  await expect.poll(() => savedOrder(t)).toEqual(ROW_02_BELOW_04);
+  await expect(rows(page)).toHaveText(ROW_02_BELOW_04);
 });
 
 test("ハンドルから引いた指が touchCancel で終わると、順は変わらず、何も送られない", async ({ boot, page }) => {
@@ -171,9 +176,7 @@ test("離した後、落ちる動きの間に別の画面へ移っても何も�
   const touch = await fingers(page);
 
   await touch.drag(await handleOf(page, "row 02"), await handleOf(page, "row 04"));
-  // 時計を止めて、落ちる動きの窓の中にいるまま画面を移る
-  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
-  await touch.send("touchEnd", []);
+  await touch.releaseWithClockPaused();
   await page.getByRole("button", { name: "Board" }).click();
   await expect(page.getByTestId("queue-drag-handle")).toHaveCount(0);
   await page.clock.runFor(1000);
@@ -191,7 +194,7 @@ test("2本目の指が触れ、動き、離れても、行は動かず確定し�
   await touch.drag(await handleOf(page, "row 02"), at);
   const held = await title(page, "row 02").boundingBox();
 
-  const second = await centre(title(page, "row 08"));
+  const second = await centre(title(page, "row 06"));
   await touch.send("touchStart", [at, second]);
   for (let d = 10; d <= 100; d += 10) await touch.send("touchMove", [at, { x: second.x, y: second.y - d }]);
   await page.waitForTimeout(100);
@@ -200,9 +203,14 @@ test("2本目の指が触れ、動き、離れても、行は動かず確定し�
   await expectNothingMoved(t, page, moves);
   expect(await title(page, "row 02").boundingBox()).toEqual(held);
 
+  // CDP の touchCancel は全部の指を中断するので、ほかの指だけの中断は合成する
+  await page.evaluate(() => window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 9999 })));
+  await page.waitForTimeout(100);
+  expect(await title(page, "row 02").boundingBox()).toEqual(held);
+
   // 掴んだ指はまだ生きている
   await touch.send("touchEnd", []);
-  await expect.poll(() => savedOrder(t)).toEqual(["row 01", "row 03", "row 04", "row 02", ...ROWS.slice(4)]);
+  await expect.poll(() => savedOrder(t)).toEqual(ROW_02_BELOW_04);
 });
 
 /** 定期の読み直しを1回起こし、queue の読みだけを手前で止める。返す関数で、盤面の今の並びを届ける。 */
@@ -237,10 +245,7 @@ for (const released of [false, true]) {
     const deliver = await holdRefresh(page);
 
     await touch.drag(await handleOf(page, "row 02"), await handleOf(page, "row 04"));
-    if (released) {
-      await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
-      await touch.send("touchEnd", []);
-    }
+    if (released) await touch.releaseWithClockPaused();
     queueWork(t, "row 16");
     await deliver();
     const order = [...ROWS, "row 16"];
@@ -283,7 +288,7 @@ test("2本目の指が触れて離れても、ドラッグが終わるまで定�
   const touch = await fingers(page);
   const at = await handleOf(page, "row 02");
   await touch.send("touchStart", [at]);
-  const second = await centre(title(page, "row 08"));
+  const second = await centre(title(page, "row 06"));
   await touch.send("touchStart", [at, second]);
   await touch.send("touchEnd", [{ ...second, id: 1 }]);
 
@@ -300,6 +305,23 @@ test("2本目の指が触れて離れても、ドラッグが終わるまで定�
   await expect.poll(() => reads.length).toBe(1);
 });
 
+test("指の離れが届かなくても、次に押して離せば定期の読み直しは戻る", async ({ boot, page }) => {
+  await page.clock.install();
+  const t = await boot();
+  await openQueue(t, page);
+  await page.evaluate(() => window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 9999, isPrimary: true })));
+  const touch = await fingers(page);
+  await touch.send("touchStart", [await centre(title(page, "row 06"))]);
+  await touch.send("touchEnd", []);
+
+  const read = page.waitForRequest("**/api/queue");
+  await page.clock.fastForward(15_000);
+  await read;
+});
+
+/** 見えている下端 —— <main> の下の余白はタブバーの分。 */
+const visibleBottom = (page: Page) =>
+  page.locator("main").evaluate((el) => el.getBoundingClientRect().bottom - Number.parseFloat(getComputedStyle(el).paddingBottom));
 /** スクロールが始まり、そして止まるまで待つ。止まった位置を返す。 */
 async function scrolledToRest(page: Page): Promise<number> {
   const start = await scrollTop(page);
@@ -354,6 +376,55 @@ test("上端で止めると上へスクロールが続き、先頭の行が見�
   await touch.send("touchEnd", []);
   await expectDroppedWhereSeen(t, page, "row 15", releasedAt);
   expect((await savedOrder(t)).indexOf("row 15")).toBeLessThanOrEqual(1);
+});
+
+test("端の帯の中で掴んだだけではスクロールせず、帯を出て戻るとスクロールする", async ({ boot, page }) => {
+  const t = await boot();
+  await openQueue(t, page);
+  const touch = await fingers(page);
+  // 見えている下端の 20px 上で掴む
+  const bottom = await visibleBottom(page);
+  const at = { x: (await handleOf(page, "row 01")).x, y: bottom - 20 };
+  // その高さにハンドルが来るまで、行を送る
+  await page.locator("main").evaluate((el, y) => {
+    const tops = [...el.querySelectorAll('[data-testid="queue-drag-handle"]')].map((h) => h.getBoundingClientRect().top + 20 - y);
+    el.scrollTop += Math.min(...tops.filter((d) => d > 0));
+  }, at.y);
+  const held = await scrollTop(page);
+
+  await touch.send("touchStart", [at]);
+  await page.waitForTimeout(300);
+  expect(await scrollTop(page)).toBe(held);
+
+  await touch.send("touchMove", [{ ...at, y: at.y - 100 }]);
+  await page.waitForTimeout(100);
+  await touch.send("touchMove", [at]);
+  await expect.poll(() => scrollTop(page)).toBeGreaterThan(held);
+  await touch.send("touchCancel", []);
+});
+
+test("自動スクロールは端に近いほど速い", async ({ boot, page }) => {
+  await page.clock.install();
+  const t = await boot();
+  await openQueue(t, page);
+  const touch = await fingers(page);
+  const from = await handleOf(page, "row 01");
+  const bottom = await visibleBottom(page);
+  await touch.drag(from, { x: from.x, y: bottom - 100 });
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+
+  /** 帯の端から `above` px 上で止めた 100ms の間に進む量。 */
+  const scrolled = async (above: number) => {
+    await touch.send("touchMove", [{ x: from.x, y: bottom - above }]);
+    await page.waitForTimeout(50); // 動きは次の実フレームで届く
+    const before = await scrollTop(page);
+    await page.clock.runFor(100);
+    return (await scrollTop(page)) - before;
+  };
+  const shallow = await scrolled(50);
+  expect(shallow).toBeGreaterThan(0);
+  expect(await scrolled(5)).toBeGreaterThan(shallow * 2);
+  await touch.send("touchCancel", []);
 });
 
 test("自動スクロール中に中断すると、スクロールが止まり、順は変わらない", async ({ boot, page }) => {

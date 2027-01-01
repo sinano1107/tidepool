@@ -1565,7 +1565,10 @@ function App() {
   React.useEffect(() => {
     refreshFull();
     // 1本ずつ数える —— ほかの指が離れても、ドラッグしている指はまだ触れている
-    const dn = (e: PointerEvent) => { pointersDown.current.add(e.pointerId); };
+    const dn = (e: PointerEvent) => {
+      if (e.isPrimary) pointersDown.current.clear(); // 離れが届かなかった指が残っていても、ここで忘れる
+      pointersDown.current.add(e.pointerId);
+    };
     const up = (e: PointerEvent) => { pointersDown.current.delete(e.pointerId); };
     window.addEventListener('pointerdown', dn);
     window.addEventListener('pointerup', up);

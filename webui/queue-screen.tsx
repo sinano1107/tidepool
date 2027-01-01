@@ -94,6 +94,7 @@ function TpQueueList({ tasks, onReorder, onFront, headId }: TpQueueListProps) {
     const hiddenBelow = Number.parseFloat(getComputedStyle(scroller).paddingBottom);
     let y = startY;
     let projected = index;
+    let leftBand = false;
     let frame = 0;
     let lastTick = performance.now();
     let settling: ReturnType<typeof setTimeout> | undefined;
@@ -124,15 +125,18 @@ function TpQueueList({ tasks, onReorder, onFront, headId }: TpQueueListProps) {
 
     const tick = (now: number) => {
       const view = scroller.getBoundingClientRect();
-      const bottom = view.bottom - hiddenBelow;
+      const visibleBottom = view.bottom - hiddenBelow;
+      const topBand = view.top + AUTO_SCROLL_EDGE;
+      const bottomBand = visibleBottom - AUTO_SCROLL_EDGE;
+      // 端の帯の中で掴んだだけでは動かさない —— 掴んだ位置より端へ寄るか、帯を一度出るまで
+      if (y >= topBand && y <= bottomBand) leftBand = true;
+      const depthIntoTop = (leftBand ? topBand : Math.min(topBand, startY)) - y;
+      const depthIntoBottom = y - (leftBand ? bottomBand : Math.max(bottomBand, startY));
       // 引く行の transform で伸びたページでなく、queue の箱の端まで。箱は transform では伸びない
-      const queue = list.getBoundingClientRect();
-      // 端の帯の中で掴んだだけでは動かさない —— 掴んだ位置より端へ寄ってから
-      const down = y - Math.max(bottom - AUTO_SCROLL_EDGE, startY);
-      const up = Math.min(view.top + AUTO_SCROLL_EDGE, startY) - y;
+      const queueBox = list.getBoundingClientRect();
       const step = (depth: number) => Math.ceil(Math.min(depth / AUTO_SCROLL_EDGE, 1) * AUTO_SCROLL_SPEED * (now - lastTick) / 1000);
-      if (down > 0 && queue.bottom > bottom) scroller.scrollTop += Math.min(step(down), Math.ceil(queue.bottom - bottom));
-      if (up > 0 && queue.top < view.top) scroller.scrollTop -= Math.min(step(up), Math.ceil(view.top - queue.top));
+      if (depthIntoBottom > 0 && queueBox.bottom > visibleBottom) scroller.scrollTop += Math.min(step(depthIntoBottom), Math.ceil(queueBox.bottom - visibleBottom));
+      if (depthIntoTop > 0 && queueBox.top < view.top) scroller.scrollTop -= Math.min(step(depthIntoTop), Math.ceil(view.top - queueBox.top));
       lastTick = now;
       place();
       frame = requestAnimationFrame(tick);

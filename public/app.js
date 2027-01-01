@@ -331,6 +331,7 @@ function TpQueueList({ tasks, onReorder, onFront, headId }) {
     const hiddenBelow = Number.parseFloat(getComputedStyle(scroller).paddingBottom);
     let y = startY;
     let projected = index;
+    let leftBand = false;
     let frame = 0;
     let lastTick = performance.now();
     let settling;
@@ -356,13 +357,16 @@ function TpQueueList({ tasks, onReorder, onFront, headId }) {
     };
     const tick = (now) => {
       const view = scroller.getBoundingClientRect();
-      const bottom = view.bottom - hiddenBelow;
-      const queue = list.getBoundingClientRect();
-      const down = y - Math.max(bottom - AUTO_SCROLL_EDGE, startY);
-      const up = Math.min(view.top + AUTO_SCROLL_EDGE, startY) - y;
+      const visibleBottom = view.bottom - hiddenBelow;
+      const topBand = view.top + AUTO_SCROLL_EDGE;
+      const bottomBand = visibleBottom - AUTO_SCROLL_EDGE;
+      if (y >= topBand && y <= bottomBand) leftBand = true;
+      const depthIntoTop = (leftBand ? topBand : Math.min(topBand, startY)) - y;
+      const depthIntoBottom = y - (leftBand ? bottomBand : Math.max(bottomBand, startY));
+      const queueBox = list.getBoundingClientRect();
       const step = (depth) => Math.ceil(Math.min(depth / AUTO_SCROLL_EDGE, 1) * AUTO_SCROLL_SPEED * (now - lastTick) / 1e3);
-      if (down > 0 && queue.bottom > bottom) scroller.scrollTop += Math.min(step(down), Math.ceil(queue.bottom - bottom));
-      if (up > 0 && queue.top < view.top) scroller.scrollTop -= Math.min(step(up), Math.ceil(view.top - queue.top));
+      if (depthIntoBottom > 0 && queueBox.bottom > visibleBottom) scroller.scrollTop += Math.min(step(depthIntoBottom), Math.ceil(queueBox.bottom - visibleBottom));
+      if (depthIntoTop > 0 && queueBox.top < view.top) scroller.scrollTop -= Math.min(step(depthIntoTop), Math.ceil(view.top - queueBox.top));
       lastTick = now;
       place();
       frame = requestAnimationFrame(tick);
@@ -5902,6 +5906,7 @@ function App() {
   React.useEffect(() => {
     refreshFull();
     const dn = (e) => {
+      if (e.isPrimary) pointersDown.current.clear();
       pointersDown.current.add(e.pointerId);
     };
     const up = (e) => {
