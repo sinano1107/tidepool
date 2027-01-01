@@ -1301,7 +1301,7 @@ const instructionFilesSection = (db: Db, dirs: BoardDirs, task: Task, override: 
   boardProse({ ...reviewInput(db, dirs, task, spawn(db, task, new Date("2027-01-01T00:00:00.000Z"))), ...override }).find(({ part }) => part === "instruction_files")?.text;
 const INSTRUCTION_RULE = "Only an instruction maintainer may change them; a change any other agent makes does not go through without a human's approval.";
 
-it("保守役でない work と、分解できる review の spawn の文面は、指示の file の path・変えてよい者・保守役がいないこと・書けないことがある事実を述べる(ADR 0448 決定2・3)", async () => {
+it("保守役でない work・conflict の解き手と、分解できる review の spawn の文面は、指示の file の path・変えてよい者・保守役がいないこと・書けないことがある事実を述べる(ADR 0448 決定2・3)", async () => {
   const db = openDb(":memory:");
   const dirs = await boardDirs();
   const readers = new Map(boardReaders(db, new Date("2027-01-01T00:00:00.000Z")));
@@ -1309,11 +1309,12 @@ it("保守役でない work と、分解できる review の spawn の文面は�
     "\n\n## Instruction files\n\nAgents read these files of this workspace as instructions:\n" +
     "- at any depth: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md`, `.claude/skills/**`, `.agents/skills/**`, `.codex/skills/**`, `.claude/rules/**`, `.claude/commands/**`\n" +
     "- at the repository root: `.tidepool/worker-instructions.yaml`, `.tidepool/skills/**`\n" +
-    "- every file a `CLAUDE.md` brings in with `@import`\n\n" +
+    "- every file imported with `@import` from a `CLAUDE.md`, a `CLAUDE.local.md` or a file under `.claude/rules/`, directly or through other imported files\n\n" +
     `${INSTRUCTION_RULE} No agent in the registry is an instruction maintainer.\n\n` +
     `The checkout of ${writer} that is not an instruction maintainer may refuse writes to these files, and no answer from a human makes them writable there.`;
 
   expect(instructionFilesSection(db, dirs, readers.get("work")!)).toBe(section("a worker"));
+  expect(instructionFilesSection(db, dirs, readers.get("conflict resolver")!)).toBe(section("a worker"));
   expect(instructionFilesSection(db, dirs, readers.get("integration review")!)).toBe(section("an assignee"));
 });
 
@@ -1356,16 +1357,6 @@ it("指示の保守役が登録されていれば Roster に載らない名前�
   expect(instructionFilesSection(db, dirs, readers.get("work")!, { definition: kelp })?.endsWith(`${named}You are an instruction maintainer, so you may change them.`)).toBe(true);
   // 保守役のレビュアーは checkout に書かず、修理の割り当て先の事実を読む
   expect(instructionFilesSection(db, dirs, review, { definition: kelp })).toContain(mayRefuse("an assignee"));
-});
-
-it("conflict の解き手の指示の file の節は、持たない escalate を名指さない(ADR 0438 決定1)", async () => {
-  const db = openDb(":memory:");
-  const resolver = new Map(boardReaders(db, new Date("2027-01-01T00:00:00.000Z"))).get("conflict resolver")!;
-
-  const section = instructionFilesSection(db, await boardDirs(), resolver);
-
-  expect(section).toContain(INSTRUCTION_RULE);
-  expect(section).not.toMatch(/escalat|question/i);
 });
 
 it("spawn は checkout に運んだ取り置きの ref と項目を注入し、古い記録しか無ければ注入しない(ADR 0481 決定6)", async () => {
