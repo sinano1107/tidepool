@@ -72,12 +72,12 @@ it("10分に届かない障害では question が立たず、remote が戻れば
   expect(promotionFailures(scene.db, scene.root.id)).toEqual([]);
 });
 
-it("障害が10分続けば、`retry` と「この根の着地を終える」を選べる question が1枚だけ立ち、いつから・何回・最初と最新の原因を言う", async () => {
+it("障害が10分続けば、`retry` と「打ち切る」を選べる question が1枚だけ立ち、いつから・何回・最初と最新の原因を言う", async () => {
   const scene = await asked("remote-lasting");
   await recheckFor(scene, 15);
 
   expect(promotionFailures(scene.db, scene.root.id)).toHaveLength(1);
-  expect(scene.question.question_items).toEqual([expect.objectContaining({ options: ["retry", "end landing"], recommendation: "retry" })]);
+  expect(scene.question.question_items).toEqual([expect.objectContaining({ options: ["retry", "drop this work"], recommendation: "retry" })]);
   for (const said of ["11 times since", "First failure: could not read head repo", "Latest failure: `git ls-remote` failed", "closes this question without an answer"]) expect(scene.question.purpose).toContain(said);
   expect(boardEvents(scene.db, scene.root.id, "landing_failure_asked").map(({ payload }) => payload)).toEqual([{ kind: "landing_failure_asked", question_id: scene.question.id, by: "convergence" }]);
 });
@@ -255,9 +255,9 @@ it("`retry` は到達確認を待たずにその場で撃ち、落ちれば理�
 /** 根の行が運ぶ、着地が動いていない理由。 */
 const shown = ({ db, root, workspace, landing }: Pick<Scene, "db" | "root" | "workspace" | "landing">) => landingWait(db, getTask(db, root.id)!, () => workspace, landing);
 
-it("「この根の着地を終える」と答えた根は、remote が戻っても撃たれず、remote を待っているとも言わない", async () => {
+it("「打ち切る」と答えた根は、remote が戻っても撃たれず、remote を待っているとも言わない", async () => {
   const scene = await asked("remote-ended");
-  await answerPromotion(scene.db, scene.clock, scene.landing, scene.workspace, scene.question, "end landing");
+  await answerPromotion(scene.db, scene.clock, scene.landing, scene.workspace, scene.question, "drop this work");
   bringBack(scene.workspace.head_repo);
   await recheckFor(scene, 1);
 
@@ -354,9 +354,9 @@ it.each([
   ["PR の探索が落ちても", "findPullRequestByHead", "failed"],
   ["PR の探索に答えが無くても", "findPullRequestByHead", "unanswered"],
   ["merge 済みと読めても", "getPullRequestState", "merged"],
-] as const)("撃ち直しが読みを待つ間に人間が着地を終えたら、%s、push も記録もせず、問い直さない", async (_, read, outcome) => {
+] as const)("撃ち直しが読みを待つ間に人間が打ち切ったら、%s、push も記録もせず、問い直さない", async (_, read, outcome) => {
   const scene = await retryHeldAt("remote-ended-while-reading", read, outcome);
-  await answerPromotion(scene.db, scene.clock, scene.landing, scene.workspace, scene.question, "end landing");
+  await answerPromotion(scene.db, scene.clock, scene.landing, scene.workspace, scene.question, "drop this work");
   await scene.release();
 
   expect(scene.github.pushes).toEqual([]);
@@ -380,7 +380,7 @@ it("撃ち直しが読みを待つ間に人間が答え始めたら、push せ�
   expect(open(scene)).toEqual([]);
 });
 
-it("merge を記録した根の着地が写しの読み直しを待つ間に人間が着地を終えたら、着地の終わりを重ねて刻まない", async () => {
+it("merge を記録した根の着地が写しの読み直しを待つ間に人間が打ち切ったら、着地の終わりを重ねて刻まない", async () => {
   const held = awaitWindow();
   let tokens = Number.NEGATIVE_INFINITY;
   const scene = await escalatedRoot("remote-ended-while-finishing");
@@ -398,11 +398,11 @@ it("merge を記録した根の着地が写しの読み直しを待つ間に人�
   tokens = 0;
   const checking = recheckFor({ ...scene, landing }, 1);
   await held.entered;
-  await answerPromotion(scene.db, scene.clock, landing, scene.workspace, question!, "end landing");
+  await answerPromotion(scene.db, scene.clock, landing, scene.workspace, question!, "drop this work");
   held.open();
   await checking;
 
-  expect(boardEvents(scene.db, scene.root.id, "landing_ended_pr_left")).toHaveLength(1);
+  expect(boardEvents(scene.db, scene.root.id, "landing_declined")).toHaveLength(1);
   expect(boardEvents(scene.db, scene.root.id, "landing_finished")).toEqual([]);
 });
 

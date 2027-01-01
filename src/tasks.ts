@@ -1092,9 +1092,18 @@ export function localLandingExecutedSql(taskRef: string): string {
 }
 
 /** 着地の終わりの記録の kind —— merge の記録か内容で終わった PR の根(`landing_finished`、ADR 0265 決定3)、運ぶ内容が無かった根
- *  (`nothing_to_land`)、人間が着地を終えた根(`landing_ended_pr_left`、ADR 0399 決定6)、削除の扉が着地を終えた task
- *  (`landing_ended_workspace_deleted`、ADR 0421 決定2)。`landingEndedSql` だけが読む。 */
-const LANDING_ENDED_KINDS_SQL = "('landing_finished', 'nothing_to_land', 'landing_ended_pr_left', 'landing_ended_workspace_deleted')";
+ *  (`nothing_to_land`)、削除の扉が着地を終えた task(`landing_ended_workspace_deleted`、ADR 0421 決定2)。`landingEndedSql` だけが読む。 */
+const LANDING_ENDED_KINDS_SQL = "('landing_finished', 'nothing_to_land', 'landing_ended_workspace_deleted')";
+
+/** 人間が打ち切った根(ADR 0555 決定5)の SQL 述語 —— 昇格の断念も同じ kind に刻むので、`dropped` で見分ける。 */
+function landingDroppedSql(taskRef: string): string {
+  return `EXISTS (SELECT 1 FROM events dropped WHERE dropped.task_id = ${taskRef} AND dropped.kind = 'landing_declined' AND json_extract(dropped.payload, '$.dropped') = 1)`;
+}
+
+/** `landingDroppedSql` の1件の読み。 */
+export function landingDropped(db: Db, taskId: string): boolean {
+  return db.prepare(`SELECT 1 FROM tasks t WHERE t.id = ? AND ${landingDroppedSql("t.id")}`).get(taskId) !== undefined;
+}
 
 /** `taskBranchLostInForce` の SQL の対(ADR 0375 決定2): 失われた event の後に `task_branch_created` が無い。 */
 function taskBranchLostInForceSql(taskRef: string): string {
@@ -1102,15 +1111,16 @@ function taskBranchLostInForceSql(taskRef: string): string {
             AND NOT EXISTS (SELECT 1 FROM events made WHERE made.task_id = ${taskRef} AND made.kind = 'task_branch_created' AND made.id > lost.id))`;
 }
 
-/** 着地が終わった task の唯一の SQL 述語: 着地の終わりの記録か、効いている失われた event(ADR 0407 決定1 —— 終わりの記録は書かず、根か・
+/** 着地が終わった task の唯一の SQL 述語: 着地の終わりの記録か、打ち切りか、効いている失われた event(ADR 0407 決定1 —— 終わりの記録は書かず、根か・
  *  種類・PR の有無を問わない)。収束の候補・PR の根が子孫を外す読み・着地を待つ数え・削除の扉が読む(landing.ts は import の向きでここから読む)。
  *  local 着地の執行(`localLandingExecutedSql`)は含まない —— 含めて読むのは `landingOver`。 */
 export function landingEndedSql(taskRef: string): string {
   return `(EXISTS (SELECT 1 FROM events ended WHERE ended.task_id = ${taskRef} AND ended.kind IN ${LANDING_ENDED_KINDS_SQL})
+           OR ${landingDroppedSql(taskRef)}
            OR ${taskBranchLostInForceSql(taskRef)})`;
 }
 
-/** `landingEndedSql` の1件の読み(local 着地の執行は含まない)—— 収束の回の途中で終わった根(give-up・「end landing」)を、撃つ直前に読み直す口。 */
+/** `landingEndedSql` の1件の読み(local 着地の執行は含まない)—— 収束の回の途中で終わった根(give-up・打ち切り)を、撃つ直前に読み直す口。 */
 export function landingEnded(db: Db, taskId: string): boolean {
   return db.prepare(`SELECT 1 FROM tasks t WHERE t.id = ? AND ${landingEndedSql("t.id")}`).get(taskId) !== undefined;
 }
@@ -2636,13 +2646,13 @@ export interface ResourceStopDefaults {
   interviewerName?: string;
 }
 
-/** 子を塞いでいる根 —— 盤面の外で閉じた PR の根(ADR 0265 決定6)か人間が着地を終えた根(ADR 0399 決定6)と、その PR。 */
+/** 子を塞いでいる根 —— 盤面の外で閉じた PR の根(ADR 0265 決定6)か人間が打ち切った根(ADR 0399 決定6)と、その PR。 */
 export interface BlockingRoot {
   task_id: string;
-  /** null は、番号を記録しないまま人間が着地を終えた根だけ(ADR 0431 決定4)。 */
+  /** null は、番号を記録しないまま人間が打ち切った根だけ(ADR 0431 決定4)。 */
   pr_number: number | null;
-  /** 塞ぎの種類(ADR 0413 決定3): 盤面の外で閉じた PR か、人間が終えた着地か。 */
-  kind: "pr_closed" | "landing_ended";
+  /** 塞ぎの種類(ADR 0413 決定3): 盤面の外で閉じた PR か、打ち切りか。 */
+  kind: "pr_closed" | "landing_dropped";
 }
 
 /** 「根に塞がれた子」の唯一の述語の形(landing.ts の `blockingRootOf` が作る)。git を読むので呼び手が渡す ——
@@ -2785,6 +2795,35 @@ export function answerCancelRoots(db: Db, question: Task, answer: string): strin
     default:
       return [];
   }
+}
+
+/** ADR 0555 決定5: 根 `rootId` の打ち切りが cancel する task —— 登録者によらず、根の下の未決着の全部(RCA も: 帰り先の根が死ねば走れない)。取り置きの question は
+ *  持ち主の cancel を生き延びる(ADR 0481 決定5)。 */
+function dropCancelIds(db: Db, rootId: string): string[] {
+  return db
+    .prepare(`${subtreeSql("?")} SELECT t.id FROM tasks t JOIN subtree s ON s.id = t.id WHERE ${unsettledSql("t.status")} AND t.question_kept_pickup IS NULL ORDER BY t.rowid`)
+    .pluck()
+    .all(rootId) as string[];
+}
+
+/** 根 `rootId` の打ち切りが倒す範囲で走っている task。解き手は人間の停止の承認なしに盤面が止める(ADR 0492 決定8)。無ければ undefined。 */
+export function runningUnderDrop(db: Db, rootId: string): { id: string; resolver: boolean } | undefined {
+  const id = unsettledCancelScope(db, dropCancelIds(db, rootId)).find((felled) => getTask(db, felled)!.status === "in_progress");
+  return id === undefined ? undefined : { id, resolver: resolverMarkOf(db, id) !== undefined };
+}
+
+/** 打ち切りの回答 `questionId` が、根 `rootId` の下の未決着の task を倒す(ADR 0555 決定5)。走っている task が `stopped` でなければ、名指して拒む。解き手は
+ *  人間の名義で倒さない —— その記録は作業台へ倒す契機なので、持ち主と一緒に倒れたと盤面の名義で刻む(ADR 0492 決定8)。 */
+export function dropUnsettledUnder(db: Db, rootId: string, questionId: string, now: Date, origin: EventOrigin, stopped?: string): void {
+  const ids = dropCancelIds(db, rootId);
+  const resolvers = ids.filter((id) => resolverMarkOf(db, id) !== undefined);
+  withTargetQuestionSweep(db, now, () => {
+    cancelTask(db, ids.filter((id) => !resolvers.includes(id)), questionId, HUMAN_ACTOR_ID, now, origin, stopped);
+    // 持ち主が未決着だった解き手は、上の cascade がもう倒した
+    for (const resolver of resolvers.map((id) => getTask(db, id)!).filter(({ status }) => !isSettled(status))) {
+      cancelResolverByBoard(db, resolver.id, { resolver_owner_fell: resolver.parent_id! }, now, stopped);
+    }
+  });
 }
 
 /** 面接室の Quarantine への回答が、読む head の欠けた RCA を配下の未決着ごと倒す(ADR 0385 決定2・3)。直接 cancel の範囲(ADR 0198)は
@@ -2932,10 +2971,14 @@ function directCancelScopeIds(db: Db, task: Task, blockingRootOf: BlockingRootOf
   return [task.id];
 }
 
-type CancelQuestion = Pick<Task, "id" | "parent_id" | "question_cancel_option" | "question_issue_version" | "question_items">;
+type CancelQuestion = Pick<Task, "id" | "parent_id" | "question_cancel_option" | "question_issue_version" | "question_items" | "question_pending_pr_promotion_task_id">;
 
-/** failure / premise-breach question の cancel option で捨てられる done の work(ADR 0271 決定4)—— 失敗 task の abandon の範囲で。
- *  cancel option を持たない question と、答えの済んだ question は空。 */
+/** 昇格失敗の question が打ち切る選択肢を出しているか。 */
+const offersDrop = (question: Pick<Task, "question_items" | "question_pending_pr_promotion_task_id">): boolean =>
+  question.question_pending_pr_promotion_task_id !== null && question.question_items!.some(({ options }) => options.includes(DROP_OPTION));
+
+/** failure / premise-breach question の cancel option と、昇格失敗の question の打ち切り(ADR 0555 決定5)で捨てられる done の work(ADR 0271 決定4)——
+ *  失敗 task の abandon の範囲か、根の下の未決着の task の範囲で。どちらも持たない question と、答えの済んだ question は空。 */
 export function questionCancelDiscards(
   db: Db, question: CancelQuestion,
 ): TitledTask[] {
@@ -2943,6 +2986,7 @@ export function questionCancelDiscards(
 }
 
 function questionCancelScopeIds(db: Db, question: CancelQuestion): string[] {
+  if (offersDrop(question)) return getTask(db, question.id)!.status === "todo" ? dropCancelIds(db, question.question_pending_pr_promotion_task_id!) : [];
   // ADR 0458 決定6: 決着した task の版の question は cancel を持たない
   const versionCancel = question.question_issue_version !== null && question.question_items!.some(({ options }) => options.includes(ISSUE_VERSION_CANCEL));
   // 読み口(questionAnnotations)は表示用の status を持つ行を渡すので、答えの済みは保存された status で見る
@@ -4249,8 +4293,9 @@ export const MERGE_QUESTION_OPTIONS = ["merge", "hold"] as const;
 
 export const PR_PROMOTION_FAILURE_OPTIONS = ["retry", "abandon promotion"] as const;
 
-/** ADR 0399 決定5 / ADR 0431 決定2: PR を持ちうる根の昇格失敗の question にだけ足す出口 —— 根の着地を終え、PR は記録の repo に残す。 */
-export const END_LANDING_OPTION = "end landing";
+/** ADR 0555 決定5: 打ち切り —— PR を持ちうる根の昇格失敗の question にだけ足す出口(ADR 0399 決定5 / ADR 0431 決定2)。根の下の未決着の task を
+ *  cancel し(`dropUnsettledUnder`)、根の着地を終え、PR は記録の repo に残す。 */
+export const DROP_OPTION = "drop this work";
 
 /** ADR 0394 決定2 / ADR 0462 決定3: 外の部分が変わったときや未提示の参照があるときは、開いた question を観測で閉じて立て直す。 */
 export function registerMergeQuestion(
@@ -4312,9 +4357,9 @@ export function mergeQuestionWasReplaced(db: Db, question: Pick<Task, "id" | "qu
  *  決定ログも立たない —— 誰も決めていないものを決定として読み戻させないため。
  *  既に閉じた question を二度目の観測が再スタンプしないのも同じ1本で守る。観測 event は
  *  既定で question に、PR の決着なら `recordOn`(PR を開いた根)に刻み(ADR 0265 決定1)、根が既に
- *  決着を持っていれば null で刻まない —— question だけを閉じる。`payload` が null でも question だけを閉じる(「end landing」の回答が閉じる
- *  根の着地の question —— 理由は根の `landing_ended_pr_left` が持つ、ADR 0399 決定6 —— と、昇格の断念が閉じる同じ根の他の昇格失敗の question ——
- *  理由は根の `landing_declined` が持つ、ADR 0225 の Status 追記。失われた ref の give-up と削除の扉は理由を question に刻む、
+ *  決着を持っていれば null で刻まない —— question だけを閉じる。`payload` が null でも question だけを閉じる(打ち切りの回答が閉じる
+ *  根の着地の question(ADR 0399 決定6)と、昇格の断念が閉じる同じ根の他の昇格失敗の question(ADR 0225 の Status 追記)——
+ *  どちらも理由は根の `landing_declined` が持つ。失われた ref の give-up と削除の扉は理由を question に刻む、
  *  ADR 0407 決定2 / ADR 0421 決定1)。
  *  観測 event を刻んだら true。 */
 export function settleQuestionAsObserved(
@@ -4357,7 +4402,7 @@ export function clearPendingAutoMerge(db: Db, taskId: string): void {
 }
 
 /** task `taskId` の着地の決裁を引退させる: 無人 merge キューから外し、その task を指す開いた着地の question(merge・昇格失敗・local 着地)を
- *  回答なしで閉じる。「end landing」の回答(ADR 0399 決定6 —— 答えている `answering` は除き、何も刻まない)、失われた ref を諦める受理
+ *  回答なしで閉じる。打ち切りの回答(ADR 0399 決定6 —— 答えている `answering` は除き、何も刻まない)、失われた ref を諦める受理
  *  (ADR 0407 決定2 —— 根でない失われた task にも当てる)、削除の扉(ADR 0421 決定1)が共有する。後の2つは `stamp` で閉じた理由を閉じた
  *  question 自身に刻む。呼び手の transaction の中で呼ぶ。閉じた question の id を返す。 */
 export function retireLandingDecisions(db: Db, taskId: string, now: Date, { answering, stamp = null }: { answering?: string; stamp?: TaskScopedPayload | null }): string[] {
@@ -5000,7 +5045,7 @@ function assertHumanEditableScope(db: Db, task: Task): void {
  *  answer, and a board-named attached child (completion review, RCA review)
  *  is an input the rules require, so both stay out. Approved children retain their agent's decomposition
  *  judgment and also stay out (ADR 0211). Every one of these comes into scope once it is stranded under a
- *  root whose PR was closed outside the board, or whose landing a human ended (ADR 0399 決定6) — the same one predicate pickup skips by,
+ *  root whose PR was closed outside the board, or that a human dropped (ADR 0399 決定6) — the same one predicate pickup skips by,
  *  which reaches any todo the lineage returns to that root's branch, not only its attached children (ADR 0265 決定6). */
 function assertDirectlyCancellableScope(db: Db, task: Task, blockingRootOf: BlockingRootOf | undefined): void {
   // 受験者は親を持たないが root ではない —— root の agent が登録した答案で、外すのは failure の abandon か対象外し(ADR 0267 決定1)
@@ -6452,9 +6497,9 @@ export function recipientAnnotation(task: QuestionColumns<TierRef> & Pick<Task, 
   return { candidates: recipientCandidates(task, kind.pending_child, registry), description: "Registers it with the assignee you choose." };
 }
 
-/** 盤面が固定する選択肢ごとの1行(ADR 0459 決定8): 答えると何が起き、次に誰が動くか。埋めるのは宛先の question の「登録しない」と、盤面が checkout を持つ取り置きの question の2つの答え(他の
- *  question は #4291)。 */
-export function optionDescriptions(db: Db, task: QuestionColumns<TierRef> & Pick<Task, "parent_id">): Record<string, string> {
+/** 盤面が固定する選択肢ごとの1行(ADR 0459 決定8): 答えると何が起き、次に誰が動くか。埋めるのは宛先の question の「登録しない」、盤面が checkout を持つ取り置きの question の2つの答え、
+ *  昇格失敗の question の打ち切り(他の question は #4291)。 */
+export function optionDescriptions(db: Db, task: QuestionColumns<TierRef> & Pick<Task, "parent_id" | "question_items">): Record<string, string> {
   const kind = questionKindOf(task);
   // ADR 0485 決定2: 盤面が checkout を持つ間の2つの答え —— どちらも question を閉じない
   if (kind.kind === "kept_work" && holdsCheckout(db, task.parent_id!, kind.pickup)) {
@@ -6462,6 +6507,9 @@ export function optionDescriptions(db: Db, task: QuestionColumns<TierRef> & Pick
       [DISCARD]: "Removes the task checkout the board holds; the question stays open for continue or acknowledge.",
       [REDO_SET_ASIDE]: "Tries again to keep the checkout's worktree within the same time limit; the question stays open and says how it went.",
     };
+  }
+  if (offersDrop(task)) {
+    return { [DROP_OPTION]: "Finished work that has not landed is not delivered, and every unsettled task under this one is cancelled. The branch and any PR stay as they are." };
   }
   if (kind.kind !== "recipient") return {};
   const { option, description } = recipientDecline(db, getTask(db, task.parent_id!)!, kind.pending_child);

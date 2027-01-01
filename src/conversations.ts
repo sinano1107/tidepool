@@ -16,7 +16,7 @@ import { buildWorkspaceResolver, commitSubjects, type WorkspaceConfig } from "./
 export type ConversationReadDeps = { db: Db; workspace?: WorkspaceConfig; resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig };
 
 /** 着地の結果。`nothing_to_land` のほかは `LandingState` の語。 */
-type LandingResult = "merged" | "merge_observed" | "close_observed" | "nothing_to_land" | "landed" | "pr_left" | "workspace_deleted" | "branch_lost";
+type LandingResult = "merged" | "merge_observed" | "close_observed" | "nothing_to_land" | "landed" | "dropped" | "workspace_deleted" | "branch_lost";
 
 /** 完了に、読む時に添える欄。`commits` はその完了までに task のブランチに載った commit の題で、work だけ —— null は読めなかった。 */
 type CompletionMarks = { passed_completion: boolean; allowlist_refusals: AllowlistRefusalSummary | null; commits?: string[] | null };
@@ -124,7 +124,7 @@ export const conversationsUnreadSince = (db: Db, after: number): number =>
 /** 会話に出うる記録の kind。出るかは `readOnlyContent` が記録ごとに決める。 */
 const ENTRY_KINDS = [
   ...OBJECTABLE_KINDS, "fact_recorded", "task_registered", "question_answered", "task_cancelled", "task_cancelled_directly", "worker_exited", "pr_merged", "local_merge_executed", "pr_merge_observed",
-  "pr_close_observed", "nothing_to_land", "landing_finished", "landing_ended_pr_left", "landing_ended_workspace_deleted", "task_branch_lost",
+  "pr_close_observed", "nothing_to_land", "landing_finished", "landing_declined", "landing_ended_workspace_deleted", "task_branch_lost",
 ] as const satisfies readonly EventKind[];
 
 function pushTo<T>(map: Map<string, T[]>, key: string, value: T): void {
@@ -227,8 +227,9 @@ function landingResult(payload: EventRow["payload"]): LandingResult | undefined 
     case "landing_finished":
       // merge で終わった着地は、merge の記録がもう言っている
       return payload.basis === "content" ? "landed" : undefined;
-    case "landing_ended_pr_left":
-      return "pr_left";
+    case "landing_declined":
+      // 保留と断念は着地を終えない —— 回答の記録がもう言っている
+      return payload.dropped && "dropped";
     case "landing_ended_workspace_deleted":
       return "workspace_deleted";
     case "task_branch_lost":

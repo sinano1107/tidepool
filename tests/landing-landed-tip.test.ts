@@ -265,7 +265,7 @@ it.each([
   expect(boardEvents(db, root.id, "landing_finished")).toEqual([]);
   // 10分落ち続けても、失敗 question は1つ —— merge を記録した根の着地は断念に依らないので、出口は retry と end landing だけ(ADR 0500 決定9)
   const open = promotionFailures(db, root.id).filter(({ status }) => status === "todo");
-  expect(open.map(({ question_items }) => question_items?.[0]?.options)).toEqual([["retry", "end landing"]]);
+  expect(open.map(({ question_items }) => question_items?.[0]?.options)).toEqual([["retry", "drop this work"]]);
   expect(mergedPrRootIdsWithUnfinishedLandingInWorkspace(db, workspace.name)).toEqual([root.id]);
 
   renameSync(`${unreachable}.away`, unreachable);

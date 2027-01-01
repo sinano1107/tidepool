@@ -647,6 +647,13 @@ function TpRefusal({ text }: { text: string }) {
   );
 }
 
+/** 拒まれた回答。`running` は、打ち切りの回答が倒す範囲で走っている task —— 止めてよいかを人間に確かめて答え直す(ADR 0555 決定5)。 */
+type TpAnswerRefusal = { text: string; running?: TpTitledTask };
+function answerRefusal(err: unknown): TpAnswerRefusal {
+  const failure = apiErrorDetail(err, 'POST /api/tasks/:id/answer 409');
+  return { text: String((err as Error).message || err), ...(failure?.kind === 'running_task' && { running: { id: failure.task_id, title: failure.title } }) };
+}
+
 // One question task's card: the shared context (its `purpose`) once, then
 // every item's picker (issue #30 — a single-item bundle is the degenerate,
 // most common case). The card owns its own in-progress picks as a draft that
@@ -670,11 +677,11 @@ function TpQuestionCard({ q, answer, onAnswer, locked = false, refusal, onTransl
   /** 盤面が確定した回答 —— 未回答は null(呼び手は id 引きの map)。 */
   answer?: string[] | null;
   /** amendment は修正値を添えられる提案を approve したときだけ、入力があれば渡る。 */
-  onAnswer: (answers: string[], amendment?: TpAmendment, comment?: string) => Promise<void>;
+  onAnswer: (answers: string[], amendment?: TpAmendment, comment?: string, stopApproval?: string) => Promise<void>;
   /** 回答済みのカードは選び直せない。 */
   locked?: boolean;
   /** 盤面が拒んだ直前の回答の拒否文 —— 持ち主は呼び手で、次の送信を始めるまで残す(#3204)。 */
-  refusal?: string | null;
+  refusal?: TpAnswerRefusal | null;
   onTranslate?: TpTranslateFn;
 }) {
   const { Card, AgentChip, Switch, Input, Button } = window.TidepoolDesignSystem_8a0ead;
@@ -695,11 +702,13 @@ function TpQuestionCard({ q, answer, onAnswer, locked = false, refusal, onTransl
   const canSubmit = draft.every(Boolean) && !draft.some((v) => disabledOptions.includes(v!)) && (pickedNeedingComment.length === 0 || !TidepoolRules.whyBlank(comment));
   // triage marks the card answered only after the POST resolves, so Submit stays pressable until then
   const [submitting, setSubmitting] = React.useState(false);
+  // 選び直せば確かめも消える —— 承認は打ち切りの答えにだけ付く
+  const stopping = draft[0] === TP_DROP_OPTION ? refusal?.running : undefined;
   const submit = () => {
     setSubmitting(true);
     // memory と段の追加は提案から変えた欄だけを上げてくる(位置 0 が偽値で落ちないよう、ここで間引かない)
     const filled = q.amendable === 'memory' || q.amendable === 'add_tier' || q.amendable === 'interview' ? amendment : Object.fromEntries(Object.entries(amendment).filter(([, v]) => v)) as TpAmendment;
-    onAnswer(draft as string[], q.amendable && draft[0] === 'approve' && Object.keys(filled).length > 0 ? filled : undefined, comment.trim() ? comment : undefined)
+    onAnswer(draft as string[], q.amendable && draft[0] === 'approve' && Object.keys(filled).length > 0 ? filled : undefined, comment.trim() ? comment : undefined, stopping?.id)
       .finally(() => setSubmitting(false));
   };
   const answeredCount = draft.filter(Boolean).length;
@@ -795,7 +804,7 @@ function TpQuestionCard({ q, answer, onAnswer, locked = false, refusal, onTransl
             placeholder="why" />
         </div>
       )}
-      {refusal && <TpRefusal text={refusal} />}
+      {refusal && <TpRefusal text={stopping ? `"${stopping.title}" (${stopping.id}) is running, so nothing was changed. Stop this session and drop this work?` : refusal.text} />}
       {items.length > 1 && !locked && (
         <div style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--tide-4)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 12 }}>
           {answeredCount} of {items.length} answered — sent together on Submit
@@ -810,7 +819,7 @@ function TpQuestionCard({ q, answer, onAnswer, locked = false, refusal, onTransl
       </div>
       {answerable && (
         <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 16 }}>
-          <Button variant="primary" disabled={!canSubmit || submitting} onClick={submit}>Submit</Button>
+          <Button variant="primary" disabled={!canSubmit || submitting} onClick={submit}>{stopping ? `Stop "${stopping.title}" and drop this work` : 'Submit'}</Button>
         </div>
       )}
     </Card>
@@ -989,7 +998,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
   ) => void;
   loadTreeContext: (entry: TpLogEntry) => Promise<string>;
   /** 閉じない答え(ADR 0485 決定2)には、開いたまま読み直したカードを返す。 */
-  onAnswer: (q: TpTriageQuestion, answers: string[], amendment?: TpAmendment, comment?: string) => Promise<TpTriageQuestion | undefined>;
+  onAnswer: (q: TpTriageQuestion, answers: string[], amendment?: TpAmendment, comment?: string, stopApproval?: string) => Promise<TpTriageQuestion | undefined>;
   onObject: (entry: TpLogEntry, comment: string) => Promise<void>;
   onScratchAdd: (text: string) => Promise<TpScratchLine>;
   onDisplayed: (entries: TpLogEntry[]) => void;
@@ -1010,7 +1019,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
   const [section, setSection] = React.useState(nQuestions ? S_QUESTIONS : S_LOG);
   const [answers, setAnswers] = React.useState<Record<string, string[]>>({});
   // 段は入るたびに作り直すので、拒否文はカードでなくここに question id ごとに持つ(#3204)
-  const [refusals, setRefusals] = React.useState<Record<string, string>>({});
+  const [refusals, setRefusals] = React.useState<Record<string, TpAnswerRefusal>>({});
   const [objections, setObjections] = React.useState<Record<string, string[]>>({});
   const [objecting, setObjecting] = React.useState<number | null>(null);
   const [draft, setDraft] = React.useState('');
@@ -1024,12 +1033,12 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
   const [landingNow, setLandingNow] = React.useState<Record<string, TpLanding> | null>(null); // { [questionId]: landing }
 
   // live answers are one-way: a persisted answer cannot be untapped or replaced
-  const answerQ = async (q: TpTriageQuestion, a: string[] | null, amendment?: TpAmendment, comment?: string) => {
+  const answerQ = async (q: TpTriageQuestion, a: string[] | null, amendment?: TpAmendment, comment?: string, stopApproval?: string) => {
     if (!a || answers[q.id]) return;
     setRefusals(({ [q.id]: _, ...rest }) => rest);
     let stillOpen: TpTriageQuestion | undefined;
-    try { stillOpen = await onAnswer(q, a, amendment, comment); } catch (err) {
-      setRefusals((prev) => ({ ...prev, [q.id]: String((err as Error).message || err) }));
+    try { stillOpen = await onAnswer(q, a, amendment, comment, stopApproval); } catch (err) {
+      setRefusals((prev) => ({ ...prev, [q.id]: answerRefusal(err) }));
       return;
     }
     // ADR 0485 決定2: 閉じない答え —— 回答済みにせず、読み直したカードを新しい下書きで描き直す
@@ -1297,7 +1306,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
         <div>
           {generalQuestions.map((q, i) => (
             <div key={q.id} className="tp-rise" style={{ animationDelay: `${180 + i * 90}ms` }}>
-              <TpQuestionCard key={`${q.id}-${reopened[q.id]?.n ?? 0}`} q={shown(q)} answer={answers[q.id]} onAnswer={(a, amendment, comment) => answerQ(q, a, amendment, comment)} locked={!!answers[q.id]} refusal={refusals[q.id]} onTranslate={onTranslate} onOpenSettings={onOpenSettings} onOpenConversation={onOpenConversation} />
+              <TpQuestionCard key={`${q.id}-${reopened[q.id]?.n ?? 0}`} q={shown(q)} answer={answers[q.id]} onAnswer={(a, amendment, comment, stopApproval) => answerQ(q, a, amendment, comment, stopApproval)} locked={!!answers[q.id]} refusal={refusals[q.id]} onTranslate={onTranslate} onOpenSettings={onOpenSettings} onOpenConversation={onOpenConversation} />
             </div>
           ))}
         </div>
@@ -1429,7 +1438,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
         <div>
           {landingReady.map((q, i) => (
             <div key={q.id} className="tp-rise" style={{ animationDelay: `${180 + i * 90}ms` }}>
-              <TpQuestionCard key={`${q.id}-${reopened[q.id]?.n ?? 0}`} q={shown(q)} answer={answers[q.id]} onAnswer={(a, amendment, comment) => answerQ(q, a, amendment, comment)} locked={!!answers[q.id]} refusal={refusals[q.id]} onTranslate={onTranslate} onOpenConversation={onOpenConversation} />
+              <TpQuestionCard key={`${q.id}-${reopened[q.id]?.n ?? 0}`} q={shown(q)} answer={answers[q.id]} onAnswer={(a, amendment, comment, stopApproval) => answerQ(q, a, amendment, comment, stopApproval)} locked={!!answers[q.id]} refusal={refusals[q.id]} onTranslate={onTranslate} onOpenConversation={onOpenConversation} />
               {landingWaits.includes(q) && (
                 <p data-testid={`landing-wait-${q.id}`} style={landingNote}>
                   {landingWaitNote(q)}
@@ -1461,7 +1470,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
                 {blocked.filter((q) => refusals[q.id]).map((q) => (
                   <div key={q.id} data-testid={`landing-refusal-${q.id}`}>
                     <div style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', marginBottom: 4, overflowWrap: 'anywhere' }}>{q.id}</div>
-                    <TpRefusal text={refusals[q.id]!} />
+                    <TpRefusal text={refusals[q.id]!.text} />
                   </div>
                 ))}
               </React.Fragment>

@@ -67,7 +67,7 @@ import {
 } from "./instruction-stop.js";
 import { ancestorWaitRefusal } from "./issue-dependencies.js";
 import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
-import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, closedByAbandonment, conflictedPrRoute, contentLeftBehindLocally, hasContentToLand, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, leftOnGitHub, type MergeReferenceCheck, observePrHead, ownMergeRoute, type PrHeadOrigin, prInFlightRefusal, promotionAbandoned, promotionFailureOptions, type RootVerdict, raiseRootResolver, refuseUnaskedHead, rootPrOutcome, rootPrRecord, settledByObservation, staleCiPair, stopCiPursuit, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
+import { actIfGateOpen, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, closedByAbandonment, conflictedPrRoute, contentLeftBehindLocally, hasContentToLand, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, leftOnGitHub, type MergeReferenceCheck, observePrHead, ownMergeRoute, type PrHeadOrigin, prInFlightRefusal, promotionAbandoned, promotionFailureOptions, type RootVerdict, raiseRootResolver, refuseUnaskedHead, rootPrOutcome, rootPrRecord, settledByObservation, staleCiPair, stopCiPursuit, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf, taskIdOfBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
@@ -127,12 +127,13 @@ import {
   catchUpPairOf,
   checkHumanCompletionReview,
   completeTask,
+  DROP_OPTION,
   delegationParentId,
   derivedWorkspace,
   directCancelDiscards,
   dropsRefusedTarget,
+  dropUnsettledUnder,
   type EditTaskInput,
-  END_LANDING_OPTION,
   editTask,
   expandIssue,
   finishTask,
@@ -173,6 +174,7 @@ import {
   retryInterviewRoot,
   runningInCiRepairOf,
   runningResolverFallingWith,
+  runningUnderDrop,
   settleQuestionAsObserved,
   stoppingPrPromotionQuestionIds,
   type Task,
@@ -738,7 +740,7 @@ export interface SubmitAnswerDeps extends AssigneeDeps, RecipientRegistry {
   /** merge 回答が手元に無い PR の head を取る fetch の、盤面の GitHub 身元(ADR 0093 / ADR 0242 決定1)。 */
   githubAuth?: GitHubAuth;
   landing: Landing;
-  /** 回答の cancel と一緒に倒れる走っている解き手の session を盤面が止める口(ADR 0492 決定8)。Absent → 止められず、その回答は拒まれる。 */
+  /** 回答の cancel と一緒に倒れる走っている解き手(ADR 0492 決定8)と、打ち切りで停止を承認した task(ADR 0555 決定5)の session を止める口。Absent → 止められず、その回答は拒まれる。 */
   stopSession?: StopSession;
   /** 作業台の基点: local 着地の `merge` が conflict でその task の作業台をここに開き(ADR 0371 決定7 / ADR 0382 決定1)、次の `merge` が
    *  取り込む。Absent → `resolveWorkspacesBaseDir` 自身の既定。 */
@@ -1026,7 +1028,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     // ADR 0409 決定4: 書き戻しは、相手が無いと答えた sha(`lacking`)だけを失われたと数える
     const lacking = restore ? await refuseOnError(() => fetchLostTargets(deps.db, checked, deps.githubAuth)) : undefined;
     // ADR 0373 決定3: 書き戻しは走行中の session の検査の後、後半の fetch の前 —— 比べ直しから書くまでは1つの同期区間(spec #3273 の受理の 7b)
-    // ADR 0407 決定2: 処理中の印を持つ task のキューの行と question を片づけると印の行為と競る —— `end landing` と同じ形で拒む
+    // ADR 0407 決定2: 処理中の印を持つ task のキューの行と question を片づけると印の行為と競る —— 打ち切りと同じ形で拒む
     const giveUpAnswer = giveUp && {
       question: openQuarantineQuestion(deps.db, "workspace", value)!.id,
       refuseIfInFlight: (lostTaskIds: string[]) => {
@@ -1785,8 +1787,8 @@ const BLOCKING_ROOT_REFUSAL: Record<BlockingRoot["kind"], (root: BlockingRoot) =
     `cannot start work: this task's work returns to the branch of task ${task_id}, whose PR #${pr_number} was closed outside the board, so it would not land. ` +
     "To go on, reopen the PR on GitHub and merge it. The board checks the PR about every ten minutes, so this task can stay blocked for that long after the merge; " +
     "start work again once the board has seen the merge. To stop, cancel this task.",
-  landing_ended: (root) =>
-    `cannot start work: this task's work returns to the branch of task ${root.task_id}, whose landing was ended with ${leftOnGitHub(root)} left as it was, so it would not land. ` +
+  landing_dropped: (root) =>
+    `cannot start work: this task's work returns to the branch of task ${root.task_id}, which a human dropped with ${leftOnGitHub(root)} left as it was, so it would not land. ` +
     "Cancel this task; register the work again if it is still wanted.",
 };
 
@@ -1978,6 +1980,13 @@ export function editThroughHumanDoor(
   }
 }
 
+/** 人間の停止: task の session を止める手の中で、停止の記録と、渡せば `cancel` を1つの transaction で書く。止められなければ何も書かずに拒む。 */
+function stopByHuman(deps: { db: Db; stopSession?: StopSession }, taskId: string, reason: string | undefined, now: Date, origin: EventOrigin, cancel?: () => void): void {
+  if (!deps.stopSession) throw new DomainError("session stopping is unavailable");
+  const refusal = deps.stopSession(taskId, () => recordHumanStop(deps.db, taskId, reason, now, origin, cancel));
+  if (refusal) throw new DomainError(`cannot stop task ${taskId}: ${refusal}`);
+}
+
 /** One human stop door: the handle checks the slot before the domain transaction writes. */
 export function stopThroughHumanDoor(
   deps: { db: Db; stopSession?: StopSession; defaultAgentName?: string; auditorName?: string; interviewerName?: string },
@@ -1988,9 +1997,7 @@ export function stopThroughHumanDoor(
 ): HumanVerbResult<BoardTask> {
   if (!getTask(deps.db, taskId)) return { ok: false, failure: { kind: "not_found", error: "task not found" } };
   try {
-    if (!deps.stopSession) throw new DomainError("session stopping is unavailable");
-    const refusal = deps.stopSession(taskId, () => recordHumanStop(deps.db, taskId, reason, now(), origin));
-    if (refusal) throw new DomainError(`cannot stop task ${taskId}: ${refusal}`);
+    stopByHuman(deps, taskId, reason, now(), origin);
     return { ok: true, value: presentTask(deps.db, { id: taskId }, deps.defaultAgentName, deps.auditorName, deps.interviewerName) };
   } catch (err) {
     if (err instanceof DomainError) return { ok: false, failure: { kind: "domain_error", error: err.message } };
@@ -2027,11 +2034,7 @@ export async function cancelThroughHumanDoor(
       stopApproval !== undefined
         ? {
             taskId: stopApproval,
-            stop: (cancel) => {
-              if (!deps.stopSession) throw new DomainError("session stopping is unavailable");
-              const refusal = deps.stopSession(stopApproval, () => recordHumanStop(deps.db, stopApproval, reason, at, origin, cancel));
-              if (refusal) throw new DomainError(`cannot stop task ${stopApproval}: ${refusal}`);
-            },
+            stop: (cancel) => stopByHuman(deps, stopApproval, reason, at, origin, cancel),
           }
         : falling !== undefined
           ? { taskId: falling, stop: (cancel) => writeStopping(deps.db, deps.stopSession, falling, at, cancel) }
@@ -2158,6 +2161,8 @@ export const answerInputSchema = z.object({
   comment: z.string().optional(),
   // routing の提案の approve に添える修正値(ADR 0150 決定2)。形は提案の種別ごとなので、検査は submitAnswer が持つ
   amendment: z.record(z.string(), z.unknown()).optional(),
+  // 打ち切りが倒す範囲で走っている task の id —— その session を止める人間の承認。直接 cancel と同じ(ADR 0304 / ADR 0555 決定5)
+  stop_approval: requiredTextSchema.optional(),
 });
 
 /**
@@ -2175,6 +2180,7 @@ export async function submitAnswer(
   origin: EventOrigin,
   openTriage = false,
   amendment?: unknown,
+  stopApproval?: string,
 ): Promise<AnsweredTask> {
   // 空・空白だけの comment は「comment なし」に畳む(issue #1310)。空白でない comment は手を加えない。以降はこの値だけを見る
   if (comment === undefined || whyBlank(comment)) comment = undefined;
@@ -2188,6 +2194,8 @@ export async function submitAnswer(
   answers = assertAnswerable(task, answers, comment);
   // 提案は段を id で持つ。修正値・書き込みは名前で喋るので、いまの名前に引いた形で読む(issue #1436)
   const kind = questionKindOf(task);
+  const dropping = kind.kind === "pr_promotion_retry" && answers[0] === DROP_OPTION;
+  if (stopApproval !== undefined && !dropping) throw new DomainError(`only the answer "${DROP_OPTION}" takes a stop approval`);
   if (kind.kind === "kept_work") {
     // ADR 0485 決定2: 盤面が checkout を持つ間の答えは question を閉じない —— 理由の comment も修正値も受けない(黙って捨てない)
     if ((HELD_CHECKOUT_ANSWERS as readonly string[]).includes(answers[0]!)) {
@@ -2228,7 +2236,7 @@ export async function submitAnswer(
   let endAnswer: (() => void) | undefined;
   let notice: string | undefined;
   // 回答の書き込みと同じ transaction で撃つ Quarantine の受理の段(ADR 0385 決定3・6)
-  let withAnswer: ((questionId: string) => void) | undefined;
+  let withAnswer: ((questionId: string, stopped?: string) => void) | undefined;
   // 同じ transaction で、question を閉じた後に撃つ段(閉じる前の完了は未完了の子として拒まれる)と、commit の後に撃つ外への書き込み
   let afterAnswer: (() => void) | undefined;
   let afterCommit: (() => void) | undefined;
@@ -2262,7 +2270,7 @@ export async function submitAnswer(
         endAnswer = deps.landing.beginAnswer(task.id);
         const pair = catchUpPairOf(deps.db, task.id);
         if (pair) {
-          // この告知は workspace が解けたときだけ読む。「end landing」は workspace を要らず、断念も、番号が無く出元 repo の記録がある根が PR を探せずに
+          // この告知は workspace が解けたときだけ読む。打ち切りは workspace を要らず、断念も、番号が無く出元 repo の記録がある根が PR を探せずに
           // 拒まれる(ADR 0431 決定3)ほかは、解けなくても進む
           const named = resolvedOrUndefined(task.workspace);
           if (named) notice = notCarriedNotice(deps.db, named, pair, now, true);
@@ -2278,14 +2286,16 @@ export async function submitAnswer(
             throw new QuestionClosedError();
           });
           notice = verdict?.notice;
-        } else if (answers[0] === END_LANDING_OPTION) {
+        } else if (dropping) {
           const root = kind.task_id;
           // 無人 merge の tick は await をまたいで処理中の印を持つ。印がある間に終えると、キューの行の取り下げ(ADR 0399 決定6)が執行中の merge と競る
           const refusal = inFlightRefusalOf(deps.db, deps.landing, [root]);
           if (refusal) throw new DomainError(refusal);
-          // ADR 0399 決定6: キューの行と開いた着地の question の後始末は、回答と同じ transaction で
-          withAnswer = (questionId) => {
-            rootRecord = { root, payload: { kind: "landing_ended_pr_left", question_ids: retireLandingDecisions(deps.db, root, now(), { answering: questionId }) } };
+          // ADR 0555 決定5 / ADR 0399 決定6: 根の下の未決着の task の cancel と、キューの行と開いた着地の question の後始末は、回答と同じ transaction で
+          withAnswer = (questionId, stopped) => {
+            dropUnsettledUnder(deps.db, root, questionId, now(), origin, stopped);
+            const closed = retireLandingDecisions(deps.db, root, now(), { answering: questionId });
+            rootRecord = { root, payload: { ...landingDeclined(questionId, kind), closed_question_ids: closed, dropped: true } };
           };
         } else {
           const root = kind.task_id;
@@ -2824,7 +2834,7 @@ export async function submitAnswer(
     // ADR 0492 決定8: 回答の cancel と一緒に倒れる走っている解き手は、盤面がその session を止める手の中で回答ごと書く
     const heldPr = kind.kind === "pr_merge" && rootRecord?.payload.kind === "landing_declined" ? kind.pr : undefined;
     const write = (falling?: string) => deps.db.transaction(() => {
-      withAnswer?.(task.id);
+      withAnswer?.(task.id, falling);
       const answered = answerQuestion(
         deps.db,
         task,
@@ -2852,8 +2862,6 @@ export async function submitAnswer(
         });
         // ADR 0516 決定9: 断った PR の CI の赤を追うのを、hold と同じ transaction で止める
         if (heldPr !== undefined) stopCiPursuit(deps.db, rootRecord.root, heldPr, "held", now(), falling);
-        // ADR 0413 決定2: 着地を終えた根の下に未決着の子があれば、盤面名義の告知を同じ transaction で(ADR 0405 決定2)。応答の notice には足さない
-        if (rootRecord.payload.kind === "landing_ended_pr_left") announceBlockingRoot(deps.db, rootRecord.root, now());
       }
       if (proposal?.kind === "memory") {
         if (answers[0] === "approve") {
@@ -2893,8 +2901,24 @@ export async function submitAnswer(
           origin,
         );
       }
+      if (rootRecord?.payload.kind === "landing_declined" && rootRecord.payload.dropped) {
+        logDecision(
+          deps.db,
+          answered,
+          `Task ${rootRecord.root} dropped — its finished work that has not landed is not delivered, and the unsettled tasks under it are cancelled`,
+          HUMAN_ACTOR_ID,
+          now(),
+          origin,
+        );
+      }
     })();
-    if (heldPr !== undefined) writeStopping(deps.db, deps.stopSession, runningInCiRepairOf(deps.db, rootRecord!.root), now(), write);
+    if (dropping) {
+      // 打ち切りを実行しない回答(`notice` で閉じるもの)は、何も止めない
+      const running = withAnswer && runningUnderDrop(deps.db, kind.task_id);
+      // 承認の無い走っている task は、cascade の門が名指して拒む
+      if (running && !running.resolver && running.id === stopApproval) stopByHuman(deps, stopApproval, comment, now(), origin, () => write(stopApproval));
+      else writeStopping(deps.db, deps.stopSession, running?.resolver ? running.id : undefined, now(), write);
+    } else if (heldPr !== undefined) writeStopping(deps.db, deps.stopSession, runningInCiRepairOf(deps.db, rootRecord!.root), now(), write);
     else writeStoppingFallingResolver(deps.db, deps.stopSession, answerCancelRoots(deps.db, task, answers[0]!), now(), write);
     // 受理された確認回答が slot を解放する唯一の門(ADR 0099 決定3)。空の再観測は
     // 上の検証節で済んでいる — ここは効果の側で、slot-release tree rule はこの

@@ -51,7 +51,7 @@ it("GitHub の側でない失敗は、10分に届くまで question を立てず
   const [question, ...rest] = asked(pr);
   expect(rest).toEqual([]);
   for (const said of ["PR #1", "ship", "3 times", since, "First failure: a board bug", `Latest failure: ${DRIFT.message}`]) expect(question!.purpose).toContain(said);
-  expect(question!.question_items![0]).toMatchObject({ options: ["retry", "end landing"], recommendation: "retry" });
+  expect(question!.question_items![0]).toMatchObject({ options: ["retry", "drop this work"], recommendation: "retry" });
   expect(question!.purpose).not.toContain("abandoned");
   expect(questionKindOf(getTask(pr.db, question!.id)!)).toEqual({ kind: "pr_promotion_retry", task_id: pr.work.id, tip: null });
   expect(mergeQuestions(pr.db)).toEqual([]);
@@ -167,18 +167,18 @@ it("昇格を断念した根の PR を merge question に倒せない失敗が�
   const [question] = asked(pr);
   expect(question!.purpose).toContain("Promotion of this task was abandoned");
   expect(question!.purpose).toContain("`retry` ends that");
-  expect(question!.question_items![0]).toMatchObject({ options: ["retry", "end landing"], recommendation: "end landing" });
+  expect(question!.question_items![0]).toMatchObject({ options: ["retry", "drop this work"], recommendation: "drop this work" });
 });
 
-it("「この根の着地を終える」と答えた PR は、キューを外れ、merge されない", async () => {
+it("「打ち切る」と答えた PR は、キューを外れ、merge されない", async () => {
   const pr = await failedPr("root-failure-end");
-  await answerPromotion(pr.db, pr.clock, pr.landing, pr.workspace, pr.question, "end landing");
+  await answerPromotion(pr.db, pr.clock, pr.landing, pr.workspace, pr.question, "drop this work");
   pr.github.scriptUnreadable(1, null);
 
   await pr.landing.tick("auto_merge");
 
   expect(pr.github.merged).toEqual([]);
-  expect(landingState(pr.db, getTask(pr.db, pr.work.id)!)).toBe("pr_left");
+  expect(landingState(pr.db, getTask(pr.db, pr.work.id)!)).toBe("dropped");
 });
 
 it("昇格失敗の question が開いている根には足さず、その question は PR を処理し終えても閉じない", async () => {
@@ -412,7 +412,7 @@ it("走査が GitHub を待つ間に着地を終えた `external` の根には�
   });
   const scan = pr.landing.tick("outside_merge");
   await window.entered;
-  await answerPromotion(pr.db, pr.clock, pr.landing, pr.workspace, question!, "end landing");
+  await answerPromotion(pr.db, pr.clock, pr.landing, pr.workspace, question!, "drop this work");
   window.open();
   await scan;
 

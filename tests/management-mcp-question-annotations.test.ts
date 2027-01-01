@@ -11,6 +11,7 @@ import {
   commitWork,
   completeIntegrationReviews,
   completeViaMcp,
+  DROPPED_ROOT,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
@@ -235,7 +236,7 @@ it("question でない行は、一覧では HTTP が着地の状態と PR が動
   const waiting = work("repair", { parent_id: landed.id });
   queueChild(t, "part of the repair", waiting.id);
   recordPrOpenedOutsideConvergence(t.db, completeTask(t.db, landed, WORK_COMPLETION, "deckhand", now, "worker"), 1, now);
-  appendEvent(t.db, { taskId: landed.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "landing_ended_pr_left", question_ids: [] }, at: now });
+  appendEvent(t.db, { taskId: landed.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: DROPPED_ROOT, at: now });
   const byHand = work("by hand", { assignee: HUMAN_ACTOR_ID });
   recordTaskBranchCreated(t.db, byHand.id);
   const planned = work("plan");
@@ -254,8 +255,8 @@ it("question でない行は、一覧では HTTP が着地の状態と PR が動
   };
   const always = ["github_writes", "human_stops", "landing_state", "landing_wait", "placed_roots", "yet_to_land"];
 
-  expect(await read(landed)).toMatchObject({ onlyHttp: always, httpSingle: { landing_state: "pr_left" } });
-  const blocked = { status: "blocked", waiting_on: [{ kind: "root", reason: "landing_ended", task_id: landed.id, pr_number: 1 }] };
+  expect(await read(landed)).toMatchObject({ onlyHttp: always, httpSingle: { landing_state: "dropped" } });
+  const blocked = { status: "blocked", waiting_on: [{ kind: "root", reason: "landing_dropped", task_id: landed.id, pr_number: 1 }] };
   expect(await read(waiting)).toMatchObject({ onlyHttp: always, httpSingle: blocked, mcpSingle: blocked });
   expect(await read(byHand)).toMatchObject({ onlyHttp: always, httpSingle: { workbench: null } });
   expect(await read(planned)).toMatchObject({ onlyHttp: always, httpSingle: { human_stops: [{ reason: "wrong direction" }], placed_roots: [{ title: "elsewhere", status: "todo" }] } });

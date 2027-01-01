@@ -4,7 +4,7 @@ import { executionSettingsFor } from "../src/execution-setting.js";
 import { openQuarantineQuestion, registerQuarantine } from "../src/quarantine.js";
 import { getTask, recordPrOpened, registerResolver, registerTask, type Task } from "../src/tasks.js";
 import { reportProviderUsage } from "../src/throttle.js";
-import { commitWork, completeOnTaskBranch, git, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, recordTaskBranchCreated, registerWork, seedTaskBranch, settleReviews, type Tidepool } from "../tests/harness.js";
+import { commitWork, completeOnTaskBranch, DROPPED_ROOT, git, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, recordTaskBranchCreated, registerWork, seedTaskBranch, settleReviews, type Tidepool } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
 /** ADR 0528 決定8: 待っている行は、何を待っているかと、その相手が盤面に task として載っているかを言う。 */
@@ -78,7 +78,7 @@ test("親の issue の依存を待つ子の行と詳細に、その親の issue 
 });
 
 /** ADR 0543 決定3 / ADR 0413 決定3: 塞ぐ根と依存の両方を待つ行は、両方を根から言う。詳細は出口まで言う。 */
-test("着地を終えた根に塞がれ、依存も待つ行と詳細に、両方の理由が見える", async ({ boot, page }) => {
+test("打ち切った根に塞がれ、依存も待つ行と詳細に、両方の理由が見える", async ({ boot, page }) => {
   const t = await boot({ workspace: { name: "reef", path: "/fake/path", repo: "acme/widget" } });
   const now = t.clock.now();
   const root = registerTask(t.db, { type: "work", workspace: "reef", title: "ship", purpose: "p", completion_criteria: "c" }, now, ...HUMAN_WEBUI);
@@ -88,16 +88,16 @@ test("着地を終えた根に塞がれ、依存も待つ行と詳細に、両�
   t.github.scriptIssue(49, { title: "part", body: "b", comments: [] });
   t.github.scriptWaitingOn(49, [{ kind: "issue", repo: "acme/widget", number: 1 }]);
   const child = registerTask(t.db, { type: "work", workspace: "reef", github_issue_number: 49, issue_repo: "acme/widget", parent_id: repair.id, decompose_reason: "split" }, now, ...HUMAN_WEBUI);
-  appendEvent(t.db, { taskId: root.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "landing_ended_pr_left", question_ids: [] }, at: now });
+  appendEvent(t.db, { taskId: root.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: DROPPED_ROOT, at: now });
 
   await page.goto(t.baseUrl);
   await page.getByRole("button", { name: "Queue" }).click();
-  await expect(page.getByText("skipped · landing ended, waits for acme/widget#1 (no task on the board)")).toBeVisible();
+  await expect(page.getByText("skipped · root dropped, waits for acme/widget#1 (no task on the board)")).toBeVisible();
 
   await page.getByRole("button", { name: "Board" }).click();
   await page.getByTitle(child.id).first().click();
   await expect(page.getByTestId("waiting-on")).toHaveCount(2);
-  await expect(page.getByTestId("waiting-on").first()).toContainText("was ended with PR #1 left as it was. Cancel this task");
+  await expect(page.getByTestId("waiting-on").first()).toContainText("was dropped with PR #1 left as it was. Cancel this task");
   await expect(page.getByTestId("waiting-on").first().getByTitle(root.id)).toBeVisible();
   await expect(page.getByTestId("waiting-on").last()).toContainText("waits for acme/widget#1");
 });

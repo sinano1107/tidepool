@@ -104,7 +104,7 @@ export type SettledByObservation =
   | "memory_proposal_stale";
 
 /** done の work の行の着地の状態(ADR 0265 決定7、src/landing.ts の landingState)。WebUI の札の文言表がこれで欠けを落とす。 */
-export type LandingState = "auto_merge_queue" | "merge_question" | "merged" | "merge_observed" | "close_observed" | "withdrawn" | "landed" | "branch_lost" | "workspace_deleted" | "pr_left";
+export type LandingState = "auto_merge_queue" | "merge_question" | "merged" | "merge_observed" | "close_observed" | "withdrawn" | "landed" | "branch_lost" | "workspace_deleted" | "dropped";
 
 /** 行を外す Quarantine の種類と、それが止める資源の名前(ADR 0543 決定2・5)。`workerAllotment` の `resource` は、この task の session が当たった量。 */
 export type QuarantineSubject =
@@ -149,7 +149,7 @@ export type WaitedProxiedServer = { kind: "mcp_server"; server: string } & ({ re
 export type WaitedRemote = { kind: "remote"; reason: "issue_read" | "workspace_fetch"; repo: string; since: string; cause: string; question_id: string | null };
 
 /** 待っている相手の1件(ADR 0528 決定8 / ADR 0543 決定2)。`kind` は相手の種類。`root` は根(`task_id`)とその PR で、`reason` は事情 —— 帰り先の根の PR が盤面の外で
- *  閉じた(ADR 0265 決定6)か、人間がその着地を終えた(ADR 0399 決定6。番号を記録しないまま終えた根だけは `pr_number` が null、ADR 0431 決定4)か、解き手と path が重なり先に着地する(ADR 0482 決定7)。`overlap_resolver` の `task_id` は
+ *  閉じた(ADR 0265 決定6)か、人間がその根を打ち切った(ADR 0399 決定6。番号を記録しないまま打ち切った根だけは `pr_number` が null、ADR 0431 決定4)か、解き手と path が重なり先に着地する(ADR 0482 決定7)。`overlap_resolver` の `task_id` は
  *  path が重なる先の解き手。`undelivered` は、出発点にまだ届いていない成果で、`task_id` は運ばれる側の task(保護ブランチから運ぶなら null)、`reason` は下の task の
  *  成果か依存の成果か、`question_id` はその配達を止めた question(ADR 0492 決定9)。`issue` は依存で、`task` は相手の issue を持つ最も新しい task で、null なら
  *  盤面に無い。`yet_to_land` は完了した成果がまだ着地していないこと(src/landing.ts の yetToLand)—— done で false なら、着地は終わって issue だけが開いている。読めない相手は名前が分からないので件数だけを持つ。
@@ -161,7 +161,7 @@ export type WaitedFor =
   | WaitedExecution
   | WaitedProxiedServer
   | WaitedRemote
-  | { kind: "root"; reason: "pr_closed" | "landing_ended" | "overlap_landing"; task_id: string; pr_number: number | null }
+  | { kind: "root"; reason: "pr_closed" | "landing_dropped" | "overlap_landing"; task_id: string; pr_number: number | null }
   | { kind: "root"; reason: "overlap_resolver"; task_id: string }
   | { kind: "undelivered"; reason: "below" | "dependency"; task_id: string | null; question_id: string | null }
   | ({ inherited_from?: { id: string; repo: string; number: number } } & (
@@ -289,6 +289,11 @@ export interface LandingEndingTask {
   pr_number: number | null;
   pr_head_lacks_unpushed_content: boolean;
 }
+
+/** cancel を含む行為の拒否 —— 走っている task があればそれを名指し、人間の停止の承認を待つ(ADR 0304)。 */
+type CancelRefusal =
+  | (NonNullable<import("./domain-error.js").DomainError["details"]> & { error: string })
+  | { kind?: undefined; error: string };
 
 /** 削除の 409(ADR 0087)。確認では買えない `blocked` の形も同じ status で来るので、
  *  `confirm_required` は立たないことがある —— WebUI は立ったときだけ確認を開く。 */
@@ -438,7 +443,7 @@ type ConversationContent =
   | ({ kind: "fact"; worker_spawned_event_id: number | null } & Omit<FactRecord, "name">)
   | ({ kind: "question"; title: string; context: string; items: NonNullable<BoardTask["question_items"]>; status: QueueTask["status"] } & SettledMark)
   | { kind: "answer"; answers: string[]; comment?: string }
-  | { kind: "landing"; result: "merged" | "merge_observed" | "close_observed" | "nothing_to_land" | "landed" | "pr_left" | "workspace_deleted" | "branch_lost"; pr_number?: number }
+  | { kind: "landing"; result: "merged" | "merge_observed" | "close_observed" | "nothing_to_land" | "landed" | "dropped" | "workspace_deleted" | "branch_lost"; pr_number?: number }
   | { kind: "cancelled"; reason: string | null }
   | { kind: "session_ended"; by: "human" | "usage_limit" | "resource" | "provider_refusal" | "failure"; reason?: string; worker_spawned_event_id: number };
 
@@ -465,7 +470,7 @@ export interface WireContract {
       /** 自由記述の回答を受けるか —— 固定選択肢の question は false(issue #1309)。 */
       free_text?: boolean;
       settled_by_observation?: SettledByObservation | null;
-      /** question 行だけ: failure / premise-breach question の cancel option が捨てる done の work(ADR 0271 決定4)。それ以外は空。 */
+      /** question 行だけ: failure / premise-breach question の cancel option か、昇格失敗の question の打ち切り(ADR 0555 決定5)が捨てる done の work(ADR 0271 決定4)。それ以外は空。 */
       discards?: TitledTask[];
       /** cancel で倒れる未決着の分解元つきの根(ADR 0384 決定4)。 */
       falling_roots?: TitledTask[];
@@ -666,9 +671,9 @@ export interface WireContract {
   "POST /api/tasks 422": { missing: string; suggested_comment: string };
   /** 扉が投稿した comment を記録できなかった(src/human-verbs.ts の unrecorded、ADR 0451 決定2)—— comment は GitHub に載っている。 */
   "POST /api/issue-comments 500": { error: string; kind: "unrecorded" };
-  "POST /api/tasks/:id/cancel 400":
-    | (NonNullable<import("./domain-error.js").DomainError["details"]> & { error: string })
-    | { kind?: undefined; error: string };
+  "POST /api/tasks/:id/cancel 400": CancelRefusal;
+  /** 打ち切りの回答は、走っている task を直接 cancel と同じ形で名指して拒む(ADR 0555 決定5)。 */
+  "POST /api/tasks/:id/answer 409": CancelRefusal;
   "POST /api/tasks/draft": {
     title: string;
     purpose: string;

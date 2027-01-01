@@ -42,7 +42,7 @@ const LANDING_STATE_COPY = {
   branch_lost: 'landing · ended — the task branch was lost',
   // ADR 0421 決定2: PR を持つ task は、行の写しが PR が残ることを足す
   workspace_deleted: 'landing · ended — the workspace registration was deleted',
-  pr_left: 'landing · ended by a human — its branch and any PR were left as they are',
+  dropped: 'landing · dropped by a human — its branch and any PR were left as they are',
 } satisfies Record<import('../src/wire-contract').LandingState, string>;
 type WaitedFor = import('../src/wire-contract').WaitedFor;
 type WaitedRoot = Extract<WaitedFor, { kind: 'root' }>;
@@ -127,7 +127,7 @@ const needsAnswer = (questionId: string) => `(question ${shortId(questionId)} ne
 const waitedRootText = (waited: WaitedRoot): string => {
   switch (waited.reason) {
     case 'pr_closed': return 'PR closed';
-    case 'landing_ended': return 'landing ended';
+    case 'landing_dropped': return 'root dropped';
     case 'overlap_landing': return `overlaps #${waited.pr_number} (landing first)`;
     case 'overlap_resolver': return `overlaps resolver ${shortId(waited.task_id)} (goes first)`;
   }
@@ -136,7 +136,7 @@ const waitedRootText = (waited: WaitedRoot): string => {
 const waitedRootDetail = (waited: WaitedRoot, root: React.ReactNode): React.JSX.Element => {
   switch (waited.reason) {
     case 'pr_closed': return <>Will not run: PR #{waited.pr_number} of {root} was closed outside the board. Reopen the PR on GitHub and merge it — once the board sees the merge, this task runs and lands as a root of its own. The board checks the PR about every ten minutes, so this task can stay blocked for that long after the merge. Or cancel this task.</>;
-    case 'landing_ended': return <>Will not run: landing of {root} was ended with {waited.pr_number === null ? 'the branch it pushed' : `PR #${waited.pr_number}`} left as it was. Cancel this task; register the work again if it is still wanted.</>;
+    case 'landing_dropped': return <>Will not run: {root} was dropped with {waited.pr_number === null ? 'the branch it pushed' : `PR #${waited.pr_number}`} left as it was. Cancel this task; register the work again if it is still wanted.</>;
     case 'overlap_landing': return <>Waits for PR #{waited.pr_number} of {root}: it changes some of the same files and lands first.</>;
     case 'overlap_resolver': return <>Waits for {root}: it resolves a conflict over some of the same files and goes first.</>;
   }
@@ -462,6 +462,9 @@ async function stillOpenQuestion(answered: WireContract['POST /api/tasks/:id/ans
   return answered.status === 'todo' ? api('GET /api/tasks/:id', { params: { id } }) : undefined;
 }
 
+/** 昇格失敗の question の打ち切り(src/tasks.ts の DROP_OPTION)—— cancel option と同じく、倒れるものを脇に出す(ADR 0555 決定5)。 */
+const TP_DROP_OPTION = 'drop this work';
+
 // Maps one raw question task into TpQuestionCard's shape — shared by the board's
 // question list (mapData) and the push deep-link's single-question view.
 function toQuestionCardShape(
@@ -498,7 +501,7 @@ function toQuestionCardShape(
       title: item.title, detail: item.detail, ...(movedNote && { movedNote }),
       // cancel option の脇に、捨てられる done の work(ADR 0271 決定4)と倒れる未決着の根(ADR 0384 決定4)
       options: [
-        ...item.options.map((o: string) => ({ label: o, recommended: o === item.recommendation, description: q.option_descriptions?.[o], ...(o === q.question_cancel_option && { discards: q.discards ?? [], fallingRoots: q.falling_roots }) })),
+        ...item.options.map((o: string) => ({ label: o, recommended: o === item.recommendation, description: q.option_descriptions?.[o], ...((o === q.question_cancel_option || o === TP_DROP_OPTION) && { discards: q.discards ?? [], fallingRoots: q.falling_roots }) })),
         ...(i === 0 && q.room_rca_choice ? [{ label: q.room_rca_choice.option, recommended: false, discards: q.room_rca_choice.discards }] : []),
       ],
       // 宛先の question のセレクトボックス(ADR 0459 決定5)—— 候補は盤面が表示の時点の registry から読む
@@ -828,7 +831,7 @@ function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings,
   const [icons, setIcons] = React.useState<AppIcons>({});
   // 閉じない答えの後に増える —— カードを作り直して下書きを捨てる
   const [reloads, setReloads] = React.useState(0);
-  const [err, setErr] = React.useState<string | null>(null);
+  const [err, setErr] = React.useState<TpAnswerRefusal | null>(null);
 
   React.useEffect(() => {
     let cancelled = false;
@@ -846,11 +849,11 @@ function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings,
     return () => { cancelled = true; };
   }, [questionId]);
 
-  const answer = async (answers: string[], amendment?: TpAmendment, comment?: string) => {
+  const answer = async (answers: string[], amendment?: TpAmendment, comment?: string, stopApproval?: string) => {
     // TpQuestionCard keeps its own Submit disabled while this is in flight (#1233)
     setErr(null);
     try {
-      const answered = await api('POST /api/tasks/:id/answer', { params: { id: questionId }, body: { answers, amendment, comment } });
+      const answered = await api('POST /api/tasks/:id/answer', { params: { id: questionId }, body: { answers, amendment, comment, stop_approval: stopApproval } });
       // 盤面が観測で閉じた —— 回答は記録されていないので、盤面へ戻さずその札を見せる(ADR 0265 決定7)
       if (answered.settled_by_observation) {
         setRawTask((task) => task && { ...task, settled_by_observation: answered.settled_by_observation });
@@ -867,7 +870,7 @@ function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings,
       }
       onDone(rawTask);
     } catch (e) {
-      setErr(String((e as Error).message || e));
+      setErr(answerRefusal(e));
     }
   };
 
@@ -1634,8 +1637,8 @@ function App() {
   // the unblocked parent is staged server-side (issue #30: `a` is one answer
   // per item, in item order)
   // 拒否は toast に出さず投げ返す —— 拒否文は TriageScreen が拒まれたカードに残す(#3204)
-  const answerNow = async (q: TpTriageQuestion, a: string[], amendment?: TpAmendment, comment?: string) => {
-    const answered = await api('POST /api/tasks/:id/answer', { params: { id: q.id }, body: { answers: a, triage: true, amendment, comment } });
+  const answerNow = async (q: TpTriageQuestion, a: string[], amendment?: TpAmendment, comment?: string, stopApproval?: string) => {
+    const answered = await api('POST /api/tasks/:id/answer', { params: { id: q.id }, body: { answers: a, triage: true, amendment, comment, stop_approval: stopApproval } });
     // 回答の直前に盤面が観測で閉じた —— 回答は記録されていないことを札の文言で言う(ADR 0265 決定7)
     if (answered.settled_by_observation) say('warn', 'settled by the board, not by your answer', SETTLED_BY_OBSERVATION_COPY[answered.settled_by_observation]);
     const open = await stillOpenQuestion(answered, q.id);
