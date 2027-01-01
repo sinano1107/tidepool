@@ -463,6 +463,9 @@ export type ConversationNote = { id: number; number: number; note: string; worke
 /** session の経緯の1つ: メモか、道具の呼び出し1回。`args` は引数を写さない道具では null。 */
 export type ConversationStep = { kind: "note"; id: number; number: number; note: string } | { kind: "operation"; index: number; tool: string; args: string | null; failed: boolean };
 
+/** 会話の文を作る設定。null は「作らない」。 */
+type ConversationTextSetting = { provider: "anthropic"; model: string; effort: string | null } | null;
+
 /** worker の記録の文を、人間が読む文に直したもの(ADR 0552 決定4): 記録の id → 欄 → 文。 */
 export type ConversationTexts = Record<number, Record<string, string>>;
 
@@ -736,8 +739,7 @@ export interface WireContract {
   "GET /api/push/vapid-public-key": { publicKey: string | null };
   "GET /api/settings/timezone": { tz: string };
   "GET /api/settings/display-language": { language: string; options: readonly string[] };
-  /** null は「作らない」。 */
-  "GET /api/settings/conversation-text": { setting: { provider: "anthropic"; model: string; effort: string | null } | null };
+  "GET /api/settings/conversation-text": { setting: ConversationTextSetting };
   "GET /api/github-issues": { issues: Array<{ number: number; title: string }>; truncated: boolean };
   "GET /api/pending-dumps": ScratchpadLine[];
   "GET /api/workspaces": {
@@ -921,7 +923,7 @@ export interface WireContract {
   "GET /api/settings/memory/cases/:event_id":
     { task_log: string[] } & ({ decision: string; steering: string[] } | { decision?: undefined });
   "POST /api/settings/display-language": { language: string };
-  "POST /api/settings/conversation-text": { setting: { provider: "anthropic"; model: string; effort: string | null } | null };
+  "POST /api/settings/conversation-text": { setting: ConversationTextSetting };
   "GET /api/settings/github": { loggedIn: boolean };
   /** 翻訳の呼び出し1回 = 1行(src/board-call-usage.ts の listTranslationUsage、ADR 0296 決定5 / ADR 0299 決定2)。created_at の古い順、同時刻は記録順。 */
   "GET /api/translate/usage": {

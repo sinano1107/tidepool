@@ -385,13 +385,15 @@ export interface SpokenSession {
   prose: Array<{ event_id: number; field: string; kind: ProseKind; text: string }>;
   /** 作った文を `prose` の順に。まだ作っていなければ空。 */
   texts: string[];
-  /** 文を作る相手か: 終わっていて、文がまだ無い。「作らない」の間に終わった session は、設定を戻しても作らない(ADR 0552 決定5)。 */
+  /** 文を作る相手か: 終わっていて、文がまだ無い。「作らない」の間に終わった session は、設定を戻しても作らない(spec #5662「発言の文」)。 */
   to_make: boolean;
 }
 
 /** 会話に出る session を、会話の並びで。人間と盤面が書いた文は入らない(ADR 0552 帰結・決定12)。 */
 function spokenSessions(db: Db, conversation: Parameters<typeof conversationBlocks>[0], notes: readonly ConversationNote[], texts: ConversationTexts, events: readonly EventRow[]): SpokenSession[] {
-  const byWorker = new Set(events.filter(isWorkerEvent).map(({ id }) => id));
+  // 報告の無い完了の行は盤面の定型文(`logRow`)
+  const unreported = ({ payload }: EventRow) => payload.kind === "completion_reported" && !payload.completion && payload.completion_report === null;
+  const byWorker = new Set(events.filter((event) => isWorkerEvent(event) && !unreported(event)).map(({ id }) => id));
   const proseOf = (entry: Parameters<typeof withProse>[0]) => {
     const prose: SpokenSession["prose"] = [];
     if (byWorker.has(entry.id)) withProse(entry, (field, kind, text) => (prose.push({ event_id: entry.id, field, kind, text }), text));
@@ -421,14 +423,14 @@ export function readConversation<Omitted extends "texts" | "missing_texts" = nev
   const whole = wholeConversation(deps, taskId, commitSubjects(deps.db, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)));
   return whole && {
     ...whole.conversation,
-    ...undeclaredFields({ texts: whole.texts, missing_texts: () => getConversationTextSetting(deps.db) !== null && whole.spoken().some(({ to_make }) => to_make) }, omitted),
+    ...undeclaredFields({ texts: whole.texts, missing_texts: () => getConversationTextSetting(deps.db) !== null && whole.spokenSessions().some(({ to_make }) => to_make) }, omitted),
   };
 }
 
 /** `taskId` の会話に出る session と、その文。文を作る側の読み(src/conversation-texts.ts)。 */
 export const readSpokenSessions = (deps: ConversationReadDeps, taskId: string): SpokenSession[] | undefined =>
   // commit の題は文にしないので、git を読まない
-  wholeConversation(deps, taskId, () => null)?.spoken();
+  wholeConversation(deps, taskId, () => null)?.spokenSessions();
 
 function wholeConversation(deps: ConversationReadDeps, taskId: string, subjects: CommitSubjects) {
   const { db } = deps;
@@ -463,7 +465,7 @@ function wholeConversation(deps: ConversationReadDeps, taskId: string, subjects:
     entries: logs.flatMap(({ task, events }) => taskEntries(db, task, events, annotate, subjects, progressOf, unread, noteOf)).sort((a, b) => a.id - b.id),
   });
   const texts = () => hidden(madeTexts(db, taskIds));
-  return { conversation, texts, spoken: () => spokenSessions(db, conversation, hidden([...noteOf.values()]), texts(), all) };
+  return { conversation, texts, spokenSessions: () => spokenSessions(db, conversation, hidden([...noteOf.values()]), texts(), all) };
 }
 
 /** 会話の session 1つの経緯(ADR 0552 決定7): `readConversation` の `sessions` の1つと、そのメモと操作を起きた順に。`taskId` の会話に居る session でなければ undefined。

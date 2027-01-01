@@ -275,7 +275,7 @@ function TpEntryAuthor({ entry, icon, taskTitle, session, style }: { entry: TpCo
 function TpNote({ label, note, texts }: { label: string; note: { id: number; note: string }; texts: TpTexts }) {
   const [opened, setOpened] = React.useState(false);
   const box = { ...tpProse, display: 'block', width: '100%', margin: '5px 0', padding: '6px 10px', borderRadius: 'var(--radius-xs)', background: 'var(--surface-recessed)', color: 'var(--text-body)' } as const;
-  const body = <><span style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--text-secondary)', marginRight: 6 }}>{label}</span>{TidepoolRules.spokenNote(note, texts).note}</>;
+  const body = <><span style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--text-secondary)', marginRight: 6 }}>{label}</span>{texts[note.id]?.note ?? note.note}</>;
   if (!texts[note.id]) return <div style={box}>{body}</div>;
   return (
     <button type="button" aria-expanded={opened} onClick={() => setOpened(!opened)} style={{ ...box, border: 'none', font: 'inherit', textAlign: 'left', cursor: 'pointer' }}>

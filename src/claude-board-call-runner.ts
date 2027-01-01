@@ -179,3 +179,16 @@ export async function runClaudeBoardCallJson<T>(call: ClaudeBoardCall, schema: z
     throw new BoardCallUsageError((err as Error).message, call.setting, answer.usage, answer.model_swaps, answer.refusals);
   }
 }
+
+/** One text per thing the call sent, in the order sent: each was sent under its index as the id, and the answer is `{"items":[{"id","text"}]}`. A missing,
+ *  duplicate or extra id fails the whole call, so a text never stands for something else (ADR 0296 決定4) — the turn still ran, so the usage rides
+ *  along (ADR 0299 決定3). */
+export async function runClaudeBoardCallTexts(call: ClaudeBoardCall, sent: number, text: z.ZodType<string>): Promise<BoardCallAnswer<string[]>> {
+  const { output, ...answer } = await runClaudeBoardCallJson(call, z.object({ items: z.array(z.object({ id: z.number(), text })) }));
+  const byId = new Map(output.items.map((item) => [item.id, item.text]));
+  const ids = [...Array(sent).keys()];
+  if (output.items.length !== sent || ids.some((id) => !byId.has(id))) {
+    throw new BoardCallUsageError(`${call.label} answer ids do not match the fragments sent`, call.setting, answer.usage, answer.model_swaps, answer.refusals);
+  }
+  return { output: ids.map((id) => byId.get(id)!), ...answer };
+}

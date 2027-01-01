@@ -24,6 +24,7 @@ import type { HumanTaskLogInput } from "../src/completion-records.js";
 import type { ConversationTextSetting } from "../src/conversation-text-setting.js";
 import type { ConversationTextClient, ConversationTextInput } from "../src/conversation-texts.js";
 import type { Db } from "../src/db.js";
+import type { DisplayLanguage } from "../src/display-language.js";
 import type {
   ChildDraftContext,
   DraftClient,
@@ -1763,12 +1764,12 @@ export class FakeDraftClient implements DraftClient {
 /** Scripted stand-in at the ConversationTextClient seam (ADR 0552 決定4): records every call and answers each item with `[said] <text>` after
  *  `pending`, or fails with `failure`. */
 export class FakeConversationTextClient implements ConversationTextClient {
-  readonly calls: Array<ConversationTextInput & { language: string; setting: ConversationTextSetting }> = [];
+  readonly calls: Array<ConversationTextInput & { language: DisplayLanguage; setting: ConversationTextSetting }> = [];
   failure: Error | null = null;
   pending: Promise<void> = Promise.resolve();
   say = (text: string) => `[said] ${text}`;
 
-  async write(input: ConversationTextInput, language: string, setting: ConversationTextSetting): Promise<BoardCallAnswer<string[]>> {
+  async write(input: ConversationTextInput, language: DisplayLanguage, setting: ConversationTextSetting): Promise<BoardCallAnswer<string[]>> {
     this.calls.push({ ...input, language, setting });
     await this.pending;
     if (this.failure) throw this.failure;

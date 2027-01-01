@@ -4,7 +4,7 @@ import type { Clock } from "./clock.js";
 import type { ProseKind } from "./conversation-messages.js";
 import { type ConversationTextSetting, getConversationTextSetting } from "./conversation-text-setting.js";
 import { type ConversationReadDeps, readSpokenSessions, type SpokenSession } from "./conversations.js";
-import { getDisplayLanguage } from "./display-language.js";
+import { type DisplayLanguage, getDisplayLanguage } from "./display-language.js";
 import { type BoardCallStarter, isAnthropicBoardCallBlocked } from "./throttle.js";
 import { loggedAs, settleFailure } from "./unattended-failure.js";
 
@@ -15,17 +15,17 @@ export interface ConversationTextInput {
   conversationSoFar: readonly string[];
 }
 
-/** The LLM-facing seam for the texts of a conversation (ADR 0552 決定4). `language` is the board's display language. */
+/** The LLM-facing seam for the texts of a conversation (ADR 0552 決定4). */
 export interface ConversationTextClient {
   /** `output` holds one text per item, in the items' order. */
-  write(input: ConversationTextInput, language: string, setting: ConversationTextSetting): Promise<BoardCallAnswer<string[]>>;
+  write(input: ConversationTextInput, language: DisplayLanguage, setting: ConversationTextSetting): Promise<BoardCallAnswer<string[]>>;
 }
 
 /** 文脈に渡す、会話の並びで直前の session の数(ADR 0552 決定4)。 */
 const SESSIONS_BEFORE = 2;
 
 /** 会話の文を作る2つの契機。盤面が1つだけ持つ: 1度に1つの session だけを作り、待っている session を2度は並べない —— 契機が重なっても同じ session を二重に撃たず、
- *  並んだ順に作るので後の session は前の文を読む。翻訳の床(ADR 0063 決定2)は数えない。再起動で失った分は、会話を開いた時に作る。 */
+ *  並んだ順に作るので後の session は前の文を読む。翻訳の床(ADR 0063 決定2)は数えない。再起動で失った分と、起動時の復旧が閉じた session の分は、会話を開いた時に作る。 */
 export function createConversationTexts(deps: ConversationReadDeps & { clock: Clock; client: ConversationTextClient }) {
   const { db, clock, client } = deps;
   const waiting = new Map<number, { startedBy: BoardCallStarter; done: Promise<void> }>();

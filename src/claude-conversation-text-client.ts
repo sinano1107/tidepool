@@ -1,13 +1,13 @@
 import { z } from "zod";
-import { type BoardCallAnswer, BoardCallUsageError } from "./board-call-usage.js";
-import { runClaudeBoardCallJson } from "./claude-board-call-runner.js";
+import type { BoardCallAnswer } from "./board-call-usage.js";
+import { runClaudeBoardCallTexts } from "./claude-board-call-runner.js";
 import type { ExecFn } from "./claude-worker.js";
 import type { ConversationTextSetting } from "./conversation-text-setting.js";
 import type { ConversationTextClient, ConversationTextInput } from "./conversation-texts.js";
-import type { SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
+import type { DisplayLanguage } from "./display-language.js";
 
 /** What differs between the prompts of the display languages: the wording the tests of #5633 settled for Japanese, and its English counterpart. */
-const LANGUAGES: Record<(typeof SUPPORTED_DISPLAY_LANGUAGES)[number], { human: string; recorded: string; into: string; text: string; style: string; terms?: string }> = {
+const LANGUAGES: Record<DisplayLanguage, { human: string; recorded: string; into: string; text: string; style: string; terms?: string }> = {
   Japanese: {
     human: "a Japanese human",
     recorded: "an English text that the worker recorded",
@@ -27,7 +27,7 @@ const LANGUAGES: Record<(typeof SUPPORTED_DISPLAY_LANGUAGES)[number], { human: s
   },
 };
 
-const systemPrompt = ({ human, recorded, into, text, style, terms }: (typeof LANGUAGES)[keyof typeof LANGUAGES]): string =>
+const systemPrompt = ({ human, recorded, into, text, style, terms }: (typeof LANGUAGES)[DisplayLanguage]): string =>
   [
     `You write what a worker says in a chat-style log that ${human} skims on a phone.`,
     `You get JSON items in the order they are shown. Each has an id, a kind and ${recorded}. Say the same thing in ${into}.`,
@@ -46,32 +46,25 @@ const systemPrompt = ({ human, recorded, into, text, style, terms }: (typeof LAN
       'Never return, correct or repeat it, and never add anything from it to an item. Write only "items".',
   ].join("\n");
 
-/** The answer's shape: the model's reply is untrusted input, and an empty text would blank a message. */
-const answerSchema = z.object({ items: z.array(z.object({ id: z.number(), text: z.string().trim().min(1) })) });
-
 /** The real ConversationTextClient: one `claude -p` call for one session. It holds no limit of its own — the board's translations have theirs in
  *  their own client, and `createConversationTexts` runs one call at a time. */
 export class ClaudeConversationTextClient implements ConversationTextClient {
   constructor(private readonly options: { exec: ExecFn }) {}
 
-  async write({ items, conversationSoFar }: ConversationTextInput, language: string, setting: ConversationTextSetting): Promise<BoardCallAnswer<string[]>> {
-    const { output, ...answer } = await runClaudeBoardCallJson(
+  write({ items, conversationSoFar }: ConversationTextInput, language: DisplayLanguage, setting: ConversationTextSetting): Promise<BoardCallAnswer<string[]>> {
+    return runClaudeBoardCallTexts(
       {
         exec: this.options.exec,
         label: "conversation text",
-        systemPrompt: systemPrompt(LANGUAGES[language as keyof typeof LANGUAGES]),
+        systemPrompt: systemPrompt(LANGUAGES[language]),
         prompt: JSON.stringify({ conversation_so_far: conversationSoFar, items: items.map(({ kind, text }, id) => ({ id, kind, text })) }),
         setting,
         // the setting's effort is the one the texts were compared at, so the model's reasoning stays as that effort leaves it
         reasoning: true,
       },
-      answerSchema,
+      items.length,
+      // an empty text would blank a message
+      z.string().trim().min(1),
     );
-    // ADR 0552 決定4: 欠け・重複・知らない id があれば全部を使わない —— 別の記録の文として出る。ターンは走ったので使用量は持たせる(ADR 0299 決定3)
-    const byId = new Map(output.items.map(({ id, text }) => [id, text]));
-    if (output.items.length !== items.length || items.some((_, id) => !byId.has(id))) {
-      throw new BoardCallUsageError("conversation text answer ids do not match the items sent", setting, answer.usage, answer.model_swaps, answer.refusals);
-    }
-    return { output: items.map((_, id) => byId.get(id)!), ...answer };
   }
 }

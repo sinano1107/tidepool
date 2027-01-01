@@ -145,11 +145,5 @@ export function withProse(entry: ConversationEntry, say: (field: string, kind: P
   }
 }
 
-/** 記録を、作った文で読む形。文の無い欄は元の記録のまま。 */
-export function spoken(entry: ConversationEntry, texts: ConversationTexts): ConversationEntry {
-  const said = withProse(entry, (field, _, text) => texts[entry.id]?.[field] ?? text);
-  return "notes" in said && said.notes ? { ...said, notes: said.notes.map((note) => spokenNote(note, texts)) } : said;
-}
-
-/** メモを、作った文で読む形。 */
-export const spokenNote = <Note extends { id: number; note: string }>(note: Note, texts: ConversationTexts): Note => ({ ...note, note: texts[note.id]?.note ?? note.note });
+/** 記録を、作った文で読む形。文の無い欄は元の記録のまま。メモは替えない。 */
+export const spoken = (entry: ConversationEntry, texts: ConversationTexts): ConversationEntry => withProse(entry, (field, _, text) => texts[entry.id]?.[field] ?? text);

@@ -1351,8 +1351,7 @@ function ConversationTextCard({ setting, say, onSaved, edit }: {
             <Select label="Provider" options={['anthropic', { value: '', label: 'none — leave the records as written' }]} value={draft.on ? 'anthropic' : ''} onChange={(e) => setDraft({ ...draft, on: e.target.value !== '' })} />
             {draft.on && <>
               <Input label="Model" error={blank} mono value={draft.model} onChange={(e) => setDraft({ ...draft, model: e.target.value })} placeholder="e.g. sonnet" />
-              <Select label="Effort" options={[null, ...TidepoolRules.EFFORT_LEVELS].filter((effort) => effort === draft.effort || !TidepoolRules.whyInvalidEffort('anthropic', draft.model.trim(), effort)).map((effort) => effort ?? { value: '', label: 'no effort' })}
-                value={draft.effort ?? ''} onChange={(e) => setDraft({ ...draft, effort: e.target.value || null })} />
+              <TpEffortSelect provider="anthropic" model={draft.model.trim()} value={draft.effort} onChange={(effort) => setDraft({ ...draft, effort })} />
             </>}
             <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
               rewrites what a worker recorded as chat in the display language, once its session ends. a session that ends while this is none keeps its records, even after you turn it back on.
@@ -2960,10 +2959,7 @@ function ExecutionTableCard({ settings, say, onSaved, edit }: {
                 <Select label="Provider" options={settings.providers.map((p) => p.value)} value={d.provider} onChange={(e) => updateModel(i, { provider: e.target.value })} />
                 <Select label="Tier" options={settings.tiers.map((tier) => tier.name)} value={d.tier} onChange={(e) => update(i, { tier: e.target.value })} />
                 <Input label="Model" mono value={d.model} onChange={(e) => updateModel(i, { model: e.target.value })} placeholder="concrete model id — e.g. claude-opus-5-5" />
-                {/* 選択肢は述語が model ごとに絞る: 「無い」(null)は effort を捨てる id にだけ出て、そのとき5値は出ない(ADR 0218 決定5)。
-                    拒まれる値でも、いま持っている値は残す: 外すと select が別の値を表示する。保存は扉が書くべき値を名指して拒む */}
-                <Select label="Effort" options={[null, ...TidepoolRules.EFFORT_LEVELS].filter((effort) => effort === d.effort || !TidepoolRules.whyInvalidEffort(d.provider, d.model, effort)).map((effort) => effort ?? { value: '', label: 'no effort' })}
-                  value={d.effort ?? ''} onChange={(e) => update(i, { effort: e.target.value || null })} />
+                <TpEffortSelect provider={d.provider} model={d.model} value={d.effort} onChange={(effort) => update(i, { effort })} />
                 <Input label="Price in" error={TidepoolRules.whyInvalidPrice(readNumericDraft(d.price_in))} mono value={d.price_in} onChange={(e) => update(i, { price_in: e.target.value })} placeholder="USD / MTok" />
                 <Input label="Price out" error={TidepoolRules.whyInvalidPrice(readNumericDraft(d.price_out))} mono value={d.price_out} onChange={(e) => update(i, { price_out: e.target.value })} placeholder="USD / MTok" />
                 <Button variant="ghost" size="sm" onClick={() => setDraft(draft.filter((_, j) => j !== i))} aria-label={`remove ${d.provider} ${d.tier} ${d.model}`.trim()}>Remove</Button>

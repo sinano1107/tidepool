@@ -901,7 +901,7 @@ export type EventPayload =
   | ({ kind: "human_share_changed" } & HumanShare)
   | ({ kind: "quiet_hours_changed" } & QuietHoursConfig)
   | { kind: "display_language_changed"; language: string }
-  // ADR 0552 決定5: null は「作らない」。その間に終わった session の文を後から作らないことは、この記録から決める(`conversationTextsOffAt`)
+  // ADR 0552 決定5: null は「作らない」。その間に終わった session の文は後からも作らず(spec #5662「発言の文」)、どれがそうかはこの記録から引く(`conversationTextsOffAt`)
   | { kind: "conversation_text_setting_changed"; setting: ConversationTextSetting | null }
   // ADR 0550 決定2: Spend-down の行を書き換えた4つの出来事 —— 有効化(押し直しも)・窓への結び付け・解除・失効。resets_at は結んだ窓の reset で、
   // 未確定なら null。observed_resets_at は、結んだ窓と違うと分かった窓の reset。bound と expired の event の時刻は、盤面が観測で気づいた時刻である ——

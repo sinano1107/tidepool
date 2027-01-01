@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { BoardCallUsageError, listBoardCalls } from "../src/board-call-usage.js";
+import { CliAuthError } from "../src/cli-auth.js";
 import { createConversationTexts } from "../src/conversation-texts.js";
 import { openDb } from "../src/db.js";
 import { appendEvent, type TaskScopedPayload } from "../src/events.js";
@@ -8,7 +9,7 @@ import { registerQuarantine } from "../src/quarantine.js";
 import { interviewRootIdOf } from "../src/tasks.js";
 import { type ProviderUsageWindow, reportProviderUsage } from "../src/throttle.js";
 import { FakeClock, FakeConversationTextClient, BOARD_CALL_USAGE as USAGE } from "./fakes.js";
-import { api, bootTidepool, HOUR, interviewExaminee, managementMcpClient, markPickedUp, QUIET_EXIT, queueWork, readFollowingNext, registerWork, type Tidepool, WORKER_SPAWNED } from "./harness.js";
+import { api, bootTidepool, HOUR, interviewExaminee, managementMcpClient, markPickedUp, QUIET_EXIT, questions, queueWork, readFollowingNext, registerWork, type Tidepool, WORKER_SPAWNED } from "./harness.js";
 
 // worker の記録を、人間が読む会話の文にする(ADR 0552 決定4・5)。盤面に偽の client を差し、session を終わらせて会話を読む。指示文と id の検査は
 // tests/claude-conversation-text-client.test.ts、画面は e2e/conversation-texts.spec.ts。
@@ -235,6 +236,8 @@ it("人間が書いた文・盤面の文・質問は渡さない。Interview の
   appendEvent(t.db, { taskId: root, actorId: "deckhand", origin: "board", at: t.clock.now(), payload: { kind: "decision_logged", line: "the board's line" } });
   says(t, root, { kind: "decision_logged", line: "a human's reason" }, HUMAN_ACTOR_ID);
   says(t, root, { kind: "fact_recorded", fact: "a human's fact" }, HUMAN_ACTOR_ID);
+  // 報告の無い完了の行は、盤面の定型文
+  says(t, root, { kind: "completion_reported", completion_report: null, tree_context: null });
   exits(t, root, spawned);
   await open(t, root);
   expect(client.calls.map(({ items }) => items.map(({ text }) => text))).toEqual([["use low water", "because"]]);
@@ -318,6 +321,25 @@ describe("使用量と認証の門(ADR 0554)", () => {
     const window: ProviderUsageWindow = { window: "session", model, usedPercent: usedPercent ?? 0, durationMs: 5 * HOUR, resetsAt: new Date(t.clock.now().getTime() + 2 * HOUR) };
     reportProviderUsage(t.db, { provider: "anthropic", status, plan: null, cliVersion: null, observedAt: t.clock.now(), windows: usedPercent === undefined ? [] : [window] });
   };
+  it("盤面が始めて順番を待っている session を人間が開けば、ペース線を越えていても作る", async () => {
+    const { t, client } = await boot();
+    const [running, queued] = [queueWork(t, "chart the shoals").id, queueWork(t, "paint the hull").id];
+    let answer = () => {};
+    client.pending = new Promise((resolve) => { answer = resolve; });
+    ends(t, running, "use low water");
+    await vi.waitFor(() => expect(client.calls).toHaveLength(1));
+    const id = ends(t, queued, "use red");
+    record(t, "observed", 99);
+
+    const opened = open(t, queued);
+    // 開いた要求が届いてから、前の呼び出しを終わらせる
+    await read(t, queued);
+    answer();
+    await opened;
+
+    expect((await textsOf(t, queued))[id]).toEqual(said("use red"));
+  });
+
   it.each<[string, (t: Tidepool) => void, { atEnd: boolean; onOpening: boolean }]>([
     ["ペース線を越えた窓", (t) => record(t, "observed", 99), { atEnd: false, onOpening: true }],
     ["読めない使用量", (t) => record(t, "unobservable"), { atEnd: false, onOpening: true }],
@@ -338,6 +360,20 @@ describe("使用量と認証の門(ADR 0554)", () => {
     await open(t, root);
     expect(decisionsSent(client)).toEqual(onOpening ? [["one"], ["two"]] : []);
   });
+});
+
+it("認証で失敗すれば、認証の question が1枚立ち、開いている間は次を撃たない", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const { t, client } = await boot();
+  const { id: root } = queueWork(t, "chart the shoals");
+  endedUnseen(t, root, "one");
+  client.failure = new CliAuthError("API returned 401");
+
+  await open(t, root);
+  await open(t, root);
+
+  expect((await questions(t)).map(({ title }) => title)).toEqual(["anthropic authentication is unavailable — pickup of anthropic-speaking agents is stopped"]);
+  expect(client.calls).toHaveLength(1);
 });
 
 it("管理 MCP は作った文を返さず、英語の記録だけを返す(ADR 0552 決定11)", async () => {

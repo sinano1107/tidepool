@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { ClaudeConversationTextClient } from "../src/claude-conversation-text-client.js";
 import { ClaudeTranslationClient } from "../src/claude-translation-client.js";
 import type { ExecFn } from "../src/claude-worker.js";
+import type { DisplayLanguage } from "../src/display-language.js";
 import { boardCallStream, CLI_ENVELOPE_USAGE, BOARD_CALL_USAGE as USAGE } from "./fakes.js";
 
 // 会話の文を作る client(ADR 0552 決定4・5)。いつ呼ばれ、作った文がどう出るかは tests/conversation-texts.test.ts。
@@ -9,7 +10,7 @@ import { boardCallStream, CLI_ENVELOPE_USAGE, BOARD_CALL_USAGE as USAGE } from "
 const SETTING = { provider: "anthropic", model: "sonnet", effort: "low" } as const;
 const ITEMS = [{ kind: "decision", text: "use low water" }, { kind: "why", text: "the pilots do" }] as const;
 const answering = (items: unknown): ExecFn => async () => boardCallStream({ ...CLI_ENVELOPE_USAGE, result: JSON.stringify({ items }) });
-const write = (exec: ExecFn, language = "Japanese", conversationSoFar: string[] = []) => new ClaudeConversationTextClient({ exec }).write({ items: ITEMS, conversationSoFar }, language, SETTING);
+const write = (exec: ExecFn, language: DisplayLanguage = "Japanese", conversationSoFar: string[] = []) => new ClaudeConversationTextClient({ exec }).write({ items: ITEMS, conversationSoFar }, language, SETTING);
 
 it("session の記録と前の文を1回の呼び出しに載せ、文を記録の順に返す。呼び出しは渡された設定で走る", async () => {
   const calls: Array<{ args: string[]; input: string }> = [];
@@ -29,7 +30,7 @@ it("session の記録と前の文を1回の呼び出しに載せ、文を記録�
 });
 
 it("指示文は表示言語ごとにあり、日本語にだけ、です・ますと訳語の組がある", async () => {
-  const promptIn = async (language: string) => {
+  const promptIn = async (language: DisplayLanguage) => {
     let prompt = "";
     await write(async (_command, args) => {
       prompt = args[args.indexOf("--system-prompt") + 1]!;

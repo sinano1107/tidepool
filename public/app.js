@@ -36,7 +36,6 @@ var TidepoolRules = (() => {
     reviewDesignationCarriesMeaning: () => reviewDesignationCarriesMeaning,
     reviewFlagCarriesMeaning: () => reviewFlagCarriesMeaning,
     spoken: () => spoken,
-    spokenNote: () => spokenNote,
     whyAssigneeCannotTake: () => whyAssigneeCannotTake,
     whyBlank: () => whyBlank,
     whyExecutionRequestIsInert: () => whyExecutionRequestIsInert,
@@ -157,11 +156,7 @@ var TidepoolRules = (() => {
         return entry;
     }
   }
-  function spoken(entry, texts) {
-    const said = withProse(entry, (field, _, text) => texts[entry.id]?.[field] ?? text);
-    return "notes" in said && said.notes ? { ...said, notes: said.notes.map((note) => spokenNote(note, texts)) } : said;
-  }
-  var spokenNote = (note, texts) => ({ ...note, note: texts[note.id]?.note ?? note.note });
+  var spoken = (entry, texts) => withProse(entry, (field, _, text) => texts[entry.id]?.[field] ?? text);
 
   // src/claude-model-alias.ts
   function undatedClaudeId(model) {
@@ -1331,7 +1326,7 @@ function TpEntryAuthor({ entry, icon, taskTitle, session, style }) {
 function TpNote({ label, note, texts }) {
   const [opened, setOpened] = React.useState(false);
   const box = { ...tpProse, display: "block", width: "100%", margin: "5px 0", padding: "6px 10px", borderRadius: "var(--radius-xs)", background: "var(--surface-recessed)", color: "var(--text-body)" };
-  const body = /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { style: { fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--text-secondary)", marginRight: 6 } }, label), TidepoolRules.spokenNote(note, texts).note);
+  const body = /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { style: { fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--text-secondary)", marginRight: 6 } }, label), texts[note.id]?.note ?? note.note);
   if (!texts[note.id]) return /* @__PURE__ */ React.createElement("div", { style: box }, body);
   return /* @__PURE__ */ React.createElement("button", { type: "button", "aria-expanded": opened, onClick: () => setOpened(!opened), style: { ...box, border: "none", font: "inherit", textAlign: "left", cursor: "pointer" } }, body, opened && /* @__PURE__ */ React.createElement("div", { style: tpSecondary }, note.note));
 }
@@ -1603,18 +1598,15 @@ function LeaveCiRedCheckbox({ checked, onChange }) {
   const { Checkbox } = window.TidepoolDesignSystem_8a0ead;
   return /* @__PURE__ */ React.createElement(Checkbox, { label: "leave CI red \u2014 the board does not rerun or repair this task's PR when its CI is red", checked, onChange: () => onChange(!checked) });
 }
+function TpEffortSelect({ provider, model, value, onChange }) {
+  const { Select } = window.TidepoolDesignSystem_8a0ead;
+  const options = [null, ...TidepoolRules.EFFORT_LEVELS].filter((effort) => effort === value || !TidepoolRules.whyInvalidEffort(provider, model, effort));
+  return /* @__PURE__ */ React.createElement(Select, { label: "Effort", options: options.map((effort) => effort ?? { value: "", label: "no effort" }), value: value ?? "", onChange: (e) => onChange(e.target.value || null) });
+}
 function InterviewTargetsField({ value, onChange, providers }) {
   const { Button, Input, Select } = window.TidepoolDesignSystem_8a0ead;
   const update = (i, patch) => onChange(value.map((t, j) => j === i ? { ...t, ...patch } : t));
-  return /* @__PURE__ */ React.createElement("div", { "data-testid": "interview-targets", style: { display: "flex", flexDirection: "column", gap: 8 } }, /* @__PURE__ */ React.createElement("span", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)" } }, "Interview targets \u2014 measure each (provider, model, effort) at the Interview's tier without putting it in the table"), value.map((t, i) => /* @__PURE__ */ React.createElement("div", { key: i, style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: 8, alignItems: "end" } }, /* @__PURE__ */ React.createElement(Select, { label: "Provider", options: providers, value: t.provider, onChange: (e) => update(i, { provider: e.target.value }) }), /* @__PURE__ */ React.createElement(Input, { label: "Model", mono: true, value: t.model, onChange: (e) => update(i, { model: e.target.value }), placeholder: "concrete model id \u2014 e.g. claude-opus-5-5" }), /* @__PURE__ */ React.createElement(
-    Select,
-    {
-      label: "Effort",
-      options: [null, ...TidepoolRules.EFFORT_LEVELS].filter((effort) => effort === t.effort || !TidepoolRules.whyInvalidEffort(t.provider, t.model, effort)).map((effort) => effort ?? { value: "", label: "no effort" }),
-      value: t.effort ?? "",
-      onChange: (e) => update(i, { effort: e.target.value || null })
-    }
-  ), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => onChange(value.filter((_, j) => j !== i)), "aria-label": `remove target ${i + 1}` }, "Remove"))), /* @__PURE__ */ React.createElement(
+  return /* @__PURE__ */ React.createElement("div", { "data-testid": "interview-targets", style: { display: "flex", flexDirection: "column", gap: 8 } }, /* @__PURE__ */ React.createElement("span", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)" } }, "Interview targets \u2014 measure each (provider, model, effort) at the Interview's tier without putting it in the table"), value.map((t, i) => /* @__PURE__ */ React.createElement("div", { key: i, style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: 8, alignItems: "end" } }, /* @__PURE__ */ React.createElement(Select, { label: "Provider", options: providers, value: t.provider, onChange: (e) => update(i, { provider: e.target.value }) }), /* @__PURE__ */ React.createElement(Input, { label: "Model", mono: true, value: t.model, onChange: (e) => update(i, { model: e.target.value }), placeholder: "concrete model id \u2014 e.g. claude-opus-5-5" }), /* @__PURE__ */ React.createElement(TpEffortSelect, { provider: t.provider, model: t.model, value: t.effort, onChange: (effort) => update(i, { effort }) }), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => onChange(value.filter((_, j) => j !== i)), "aria-label": `remove target ${i + 1}` }, "Remove"))), /* @__PURE__ */ React.createElement(
     Button,
     {
       variant: "secondary",
@@ -2895,15 +2887,7 @@ function ConversationTextCard({ setting, say, onSaved, edit }) {
     }
     setBusy(false);
   };
-  return /* @__PURE__ */ React.createElement("div", { "data-testid": "conversation-text" }, /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, /* @__PURE__ */ React.createElement(RecordCardHead, { editing: open, onEdit: () => edit.open(id, () => setDraft(asDraft())) }, /* @__PURE__ */ React.createElement("span", { style: settingsCardLabel }, "conversation text")), !open && /* @__PURE__ */ React.createElement(FieldRow, { label: "written by", kind: setting ? "mono" : "unset", value: summary(setting), unsetLabel: summary(null) }), open && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Select, { label: "Provider", options: ["anthropic", { value: "", label: "none \u2014 leave the records as written" }], value: draft.on ? "anthropic" : "", onChange: (e) => setDraft({ ...draft, on: e.target.value !== "" }) }), draft.on && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Input, { label: "Model", error: blank, mono: true, value: draft.model, onChange: (e) => setDraft({ ...draft, model: e.target.value }), placeholder: "e.g. sonnet" }), /* @__PURE__ */ React.createElement(
-    Select,
-    {
-      label: "Effort",
-      options: [null, ...TidepoolRules.EFFORT_LEVELS].filter((effort) => effort === draft.effort || !TidepoolRules.whyInvalidEffort("anthropic", draft.model.trim(), effort)).map((effort) => effort ?? { value: "", label: "no effort" }),
-      value: draft.effort ?? "",
-      onChange: (e) => setDraft({ ...draft, effort: e.target.value || null })
-    }
-  )), /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, "rewrites what a worker recorded as chat in the display language, once its session ends. a session that ends while this is none keeps its records, even after you turn it back on."), /* @__PURE__ */ React.createElement(
+  return /* @__PURE__ */ React.createElement("div", { "data-testid": "conversation-text" }, /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, /* @__PURE__ */ React.createElement(RecordCardHead, { editing: open, onEdit: () => edit.open(id, () => setDraft(asDraft())) }, /* @__PURE__ */ React.createElement("span", { style: settingsCardLabel }, "conversation text")), !open && /* @__PURE__ */ React.createElement(FieldRow, { label: "written by", kind: setting ? "mono" : "unset", value: summary(setting), unsetLabel: summary(null) }), open && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Select, { label: "Provider", options: ["anthropic", { value: "", label: "none \u2014 leave the records as written" }], value: draft.on ? "anthropic" : "", onChange: (e) => setDraft({ ...draft, on: e.target.value !== "" }) }), draft.on && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Input, { label: "Model", error: blank, mono: true, value: draft.model, onChange: (e) => setDraft({ ...draft, model: e.target.value }), placeholder: "e.g. sonnet" }), /* @__PURE__ */ React.createElement(TpEffortSelect, { provider: "anthropic", model: draft.model.trim(), value: draft.effort, onChange: (effort) => setDraft({ ...draft, effort }) })), /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, "rewrites what a worker recorded as chat in the display language, once its session ends. a session that ends while this is none keeps its records, even after you turn it back on."), /* @__PURE__ */ React.createElement(
     EditActions,
     {
       dirty,
@@ -4074,15 +4058,7 @@ function ExecutionTableCard({ settings, say, onSaved, edit }) {
     /* @__PURE__ */ React.createElement(Select, { label: "Provider", options: settings.providers.map((p) => p.value), value: d.provider, onChange: (e) => updateModel(i, { provider: e.target.value }) }),
     /* @__PURE__ */ React.createElement(Select, { label: "Tier", options: settings.tiers.map((tier) => tier.name), value: d.tier, onChange: (e) => update(i, { tier: e.target.value }) }),
     /* @__PURE__ */ React.createElement(Input, { label: "Model", mono: true, value: d.model, onChange: (e) => updateModel(i, { model: e.target.value }), placeholder: "concrete model id \u2014 e.g. claude-opus-5-5" }),
-    /* @__PURE__ */ React.createElement(
-      Select,
-      {
-        label: "Effort",
-        options: [null, ...TidepoolRules.EFFORT_LEVELS].filter((effort) => effort === d.effort || !TidepoolRules.whyInvalidEffort(d.provider, d.model, effort)).map((effort) => effort ?? { value: "", label: "no effort" }),
-        value: d.effort ?? "",
-        onChange: (e) => update(i, { effort: e.target.value || null })
-      }
-    ),
+    /* @__PURE__ */ React.createElement(TpEffortSelect, { provider: d.provider, model: d.model, value: d.effort, onChange: (effort) => update(i, { effort }) }),
     /* @__PURE__ */ React.createElement(Input, { label: "Price in", error: TidepoolRules.whyInvalidPrice(readNumericDraft(d.price_in)), mono: true, value: d.price_in, onChange: (e) => update(i, { price_in: e.target.value }), placeholder: "USD / MTok" }),
     /* @__PURE__ */ React.createElement(Input, { label: "Price out", error: TidepoolRules.whyInvalidPrice(readNumericDraft(d.price_out)), mono: true, value: d.price_out, onChange: (e) => update(i, { price_out: e.target.value }), placeholder: "USD / MTok" }),
     /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => setDraft(draft.filter((_, j) => j !== i)), "aria-label": `remove ${d.provider} ${d.tier} ${d.model}`.trim() }, "Remove"),

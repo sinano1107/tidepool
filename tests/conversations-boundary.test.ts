@@ -36,8 +36,9 @@ it("GET /api/conversations と read_decision_log は同じ一覧を、根の tas
     const conversation = await http(`/api/conversations/${root.id}`);
     // 既定の workspace の repo から commit の題を読めている(読めなければ null)
     expect(conversation.entries[1]).toMatchObject({ passed_completion: true, allowlist_refusals: null, commits: [] });
-    const { texts: _, missing_texts: __, ...record } = conversation;
-    expect(await mcp({ root_task_id: root.id })).toEqual(record);
+    // 作った文を返さないことは tests/conversation-texts.test.ts
+    const { texts, missing_texts } = conversation;
+    expect({ ...(await mcp({ root_task_id: root.id })), texts, missing_texts }).toEqual(conversation);
     expect(await http("/api/conversations")).toEqual(list);
     expect((await http(`/api/tasks/${root.id}`)).conversation_id).toBe(root.id);
 
