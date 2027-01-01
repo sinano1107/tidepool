@@ -123,7 +123,7 @@ it("木の下の質問と、親を持たずに task を名指す質問が、そ�
   expect(readConversation({ db }, openQuarantineQuestion(db, "ghVersion", null)!.id)).toBeUndefined();
 });
 
-it("盤面の告知・続行の判断・人間が分解した理由・前提の破綻・記憶の書き込み・移っていない種類の行と完了が、1行ずつ、異議の注釈と一緒に入る", () => {
+it("盤面の告知・続行の判断・人間が分解した理由・前提の破綻・記憶の書き込み・作業記録を書かない種類の task の行と完了が、1行ずつ、異議の注釈と一緒に入る", () => {
   const db = openDb(":memory:");
   const root = work(db, "chart the shoals");
   humanDecomposeTaskViaWebui(db, root, { reason: "two channels", children: [{ title: "north", purpose: "p", completion_criteria: "c" }] }, AT);

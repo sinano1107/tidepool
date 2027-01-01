@@ -21,7 +21,7 @@ export interface CompletionInput extends HumanTaskLogInput, TaskLogInput {
 
 /** 出した完了: work とレビューを完了した worker と人間は作業記録(ADR 0551 決定1・帰結)で、event に1件ずつ書き、task の行と承認 question には写さない。
  *  ほかの worker は完了報告。 */
-export type ReportedCompletion = { task_log: TaskLog; completion_report?: undefined } | { completion_report: string | null; task_log?: undefined };
+type ReportedCompletion = { task_log: TaskLog; completion_report?: undefined } | { completion_report: string | null; task_log?: undefined };
 
 /** 完了が task の行と `task_completed` に残す欄。 */
 export interface CompletedFields {
@@ -48,6 +48,10 @@ export interface InstructionFilesReverted {
   commit: string;
   paths: string[];
 }
+
+/** ADR 0466 決定9・帰結: task の行が持つ、完了の後に盤面が戻した指示の file。戻したときだけ欄を持つ —— agent に届く面がこの事実を task の行から載せるときは、どれもこれを通す。 */
+export const revertedFiles = ({ instruction_files_reverted_by_board: reverted }: { instruction_files_reverted_by_board: InstructionFilesReverted | null }): { instruction_files_reverted_by_board?: InstructionFilesReverted } =>
+  reverted === null ? {} : { instruction_files_reverted_by_board: reverted };
 
 /** 報告の後に盤面が戻した指示の file の節(ADR 0466 決定9)。 */
 export function revertedSection({ instruction_files_reverted_by_board: reverted }: { instruction_files_reverted_by_board?: InstructionFilesReverted | null }): string | null | undefined {

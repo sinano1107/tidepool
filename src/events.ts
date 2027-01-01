@@ -178,7 +178,7 @@ export type EventPayload =
   | { kind: "decision_logged"; line: string; interview_probe: InterviewProbe; head: string; judgment?: undefined; decision?: undefined }
   // 作業記録の決定(ADR 0551 決定1): `decision` が記録で、1行の文は持たない
   | { kind: "decision_logged"; line?: undefined; decision: DecisionRecord; interview_probe?: undefined; head?: undefined; judgment?: undefined }
-  // 作業記録の判明と指摘(ADR 0551 決定1): session を終える呼び出しと、task を完了する人間の呼び出しが、終わる効果の記録の前に書く。人間の判明は、`answers` が名指す項目への答え。まだ判断ログの行ではない
+  // 作業記録の判明と指摘(ADR 0551 決定1): session を終える呼び出しと、task を完了する人間の呼び出しが、終わる効果の記録の前に書く。人間の判明は、`answers` が名指す項目への答え。判断ログの行になるのは指摘で、判明は読むだけで異議を打てない
   | ({ kind: "fact_recorded" } & FactRecord)
   | ({ kind: "finding_recorded" } & FindingRecord)
   // レビューの worker が修理の task を立てた分解の判断(ADR 0551 決定11): 子の based_on_decision が指すだけで、判断ログの行ではない。findings は
@@ -1412,7 +1412,7 @@ export function latestEventOfTask<K extends EventKind>(
   return row === undefined ? undefined : (parseEventRow(row) as EventRowOf<K>);
 }
 
-/** task の行が持つ報告の完了を出した記録(ADR 0466 決定6): done の task の最新の completion_reported。完了していなければ無い。 */
+/** 通した完了を出した記録(ADR 0466 決定6): done の task の最新の completion_reported。完了していなければ無い。 */
 export function passedCompletionId(db: Db, task: { id: string; status: TaskStatus }): number | undefined {
   return task.status === "done" ? latestEventOfTask(db, task.id, "completion_reported")?.id : undefined;
 }

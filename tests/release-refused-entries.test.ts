@@ -8,7 +8,7 @@ import { recordBoardMerge } from "../src/instruction-stop.js";
 import { describeRefusal, type RefusedEntry } from "../src/refused-entries.js";
 import { finishTask, getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { boardRefWriter, type RunPlace, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
-import { addSubmodule, commitSkill, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, pickedInterviewRoot, prepareAtPickup, restedInterviewRoom, SETUP_REF_WRITE, seedTaskBranch, shimGit, submoduleSource, WORK_COMPLETION } from "./harness.js";
+import { addSubmodule, commitSkill, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, pickedInterviewRoot, prepareAtPickup, restedInterviewRoom, SETUP_REF_WRITE, seedTaskBranch, shimGit, submoduleSource } from "./harness.js";
 import { keptEvents, keptQuestions } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -161,7 +161,7 @@ it("門の無い type の完了(Interview の root)の解放も、commit した�
   const s = await interviewSession();
   const before = s.namedTip();
   commitWork(s.place.path, ".mcp.json", "{}\n");
-  finishTask(s.db, s.task, { task_log: WORK_COMPLETION }, "worker", NOW, "worker");
+  finishTask(s.db, s.task, { completion_report: "done" }, "worker", NOW, "worker");
 
   s.release(true);
 
@@ -426,7 +426,7 @@ it("Interview の root の完了の解放は、面接室に足した合わない
   const s = await interviewSession();
   commitDeclaration(s.place.path, 'AGENTS.md: ["## Release"]\n');
   const head = s.head();
-  finishTask(s.db, s.task, { task_log: WORK_COMPLETION }, "worker", NOW, "worker");
+  finishTask(s.db, s.task, { completion_report: "done" }, "worker", NOW, "worker");
 
   s.release(true);
 

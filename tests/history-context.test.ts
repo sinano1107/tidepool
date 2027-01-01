@@ -265,7 +265,7 @@ it("get_current_task describes how to read history in English: its entries (a no
         "failure is null, or says why the board could not confirm that field or edge: after a timeout it may still have been written. " +
         "This session's own writes are not listed, a number or url the board could not read is null, and a response with no such row has no github_writes. " +
         "A decision whose children continue into the next response repeats its " +
-        "line there, and once the parent's rows are all read a response carries no parent. " +
+        "fields there, and once the parent's rows are all read a response carries no parent. " +
         "When the rows do not fit in one response, the response carries `next` and `remaining` (how many rows are not returned yet): " +
         "call get_current_task again with only `next` to read the rest, and repeat until a response carries no `next` — then the list is complete. " +
         "The task and the parent's other fields come on the first response only. " +

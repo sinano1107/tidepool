@@ -200,26 +200,15 @@ it("Episode は3つの版(registry_commit / 投影器 / transcript を書いた 
   expect(project({ transcriptLines: [] }).cliVersion).toBeNull();
 });
 
-it("session 単位の outcome は完了・exit・消費の正本への参照で、トークンは写さない(ADR 0083 追記 2)", () => {
+it("session 単位の outcome は exit と消費の正本への参照で、トークンは写さない(ADR 0083 追記 2)", () => {
   const episode = project();
 
   expect(episode.taskId).toBe("6b4c0b23-289e-4f9f-ade1-995fb27f3c0e");
-  // 完了の中身ではなく、正本(completion_reported)への参照を持つ
-  expect(episode.completedEventId).toBe(9);
   expect(episode.exitCode).toBe(0);
   expect(episode.signal).toBeNull();
   // 消費そのものではなく、正本(worker_exited.usage)への参照を持つ
   expect(episode.workerExitedEventId).toBe(11);
   expect(episode).not.toHaveProperty("usage");
-});
-
-it("完了の門が止めた session の Episode は窓の中の completion_reported を完了に持ち、exit の後に盤面が書く task_completed は読まない(ADR 0466 決定1・7)", () => {
-  const events = fixtureEvents();
-  const reported = events.find((e) => e.kind === "completion_reported")!;
-  const passed: EventRow = { ...reported, id: 1000, actor_id: "tidepool", origin: "board", kind: "task_completed", payload: { kind: "task_completed" } };
-
-  expect(project({ events: [...events, passed] }).completedEventId).toBe(reported.id);
-  expect(project({ events: [...events.filter((e) => e !== reported), passed] }).completedEventId).toBeNull();
 });
 
 it("欠測統計は3値 — 解釈した / 既知だが解釈しない / 未知(ADR 0083 追記 2 決定6)", () => {

@@ -309,7 +309,7 @@ export interface BootOptions {
    *  ADR 0009). Absent → every task runs against the single `workspace`
    *  above. */
   resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
-  /** A workspace's entry in a recorded registry commit (ADR 0453 決定4). Absent → every task takes the default tree-context fields. */
+  /** A workspace's entry in a recorded registry commit (ADR 0453 決定4). Absent → every task takes the default items to answer. */
   workspaceEntryAt?: Parameters<typeof startServer>[0]["workspaceEntryAt"];
   /** Per-task-type absolute time limits (#9). */
   watchdog?: WatchdogConfig;
@@ -2033,7 +2033,7 @@ export async function completedInterviewRoot(db: Db, name: string, at: Date) {
   openTestInterviewRoom(db, registered);
   commitWork(recordedInterviewRoom(db, registered.id)!.path, "README.md", "workspace\n");
   const picked = await pickUpInterviewRoot(db, registered, workspace);
-  const root = finishTask(db, registered, { task_log: WORK_COMPLETION }, "worker", at, "worker");
+  const root = finishTask(db, registered, { completion_report: "done" }, "worker", at, "worker");
   return { workspace, root, ...picked };
 }
 

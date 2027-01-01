@@ -751,8 +751,6 @@ function initializeDb(db: Db): void {
       -- transcript を書いた CLI の版(Claude は init 行、Codex は worker_spawned.cli_version)。未知行の増減が投影器の変更か
       -- CLI の変更かを分ける唯一の手がかり(ADR 0083 追記 2 決定7)。
       cli_version             TEXT,
-      -- この session が出した完了の正本(completion_reported)への参照。null = この session では完了していない。
-      completed_event_id      INTEGER,
       exit_code               INTEGER,
       signal                  TEXT,
       -- session 単位の消費の正本への参照。トークンは写さない(ADR 0083 追記 2)。

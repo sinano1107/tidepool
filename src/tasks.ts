@@ -8,7 +8,7 @@ import type { Cause } from "./cause.js";
 import type { CiFailureLogs } from "./ci-log.js";
 import { isClaudeModelAlias } from "./claude-model-alias.js";
 import type { MergeReferenceWarning } from "./commit-references.js";
-import { type CompletedFields, type CompletionInput, type CompletionRecords, completionReportRecords, type HumanTaskLogInput, type InstructionFilesReverted } from "./completion-records.js";
+import { type CompletedFields, type CompletionInput, type CompletionRecords, completionReportRecords, type HumanTaskLogInput, type InstructionFilesReverted, revertedFiles } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
@@ -6627,7 +6627,7 @@ export function presentTask(
   // ADR 0374 決定2 / spec #3273: 完了の dialog はタスクブランチの有無と着手済みで出し分ける
   return {
     ...toBoardTask(db, row!),
-    // 単体の読みだけが運ぶ —— 一覧の行には載せない
+    // ADR 0453 決定1: 単体の読みだけが運ぶ —— 一覧の行には載せない
     instruction_files_reverted_by_board: parseJson<InstructionFilesReverted>(row!.instruction_files_reverted_by_board),
     pr_body: row!.pr_body,
     has_task_branch: hasTaskBranch(db, task.id),
@@ -7039,8 +7039,7 @@ function taskLogEntries(db: Db, task: Task, commitSubjects: CommitSubjects | und
  *  (人間が担当する task も)の成果は、history の行が全部運ぶ。 */
 export function completionOutsideHistory(db: Db, task: Task): Partial<Pick<Task, "completion_report"> & Pick<SettledChildContext, "instruction_files_reverted_by_board">> {
   if (task.assignee === HUMAN_ACTOR_ID || writesTaskLog(db, task)) return {};
-  const reverted = task.instruction_files_reverted_by_board;
-  return { completion_report: task.completion_report, ...(reverted && { instruction_files_reverted_by_board: reverted }) };
+  return { completion_report: task.completion_report, ...revertedFiles(task) };
 }
 
 /** 行の `id` はその行の event id(ADR 0322 決定2): 判断は decision_logged、停止と上限による中断とメモと作業記録と commit の題はその event、retry は interview_retried、分解外の子は登録 event。 */
@@ -7086,8 +7085,7 @@ const wholeLogWithoutNotes = (db: Db, taskId: string): LogRow[] => withoutNotes(
 
 /** 採点される答案(ADR 0253 決定4): 完了した受験者の作業記録と、完了の後に盤面が戻した指示の file(ADR 0466 決定9)。 */
 function scoredLog(db: Db, examinee: Task): Pick<HistoryChildContext, "task_log" | "instruction_files_reverted_by_board"> {
-  const reverted = examinee.instruction_files_reverted_by_board;
-  return examinee.status === "done" ? { task_log: wholeLogWithoutNotes(db, examinee.id), ...(reverted && { instruction_files_reverted_by_board: reverted }) } : {};
+  return examinee.status === "done" ? { task_log: wholeLogWithoutNotes(db, examinee.id), ...revertedFiles(examinee) } : {};
 }
 
 /** 根拠の task の history(ADR 0273 決定9): その task 自身の判断ログの行と作業記録・配分評価の行を event の順に。子や
@@ -7098,13 +7096,12 @@ export function evidenceHistoryRows(db: Db, rootId: string, taskId: string) {
   // ADR 0466 決定9: 通した完了の行にだけ、報告の後に盤面が戻した指示の file を付ける。通らなかった報告(rework や queue に戻す前の session)の行には付けない
   const task = getTask(db, taskId)!;
   const passed = passedCompletionId(db, task);
-  const reverted = task.instruction_files_reverted_by_board && { instruction_files_reverted_by_board: task.instruction_files_reverted_by_board };
   const log = new Map(wholeLogWithoutNotes(db, taskId).map((row) => [row.id, row]));
   return listEvents(db, taskId).flatMap((event): Array<{ id: number; entry: object }> => {
     const { id, payload } = event;
     const record = log.get(id);
     const entry = isLineEntry(event) ? logHistoryEntry(event) : record;
-    if (entry) return [{ id, entry: id === passed ? { ...entry, ...reverted } : entry }];
+    if (entry) return [{ id, entry: id === passed ? { ...entry, ...revertedFiles(task) } : entry }];
     if (payload.kind === "allocation_reviewed") return [{ id, entry: { id, allocation_review: { allocation: payload.allocation, cause: payload.cause, evidence: payload.evidence } } }];
     return [];
   });
@@ -7129,7 +7126,8 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string,
   const decisions = new Map<number, WorkingDecision>();
   // 受験者は出題の判断の下に並べる(対象 → root で引く、ADR 0267 決定1)
   let posed: number | undefined;
-  const lines = taskDecisionLog(db, taskId).filter(isLineEntry);
+  const events = listEvents(db, taskId);
+  const lines = events.filter(isLineEntry);
   for (const { id, payload } of lines) if (payload.kind === "decision_logged" && payload.interview_probe) posed = id;
   for (const entry of [...taskLogEntries(db, getTask(db, taskId)!, commitSubjects, readingChildId !== undefined), ...lines.map(logHistoryEntry)]) {
     if ("decision" in entry) {
@@ -7145,7 +7143,6 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string,
     const { kind: _, ...retry_of } = retried.payload;
     timeline.push({ eventId: retried.id, kind: "entry", value: { id: retried.id, retry_of } });
   }
-  const events = listEvents(db, taskId);
   for (const { id, kind } of events) {
     if (kind !== "repair_filed") continue;
     const decision = { id, decision: "Filed the findings to repair as one repair task.", children: [] };

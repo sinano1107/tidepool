@@ -46,7 +46,6 @@ import {
   STAGING_FAILURES,
   seedTaskBranch,
   shimGit,
-  WORK_COMPLETION,
   withHistoryOnlyBlob,
   withLooseSub,
 } from "./harness.js";
@@ -476,7 +475,7 @@ it.each(STAGING_FAILURES)("完了した Interview root の解放で $shape が�
   const db = openDb(":memory:");
   try {
     const { root, room, place } = await pickedInterviewRoot(db, "release-staging-failure", NOW);
-    const completed = finishTask(db, root, { task_log: WORK_COMPLETION }, "worker", NOW, "worker");
+    const completed = finishTask(db, root, { completion_report: "done" }, "worker", NOW, "worker");
     breakCheckoutStaging(place.path, failure);
 
     releaseAfterCompletion(db, place, completed);
@@ -564,7 +563,7 @@ it("完了した Interview root の退避の基準にある nested tree が読�
     commitWork(place.path, "nested/recorded.txt", "already recorded\n");
     const recorded = placeUngatedTip(db, place, root.id);
     git(place.path, "reset", "--hard", workerTip);
-    const completed = finishTask(db, root, { task_log: WORK_COMPLETION }, "worker", NOW, "worker");
+    const completed = finishTask(db, root, { completion_report: "done" }, "worker", NOW, "worker");
     writeFileSync(join(place.path, "wip.txt"), "only worker copy\n");
     const tree = git(room.path, "rev-parse", `${recorded}:nested`);
     rmSync(join(room.path, ".git", "objects", tree.slice(0, 2), tree.slice(2)));

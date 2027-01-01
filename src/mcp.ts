@@ -1087,7 +1087,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "failure is null, or says why the board could not confirm that field or edge: after a timeout it may still have been written. " +
         "This session's own writes are not listed, a number or url the board could not read is null, and a response with no such row has no github_writes. " +
         "A decision whose children continue into the next response repeats its " +
-        "line there, and once the parent's rows are all read a response carries no parent. " +
+        "fields there, and once the parent's rows are all read a response carries no parent. " +
         nextDescription("get_current_task", "rows", "The task and the parent's other fields come"), "objection", "slot"),
       inputSchema: { next },
     },
