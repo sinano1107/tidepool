@@ -2,7 +2,7 @@ import { AgentChip } from './AgentChip.jsx';
 import { IdChip } from './IdChip.jsx';
 import { RiskFlag } from './RiskFlag.jsx';
 
-export function QueueItem({ position, task = {}, skipped = false, skipReason, heldReason, frontInserted = false, flash = false, isHead = false, draggable = false, onFront, style }) {
+export function QueueItem({ position, task = {}, skipped = false, skipReason, heldReason, frontInserted = false, flash = false, isHead = false, draggable = false, onHandlePointerDown, onFront, style }) {
   const { id, title, assignee, assigneeIcon } = task;
   // hover styling lives in CSS (.tp-queue-item) — JS mouseenter state gets stuck
   // when rows are reordered under a stationary pointer.
@@ -22,7 +22,9 @@ export function QueueItem({ position, task = {}, skipped = false, skipReason, he
     >
       {/* the first line never wraps; the skip label under it does when its reason is long */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-        {draggable && <span aria-hidden="true" data-testid="queue-drag-handle" style={{ color: 'var(--rock-3)', cursor: 'grab', fontSize: 14, lineHeight: 1, letterSpacing: '-2px' }}>⠿</span>}
+        {/* the padding is the hit area (at least 36×36px), taken from the row's own padding and the gap — the
+            equal negative margin keeps the glyph and the title where they were (issue #5273) */}
+        {draggable && <span aria-hidden="true" data-testid="queue-drag-handle" className="tp-queue-drag-handle" onPointerDown={onHandlePointerDown} style={{ color: 'var(--rock-3)', touchAction: 'none', fontSize: 14, lineHeight: 1, letterSpacing: '-2px', padding: '13px 12px 13px 18px', margin: '-13px -12px -13px -18px' }}>⠿</span>}
         <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--tide-4)', background: frontInserted ? 'var(--surface-card)' : 'var(--tide-1)', borderRadius: 'var(--radius-full)', padding: '2px 8px', flexShrink: 0 }}>{position}</span>
         <IdChip id={id} />
         {/* the title's flex-basis is 0%, so it absorbs no shrink at all — without

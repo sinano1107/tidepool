@@ -8,6 +8,8 @@
    when rows reorder under a stationary pointer (drag & drop, move-to-front). */
 .tp-queue-item { background: var(--surface-card); transition: background var(--duration-quick) var(--ease-tidal); }
 .tp-queue-item:hover { background: var(--surface-hover); }
+.tp-queue-drag-handle { cursor: grab; }
+.tp-queue-drag-handle:active { cursor: grabbing; }
 /* front-inserted — a tidal flash that drains back to the card colour, instead of a permanent tint */
 .tp-queue-item[data-front] { animation: tp-front-fade 2600ms var(--ease-tidal); }
 @keyframes tp-front-fade { 0%, 25% { background: var(--tide-1); } 100% { background: var(--surface-card); } }
