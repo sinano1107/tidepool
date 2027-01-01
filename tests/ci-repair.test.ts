@@ -1477,7 +1477,7 @@ it("保護ブランチと conflict した PR の追いつきは、収束の途�
   expect(git(scene.workspace.head_repo!, "rev-parse", `task/${scene.root.id}^1`)).toBe(head);
 });
 
-it.each(["merged", "closed"] as const)("PR の決着(%s)を刻んだ後の根に CI の赤を追わない印を付けても、止めた事実を刻まない", async (state) => {
+it.each([["merged", []], ["closed", ["pr_closed"]]] as const)("PR の決着(%s)を刻んだ後の根に CI の赤を追わない印を付けても、止めた事実は決着が刻んだもの(%j)から増えない", async (state, stops) => {
   const scene = await prRoot(`ci-stop-settled-${state}`, "escalate");
   scene.github.scriptChecks(RERUNNABLE_RED);
   await scene.landing.tick("outside_merge");
@@ -1486,11 +1486,10 @@ it.each(["merged", "closed"] as const)("PR の決着(%s)を刻んだ後の根に
   else scene.github.scriptClosedOutside(1);
   await scene.landing.tick("outside_merge");
   expect(rootPrOutcome(scene.db, scene.root.id)?.prNumber).toBe(1);
-  const stops = pursuitStops(scene);
 
   expect(leaveCiRed(scene)).toMatchObject({ ok: true, value: { leave_ci_red: 1 } });
 
-  expect(pursuitStops(scene)).toEqual(stops);
+  expect(pursuitStops(scene).map(({ payload }) => payload.kind === "ci_pursuit_stopped" && payload.reason)).toEqual(stops);
 });
 
 // ADR 0555 決定9: PR が盤面の外で閉じられたと観測したら、盤面はその PR の CI の赤を追うのをやめる
@@ -1511,7 +1510,12 @@ const CLOSE_READERS: Record<string, [MergeDial, (scene: Scene) => Promise<unknow
   "回答の直前の検証": ["escalate", (scene) => hold(scene)],
 };
 
-it.each(Object.keys(CLOSE_READERS).flatMap((reader) => (Object.keys(WAITS) as Array<keyof typeof WAITS>).map((wait) => [reader, wait] as const)))("%sが PR の閉じたことを最初に読むと、%sの待ちを捨てたことを根に1回だけ刻む", async (reader, wait) => {
+// どの道も決着の記録で合流し、どの待ちも同じ記録が捨てるので、道と待ちは掛け合わせない
+it.each([
+  ...Object.keys(CLOSE_READERS).map((reader) => [reader, "再実行の結果"] as const),
+  ["10分ごとの走査", "保護ブランチの緑"],
+  ["10分ごとの走査", "保護ブランチの再実行"],
+] as const)("%sが PR の閉じたことを最初に読むと、%sの待ちを捨てたことを根に1回だけ刻む", async (reader, wait) => {
   const [merge, read] = CLOSE_READERS[reader]!;
   const scene = await prRoot("ci-closed-wait", merge);
   WAITS[wait](scene);
@@ -1621,6 +1625,46 @@ it("external の PR のログを読む間に閉じたことが刻まれたら、
 
   expect(rootPrOutcome(scene.db, scene.root.id)?.state).toBe("CLOSED");
   expect(ciRepairs(scene)).toEqual([]);
+});
+
+// 収束は決着を刻んでも merge question を閉じないので、question が開いているだけでは追い続けてよいとは言えない
+it("merge question の PR のログを読む間に収束が閉じたことを刻んだら、読み終えても CI 修理子を立てない", async () => {
+  const scene = await prRoot("ci-closed-by-convergence-mid-read", "escalate");
+  scene.github.scriptChecks(FAILED_JOBS);
+  scene.github.scriptFailedJobLogs(LOGS);
+  await scene.landing.tick("outside_merge");
+  let release!: () => void;
+  scene.github.scriptFailedJobLogGate(new Promise((resolve) => (release = resolve)));
+  // 重なった走査が conflict を読んで収束に追いつきを頼み、その収束が PR を読む前に閉じられる
+  const overlapping = stoppingAt(scene, "pickupIdle", () => scene.github.scriptClosedOutside(1));
+
+  const ticking = scene.landing.tick("outside_merge");
+  await vi.waitFor(() => expect(scene.github.failedJobLogReads).toHaveLength(2));
+  scene.github.scriptMergeable(1, "CONFLICTING");
+  await overlapping.tick("outside_merge");
+  expect(rootPrOutcome(scene.db, scene.root.id)?.state).toBe("CLOSED");
+  expect(openMergeQuestion(scene).status).toBe("todo");
+  release();
+  await ticking;
+
+  expect(ciRepairs(scene)).toEqual([]);
+});
+
+it("保護ブランチの run の attempt を読む間に閉じたことが刻まれたら、その run を再実行しない", async () => {
+  const scene = await prRoot("ci-closed-mid-attempt-read", "external");
+  failOnBase(scene);
+  scene.github.scriptProtectedBranchCommits([cancelledBase()]);
+  vi.spyOn(scene.github, "readRunAttempt").mockImplementationOnce(async () => {
+    scene.github.scriptClosedOutside(1);
+    await scene.landing.tick("outside_merge");
+    return 1;
+  });
+
+  await scene.landing.tick("outside_merge");
+
+  expect(rootPrOutcome(scene.db, scene.root.id)?.state).toBe("CLOSED");
+  expect(scene.github.failedJobReruns).toEqual([]);
+  expect(mainReruns(scene)).toEqual([]);
 });
 
 it("代わりの担当を問う CI 修理子の question も、CI の赤を追わない印で cancel される", async () => {

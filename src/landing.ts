@@ -2057,9 +2057,11 @@ async function rerunRuns(
 }
 
 /** 保護ブランチの run `runIds` のうち、まだ誰も再実行していないもの(attempt 1)だけを `rerunRuns` で再実行させ、もう頼めない run(`spent`)—— 誰かが
- *  再実行したか、GitHub が断ったか —— と、届かなかった呼び出しの原因を返す(ADR 0535 決定3)。attempt を読めなかっただけの run は撃たずに、次の tick が読み直す。 */
+ *  再実行したか、GitHub が断ったか —— と、届かなかった呼び出しの原因を返す(ADR 0535 決定3)。attempt を読めなかっただけの run は撃たずに、次の tick が読み直す。
+ *  attempt を読む間に `withdrawn` になれば、1つも撃たない。 */
 export async function rerunFreshRuns(
   github: GitHubClient, workspace: WorkspaceConfig, runIds: string[], subject: string, record?: (accepted: string[]) => void,
+  withdrawn: () => boolean = () => false,
 ): Promise<{ spent: string[]; unreached: unknown[] }> {
   const attempts = await Promise.allSettled(runIds.map((runId) => github.readRunAttempt({ workspace }, runId)));
   const fresh: string[] = [];
@@ -2077,6 +2079,7 @@ export async function rerunFreshRuns(
       },
     });
   });
+  if (withdrawn()) return { spent, unreached: unread };
   const { refused, unreached } = await rerunRuns(github, workspace, fresh, subject, record);
   return { spent: [...spent, ...refused.keys()], unreached: [...unread, ...unreached] };
 }
@@ -2597,6 +2600,9 @@ export function createLanding(deps: LandingDeps): Landing {
       if (outcome?.state === "CLOSED") stopCiPursuitOfClosedPr(id, outcome.prNumber);
     }
   };
+  /** ADR 0555 決定9: 閉じたと刻んだ PR の CI の赤は、どの面も追わない —— 収束は merge question を開いたまま閉じたことを刻むので、面ごとの `live` では分からない。
+   *  merge の記録では止めない。 */
+  const prRecordedClosed = (rootId: string) => rootPrOutcome(deps.db, rootId)?.state === "CLOSED";
   const recordBoardFact = (taskId: string, payload: TaskScopedPayload) =>
     appendEvent(deps.db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload, at: deps.clock.now() });
   /** 帰属の段落が名指す agent と icon(spec #4077 user story 14)。人間の task は agent でなく、registry を引かない(ADR 0374 決定13)。 */
@@ -2691,7 +2697,7 @@ export function createLanding(deps: LandingDeps): Landing {
       const reruns = await rerunFreshRuns(github, workspace, unrerun, `root ${root.id}`, (runs) => {
         accepted = runs;
         if (runs.length > 0) recordBoardFact(root.id, { kind: "ci_protected_branch_rerun", pr_number: prNumber, head, base, run_ids: runs });
-      });
+      }, () => prRecordedClosed(root.id));
       for (const runId of reruns.spent) spentProtectedBranchReruns.add(runId);
       unreached = reruns.unreached;
     } finally {
@@ -2788,14 +2794,14 @@ export function createLanding(deps: LandingDeps): Landing {
    *  また cancel だけなら何もしない。門が閉じている(未決着の修理か、その宛先の question)・修理の commit がまだ push されていない・その head でもう倒した間は
    *  何もしない。その head の修理が赤を残して決着したか、PR に2つ立てた後なら、立てずに倒れる理由を返す —— 倒すのは面ごとの呼び手。倒れなければ、
    *  PR が残る理由を返す(ADR 0549 決定1)。
-   *  `live` は PR がまだ呼び手の面にあるか(回答・決着・キューの外れ)—— ログを待った後に読み直す。`catchUp` は根に追いつきの印を付ける(保護ブランチ待ちの
+   *  `live` は PR がまだ呼び手の面にあるか(回答・決着・キューの外れ。閉じた記録はここで全部の面に効かせる)—— ログを待った後に読み直す。`catchUp` は根に追いつきの印を付ける(保護ブランチ待ちの
    *  後の走らせ直し)。 */
   const pursueCiRepair = async (
     github: GitHubClient, root: Task, workspace: EnteredRoot, prNumber: number, { head, checks }: Pick<PrStateRead, "head" | "checks">, live: () => boolean,
     catchUp: () => void,
   ): Promise<{ kind: "fell"; fall: CiRedFall } | CiPursuitStopped> => {
     const blocked = (): CiPursuitStopped | undefined =>
-      live() ? keptByGate(deps.db, root.id) ?? keptByContent(deps.db, workspace, root.id, head, "board") : { kind: "left_surface" };
+      live() && !prRecordedClosed(root.id) ? keptByGate(deps.db, root.id) ?? keptByContent(deps.db, workspace, root.id, head, "board") : { kind: "left_surface" };
     const fell = (reason: CiRedFall["reason"]) => ({ kind: "fell" as const, fall: { pr_number: prNumber, head, failed_checks: failedChecks, reason } });
     // PR の状態を読む間に人間が答えたかもしれない
     const blockedAtRead = blocked();
@@ -4251,7 +4257,7 @@ export function createLanding(deps: LandingDeps): Landing {
             endProtectedBranchWaitIfGreen(id, pr_number, read);
             // ADR 0516 決定1: hold で断った PR は追わない —— ダイヤルが `external` でも、保護 workspace の PR は merge question を持つ
             if (ciRedOnBoardHead(id, read)) {
-              const live = () => !landingEnded(deps.db, id) && rootPrOutcome(deps.db, id)?.state !== "CLOSED" && !declineInForce(deps.db, id, "pr_merge");
+              const live = () => !landingEnded(deps.db, id) && !declineInForce(deps.db, id, "pr_merge");
               const pursuit = await pursueCiRepair(github, task, workspace, pr_number, read, live, () => catchUps.mark(id, "ci_restart"));
               if (pursuit.kind === "fell") await commentCiRedFall(github, task, workspace, pursuit.fall);
               else if (pursuit.kind === "failed") {
