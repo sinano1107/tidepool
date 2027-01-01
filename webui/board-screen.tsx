@@ -1,7 +1,7 @@
 // Kanban board — progress overview. skipped is never shown here.
 // Fills available height; each column scrolls vertically on overflow.
 // 行の形は TaskCard が受け取る形 + app.tsx の mapData が載せる2つ —— TaskCard の
-// 「入力」は、この画面が onOpenTask で外へ返す行の契約ではない(戻す先の openTask は
+// 「入力」は、この画面が onOpenTask で外へ返す行の契約ではない(戻す先の TaskActionsDialog は
 // rawAssignee を読む)。集合ごとのサーバ型の移送は issue #352 が持つ。
 type BoardScreenTask = NonNullable<import('../design-system/components/board/TaskCard').TaskCardProps['task']> & {
   id: string;

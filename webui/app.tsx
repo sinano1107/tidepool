@@ -465,7 +465,7 @@ async function stillOpenQuestion(answered: WireContract['POST /api/tasks/:id/ans
 // Maps one raw question task into TpQuestionCard's shape — shared by the board's
 // question list (mapData) and the push deep-link's single-question view.
 function toQuestionCardShape(
-  q: Pick<WireContract['GET /api/tasks/:id'], 'id' | 'parent_id' | 'blocking' | 'registrant' | 'purpose' | 'question_items' | 'approval' | 'moved' | 'needs_comment' | 'free_text' | 'question_proposal' | 'question_quarantine_kind' | 'question_cancel_option'> & Partial<Pick<WireContract['GET /api/tasks/:id'], 'discards' | 'falling_roots' | 'room_rca_choice' | 'only_this_target' | 'cancel_may_end_interview' | 'option_descriptions' | 'recipient' | 'held_checkout' | 'allowlist_refusals'>>,
+  q: Pick<WireContract['GET /api/tasks/:id'], 'id' | 'parent_id' | 'blocking' | 'registrant' | 'purpose' | 'question_items' | 'approval' | 'moved' | 'needs_comment' | 'free_text' | 'question_proposal' | 'question_quarantine_kind' | 'question_cancel_option' | 'conversation_id'> & Partial<Pick<WireContract['GET /api/tasks/:id'], 'discards' | 'falling_roots' | 'room_rca_choice' | 'only_this_target' | 'cancel_may_end_interview' | 'option_descriptions' | 'recipient' | 'held_checkout' | 'allowlist_refusals'>>,
   icons: AppIcons,
 ): TpQuestion {
   // who issued the question — the board itself (issue #261) or an agent
@@ -480,6 +480,7 @@ function toQuestionCardShape(
   return {
     // 付帯子の提案 question は親を塞がない — 塞ぐ親は盤面の `blocking` が答える(issue #935)
     id: q.id, blocking: q.blocking,
+    conversationId: q.conversation_id,
     agent: registrant,
     agentIcon: isBoard ? undefined : icons[registrant],
     board: isBoard,
@@ -755,6 +756,7 @@ function mapData(
     humanTasks: yourTasks.map((t) => ({ id: t.id, title: liveTitle(t), blocking: t.blocking, waiting: waitingOnText(t.waiting_on) })),
     slot, pollFailureMeta, pickupHalt, running: !!running, paused: !!paused,
     triageActive: halts.some((h) => h.kind === 'triage'),
+    objectedEntries: triage.objected_entries,
     // Spend-down (ADR 0143 / 0260) — Provider × 窓ごとの盤面状態応答から素通し
     spendDown: pause.spendDown,
     humanShares: pause.humanShares,
@@ -813,11 +815,12 @@ function PortalDialog(props: import('../design-system/components/surfaces/Dialog
 // single-question-view.tsx) is the same screen the kit demo simulates a push
 // into; answering it here POSTs to the real /api/tasks/:id/answer instead of
 // touching mock data, so front-insert + the immediate poll fire for real.
-function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings }: {
+function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings, onOpenConversation }: {
   questionId: string;
   onDone: (answeredTask: WireContract['GET /api/tasks/:id'] | null) => void;
   onTranslate?: TpTranslateFn;
   onOpenSettings: () => void;
+  onOpenConversation: (rootId: string) => void;
 }) {
   const { Button, Card } = window.TidepoolDesignSystem_8a0ead;
   const [q, setQ] = React.useState<TpQuestion | null | undefined>(undefined); // undefined = loading, null = gone
@@ -888,6 +891,7 @@ function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings 
                 : 'This question is no longer available — it may already be answered.'
               : 'Merge decisions are made in triage, after the log.'}
           </div>
+          {rawTask?.conversation_id && <Button variant="secondary" onClick={() => onOpenConversation(rawTask.conversation_id!)}>会話を開く</Button>}
           <Button variant="primary" onClick={() => onDone(null)}>Open board</Button>
         </Card>
       </div>
@@ -899,7 +903,7 @@ function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings 
     // kit's own shell) — needs this positioned, width-capped ancestor so it
     // covers the 440px column instead of the full viewport.
     <div style={{ height: '100vh', position: 'relative', overflow: 'hidden', background: 'var(--surface-page)' }}>
-      <TpSingleQuestion key={reloads} q={q} onAnswer={answer} refusal={err} onClose={() => onDone(null)} onTranslate={onTranslate} onOpenSettings={onOpenSettings} />
+      <TpSingleQuestion key={reloads} q={q} onAnswer={answer} refusal={err} onClose={() => onDone(null)} onTranslate={onTranslate} onOpenSettings={onOpenSettings} onOpenConversation={onOpenConversation} />
     </div>
   );
 }
@@ -936,15 +940,16 @@ function GitHubWriteLine({ write }: { write: WireContract['GET /api/tasks/:id'][
   </>;
 }
 
-// issue #130: the chooser a board task-card tap opens for a plausibly-editable
-// task — the three things a human can do to a registered task (add a child,
+// issue #130: the detail a board task-card tap opens, with the way into its conversation (ADR 0552 決定1) —
+// and, for a plausibly-editable task, the three things a human can do to a registered task (add a child,
 // edit its unconsumed fields, cancel it). The eligibility lines (unsettled,
 // not in_progress; human-authored for edit, human-authored or a
 // board-registered non-question root for cancel — ADR 0198 / 0211) are enforced
 // server-side on each action; this sheet only offers them, and each action surfaces the domain
 // error as a toast if the line isn't met.
-function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop, onClose }: {
+function TaskActionsDialog({ task, onOpenConversation, onAddChild, onPlace, onEdit, onCancel, onStop, onClose }: {
   task: BoardScreenTask;
+  onOpenConversation: (rootId: string) => void;
   onAddChild: () => void;
   onPlace: () => void;
   onEdit: () => void;
@@ -958,6 +963,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
   // ADR 0516 決定8: 完了した根の「CI の赤を追わない」は、着地が終わるまで編集できる —— 詳細だけが運ぶ
   const [yetToLand, setYetToLand] = React.useState(false);
   const [landingWait, setLandingWait] = React.useState('');
+  const [conversationId, setConversationId] = React.useState<string | null>(null);
   // Interview の root の面接室の在り処と出題の head は詳細だけが運ぶ(ADR 0273 決定1・3 / ADR 0082)。受験者の checkout の在り処は出さない(ADR 0485 決定3)
   const [interview, setInterview] = React.useState<{ room: string; head: string } | null>(null);
   const [humanStops, setHumanStops] = React.useState<WireContract['GET /api/tasks/:id']['human_stops']>([]);
@@ -984,10 +990,12 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
     setGithubWrites([]);
     setYetToLand(false);
     setLandingWait('');
+    setConversationId(null);
     setIssueTexts([]);
     api('GET /api/tasks/:id', { params: { id: task.id } })
       .then((full) => {
         setHumanStops(full.human_stops);
+        setConversationId(full.conversation_id);
         setIssueTexts(full.issue_texts ?? []);
         setOrigin(full.origin_task_id);
         setPlacedRoots(full.placed_roots);
@@ -1040,6 +1048,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
           </div>
         ))}
       </>}
+      {conversationId && <Button variant="secondary" size="lg" full onClick={() => onOpenConversation(conversationId)}>会話を開く</Button>}
       {task.status === 'in_progress' && <Button variant="primary" size="lg" full onClick={onStop}>Stop session</Button>}
       {settled || task.status === 'in_progress'
         ? takesLeaveCiRed(task) && (!settled || (task.status === 'done' && yetToLand)) && <Button variant="secondary" size="lg" full onClick={onEdit}>Edit</Button>
@@ -1441,6 +1450,10 @@ function App() {
   const [tab, setTabRaw] = React.useState('triage');
   // a memory attribution's entry link (ADR 0166 決定6): settings opens on the memory list at that entry
   const [memoryFocus, setMemoryFocus] = React.useState<number | null>(null);
+  // ADR 0552 決定1: 開いている会話の根。開いた面の上に重ねる
+  const [conversationId, setConversationId] = React.useState<string | null>(null);
+  // 送っていない異議の文(記録の id ごと)—— 会話を閉じても残す
+  const [objectionDrafts, setObjectionDrafts] = React.useState<Record<number, string>>({});
   const [tabDir, setTabDir] = React.useState('right');
   const [toast, setToast] = React.useState<AppToast | null>(null);
   const [wash, setWash] = React.useState<{ label: string; emoji?: string } | null>(null);
@@ -1720,8 +1733,8 @@ function App() {
       cursorNote = ' · read cursor NOT advanced (retry from the log)';
     }
     const answered = Object.values(answers).filter(Boolean).length;
-    const objectedTasks = new Set([...commitPendingObjectionKeys(data!.log, objections)]
-      .map((k) => data!.log.find((e) => String(e.id) === String(k))?.taskId)
+    const objectedTasks = new Set([...commitPendingObjectionKeys(data!.objectedEntries, objections)]
+      .map((k) => data!.objectedEntries.find((e) => String(e.entry_id) === k)?.task_id ?? data!.log.find((e) => String(e.id) === k)?.taskId)
       .filter(Boolean)).size;
     const summary = [`${data!.log.filter((entry) => entry.unread).length} read`];
     if (answered) summary.push(`${answered} answered`);
@@ -1879,28 +1892,6 @@ function App() {
     }
   };
 
-  // Running cards offer human stop; other unsettled cards offer add/edit/cancel.
-  // Their remaining domain gates need facts the board payload does not carry,
-  // so the API checks them on submit. A done root whose landing has not ended still takes the leave CI red edit
-  // (ADR 0516 決定8), and a settled task that wrote on GitHub lists its writes, more than a toast can
-  // hold for the seconds it stays; other settled cards keep the plain info toast.
-  const openTask = (t: BoardScreenTask) => {
-    const settled = TidepoolRules.isSettled(t.status);
-    if (settled) {
-      const review = completionReviewLine(t);
-      const show = (placement?: React.ReactNode) => say('info', t.title, <>{t.id} · {t.type}{review && <><br />{review}</>}{placement}</>);
-      // ADR 0384 決定3: 決着した task にも分解元と置いた根の行を —— 詳細だけが運ぶので、読めなければ行なしで出す
-      api('GET /api/tasks/:id', { params: { id: t.id } })
-        .then((full) => full.github_writes.length > 0 || (t.status === 'done' && takesLeaveCiRed(t) && full.yet_to_land) ? setActionsTask(t) : show(<>
-          {full.origin_task_id && <><br />placed from {full.origin_task_id}</>}
-          {full.placed_roots.map((root) => <React.Fragment key={root.id}><br />placed in another workspace · {root.id} {root.title} · {root.status}</React.Fragment>)}
-        </>))
-        .catch(() => show());
-      return;
-    }
-    setActionsTask(t);
-  };
-
   // human decompose (issue #129): adding a child stays on the current tab
   // (it's a dialog, not a screen switch) — refresh the board so the new
   // child (or, on a risk conversion, the approval
@@ -1935,24 +1926,57 @@ function App() {
     }
   };
 
+  const leaveDeepLink = () => {
+    history.replaceState(null, '', location.pathname);
+    setDeepLinkQuestionId(null);
+  };
+  const openMemoryEntry = (id: number) => {
+    leaveDeepLink();
+    setConversationId(null);
+    setActionsTask(null);
+    setMemoryFocus(id);
+    setTab('settings');
+  };
+  const conversation = conversationId && (
+    <ConversationScreen
+      key={conversationId}
+      rootId={conversationId}
+      icons={data?.icons ?? {}}
+      drafts={objectionDrafts}
+      onDraft={(entryId, text) => setObjectionDrafts((prev) => ({ ...prev, [entryId]: text }))}
+      // triage は朝の snapshot を読む —— ここで打った異議も、流し読みの行とコミットの件数に出す。件数は、流し読みに無い指摘や新しい記録も数える
+      onObjected={(entry, comment) => {
+        setObjectionDrafts(({ [entry.id]: _, ...rest }) => rest);
+        setData((d) => d && {
+          ...d,
+          log: d.log.map((l) => (l.id === entry.id ? { ...l, pendingObjections: [...(l.pendingObjections ?? []), comment] } : l)),
+          objectedEntries: [...d.objectedEntries, { entry_id: entry.id, task_id: entry.task_id }],
+        });
+      }}
+      onOpenConversation={setConversationId}
+      onOpenMemoryEntry={openMemoryEntry}
+      onClose={() => setConversationId(null)}
+    />
+  );
+
   if (deepLinkQuestionId) {
-    return (
+    return <>
       <QuestionDeepLinkView
         questionId={deepLinkQuestionId}
         onTranslate={onTranslateProp}
         onDone={(answeredTask) => {
           if (answeredTask?.blocking) markFront(answeredTask.blocking);
-          history.replaceState(null, '', location.pathname);
-          setDeepLinkQuestionId(null);
+          leaveDeepLink();
           refreshFull();
         }}
         onOpenSettings={() => {
-          history.replaceState(null, '', location.pathname);
-          setDeepLinkQuestionId(null);
+          leaveDeepLink();
           setTab('settings');
         }}
+        onOpenConversation={setConversationId}
       />
-    );
+      {conversation}
+    </>;
   }
 
   if (!data) {
@@ -1999,14 +2023,15 @@ function App() {
           ? <TriageScreen data={data} onCommit={commitTriage} loadTreeContext={loadTreeContext}
               onAnswer={answerNow} onObject={objectNow} onScratchAdd={scratchAdd} onDisplayed={reportDisplayed} loadPreview={loadPreview} loadLanding={loadLanding}
               onTranslate={onTranslateProp}
-              onOpenMemoryEntry={(id: number) => { setMemoryFocus(id); setTab('settings'); }}
+              onOpenMemoryEntry={openMemoryEntry}
+              onOpenConversation={setConversationId}
               onOpenSettings={() => setTab('settings')} />
           : <div style={{ padding: '64px 24px', textAlign: 'center' }}>
               <div style={{ fontSize: 28, marginBottom: 6 }}>🐚</div>
               <div style={{ fontFamily: 'var(--font-display)', fontStyle: 'italic', fontSize: 'var(--text-2xl)', color: 'var(--tide-5)', marginBottom: 8 }}>Low tide. Go enjoy your coffee.</div>
               <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>the pool refills as tasks come in.</div>
             </div>)}
-        {tab === 'board' && <BoardScreen data={data} onOpenTask={openTask} />}
+        {tab === 'board' && <BoardScreen data={data} onOpenTask={setActionsTask} />}
         {tab === 'queue' && <QueueScreen data={data} paused={data.paused} onTogglePause={togglePause} spendDown={data.spendDown} humanShares={data.humanShares} onSpendDown={setSpendDown} onFront={moveFront} onDoneHuman={doneHuman} onReorder={reorder} />}
         {tab === 'register' && <RegisterScreen onRegister={register} />}
         {tab === 'settings' && <SettingsScreen say={say} memoryFocus={memoryFocus} registerLeaveGuard={(fn: ((move: () => void) => boolean) | null) => { leaveGuard.current = fn; }} />}
@@ -2046,6 +2071,7 @@ function App() {
         {actionsTask && (
           <TaskActionsDialog
             task={actionsTask}
+            onOpenConversation={setConversationId}
             onAddChild={() => { setAddChildParent(actionsTask); setActionsTask(null); }}
             onPlace={() => { setPlaceFrom(actionsTask); setActionsTask(null); }}
             onEdit={() => { setEditTaskCard(actionsTask); setActionsTask(null); }}
@@ -2073,6 +2099,8 @@ function App() {
           <CompleteHumanTaskDialog task={completeHumanCard} say={say} onCompleted={refreshFull} onClose={() => setCompleteHumanCard(null)} />
         )}
       </PortalDialog>
+
+      {conversation}
 
       <nav style={{ position: 'fixed', bottom: 0, left: '50%', transform: 'translateX(-50%)', width: '100%', maxWidth: 440, display: 'flex', background: 'var(--surface-card)', borderTop: '1px solid var(--border-hairline)', zIndex: 20 }}>
         {tabs.map((t) => {

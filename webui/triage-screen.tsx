@@ -93,6 +93,8 @@ function TpAllowlistRefusals({ summary }: { summary?: TpAllowlistRefusalSummary 
 interface TpQuestion {
   id: string;
   blocking?: string | null;
+  /** この question が居る会話の根。どの根にも属さなければ null(ADR 0552 決定9)。 */
+  conversationId: string | null;
   agent: string;
   agentIcon?: string;
   board: boolean;
@@ -660,8 +662,9 @@ function TpRefusal({ text }: { text: string }) {
 // render this same card. The question card's own toggle (one of the 3
 // switches ADR 0063's table enumerates): translates `purpose`/items'
 // title+detail, never the options an answer is picked from.
-function TpQuestionCard({ q, answer, onAnswer, locked = false, refusal, onTranslate, onOpenSettings }: {
+function TpQuestionCard({ q, answer, onAnswer, locked = false, refusal, onTranslate, onOpenSettings, onOpenConversation }: {
   q: TpQuestion;
+  onOpenConversation: (rootId: string) => void;
   /** `q.opensSettings` の question のボタンが撃つ。 */
   onOpenSettings?: () => void;
   /** 盤面が確定した回答 —— 未回答は null(呼び手は id 引きの map)。 */
@@ -721,6 +724,11 @@ function TpQuestionCard({ q, answer, onAnswer, locked = false, refusal, onTransl
         <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-secondary)' }}>{q.agent}</span>
         {q.blocking && <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', marginLeft: 'auto' }}>blocks {q.blocking}</span>}
       </div>
+      {q.conversationId && (
+        <div style={{ marginBottom: 6 }}>
+          <Button variant="secondary" size="sm" onClick={() => onOpenConversation(q.conversationId!)}>会話を開く</Button>
+        </div>
+      )}
       {q.kind === 'approval' && (
         <span style={{ display: 'inline-block', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--sun-4)', background: 'var(--sun-1)', borderRadius: 'var(--radius-full)', padding: '2px 10px', marginBottom: 6 }}>
           out-of-authority → approval
@@ -960,14 +968,11 @@ const toLogEntryShape = (e: WireContract['GET /api/log']['entries'][number], ope
 
 // The entry keys with a commit-pending objection (ADR 0085): the union of
 // this tab's own immediate reflection (`localObjections`, populated the
-// moment Object is tapped) and the server-delivered entries whose
-// objections already resolved as commit-pending. Shared by TriageScreen's
+// moment Object is tapped) and the entries the board says the commit will
+// bundle — findings and newer records too, which the skim's rows do not hold. Shared by TriageScreen's
 // own nObjections and webui/app.tsx's commit summary — the same count.
-function commitPendingObjectionKeys(log: TpLogEntry[], localObjections: Record<string, string[]>) {
-  return new Set([
-    ...Object.keys(localObjections),
-    ...log.filter((l) => l.pendingObjections?.length).map((l) => String(l.id)),
-  ]);
+function commitPendingObjectionKeys(objectedEntries: WireContract['GET /api/triage']['objected_entries'], localObjections: Record<string, string[]>) {
+  return new Set([...Object.keys(localObjections), ...objectedEntries.map(({ entry_id }) => String(entry_id))]);
 }
 
 // onAnswer / onObject / onScratchAdd persist immediately (中断安全),
@@ -975,8 +980,8 @@ function commitPendingObjectionKeys(log: TpLogEntry[], localObjections: Record<s
 // staged S3 queue, loadLanding re-reads the landing questions' answerability.
 // onCommit always closes the flow.
 // biome-ignore lint/correctness/noUnusedVariables: rendered by webui/app.tsx — one concatenated bundle
-function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onScratchAdd, onDisplayed, loadPreview, loadLanding, onTranslate, onOpenMemoryEntry, onOpenSettings }: {
-  data: { questions: TpTriageQuestion[]; log: TpLogEntry[]; scratchpad?: TpScratchLine[] };
+function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onScratchAdd, onDisplayed, loadPreview, loadLanding, onTranslate, onOpenMemoryEntry, onOpenConversation, onOpenSettings }: {
+  data: { questions: TpTriageQuestion[]; log: TpLogEntry[]; objectedEntries: WireContract['GET /api/triage']['objected_entries']; scratchpad?: TpScratchLine[] };
   onCommit: (
     answers: Record<string, string[]>,
     objections: Record<string, string[]>,
@@ -992,6 +997,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
   loadLanding: () => Promise<Record<string, TpLanding>>;
   onTranslate?: TpTranslateFn;
   onOpenMemoryEntry: (id: number) => void;
+  onOpenConversation: (rootId: string) => void;
   onOpenSettings: () => void;
 }) {
   const { Button, Input, LogEntry, Switch } = window.TidepoolDesignSystem_8a0ead;
@@ -1242,7 +1248,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
       setTreeContextTranslations((prev) => ({ ...prev, [k]: result })));
   };
   const answered = generalQuestions.filter((q) => answers[q.id]).length;
-  const nObjections = commitPendingObjectionKeys(data.log, objections).size;
+  const nObjections = commitPendingObjectionKeys(data.objectedEntries, objections).size;
   const unread = data.log.filter((l) => l.unread);
   const progress = (section + (section === S_QUESTIONS ? answered / Math.max(1, nQuestions) : 0)) / (S_COMMIT + 1);
   // カードを出すかは盤面が言う(`landing.blocked_by`)。merge 判断に入ったときの読み直しが
@@ -1291,7 +1297,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
         <div>
           {generalQuestions.map((q, i) => (
             <div key={q.id} className="tp-rise" style={{ animationDelay: `${180 + i * 90}ms` }}>
-              <TpQuestionCard key={`${q.id}-${reopened[q.id]?.n ?? 0}`} q={shown(q)} answer={answers[q.id]} onAnswer={(a, amendment, comment) => answerQ(q, a, amendment, comment)} locked={!!answers[q.id]} refusal={refusals[q.id]} onTranslate={onTranslate} onOpenSettings={onOpenSettings} />
+              <TpQuestionCard key={`${q.id}-${reopened[q.id]?.n ?? 0}`} q={shown(q)} answer={answers[q.id]} onAnswer={(a, amendment, comment) => answerQ(q, a, amendment, comment)} locked={!!answers[q.id]} refusal={refusals[q.id]} onTranslate={onTranslate} onOpenSettings={onOpenSettings} onOpenConversation={onOpenConversation} />
             </div>
           ))}
         </div>
@@ -1423,7 +1429,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
         <div>
           {landingReady.map((q, i) => (
             <div key={q.id} className="tp-rise" style={{ animationDelay: `${180 + i * 90}ms` }}>
-              <TpQuestionCard key={`${q.id}-${reopened[q.id]?.n ?? 0}`} q={shown(q)} answer={answers[q.id]} onAnswer={(a, amendment, comment) => answerQ(q, a, amendment, comment)} locked={!!answers[q.id]} refusal={refusals[q.id]} onTranslate={onTranslate} />
+              <TpQuestionCard key={`${q.id}-${reopened[q.id]?.n ?? 0}`} q={shown(q)} answer={answers[q.id]} onAnswer={(a, amendment, comment) => answerQ(q, a, amendment, comment)} locked={!!answers[q.id]} refusal={refusals[q.id]} onTranslate={onTranslate} onOpenConversation={onOpenConversation} />
               {landingWaits.includes(q) && (
                 <p data-testid={`landing-wait-${q.id}`} style={landingNote}>
                   {landingWaitNote(q)}

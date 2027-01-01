@@ -172,7 +172,7 @@ const kindColors = {
   escalation: "var(--sun-4)",
   objection: "var(--coral-4)"
 };
-function LogEntry({ entry = {}, onObject, onExpand, onOpenMemoryEntry, active = false, style }) {
+function LogEntry({ entry = {}, onObject, onExpand, onOpenMemoryEntry, objectionLabels = {}, active = false, style, children }) {
   const { time, taskId, agent, agentIcon, human = false, kind = "decision", text, objection, bundledObjection, cause, causeEntries = [], causeEvidence, memoryEntries = [], unread = false } = entry;
   const completion = kind === "completion";
   const clickable = !!onObject;
@@ -223,8 +223,7 @@ function LogEntry({ entry = {}, onObject, onExpand, onOpenMemoryEntry, active = 
         } : void 0,
         style: { minWidth: 0 }
       },
-      /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 6, fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, /* @__PURE__ */ React.createElement("span", null, time), /* @__PURE__ */ React.createElement(__ds_scope.AgentChip, { name: agent, icon: agentIcon, human, size: "sm" }), /* @__PURE__ */ React.createElement(__ds_scope.IdChip, { id: taskId }), active && /* @__PURE__ */ React.createElement("span", { style: { marginLeft: "auto", color: "var(--coral-4)" } }, "objecting\u2026")),
-      /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: kindColors[kind], lineHeight: "var(--leading-normal)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, completion && /* @__PURE__ */ React.createElement("strong", { style: { fontWeight: "var(--weight-semibold)", marginRight: 4 } }, "done \u2014"), text)
+      children ?? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 6, fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, /* @__PURE__ */ React.createElement("span", null, time), /* @__PURE__ */ React.createElement(__ds_scope.AgentChip, { name: agent, icon: agentIcon, human, size: "sm" }), /* @__PURE__ */ React.createElement(__ds_scope.IdChip, { id: taskId }), active && /* @__PURE__ */ React.createElement("span", { style: { marginLeft: "auto", color: "var(--coral-4)" } }, "objecting\u2026")), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: kindColors[kind], lineHeight: "var(--leading-normal)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, completion && /* @__PURE__ */ React.createElement("strong", { style: { fontWeight: "var(--weight-semibold)", marginRight: 4 } }, "done \u2014"), text))
     ),
     onExpand && /* @__PURE__ */ React.createElement(
       "button",
@@ -238,7 +237,7 @@ function LogEntry({ entry = {}, onObject, onExpand, onOpenMemoryEntry, active = 
       "\u2304"
     ),
     memoryEntries.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { gridColumn: "1 / -1", fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, /* @__PURE__ */ React.createElement("span", null, "entries:"), entryLinks(memoryEntries)),
-    (objection || bundledObjection) && /* @__PURE__ */ React.createElement("div", { style: { gridColumn: "1 / -1" } }, objection && /* @__PURE__ */ React.createElement("div", { style: { ...band, background: "var(--coral-1)", color: "var(--coral-4)" } }, /* @__PURE__ */ React.createElement("span", null, "objection: ", objection), causeNote), bundledObjection && /* @__PURE__ */ React.createElement("div", { style: { ...band, background: "var(--surface-recessed)", color: "var(--text-muted)" } }, /* @__PURE__ */ React.createElement("span", null, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", textTransform: "uppercase", letterSpacing: "0.06em", marginRight: 6 } }, "bundled"), bundledObjection), !objection && causeNote))
+    (objection || bundledObjection) && /* @__PURE__ */ React.createElement("div", { style: { gridColumn: "1 / -1" } }, objection && /* @__PURE__ */ React.createElement("div", { style: { ...band, background: "var(--coral-1)", color: "var(--coral-4)" } }, /* @__PURE__ */ React.createElement("span", null, objectionLabels.pending ?? "objection", ": ", objection), causeNote), bundledObjection && /* @__PURE__ */ React.createElement("div", { style: { ...band, background: "var(--surface-recessed)", color: "var(--text-muted)" } }, /* @__PURE__ */ React.createElement("span", null, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", textTransform: "uppercase", letterSpacing: "0.06em", marginRight: 6 } }, objectionLabels.bundled ?? "bundled"), bundledObjection), !objection && causeNote))
   );
 }
 Object.assign(__ds_scope, { LogEntry });

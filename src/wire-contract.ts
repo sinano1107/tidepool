@@ -9,7 +9,7 @@ import type { Cause } from "./cause.js";
 import type { HumanTaskLogInput, InstructionFilesReverted, PrBodyDeclaration, TreeContextField } from "./completion-records.js";
 import type { HaltKind } from "./halt-kind.js";
 import type { IssueTextVerdict } from "./issue-text-verdict.js";
-import type { ItemToAnswer } from "./task-log.js";
+import type { CompletionRecord, DecisionRecord, FactRecord, FindingRecord, ItemToAnswer } from "./task-log.js";
 
 /** Stable advisory codes for registration, separate from the dangerous-value confirmation of ADR 0088. */
 export type LiveCheckoutSignal =
@@ -418,6 +418,30 @@ interface MovedPin {
   scope: string | null;
 }
 
+/** 異議の状態(ADR 0552 決定8)。`no_repair` は、コミットされたが修理が立たなかったか、立てるのを人間が断った。 */
+export type ObjectionStatus = "awaiting_commit" | "handed_to_repair" | "no_repair";
+
+/** 異議を打てる発言に添える欄。`objections` のほかは流し読みの行と同じ。 */
+type ConversationAnnotations = { objections: Array<{ comment: string; status: ObjectionStatus }> } & Pick<WireContract["GET /api/log"]["entries"][number], "cause" | "wrong_memory_entries" | "evidence" | "worker_spawned_event_id" | "no_work_repair">;
+
+/** 会話の1件の中身(src/conversations.ts の ConversationEntry)。`objections` を持つものだけが異議を打てる(ADR 0552 決定9・12)。 */
+type ConversationContent =
+  | (ConversationAnnotations &
+      (
+        | ({ kind: "decision" } & DecisionRecord)
+        | ({ kind: "finding" } & FindingRecord)
+        /** `commits` は work だけで、null は読めなかった。まだ作業記録に移っていない種類の task の完了は `line` の1行。 */
+        | ({ kind: "completion"; allowlist_refusals: AllowlistRefusalSummary | null; commits?: string[] | null } & (CompletionRecord | { line: string }))
+        | { kind: "line" | "premise_breach"; line: string }
+        | { kind: "memory_write"; line: string; created: number[]; invalidated: number[] }
+      ))
+  | ({ kind: "fact"; worker_spawned_event_id: number | null } & Omit<FactRecord, "name">)
+  | ({ kind: "question"; title: string; context: string; items: NonNullable<BoardTask["question_items"]>; status: QueueTask["status"] } & SettledMark)
+  | { kind: "answer"; answers: string[]; comment?: string }
+  | { kind: "landing"; result: "merged" | "merge_observed" | "close_observed" | "nothing_to_land" | "landed" | "pr_left" | "workspace_deleted" | "branch_lost"; pr_number?: number }
+  | { kind: "cancelled"; reason: string | null }
+  | { kind: "session_ended"; by: "human" | "usage_limit" | "resource" | "provider_refusal" | "failure"; reason?: string; worker_spawned_event_id: number };
+
 export interface WireContract {
   "GET /api/queue": {
     halts: BoardHalt[];
@@ -430,6 +454,8 @@ export interface WireContract {
   };
   "GET /api/tasks": Array<
     BoardTask & {
+      /** この task・質問が居る会話の根(src/conversations.ts の conversationRoots)。どの根にも属さない question は null。 */
+      conversation_id: string | null;
       landing?: LandingAnnotation | null;
       approval?: ApprovalAnnotation | null;
       moved?: MovedPin[];
@@ -462,6 +488,8 @@ export interface WireContract {
     }
   >;
   "GET /api/tasks/:id": BoardTask & {
+    /** この task・質問が居る会話の根(src/conversations.ts の conversationRoots)。どの根にも属さない question は null。 */
+    conversation_id: string | null;
     /** issue を読めた issue つきの task だけ: スレッドの文ごとの判定(ADR 0451 決定8)—— delivered が false の文は worker に届いていない。 */
     issue_texts?: IssueTextVerdict[];
     /** Human stop entries, resolved by the shared task history read. cause / evidence only when the stop is attributed (ADR 0310). */
@@ -571,10 +599,25 @@ export interface WireContract {
     }>;
     cursor: number;
   };
+  /** 根の task 1つの会話(ADR 0552 決定1)。`entries` は書かれた順。 */
+  "GET /api/conversations/:id": {
+    title: string;
+    state: "landing_decision" | "ended" | "in_progress";
+    /** 着地の question のほかに、答えを待つ question が開いている。 */
+    waiting_for_answer: boolean;
+    cancelled: boolean;
+    /** この根を別の workspace から置いた会話と、ここから別の workspace に置いた根の会話。 */
+    origin: { conversation_id: string; title: string } | null;
+    placed_roots: Array<{ id: string; title: string }>;
+    tasks: Array<{ id: string; title: string }>;
+    entries: Array<{ id: number; created_at: string; task_id: string; actor_id: string; unread: boolean } & ConversationContent>;
+  };
   "GET /api/triage": {
     session: { id: number } | null;
     queue: Array<QueueTask & { front_inserted: boolean }>;
     scratchpad: ScratchpadLine[];
+    /** 開いている session で異議を打たれた記録 —— コミットが束ねるもの。流し読みに出ない指摘も含む。 */
+    objected_entries: Array<{ entry_id: number; task_id: string }>;
   };
   "POST /api/triage/scratchpad": ScratchpadLine;
   "POST /api/triage/close": {

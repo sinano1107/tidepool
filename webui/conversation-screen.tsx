@@ -1,0 +1,433 @@
+// 会話の画面(ADR 0552)—— 根の task 1つの記録を、未読の線から読む。開いた面の上に重ねるので、閉じれば質問の下書きも triage の進みも元のまま残る。
+// 文は元の記録のまま出す(表示のための文は #5681)。
+
+type TpConversation = WireContract['GET /api/conversations/:id'];
+type TpConversationEntry = TpConversation['entries'][number];
+type TpConversationBlock = ReturnType<typeof TidepoolRules.conversationBlocks>[number];
+type TpConversationMessage = TpConversationBlock['messages'][number];
+type TpEntryOf<K extends TpConversationEntry['kind']> = Extract<TpConversationEntry, { kind: K }>;
+
+const CONVERSATION_STATE_COPY = { landing_decision: '着地の判断待ち', ended: '終了', in_progress: '進行中' } satisfies Record<TpConversation['state'], string>;
+const ENTRY_KIND_COPY = {
+  fact: '判明', decision: '決定', finding: '指摘', completion: '完了', question: '質問', answer: '回答', line: '記録', premise_breach: '前提の破綻', memory_write: '記憶の書き込み',
+  landing: '着地', cancelled: '取りやめ', session_ended: '途中で終了',
+} satisfies Record<TpConversationEntry['kind'], string>;
+const HANDLING_COPY = { repair: '直す', fixed: '直した', tracked: '別で追う', left: '残す', not_a_problem: '問題でない' } satisfies Record<TpEntryOf<'finding'>['handling'], string>;
+const LANDING_RESULT_COPY = {
+  merged: 'merge 済み', merge_observed: '盤面の外で merge 済み', close_observed: 'PR は merge されずに閉じた', nothing_to_land: '着地するものなし', landed: '着地済み',
+  pr_left: 'PR を残して終了', workspace_deleted: 'workspace の登録削除で終了', branch_lost: 'task のブランチを失って終了',
+} satisfies Record<TpEntryOf<'landing'>['result'], string>;
+const SESSION_CUT_COPY = {
+  human: '人間が停止', usage_limit: '使用量の上限', resource: '必要な資源の不足', provider_refusal: 'Provider の拒否', failure: '失敗',
+} satisfies Record<TpEntryOf<'session_ended'>['by'], string>;
+const OBJECTION_STATUS_COPY = { awaiting_commit: 'コミット待ち', handed_to_repair: '修理へ渡し済み', no_repair: '修理なし' } satisfies Record<import('../src/wire-contract').ObjectionStatus, string>;
+/** 書き手の見出しを持つ種類。ほかは盤面の1行か、人間の吹き出し。 */
+const ENTRY_HAS_AUTHOR = {
+  fact: true, decision: true, finding: true, completion: true, question: true, line: true, premise_breach: true, memory_write: true,
+  answer: false, landing: false, cancelled: false, session_ended: false,
+} satisfies Record<TpConversationEntry['kind'], boolean>;
+
+const tpProse = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } as const;
+const tpSmallHeading = { fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--text-secondary)', margin: '10px 0 2px', letterSpacing: 0 } as const;
+const tpSecondary = { ...tpProse, fontSize: 'var(--text-sm)', color: 'var(--text-secondary)', marginTop: 4 } as const;
+const tpMessageCard = { borderRadius: 'var(--radius-md)', boxShadow: 'var(--shadow-card)', marginBottom: 8 } as const;
+const tpList = { margin: 0, paddingLeft: 18, overflowWrap: 'anywhere' } as const;
+const tpLinkButton = { background: 'none', border: 'none', padding: 0, color: 'var(--tide-4)', fontFamily: 'var(--font-ui)', fontSize: 'var(--text-xs)', textAlign: 'left', cursor: 'pointer', overflowWrap: 'anywhere' } as const;
+
+const tpEntryTime = (iso: string) => new Date(iso).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+/** 画面に出たが、盤面がまだ記録していない記録。 */
+const displayedUnrecorded = new Set<number>();
+let displayedSending = false;
+/** 表示済みの報告。1度に1つだけ送り、まだ記録されていないものを毎回全部載せて、届くまで送り直す(会話を閉じた後も続ける)—— 既読の位置は表示済みの一番
+ *  大きい id なので、後の id だけが先に届けば、前のものは出たと数えられないまま既読になる(ADR 0552 決定2)。盤面は1つの報告を1つの transaction で書く。 */
+async function reportDisplayed(ids: number[]) {
+  for (const id of ids) displayedUnrecorded.add(id);
+  if (displayedSending) return;
+  displayedSending = true;
+  while (displayedUnrecorded.size > 0) {
+    const batch = [...displayedUnrecorded];
+    try {
+      await api('/api/triage/displayed', { entry_ids: batch });
+      for (const id of batch) displayedUnrecorded.delete(id);
+    } catch {
+      await new Promise((done) => setTimeout(done, 3000));
+    }
+  }
+  displayedSending = false;
+}
+
+/** 出ている間だけ focus を中に置き、消えたら元の所へ返す。 */
+function useHeldFocus() {
+  const ref = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    ref.current?.focus({ preventScroll: true });
+    return () => before?.focus({ preventScroll: true });
+  }, []);
+  return ref;
+}
+
+/** 異議を打つかを決めるのに要るもの(ADR 0552 決定6)—— 最初から出し、押して開く1枚では「元の記録」に出す。 */
+function TpEntryRecord({ entry }: { entry: TpConversationEntry }) {
+  const main = { ...tpProse, color: 'var(--text-heading)' } as const;
+  switch (entry.kind) {
+    case 'fact':
+      return <>
+        <div style={tpProse}>{entry.fact}</div>
+        {/* 人間の判明は、完了の画面の問いへの答え —— どの問いかが無いと読めない */}
+        {TidepoolRules.writtenByHuman(entry.actor_id) && entry.answers && entry.answers.length > 0 && <div style={{ ...tpMuted, overflowWrap: 'anywhere' }}>{entry.answers.join(', ')}</div>}
+      </>;
+    case 'decision':
+      return <>
+        <div style={{ ...main, fontWeight: 500 }}>{entry.decision}</div>
+        <div style={tpSecondary}>{entry.why}</div>
+        {entry.caution && <div style={{ ...tpProse, marginTop: 8, padding: '6px 10px', borderRadius: 'var(--radius-xs)', background: 'var(--sun-1)', color: 'var(--sun-4)', fontSize: 'var(--text-sm)' }}>注意: {entry.caution}</div>}
+      </>;
+    case 'finding':
+      return <>
+        <div style={main}>{entry.finding}</div>
+        {entry.reason && <div style={tpSecondary}>{entry.reason}</div>}
+        {entry.where && <div style={tpSecondary}>→ {entry.where}</div>}
+      </>;
+    case 'completion':
+      if ('line' in entry) return <div style={main}>{entry.line}</div>;
+      return <>
+        <div style={{ ...main, fontWeight: 500 }}>{entry.conclusion}</div>
+        {entry.not_done.length > 0 && <>
+          <div style={tpSmallHeading}>できていないこと</div>
+          <ul style={tpList}>{entry.not_done.map((item, i) => <li key={i}>{item}</li>)}</ul>
+        </>}
+      </>;
+    case 'question':
+      return <>
+        <div style={{ ...main, fontWeight: 500 }}>{entry.title}</div>
+        {entry.items.map((item, i) => (
+          <div key={i} style={tpSecondary}>{[...(entry.items.length > 1 ? [item.title] : []), item.options.join(' / ')].filter(Boolean).join('\n')}</div>
+        ))}
+      </>;
+    case 'line':
+    case 'premise_breach':
+    case 'memory_write':
+      return <div style={main}>{entry.line}</div>;
+    default:
+      return null;
+  }
+}
+
+/** 押すと開くものの件数と、質問の今の状態。 */
+function tpEntryHint(entry: TpConversationEntry): string {
+  if (entry.kind === 'decision') return entry.rejected?.length ? `退けた案 ${entry.rejected.length}` : '';
+  if (entry.kind === 'completion') {
+    return [
+      'checked' in entry && entry.checked.length > 0 && `確かめたこと ${entry.checked.length}件`,
+      entry.commits && entry.commits.length > 0 && `commit ${entry.commits.length}件`,
+    ].filter(Boolean).join(' · ');
+  }
+  if (entry.kind !== 'question') return '';
+  if (entry.settled_by_observation) return SETTLED_BY_OBSERVATION_COPY[entry.settled_by_observation];
+  return entry.status === 'cancelled' ? '取りやめ' : entry.status === 'done' ? '' : '回答待ち';
+}
+
+/** 押すと開く1枚(ADR 0552 決定8): 元の記録、最初は出さない欄、異議の入力。異議を打てない記録には入力が無い。 */
+function TpEntryPanel({ entry, draft, onDraft, onObjected, onClose }: {
+  entry: TpConversationEntry;
+  draft: string;
+  onDraft: (text: string) => void;
+  onObjected: () => void;
+  onClose: () => void;
+}) {
+  const { Dialog, Input, Button } = window.TidepoolDesignSystem_8a0ead;
+  const held = useHeldFocus();
+  const [sending, setSending] = React.useState(false);
+  const [refusal, setRefusal] = React.useState<string | null>(null);
+  // 送る間は閉じない: 断られた理由の出る所が無くなり、開き直せば二重に送れる
+  const close = () => { if (!sending) onClose(); };
+  // document で聞く: 送る間に無効になったボタンは focus を失い、中の要素には届かない
+  React.useEffect(() => {
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.isComposing) close(); };
+    document.addEventListener('keydown', escape);
+    return () => document.removeEventListener('keydown', escape);
+  });
+  const send = async () => {
+    setSending(true);
+    setRefusal(null);
+    try {
+      await api('/api/triage/objection', { entry_id: entry.id, comment: draft });
+    } catch (err) {
+      // 断られても、打った文は残す
+      setRefusal(String((err as Error).message || err));
+      setSending(false);
+      return;
+    }
+    onObjected();
+  };
+  const list = (heading: string, items: string[] | undefined) => items && items.length > 0 && <>
+    <h3 style={tpSmallHeading}>{heading}</h3>
+    <ul style={tpList}>{items.map((item, i) => <li key={i}>{item}</li>)}</ul>
+  </>;
+  return (
+    <Dialog title={ENTRY_KIND_COPY[entry.kind]} onClose={close}>
+      <div ref={held} tabIndex={-1} data-testid="conversation-panel" style={{ outline: 'none', fontSize: 'var(--text-sm)' }}>
+        <h3 style={{ ...tpSmallHeading, marginTop: 0 }}>元の記録</h3>
+        <TpEntryRecord entry={entry} />
+        {entry.kind === 'question' && <>
+          <div style={tpSecondary}>{entry.context}</div>
+          {entry.items.map((item, i) => item.detail && <div key={i} style={tpSecondary}>{item.detail}</div>)}
+        </>}
+        {entry.kind === 'decision' && list('退けた案', entry.rejected?.map(({ option, why }) => `${option} — ${why}`))}
+        {/* 人間の確かめたことに確信度は無い(#5675) */}
+        {entry.kind === 'completion' && 'checked' in entry && list('確かめたこと', entry.checked.map(({ check, confidence }) => (confidence ? `${check}(確信度: ${confidence})` : check)))}
+        {entry.kind === 'completion' && list('commit', entry.commits === null ? ['読み取れませんでした'] : entry.commits)}
+        {entry.kind === 'finding' && entry.repair_instruction && <>
+          <h3 style={tpSmallHeading}>修理への指示</h3>
+          <div style={tpProse}>{entry.repair_instruction}</div>
+        </>}
+        {'objections' in entry && (
+          <div style={{ marginTop: 16, paddingTop: 12, borderTop: '1px solid var(--border-hairline)' }}>
+            {entry.no_work_repair && <div style={{ ...tpSecondary, margin: '0 0 8px' }}>異議を送っても、修理は立ちません。帰責と RCA だけが行われます。</div>}
+            <Input label="異議" multiline rows={3} disabled={sending} placeholder="どうしてほしいか" value={draft} onChange={(e) => onDraft(e.target.value)} />
+            {refusal && <div style={{ marginTop: 8 }}><TpRefusal text={refusal} /></div>}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
+              <Button variant="danger" size="sm" disabled={sending || !!TidepoolRules.whyBlank(draft)} onClick={send}>異議を送る</Button>
+            </div>
+          </div>
+        )}
+        <div style={{ marginTop: 12 }}><Button variant="ghost" size="sm" full disabled={sending} onClick={close}>閉じる</Button></div>
+      </div>
+    </Dialog>
+  );
+}
+
+const TpUnreadLine = () => (
+  <div data-unread-line="" style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'var(--coral-4)', fontSize: 'var(--text-xs)', fontWeight: 500, margin: '16px 0 8px' }}>
+    <span style={{ flex: 1, height: 1, background: 'var(--coral-2)' }}></span>ここから未読<span style={{ flex: 1, height: 1, background: 'var(--coral-2)' }}></span>
+  </div>
+);
+
+// biome-ignore lint/correctness/noUnusedVariables: rendered by webui/app.tsx — one concatenated bundle
+function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpenConversation, onOpenMemoryEntry, onClose }: {
+  rootId: string;
+  icons: AppIcons;
+  drafts: Record<number, string>;
+  onDraft: (entryId: number, text: string) => void;
+  onObjected: (entry: TpConversationEntry, comment: string) => void;
+  onOpenConversation: (rootId: string) => void;
+  onOpenMemoryEntry: (id: number) => void;
+  onClose: () => void;
+}) {
+  const { AgentChip, Button, LogEntry } = window.TidepoolDesignSystem_8a0ead;
+  const held = useHeldFocus();
+  // `line` は線を引く未読の記録で、開いた時のまま変えない。`unread` は表示済みを報告する記録で、読み直して初めて届いた未読を足す
+  const [shown, setShown] = React.useState<{ conversation: TpConversation; blocks: TpConversationBlock[]; line: number | undefined; unread: ReadonlySet<number> } | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
+  const [pressed, setPressed] = React.useState<number | null>(null);
+
+  const load = () => api('GET /api/conversations/:id', { params: { id: rootId } })
+    .then((conversation) => {
+      const blocks = TidepoolRules.conversationBlocks(conversation.entries);
+      const unread = conversation.entries.filter((entry) => entry.unread).map(({ id }) => id);
+      setShown((prev) => ({
+        conversation, blocks,
+        line: prev ? prev.line : blocks.flatMap((block) => block.messages.flatMap(TidepoolRules.messageIds)).find((id) => unread.includes(id)),
+        unread: new Set([...(prev?.unread ?? []), ...unread]),
+      }));
+      setError(null);
+    })
+    .catch((err) => setError(String(err.message || err)));
+  React.useEffect(() => { load(); }, []);
+
+  const scroller = React.useRef<HTMLDivElement>(null);
+  const seen = React.useRef(new Set<number>());
+  const reported = React.useRef(new Set<number>());
+  // 線まで送ってから見始める —— 先に見れば、会話の頭が出たことになる
+  React.useLayoutEffect(() => {
+    const view = scroller.current;
+    if (!view || !shown) return;
+    const line = view.querySelector('[data-unread-line]');
+    view.scrollTop = line ? view.scrollTop + line.getBoundingClientRect().top - view.getBoundingClientRect().top : view.scrollHeight;
+  }, [shown !== null]);
+  // ADR 0552 決定2: 見えている画面に終わりが出た記録だけが既読になる。1枚が開いている間は、下の会話は見えていない
+  React.useEffect(() => {
+    const view = scroller.current;
+    if (!view || !shown || pressed !== null) return;
+    const messages = shown.blocks.flatMap((block) => block.messages.map((message) => TidepoolRules.messageIds(message).filter((id) => shown.unread.has(id))));
+    const look = () => {
+      if (document.visibilityState !== 'visible') return;
+      const { top, bottom } = view.getBoundingClientRect();
+      for (const el of view.querySelectorAll<HTMLElement>('[data-entry-id]')) {
+        const end = el.getBoundingClientRect().bottom;
+        if (end > top && end <= bottom + 1) seen.current.add(Number(el.dataset.entryId));
+      }
+      const ids = TidepoolRules.displayedToReport(messages, seen.current).filter((id) => !reported.current.has(id));
+      if (ids.length === 0) return;
+      for (const id of ids) reported.current.add(id);
+      void reportDisplayed(ids);
+    };
+    look();
+    view.addEventListener('scroll', look, { passive: true });
+    document.addEventListener('visibilitychange', look);
+    const resized = new ResizeObserver(look);
+    for (const el of [view, ...view.children]) resized.observe(el);
+    return () => {
+      view.removeEventListener('scroll', look);
+      document.removeEventListener('visibilitychange', look);
+      resized.disconnect();
+    };
+  }, [shown, pressed]);
+
+  const conversation = shown?.conversation;
+  const pressedEntry = conversation?.entries.find(({ id }) => id === pressed);
+  const taskTitle = (id: string) => conversation?.tasks.find((task) => task.id === id)?.title;
+
+  /** 押せる記録1件。注記とリンクは LogEntry が押下面の外に出す(#1090)。 */
+  const entryRow = (entry: TpConversationEntry, kindLabel: boolean, style: React.CSSProperties) => {
+    const objectionsOf = (pending: boolean) => ('objections' in entry
+      ? objectionBadge(entry.objections.filter(({ status }) => (status === 'awaiting_commit') === pending).map(({ status, comment }) => `${OBJECTION_STATUS_COPY[status]} · ${comment}`))
+      : undefined);
+    const hint = tpEntryHint(entry);
+    return (
+      <div key={entry.id} data-entry-id={shown!.unread.has(entry.id) ? entry.id : undefined}>
+        <LogEntry
+          entry={{
+            kind: entry.kind === 'completion' ? 'completion' : 'decision',
+            objection: objectionsOf(true), bundledObjection: objectionsOf(false),
+            ...('objections' in entry && { cause: entry.cause ?? undefined, causeEntries: entry.wrong_memory_entries ?? undefined, causeEvidence: entry.evidence ?? undefined }),
+            ...(entry.kind === 'memory_write' && { memoryEntries: [...entry.created, ...entry.invalidated] }),
+          }}
+          objectionLabels={{ pending: '異議', bundled: '異議' }}
+          onObject={() => setPressed(entry.id)}
+          onOpenMemoryEntry={onOpenMemoryEntry}
+          style={{ borderLeft: 'none', borderBottom: 'none', ...style }}
+        >
+          {kindLabel && <div style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: entry.kind === 'completion' ? 'var(--grass-4)' : entry.kind === 'question' ? 'var(--sun-4)' : entry.kind === 'fact' ? 'var(--text-secondary)' : 'var(--tide-4)', marginBottom: 2 }}>{ENTRY_KIND_COPY[entry.kind]}</div>}
+          <TpEntryRecord entry={entry} />
+          {hint && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', marginTop: 6 }}>{hint}</div>}
+        </LogEntry>
+        {entry.kind === 'completion' && entry.allowlist_refusals && <div style={{ padding: '0 12px 10px' }}><TpAllowlistRefusals summary={entry.allowlist_refusals} /></div>}
+      </div>
+    );
+  };
+  const card = (entry: TpConversationEntry) =>
+    entryRow(entry, true, entry.kind === 'fact' ? { padding: '2px 12px', marginBottom: 8 } : { ...tpMessageCard, ...(entry.kind !== 'completion' && { background: 'var(--surface-card)' }) });
+  const boardRow = (text: string) => <div style={{ ...tpProse, textAlign: 'center', fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', margin: '16px 0' }}>{text}</div>;
+
+  const messageRow = (message: TpConversationMessage) => {
+    switch (message.kind) {
+      case 'findings':
+        return (
+          <div data-testid="findings" style={{ ...tpMessageCard, background: 'var(--surface-card)', padding: '10px 12px 4px' }}>
+            <div style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--sun-4)' }}>{ENTRY_KIND_COPY.finding}</div>
+            {message.groups.map(({ handling, findings }) => (
+              <div key={handling}>
+                <h3 style={{ ...tpSmallHeading, marginBottom: 0, ...(handling === 'repair' && { color: 'var(--sun-4)' }) }}>{HANDLING_COPY[handling]} {findings.length}</h3>
+                {findings.map((finding, i) => (
+                  <React.Fragment key={finding.id}>
+                    {finding.id === shown!.line && finding.id !== TidepoolRules.messageIds(message)[0] && <TpUnreadLine />}
+                    {entryRow(finding, false, { padding: '7px 0', ...(i > 0 && { borderTop: '1px solid var(--border-hairline)' }) })}
+                  </React.Fragment>
+                ))}
+              </div>
+            ))}
+          </div>
+        );
+      case 'answer':
+        return (
+          <div style={{ display: 'flex', justifyContent: 'flex-end', margin: '4px 0 12px' }}>
+            <div style={{ ...tpProse, maxWidth: '82%', background: 'var(--tide-4)', color: '#fff', borderRadius: 'var(--radius-md)', padding: '9px 13px' }}>
+              <div style={{ fontSize: 'var(--text-xs)' }}>{ENTRY_KIND_COPY.answer}</div>
+              {message.answers.join('\n')}
+              {message.comment && <div style={{ fontSize: 'var(--text-sm)', marginTop: 4 }}>{message.comment}</div>}
+            </div>
+          </div>
+        );
+      case 'landing':
+        return boardRow([LANDING_RESULT_COPY[message.result], message.pr_number !== undefined && `PR #${message.pr_number}`, tpEntryTime(message.created_at)].filter(Boolean).join(' · '));
+      case 'cancelled':
+        return boardRow([ENTRY_KIND_COPY.cancelled, taskTitle(message.task_id), message.reason, tpEntryTime(message.created_at)].filter(Boolean).join(' · '));
+      case 'session_ended':
+        return boardRow([`session が${ENTRY_KIND_COPY.session_ended}`, taskTitle(message.task_id), SESSION_CUT_COPY[message.by], message.reason, tpEntryTime(message.created_at)].filter(Boolean).join(' · '));
+      default:
+        return card(message);
+    }
+  };
+
+  const blockRow = ({ first, folded, messages }: TpConversationBlock) => {
+    const spoken = ENTRY_HAS_AUTHOR[first.kind];
+    const human = TidepoolRules.writtenByHuman(first.actor_id);
+    const lineBefore = (message: TpConversationMessage) => shown?.line !== undefined && TidepoolRules.messageIds(message)[0] === shown.line;
+    return (
+      <div key={first.id}>
+        {messages[0] && lineBefore(messages[0]) && <TpUnreadLine />}
+        {spoken && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '20px 0 6px' }}>
+            <AgentChip name={first.actor_id} icon={icons[first.actor_id]} human={human} board={first.actor_id === 'tidepool'} style={{ flexShrink: 0, maxWidth: '50%', overflow: 'hidden' }} />
+            <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 'var(--text-xs)', color: 'var(--text-secondary)' }}>{taskTitle(first.task_id)}</span>
+            <span style={{ ...tpMuted, flexShrink: 0 }}>{tpEntryTime(first.created_at)}</span>
+          </div>
+        )}
+        {/* 人間が書いたものは人間の側に寄せる(ADR 0552 帰結) */}
+        <div style={spoken ? { [human ? 'marginLeft' : 'marginRight']: 24 } : undefined}>
+          {folded.length > 0 && (
+            <details style={{ margin: '0 0 8px', fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>
+              <summary style={{ cursor: 'pointer', padding: '6px 4px' }}>{ENTRY_KIND_COPY.fact} {folded.length}</summary>
+              {folded.map(card)}
+            </details>
+          )}
+          {messages.map((message, i) => (
+            <React.Fragment key={TidepoolRules.messageIds(message)[0]}>
+              {i > 0 && lineBefore(message) && <TpUnreadLine />}
+              {messageRow(message)}
+            </React.Fragment>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
+  return ReactDOM.createPortal(
+    <div ref={held} tabIndex={-1} role="dialog" aria-modal="true" aria-label="会話" data-testid="conversation"
+      style={{ position: 'fixed', inset: 0, zIndex: 110, outline: 'none', background: 'var(--rock-2)', display: 'flex', justifyContent: 'center' }}>
+      {/* 1枚が開いている間は、下の会話に focus も届かせない —— 送る間に会話ごと閉じられなくもなる。React 18 の型に inert は無い */}
+      <div {...(pressedEntry && { inert: '' })} style={{ width: '100%', maxWidth: 440, minWidth: 0, display: 'flex', flexDirection: 'column', background: 'var(--surface-page)' }}>
+        <header style={{ display: 'flex', alignItems: 'flex-start', gap: 4, padding: '10px 12px 10px 4px', borderBottom: '1px solid var(--border-hairline)' }}>
+          <button onClick={onClose} aria-label="会話を閉じる" style={{ flexShrink: 0, width: 40, height: 40, background: 'none', border: 'none', color: 'var(--tide-4)', fontSize: 24, lineHeight: 1, cursor: 'pointer' }}>‹</button>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <h1 style={{ margin: 0, fontSize: 'var(--text-sm)', lineHeight: 1.4, overflowWrap: 'anywhere', maxHeight: '2.8em', overflow: 'hidden' }}>{conversation?.title}</h1>
+            {conversation && (
+              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', marginTop: 2 }}>
+                {[CONVERSATION_STATE_COPY[conversation.state], conversation.waiting_for_answer && '回答待ち', conversation.cancelled && '取りやめ'].filter(Boolean).join(' · ')}
+              </div>
+            )}
+            {/* ADR 0552 決定1: 別の workspace に置かれた根は別の会話で、互いにリンクする */}
+            {conversation?.origin && <button style={tpLinkButton} onClick={() => onOpenConversation(conversation.origin!.conversation_id)}>分解元: {conversation.origin.title}</button>}
+            {conversation?.placed_roots.map((root) => <div key={root.id}><button style={tpLinkButton} onClick={() => onOpenConversation(root.id)}>別の workspace: {root.title}</button></div>)}
+            {error && (
+              <div style={{ marginTop: 6 }}>
+                <TpRefusal text={error} />
+                <Button variant="secondary" size="sm" onClick={load}>再読み込み</Button>
+              </div>
+            )}
+          </div>
+        </header>
+        <div ref={scroller} className="tp-scroll" data-testid="conversation-entries" style={{ flex: 1, minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain' }}>
+          <div style={{ padding: '4px 12px 48px', fontSize: 'var(--text-md)', lineHeight: 1.6 }}>
+            {conversation?.entries.length === 0 && boardRow('発言なし')}
+            {shown?.blocks.map(blockRow)}
+          </div>
+        </div>
+      </div>
+      {pressedEntry && (
+        <TpEntryPanel key={pressedEntry.id} entry={pressedEntry} draft={drafts[pressedEntry.id] ?? ''}
+          onDraft={(text) => onDraft(pressedEntry.id, text)}
+          onClose={() => setPressed(null)}
+          onObjected={() => {
+            onObjected(pressedEntry, drafts[pressedEntry.id]!);
+            setPressed(null);
+            load();
+          }} />
+      )}
+    </div>,
+    document.body,
+  );
+}

@@ -2,6 +2,7 @@ import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import { allowlistRefusalSummary } from "./allowlist-refusals.js";
 import { boardHalts } from "./board-halt.js";
 import { completionDeclarationOf } from "./completion-declaration.js";
+import { conversationRoots } from "./conversations.js";
 import type { Db } from "./db.js";
 import { getLogCursor, passedCompletionId, withCheckoutLocationsHidden } from "./events.js";
 import { githubWrites } from "./github-verbs.js";
@@ -228,7 +229,9 @@ export const readYourTasks = (deps: WaitReadDeps) => Promise.all(listYourTasks(d
 export function readBoard<Omitted extends "landing_state" | "landing_wait" | "discards" | "falling_roots" = never>(deps: BoardReadDeps, omitted: { nonQuestion: Omissions<Omitted> }) {
   const { db } = deps;
   const blockingRoot = blockingRootFor(deps);
-  return listBoard(db, deps.defaultAgentName, deps.auditorName, deps.interviewerName).map((row) =>
+  const roots = conversationRoots(db);
+  const rows = listBoard(db, deps.defaultAgentName, deps.auditorName, deps.interviewerName).map((row) => ({ ...row, conversation_id: roots.get(row.id) ?? null }));
+  return rows.map((row) =>
     row.type === "question"
       ? { ...row, ...questionAnnotations(db, row, deps) }
       : {
@@ -271,6 +274,7 @@ export async function readTask<Omitted extends "landing_state" | "landing_wait" 
   const row = presentTask(db, task, deps.defaultAgentName, deps.auditorName, deps.interviewerName);
   return withWaitedFor(deps, {
     ...row,
+    conversation_id: conversationRoots(db).get(task.id) ?? null,
     ...(task.type === "question" ? questionAnnotations(db, task, deps) : { discards: directCancelDiscards(db, task, blockingRoot), falling_roots: fallingRoots(db, task, blockingRoot) }),
     ...undeclaredFields(
       {

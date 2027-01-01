@@ -38,6 +38,7 @@ it("GET /api/conversations と read_decision_log は同じ一覧を、根の tas
     expect(conversation.entries[1]).toMatchObject({ passed_completion: true, allowlist_refusals: null, commits: [] });
     expect(await mcp({ root_task_id: root.id })).toEqual(conversation);
     expect(await http("/api/conversations")).toEqual(list);
+    expect((await http(`/api/tasks/${root.id}`)).conversation_id).toBe(root.id);
 
     expect(await api(baseUrl, "GET", "/api/conversations/no-such-task")).toMatchObject({ status: 404, json: { error: "no conversation holds task no-such-task" } });
     const refused: any = await client.callTool({ name: "read_decision_log", arguments: { root_task_id: "no-such-task" } });

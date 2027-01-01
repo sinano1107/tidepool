@@ -1,5 +1,6 @@
 export { whyInvalidClockTime } from "./clock-time.js";
 export { renderPassedCompletionDoc, renderTreeContext } from "./completion-records.js";
+export { conversationBlocks, displayedToReport, messageIds } from "./conversation-messages.js";
 export { EFFORT_LEVELS, whyInvalidEffort } from "./effort.js";
 export { whyInvalidOffset } from "./pace-offset-rule.js";
 export { whyNotPositiveInteger } from "./positive-integer.js";

@@ -18,6 +18,7 @@ import {
   registerTask,
   type Task,
 } from "../src/tasks.js";
+import { closeTriageSessionOnly, raiseObjection } from "../src/triage.js";
 import {
   AS_AGENT,
   answerQuestionViaWebui,
@@ -66,6 +67,18 @@ it("1つの会話に、根とその下の task の作業記録が、書かれた
   ]);
   expect(entriesOf(db, other).map(({ id }) => id)).toEqual([elsewhere]);
   expect(readConversation({ db }, child!.id)).toEqual(readConversation({ db }, root.id));
+});
+
+it("判明も、決定と同じ session の id を持つ。人間が書いた判明には無い", () => {
+  const db = openDb(":memory:");
+  const root = work(db, "chart the shoals");
+  markPickedUp(db, root.id, AT);
+  const spawned = says(db, root, WORKER_SPAWNED, BOARD_ACTOR_ID, "board");
+  says(db, root, { kind: "fact_recorded", name: "f1", fact: "the datum is low water" });
+  says(db, root, decision("chart from low water"));
+  says(db, root, { kind: "fact_recorded", name: "f2", fact: "one buoy is gone" }, HUMAN_ACTOR_ID, "webui");
+
+  expect(entriesOf(db, root).map((entry) => "worker_spawned_event_id" in entry && entry.worker_spawned_event_id)).toEqual([spawned, spawned, null]);
 });
 
 /** 盤面が `kind` の question を、どの task の下でもなく立てる。 */
@@ -128,6 +141,43 @@ it("盤面の告知・続行の判断・人間が分解した理由・前提の�
     expect.objectContaining({ id: written, kind: "memory_write", line: "wrote knowledge", created: [40], invalidated: [12] }),
     expect.objectContaining({ id: reported, kind: "completion", line: "completion report: root cause found" }),
   ]);
+});
+
+it("異議は、コミットの前はコミット待ち、後は修理へ渡ったか修理なしかを言う。修理なしは、行の種類と帰り先でなく、修理が立ったかで決まり、後で task を取りやめても変わらない", () => {
+  const db = openDb(":memory:");
+  const [root, dropped] = [work(db, "chart the shoals"), work(db, "drop it")];
+  for (const { id } of [root, dropped]) markPickedUp(db, id, AT);
+  const kept = says(db, root, decision("use low water"));
+  const written = says(db, dropped, { kind: "memory_written", line: "wrote knowledge", created: [40], invalidated: [] });
+  const lost = says(db, dropped, decision("use red"));
+  const cancel = (task: Task) => cancelTaskDirectly(db, getTask(db, task.id)!, null, AT, {}, "webui");
+  cancel(dropped);
+  const statuses = () => [root, dropped].flatMap((task) => entriesOf(db, task)).flatMap((entry) => ("objections" in entry ? [[entry.id, entry.objections.map(({ status }) => status)]] : []));
+  for (const id of [kept, written, lost]) raiseObjection(db, id, "redo it", AT);
+  expect(statuses()).toEqual([[kept, ["awaiting_commit"]], [written, ["awaiting_commit"]], [lost, ["awaiting_commit"]]]);
+
+  closeTriageSessionOnly(db, AT, "commit");
+  const handed = [[kept, ["handed_to_repair"]], [written, ["handed_to_repair"]], [lost, ["no_repair"]]];
+  expect(statuses()).toEqual(handed);
+  cancel(root);
+  expect(statuses()).toEqual(handed);
+  raiseObjection(db, kept, "and again", AT);
+  closeTriageSessionOnly(db, AT, "commit");
+  expect(statuses()[0]).toEqual([kept, ["handed_to_repair", "no_repair"]]);
+});
+
+it("修理の担い手を人間に訊いている異議は修理へ渡し済みで、断られれば修理なしになる", () => {
+  const db = openDb(":memory:");
+  const root = work(db, "chart the shoals", { assignee: "deckhand" });
+  const kept = says(db, root, decision("use low water"));
+  const status = () => entriesOf(db, root).flatMap((entry) => ("objections" in entry ? entry.objections.map((objection) => objection.status) : []));
+  raiseObjection(db, kept, "redo it", AT);
+  closeTriageSessionOnly(db, AT, "commit");
+
+  const asked = listChildren(db, root.id).find(({ type }) => type === "question")!;
+  expect(status()).toEqual(["handed_to_repair"]);
+  answerQuestionViaWebui(db, asked, [asked.question_items![0]!.options.at(-1)!], AT);
+  expect(status()).toEqual(["no_repair"]);
 });
 
 it("着地の結果と取りやめが、盤面の行として入る。質問の取りやめは、質問の状態が言う", () => {

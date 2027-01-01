@@ -12,6 +12,7 @@ const OUT_ROOT = outRootArg === -1 ? ROOT : process.argv[outRootArg + 1];
 const SOURCES = [
   "webui/queue-screen.tsx",
   "webui/triage-screen.tsx",
+  "webui/conversation-screen.tsx",
   "webui/single-question-view.tsx",
   "webui/board-screen.tsx",
   "webui/register-screen.tsx",
