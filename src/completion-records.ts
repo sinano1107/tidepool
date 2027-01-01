@@ -68,20 +68,10 @@ export interface PassedCompletionView {
   instruction_files_reverted_by_board?: InstructionFilesReverted;
 }
 
-/** ADR 0466 帰結: task の行の通した完了を、agent に届く面と WebUI に描く描画 —— 戻した事実を報告に付けて運ぶ(決定9)。人間の面の描画もこの形から描く。PR の本文とコメントはここを通らず、作業記録から組んで決定9 の節を自分で持つ(`src/pr-text.ts`、ADR 0466 Status 追記)。 */
+/** ADR 0466 帰結: task の行の通した完了を、agent に届く面に描く描画 —— 戻した事実を報告に付けて運ぶ(決定9)。PR の本文とコメントはここを通らず、作業記録から組んで決定9 の節を自分で持つ(`src/pr-text.ts`、ADR 0466 Status 追記)。 */
 export function passedCompletionView(task: PassedCompletion): PassedCompletionView {
   const reverted = task.instruction_files_reverted_by_board;
   return { completion_report: task.completion_report, tree_context: renderTreeContext(task.tree_context), ...(reverted && { instruction_files_reverted_by_board: reverted }) };
-}
-
-/** WebUI の完了の行の展開の描画: 完了報告(`report: "include"` のとき)・戻した指示の file の節・木の文脈の順。 */
-export function renderPassedCompletionDoc(task: PassedCompletion, { report }: { report: "include" | "omit" }): string | null {
-  const view = passedCompletionView(task);
-  return [
-    report === "include" && view.completion_report && `## Completion report\n\n${view.completion_report}`,
-    revertedSection(view),
-    view.tree_context,
-  ].filter(Boolean).join("\n\n") || null;
 }
 
 /** 報告の後に盤面が戻した指示の file の節(ADR 0466 決定9)。 */

@@ -66,8 +66,7 @@ const NOT_SETTINGS: Record<string, string[]> = {
   ],
   "model の答えを返すだけ": ["POST /tasks/draft", "POST /tasks/:id/complete/draft", "POST /translate"],
   "GitHub に書く": ["POST /issue-comments"],
-  "読んだ位置と Triage の進み —— Triage による停止の始まりと終わりは session の行に残る": [
-    "POST /log/cursor",
+  "表示済みの記録と Triage の進み —— Triage による停止の始まりと終わりは session の行に残る": [
     "POST /triage/start",
     "POST /triage/scratchpad",
     "POST /triage/objection",

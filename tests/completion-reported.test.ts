@@ -43,7 +43,7 @@ const completions = async (id: string) =>
   (await eventsOf(id)).filter((e) => e.kind === "completion_reported" || e.kind === "task_completed").map(({ kind, actor_id, origin }) => ({ kind, actor_id, origin }));
 const stopOf = async (id: string) => (await questions(t)).find((q: any) => q.parent_id === id && q.status === "todo");
 const answer = (questionId: string, answers: string[]) => api(t.baseUrl, "POST", `/api/tasks/${questionId}/answer`, { answers });
-const logEntryOf = async (taskId: string) => (await api(t.baseUrl, "GET", "/api/log")).json.entries.filter((e: any) => e.task_id === taskId && e.kind === "completion_reported");
+const logEntryOf = async (taskId: string) => (await api(t.baseUrl, "GET", `/api/conversations/${taskId}`)).json.entries.filter((e: any) => e.task_id === taskId && e.kind === "completion");
 const caseText = ({ completion }: typeof REPORTED, check: string) => `Completion: ${completion.conclusion}\nChecked: ${check} (confidence: high)`;
 const caseOf = async (spawned: number) => (await api(t.baseUrl, "GET", `/api/settings/memory/cases/${spawned}`)).json;
 const reviewOf = async (id: string) => (await api(t.baseUrl, "GET", "/api/tasks")).json.find((x: any) => x.type === "review" && x.parent_id === id);
@@ -71,14 +71,14 @@ async function stoppedCompletion(taskId: string, checkout: string) {
   return stopOf(taskId);
 }
 
-it("完了の門が止めた完了は、止めた時点で worker の session の中に completion_reported だけを書き、決定ログに worker の行として流れる(ADR 0466 決定1・2・4)", async () => {
+it("完了の門が止めた完了は、止めた時点で worker の session の中に completion_reported だけを書き、会話に worker の行として流れる(ADR 0466 決定1・2・4)", async () => {
   const { task, checkout, spawned } = await pickedUp("completion-reported-stop");
 
   expect(await stoppedCompletion(task.id, checkout)).toBeDefined();
 
   expect(await completions(task.id)).toEqual([{ kind: "completion_reported", actor_id: t.worker.id, origin: "worker" }]);
   expect(await logEntryOf(task.id)).toEqual([
-    expect.objectContaining({ actor_id: t.worker.id, worker_spawned_event_id: spawned, payload: { kind: "completion_reported", completion_report: REPORTED.completion.conclusion, tree_context: bridgedTreeContext("Read the docs back."), ...REPORTED } }),
+    expect.objectContaining({ actor_id: t.worker.id, worker_spawned_event_id: spawned, passed_completion: false, ...REPORTED.completion }),
   ]);
   expect((await taskOf(task.id)).completion_report).toBeNull();
   // 完了時レビューは task が完了した側にだけ掛かる
@@ -183,7 +183,7 @@ it("rework では最初の session の完了報告と木の文脈が最初の se
   ]);
   expect(await caseOf(spawned)).toEqual({ task_log: [caseText(REPORTED, "Read the docs back.")] });
   expect(await caseOf(second)).toEqual({ task_log: [caseText(SECOND, "Read the docs again.")] });
-  // WebUI の完了の行の展開は、task の行が持つ報告の行にだけ出る
+  // 通した完了の印は、task の行が持つ報告の行にだけ付く
   expect((await logEntryOf(task.id)).map((e: any) => e.passed_completion)).toEqual([false, true]);
   expect(await taskOf(task.id)).toMatchObject({ completion_report: SECOND.completion.conclusion });
 });

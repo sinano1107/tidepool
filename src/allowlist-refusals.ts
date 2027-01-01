@@ -3,7 +3,7 @@ import { type EventRowOf, parseEventRow, withCheckoutLocationsHidden } from "./e
 import type { AllowlistRefusalSummary } from "./wire-contract.js";
 
 /** ADR 0490 決定5: task の全 session の `worker_exited` を床ごとにまとめた許可リストの拒否。拒否が1件も無ければ null ——
- *  観測していない床だけでは出さない。完了報告の行(`GET /api/log`)と question の注釈が同じこれを読む。文は人間の面の規則で
+ *  観測していない床だけでは出さない。会話の完了と question の注釈が同じこれを読む。文は人間の面の規則で
  *  task の checkout の在り処を伏せる(ADR 0485 決定3)。 */
 export function allowlistRefusalSummary(db: Db, taskId: string): AllowlistRefusalSummary | null {
   const exits = db

@@ -17,7 +17,7 @@ test("triage の読み取り専用 preview はドラッグ可能に見せず、Q
   await page.goto(t.baseUrl);
   await page.getByRole("button", { name: /^left/ }).click();
   await page.getByRole("button", { name: "Submit", exact: true }).click();
-  await page.getByRole("button", { name: "Log skim" }).click();
+  await page.getByRole("button", { name: "Conversations" }).click();
   await page.getByRole("button", { name: "Merge decisions" }).click();
   await page.getByRole("button", { name: "Queue check" }).click();
 

@@ -7,6 +7,7 @@ import type { PromptPart } from "../src/board-prose.js";
 import { BOARD_TERMS, definitionsOf } from "../src/board-terms.js";
 import type { Cause } from "../src/cause.js";
 import { CliAuthError, RowRefusalError } from "../src/cli-auth.js";
+import { readConversation } from "../src/conversations.js";
 import { type Db, openDb } from "../src/db.js";
 import type { Declaration } from "../src/declarations.js";
 import { DomainError } from "../src/domain-error.js";
@@ -18,7 +19,7 @@ import { buildMemoryInjection, defineMemoryBranch, HUMAN_AUTHOR, humanEntryInput
 import { attributeObjections, completeRca, type GatedJudgment, listHaltedRefires, markHaltedRefire, type RetrospectiveCallDeps, refireRetrospectiveCalls } from "../src/retrospective.js";
 import { cancelTaskDirectly, completeTask, getTask, listBoard, listChildren, logDecision, moveTask, pickupTask, recordPrOpened, recordTaskLog, registerTask, type Task } from "../src/tasks.js";
 import { reportProviderUsage } from "../src/throttle.js";
-import { closeTriageSessionOnly, commitTriage, listLog, raiseObjection, registerRcaReview, startTriage, TRIAGE_TIMEOUT } from "../src/triage.js";
+import { closeTriageSessionOnly, commitTriage, raiseObjection, registerRcaReview, startTriage, TRIAGE_TIMEOUT } from "../src/triage.js";
 import { stampTaskRecord } from "../src/workspace.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
@@ -34,7 +35,7 @@ import {
   recordPrompt,
   usagePanelText,
 } from "./fakes.js";
-import { api, bootTidepool, bundledObjection, children, commit, completeByKindViaMcp, completeIntegrationReviews, completeViaMcp, decomposedChild, followedRows, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, haltedRefires, KEEP_FIXTURES, loggedEntry, makeRemoteBackedWorkspace, markPickedUp, mcpClient, memoryEntries, nextPoll, object, objectedForDraft, pickedInterviewRoot, propose, QUIET_EXIT, questions, RCA_ROOT_CAUSE, rcaFindings, registerWork, runNow, settleRcaByWorker, settleReview, skillCall, skillsInit, type Tidepool, toolCall, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
+import { api, bootTidepool, bundledObjection, children, commit, completeByKindViaMcp, completeIntegrationReviews, completeViaMcp, conversationEntry, decomposedChild, followedRows, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, haltedRefires, KEEP_FIXTURES, loggedEntry, makeRemoteBackedWorkspace, markPickedUp, mcpClient, memoryEntries, nextPoll, object, objectedForDraft, pickedInterviewRoot, propose, QUIET_EXIT, questions, RCA_ROOT_CAUSE, rcaFindings, registerWork, runNow, settleRcaByWorker, settleReview, skillCall, skillsInit, type Tidepool, toolCall, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 let t: Tidepool;
@@ -103,8 +104,8 @@ it("好みの異議(preference)だけの commit では修理だけが立ち、�
     ],
   ]);
   // the judgment is not a log entry: the human's decision log does not show it
-  const log = (await api(t.baseUrl, "GET", "/api/log")).json;
-  expect(log.entries.some((e: any) => e.kind === "objection_attributed")).toBe(false);
+  const { json } = await api(t.baseUrl, "GET", `/api/conversations/${task.id}`);
+  expect(json.entries.filter((e: any) => e.task_id === task.id).map((e: any) => e.kind)).toEqual(["line"]);
 });
 
 it("a delayed commit reports the judged session's timeout without triggering pickup during a replacement session (#4101)", async () => {
@@ -531,7 +532,7 @@ it("初回で uncertain が無いタスクでは RCA 子がすべて決着して
   expect((await attributions(t, s.task.id)).map((e: any) => e.payload.round)).toEqual(["initial"]);
 });
 
-it("ログの HTTP 読取は異議の隣に最新の cause を返す", async () => {
+it("会話の HTTP 読取は異議の隣に最新の cause を返す", async () => {
   const s = await objectedAndCommitted("read attribution");
   t = s.t;
   s.attributionClient.scriptJudgment(s.entry.id, {
@@ -542,7 +543,7 @@ it("ログの HTTP 読取は異議の隣に最新の cause を返す", async () 
   await settleRcaByWorker(t, s.auditor.id);
   await nextPoll(t);
 
-  const httpEntry = (await api(t.baseUrl, "GET", "/api/log")).json.entries.find(
+  const httpEntry = (await api(t.baseUrl, "GET", `/api/conversations/${s.task.id}`)).json.entries.find(
     (entry: any) => entry.id === s.entry.id,
   );
   expect(httpEntry).toMatchObject({
@@ -716,7 +717,7 @@ it("人間担当の work の完了への異議は修理子だけを立て、帰�
   expect(drafter.calls).toEqual([]);
   expect(listHaltedRefires(db)).toEqual([]);
   expect(listEvents(db, task.id).filter((e) => e.kind === "objection_attributed" || e.kind === "objection_attribution_failed")).toEqual([]);
-  expect(listLog(db).find((e) => e.id === entry!.id)).toMatchObject({ cause: null, objections: [{ session_id: session.id, comment: "require a second signature" }] });
+  expect(conversationEntry(db, entry!.id)).toMatchObject({ cause: null, objections: [{ session_id: session.id, comment: "require a second signature" }] });
 });
 
 it("盤面の行に以前の RCA 子や帰責があっても第2回と起草の対象外(ADR 0437 決定2)", async () => {
@@ -741,7 +742,7 @@ it("盤面の行に以前の RCA 子や帰責があっても第2回と起草の�
   expect(listEvents(db, task.id).filter((e) => e.kind === "objection_attribution_failed" || e.kind === "memory_draft_failed")).toEqual([]);
 });
 
-it("着地の根への告知は worker が走行中でも流し読みに spawn が付かず、異議は修理子だけを立てる(ADR 0437)", async () => {
+it("着地の根への告知は worker が走行中でも会話の行に spawn が付かず、異議は修理子だけを立てる(ADR 0437)", async () => {
   const db = openDb(":memory:");
   const work = registerTask(db, { type: "work", title: "publish charts", purpose: "p", completion_criteria: "c", assignee: "deckhand" }, at, ...HUMAN_WEBUI);
   const spawned = appendEvent(db, { taskId: work.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
@@ -760,7 +761,7 @@ it("着地の根への告知は worker が走行中でも流し読みに spawn �
 
   commitTriage(db, at, [], await attributeObjections(db, { ...noRetrospectiveCalls, attributionClient: client }, session.id, () => at));
 
-  expect(listLog(db).filter((e) => e.task_id === root.id).map((e) => [e.kind, e.worker_spawned_event_id])).toEqual([
+  expect(taskDecisionLog(db, root.id).map((e) => [e.kind, conversationEntry(db, e.id).worker_spawned_event_id])).toEqual([
     ["completion_reported", spawned],
     ["decision_logged", null],
   ]);
@@ -1636,18 +1637,18 @@ it("初回と第2回の失敗 event は異議群の名前を持ち、第2回の�
   expect((await haltedRefires(t)).map((r: any) => [r.refire, r.target])).toEqual([["second_round", s.objection]]);
 });
 
-const logCause = async (t: Tidepool, entryId: number) =>
-  (await api(t.baseUrl, "GET", "/api/log")).json.entries.find((e: any) => e.id === entryId).cause;
+const logCause = async (t: Tidepool, { id, task_id }: { id: number; task_id: string }) =>
+  (await api(t.baseUrl, "GET", `/api/conversations/${task_id}`)).json.entries.find((e: any) => e.id === id).cause;
 
 it("前の異議群で capability と判定された entry を後の session が再異議して close-only で閉じると、一覧の cause は空になり起草 verb は uncertain と同じ文言で拒む。RCA 群の決着後の tick で後の異議だけを steering に第2回が撃たれ、着地後の cause は後の判定", async () => {
   const s = await objectedForDraft("reobjected capability", { initial: { cause: "capability", evidence: "skipped a named criterion" } });
   t = s.t;
   const { self: firstSelf } = await commit(t, s.task.id, "reobjected capability");
-  expect(await logCause(t, s.entry.id)).toBe("capability");
+  expect(await logCause(t, s.entry)).toBe("capability");
 
   await reobject(t, s.entry.id, "and name the fixtures in the report", true);
 
-  expect(await logCause(t, s.entry.id)).toBeNull();
+  expect(await logCause(t, s.entry)).toBeNull();
   const self = (await children(t, s.task.id)).find((x: any) => x.title === "rca (self): reobjected capability" && x.id !== firstSelf.id);
   await runNow(t, self.id);
   expect(await propose(t, self.id, { material_id: s.entry.id })).toMatchObject({
@@ -1659,7 +1660,7 @@ it("前の異議群で capability と判定された entry を後の session が
   await t.clock.advance(HOUR);
 
   expect(s.attributionClient.calls.map((c) => c.input.steering)).toEqual([["always keep the fixtures"], ["and name the fixtures in the report"]]);
-  expect(await logCause(t, s.entry.id)).toBe("task_ambiguity");
+  expect(await logCause(t, s.entry)).toBe("task_ambiguity");
 });
 
 it("前の異議群の第2回が打ち切られていても後の異議群の第2回は撃たれ、打ち切りの一覧には異議群ごとの行が異議の id を target に並ぶ。前の Dismiss の後、前への Retry は拒まれ、後への Retry は効いて確定する", async () => {
@@ -1695,7 +1696,7 @@ it("前の異議群の第2回が打ち切られていても後の異議群の第
 
   expect((await attributions(t, s.task.id)).map((e: any) => [e.payload.cause, e.payload.objection_event_ids])).toEqual([["capability", [again]]]);
   expect(await haltedRefires(t)).toEqual([]);
-  expect(await logCause(t, s.entry.id)).toBe("capability");
+  expect(await logCause(t, s.entry)).toBe("capability");
 });
 
 it("後の異議群の第2回が確定した後に前の異議群の第2回が遅れて着地しても、一覧の cause は後の判定のままで、追加の第2回は撃たれない", async () => {
@@ -1716,7 +1717,7 @@ it("後の異議群の第2回が確定した後に前の異議群の第2回が�
     ["capability", [again]],
     ["task_ambiguity", [s.objection]],
   ]);
-  expect(await logCause(t, s.entry.id)).toBe("capability");
+  expect(await logCause(t, s.entry)).toBe("capability");
   expect(s.attributionClient.calls.map((c) => c.input.steering)).toEqual([
     ["always keep the fixtures"],
     ["always keep the fixtures"],
@@ -2107,12 +2108,12 @@ it("初回: 読んだ集合の中の entry を名指す memory は entries ご�
   expect(listChildren(b.db, b.task.id).map((c) => c.title)).toEqual(["repair: t"]);
 });
 
-it("門が退けた判事の答えは、判断ログの行・Precedent・第2回の判事と起草の入力のどれにも現れない", async () => {
+it("門が退けた判事の答えは、会話の行・Precedent・第2回の判事と起草の入力のどれにも現れない", async () => {
   const b = objectedAfterReading();
   const client = new FakeAttributionClient();
   client.scriptJudgment(b.decision, { cause: "capability", evidence: "REFUSED ANSWER", wrong_memory_entries: [b.read] });
   commitTriage(b.db, at, [], await attributeObjections(b.db, { ...noRetrospectiveCalls, attributionClient: client }, b.sessionId, () => at));
-  const reads = [listLog(b.db), listPrecedents(b.db, { taskId: b.task.id, agent: "deckhand" }, {}, at)];
+  const reads = [readConversation({ db: b.db }, b.task.id), listPrecedents(b.db, { taskId: b.task.id, agent: "deckhand" }, {}, at)];
   client.scriptJudgment(b.decision, { cause: "preference", evidence: "taste" });
   const drafter = new FakeBehaviorDraftClient();
   for (const r of listChildren(b.db, b.task.id).filter((c) => c.title.startsWith("rca ("))) settleReview(b.db, r, "auditor", at);

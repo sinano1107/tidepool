@@ -4,8 +4,7 @@ import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { listEvents } from "../src/events.js";
 import { registerThroughHumanDoor } from "../src/human-verbs.js";
-import { cancelTaskDirectly, completeTask, editTask, listBoard, logDecision, pickupTask, presentTask, type RegisterTaskInput, registerTask, returnToQueue, type Task } from "../src/tasks.js";
-import { listLog } from "../src/triage.js";
+import { cancelTaskDirectly, completeTask, editTask, listBoard, pickupTask, presentTask, type RegisterTaskInput, registerTask, returnToQueue, type Task } from "../src/tasks.js";
 import { HUMAN_WEBUI, markPickedUp } from "./harness.js";
 
 // ADR 0290: 付帯子の review は自分の workspace を持たず、列が非 NULL の最も近い祖先に従う(無ければ既定)
@@ -121,15 +120,6 @@ describe("pickup 前の読み手は導出した workspace で読む(ADR 0290 決
 
     expect(presentTask(db, register(db, { type: "review", parent_id: fixed.id })).workspace).toBe("reef");
     expect(presentTask(db, register(db, { type: "review", parent_id: unfixed.id })).workspace).toBeNull();
-  });
-
-  it("判断ログの一覧は、付帯子の review の行に導出した名前を見せる", () => {
-    const db = openDb(":memory:");
-    const parent = ran(db, register(db, { type: "work", workspace: "reef" }));
-    const review = register(db, { type: "review", parent_id: parent.id });
-    const entry = logDecision(db, review, "looked", "fugu", at, "worker");
-
-    expect(listLog(db, "sandbox").find((e) => e.id === entry)?.workspace).toBe("reef");
   });
 });
 

@@ -944,11 +944,29 @@ it("search_memory は Exemplar に注釈の text で当たる", () => {
   expect(searchMemory(db, declared, { taskId: FIXTURE_TASK, scope: "sandbox", agent: "tako" }, { query: "tide cycle" }, at).results.map((e) => e.id)).toEqual([id]);
 });
 
-it("case preview は事例に選べる event id(decision entry / session)の描画を返し、他の event は domain error", () => {
+it("異議を打てる記録なら、指摘も完了も事例に選べ、その文が decision の欄になる。判明は選べない(#5678)", () => {
+  const db = seedFixtureBoard(FIXTURE_TREE_CONTEXT);
+  const append = (payload: TaskScopedPayload) => appendEvent(db, { taskId: FIXTURE_TASK, actorId: "tako", origin: "worker", at, payload });
+  append(WORKER_SPAWNED);
+  const finding = append({ kind: "finding_recorded", finding: "the legend is old", handling: "left", reason: "nobody reads it" });
+  const completion = append({ kind: "completion_reported", completion_report: null, tree_context: null, completion: { conclusion: "charted", checked: [], not_done: ["the north channel"] } });
+  const fact = append({ kind: "fact_recorded", fact: "the ink is dry" });
+  const quoting = (quote: string) => [{ anchor: { field: "decision", quote }, polarity: "imitate", text: "Say it like this." }];
+
+  expect(previewCase(db, finding).decision).toBe("Finding (left): the legend is old\nReason: nobody reads it");
+  expect(previewCase(db, completion).decision).toBe("Completion: charted\nNot done: the north channel");
+  const ids = [fixtureExemplar(db, finding, quoting("the legend is old")), fixtureExemplar(db, completion, quoting("the north channel"))];
+  expect(readMemory(db, declared, { taskId: FIXTURE_TASK, scope: "sandbox", agent: "tako" }, { ids }, at).entries.map((e) => e.source.ref)).toEqual([finding, completion]);
+
+  expect(() => previewCase(db, fact)).toThrow(DomainError);
+  expect(() => fixtureExemplar(db, fact, quoting("the ink is dry"))).toThrow(DomainError);
+});
+
+it("case preview は事例に選べる event id(判断の行 / session)の描画を返し、他の event は domain error", () => {
   const db = seedFixtureBoard(FIXTURE_TREE_CONTEXT);
   expect(previewCase(db, 6)).toEqual({ decision: "kept the note to three bullets", steering: [], task_log: FIXTURE_LOG });
   expect(previewCase(db, FIXTURE_SPAWNED_EVENT_ID)).toEqual({ task_log: FIXTURE_LOG });
-  expect(() => previewCase(db, 9)).toThrow(DomainError);
+  expect(() => previewCase(db, 1)).toThrow(DomainError);
 });
 
 it("pull は1回ごとに task 帰属の memory_pulled を残す —— verb・入力・返した id・その時点の memory 系 event の最大 id(watermark)", () => {

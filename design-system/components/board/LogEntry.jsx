@@ -8,8 +8,8 @@ const kindColors = {
   objection: 'var(--coral-4)',
 };
 
-export function LogEntry({ entry = {}, onObject, onExpand, onOpenMemoryEntry, objectionLabels = {}, active = false, style, children }) {
-  const { time, taskId, agent, agentIcon, human = false, kind = 'decision', text, objection, bundledObjection, cause, causeEntries = [], causeEvidence, memoryEntries = [], unread = false } = entry;
+export function LogEntry({ entry = {}, onObject, onOpenMemoryEntry, objectionLabels = {}, style, children }) {
+  const { time, taskId, agent, agentIcon, human = false, kind = 'decision', text, objection, bundledObjection, cause, causeEntries = [], causeEvidence, memoryEntries = [] } = entry;
   const completion = kind === 'completion';
   const clickable = !!onObject;
   const causeText = cause === 'uncertain' ? 'cause: not yet determined (uncertain)' : cause ? `cause: ${cause}` : null;
@@ -25,20 +25,15 @@ export function LogEntry({ entry = {}, onObject, onExpand, onOpenMemoryEntry, ob
   );
   const band = { display: 'flex', flexDirection: 'column', gap: 8, marginTop: 6, padding: '6px 10px', borderRadius: 'var(--radius-xs)', fontSize: 'var(--text-xs)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' };
   // 注記の帯は Object 押下面の外に置く(issue #1090)—— role="button" の子孫に
-  // interactive な要素を入れない。列は 押下面(見出し行 + 本文)/ Expand(onExpand があるときだけ)、
-  // 帯は全列にわたり本文と同じ左端に揃う(issue #1683)。
+  // interactive な要素を入れない。帯は本文と同じ左端に揃い、行の内容幅いっぱいに置く(issue #1683)。
   return (
     <div
       className="tp-log-entry"
       data-clickable={clickable ? '' : undefined}
-      data-active={active ? '' : undefined}
       style={{
-        display: 'grid', gridTemplateColumns: onExpand ? 'minmax(0, 1fr) auto' : 'minmax(0, 1fr)',
-        alignItems: 'start', gap: '0 10px',
         padding: '10px 12px',
         background: completion ? 'var(--grass-1)' : undefined,
         borderBottom: '1px solid var(--border-hairline)',
-        borderLeft: unread ? '2px solid var(--tide-4)' : '2px solid transparent',
         ...style,
       }}
     >
@@ -54,7 +49,6 @@ export function LogEntry({ entry = {}, onObject, onExpand, onOpenMemoryEntry, ob
             <span>{time}</span>
             <AgentChip name={agent} icon={agentIcon} human={human} size="sm" />
             <IdChip id={taskId} />
-            {active && <span style={{ marginLeft: 'auto', color: 'var(--coral-4)' }}>objecting…</span>}
           </div>
           <div style={{ fontSize: 'var(--text-sm)', color: kindColors[kind], lineHeight: 'var(--leading-normal)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
             {completion && <strong style={{ fontWeight: 'var(--weight-semibold)', marginRight: 4 }}>done —</strong>}
@@ -62,22 +56,13 @@ export function LogEntry({ entry = {}, onObject, onExpand, onOpenMemoryEntry, ob
           </div>
         </>}
       </div>
-      {onExpand && (
-        <button
-          type="button"
-          aria-label="Expand tree context"
-          title="Expand tree context"
-          onClick={onExpand}
-          style={{ padding: '2px 4px', border: 'none', background: 'none', color: 'var(--text-secondary)', cursor: 'pointer', fontSize: 'var(--text-sm)', lineHeight: 1 }}
-        >⌄</button>
-      )}
       {memoryEntries.length > 0 && (
-        <div style={{ gridColumn: '1 / -1', fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
+        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
           <span>entries:</span>{entryLinks(memoryEntries)}
         </div>
       )}
       {(objection || bundledObjection) && (
-        <div style={{ gridColumn: '1 / -1' }}>
+        <div>
           {objection && (
             <div style={{ ...band, background: 'var(--coral-1)', color: 'var(--coral-4)' }}>
               <span>{objectionLabels.pending ?? 'objection'}: {objection}</span>

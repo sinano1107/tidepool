@@ -17,7 +17,7 @@ afterEach(() => t?.stop());
 const payload = (result: any) => JSON.parse(result.content[0].text);
 const note = async (taskId: string, body: string): Promise<number> => payload(await callAsTask(t, taskId, "note", { body })).event_id;
 
-it("note は本文だけを受けて event の id を返し、session は続く。空の本文は拒み、メモは判断ログの行にならない", async () => {
+it("note は本文だけを受けて event の id を返し、session は続く。空の本文は拒み、メモは会話の行にならない", async () => {
   t = await bootTidepool();
   const task = await registerWork(t, "chart the shoals");
   await t.clock.advance(HOUR);
@@ -28,7 +28,7 @@ it("note は本文だけを受けて event の id を返し、session は続く�
   expect(payload(await callAsTask(t, task.id, "get_current_task", {})).history).toEqual([
     { id: written.event_id, note: "The chart does not say which datum it uses." },
   ]);
-  expect((await api(t.baseUrl, "GET", "/api/log")).json.entries).toEqual([]);
+  expect((await api(t.baseUrl, "GET", "/api/conversations")).json.conversations).toEqual([]);
 });
 
 it("中断・質問・分解の後に同じ task を引き継いだ session は、前の全部の session のメモを時刻順に受け取り、応答予算を超えた分は next で読む。親の task の worker には子のメモが、子の task の worker には親のメモが届かない", async () => {

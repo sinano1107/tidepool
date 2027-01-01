@@ -43,7 +43,7 @@ const body = (result: any) => JSON.parse(result.content[0].text);
 const writeRecords = async (taskId: string) =>
   ((await api(t.baseUrl, "GET", `/api/tasks/${taskId}/events`)).json as any[]).filter((e) => e.kind === "memory_written").map((e) => e.id);
 
-it("record_knowledge と define_memory_branch の tool 結果の event_id は書き込みの記録で、GET /api/log と read_decision_log はそれを未読の1行として写す", async () => {
+it("record_knowledge と define_memory_branch の tool 結果の event_id は書き込みの記録で、read_decision_log はそれを未読の1行として写す", async () => {
   t = await bootTidepool();
   const task = await registerWork(t, "index the tide charts", "charts");
   await t.clock.advance(HOUR);
@@ -58,10 +58,8 @@ it("record_knowledge と define_memory_branch の tool 結果の event_id は書
 
     expect(await writeRecords(task.id)).toEqual([branch.event_id, knowledge.event_id]);
     // 行の文と中身はドメイン層が言う —— ここは tool 結果の event_id が決定ログの行になる写像だけ
-    const row = { id: knowledge.event_id, task_id: task.id, actor_id: t.worker.id, payload: expect.objectContaining({ kind: "memory_written" }) };
-    expect((await api(t.baseUrl, "GET", "/api/log")).json.entries).toContainEqual(expect.objectContaining({ ...row, unread: true }));
     const read = body(await management.callTool({ name: "read_decision_log", arguments: { root_task_id: task.id } }));
-    expect(read.entries).toContainEqual(expect.objectContaining({ id: knowledge.event_id, task_id: task.id, kind: "memory_write", unread: true }));
+    expect(read.entries).toContainEqual(expect.objectContaining({ id: knowledge.event_id, task_id: task.id, actor_id: t.worker.id, kind: "memory_write", unread: true }));
   } finally {
     await client.close();
     await management.close();

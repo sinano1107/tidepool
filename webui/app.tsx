@@ -359,24 +359,16 @@ async function api(pathOrKey: string, bodyOrOpts?: unknown, method = 'POST'): Pr
   return res.json();
 }
 
-// ADR 0063 決定1: the caller-side pacer. All 3 toggle sites (question card,
-// log skim, tree context) and the memory entries card route through this one
-// `translateTarget` definition, so
-// wrapping it here — not in the kit's `runTranslate` — is what makes "every
-// switch passes through the same gate" true without touching the kit. The
-// kit still fires one call per chunk; this queues them to MAX_CONCURRENT_TRANSLATIONS.
+// ADR 0063 決定1: the caller-side pacer. The question card and the memory
+// entries card route through this one `translateTarget` definition, so wrapping
+// it here is what makes "every switch passes through the same gate" true. They
+// fire one call per target; this queues them to MAX_CONCURRENT_TRANSLATIONS.
 const MAX_CONCURRENT_TRANSLATIONS = 2;
 let translationsInFlight = 0;
 const translationQueue: (() => void)[] = [];
-// ADR 0063 決定4: a queued (not yet dispatched) call cancels on `signal` abort
-// and is never sent — a dispatched one is past this gate and always runs to
-// completion (its paid tokens shouldn't be thrown away). The listener is
-// removed the instant a call dispatches, so aborting after dispatch is a
-// no-op — exactly the "sent keeps running" half of the decision.
-function paceTranslation(run: () => Promise<TpTranslation>, signal?: AbortSignal) {
+function paceTranslation(run: () => Promise<TpTranslation>) {
   return new Promise<TpTranslation>((resolve, reject) => {
     const dispatch = () => {
-      if (signal) signal.removeEventListener('abort', onAbort);
       translationsInFlight += 1;
       run().then(resolve, reject).finally(() => {
         translationsInFlight -= 1;
@@ -384,29 +376,16 @@ function paceTranslation(run: () => Promise<TpTranslation>, signal?: AbortSignal
         if (next) next();
       });
     };
-    const onAbort = () => {
-      const i = translationQueue.indexOf(dispatch);
-      if (i !== -1) translationQueue.splice(i, 1);
-      reject(new DOMException('translation cancelled', 'AbortError'));
-    };
-    if (translationsInFlight < MAX_CONCURRENT_TRANSLATIONS) {
-      dispatch();
-    } else {
-      if (signal) signal.addEventListener('abort', onAbort);
-      translationQueue.push(dispatch);
-    }
+    if (translationsInFlight < MAX_CONCURRENT_TRANSLATIONS) dispatch();
+    else translationQueue.push(dispatch);
   });
 }
 
 // display-time translation (issue #47 / ADR 0015): the one seam behind every
-// kit face's own `onTranslate` prop — { type: 'log_entries', event_ids } |
-// { type: 'question' | 'tree_context', task_id }. The server resolves
-// cached/throttled/translated; this call never throws on a throttled
-// response (that's a 200), only on a genuine request/outage failure, which
-// each toggle's own catch renders inline. `signal` (ADR 0063 決定4) is
-// optional — only the log skim's fan-out passes one, to cancel unsent
-// chunks when its switch is toggled off.
-const translateTarget: TpTranslateFn = (target, { signal } = {}) => paceTranslation(() => api('POST /api/translate', { body: target }), signal);
+// `onTranslate` prop. The server resolves cached/throttled/translated; this call
+// never throws on a throttled response (that's a 200), only on a genuine
+// request/outage failure, which each caller's own catch renders inline.
+const translateTarget: TpTranslateFn = (target) => paceTranslation(() => api('POST /api/translate', { body: target }));
 
 // Web Push (issue #14): applicationServerKey wants raw bytes, the server
 // hands back the VAPID public key as URL-safe base64.
@@ -540,7 +519,7 @@ function toQuestionCardShape(
 // 出題済みの Interview の root が blocked で待つもの(ADR 0273 決定3)
 const INTERVIEW_WAITING_COPY = { audit: 'awaiting audit', examinees: 'awaiting examinees' } as const;
 
-// Map the server board + decision log into the shape the kit screens consume.
+// Map the server board into the shape the kit screens consume.
 // `icons` is the registry's assignee name → icon map (issue #52's
 // GET /api/registry/candidates); a name absent from it renders with
 // AgentChip's initials fallback. `queueEnvelope` is GET /api/queue's
@@ -549,7 +528,7 @@ const INTERVIEW_WAITING_COPY = { audit: 'awaiting audit', examinees: 'awaiting e
 // rows and the slot line disagree.
 function mapData(
   board: WireContract['GET /api/tasks'],
-  log: WireContract['GET /api/log'],
+  conversations: TpConversationSummary[],
   pause: WireContract['GET /api/pause'],
   icons: AppIcons,
   triage: WireContract['GET /api/triage'],
@@ -577,20 +556,6 @@ function mapData(
       // (ADR 0092 決定4)。判定は盤面側、triage-screen は描画だけ
       landing: q.landing ?? null,
     }));
-  // newest first for the skim; unread is the server's cursor + authorship
-  // decision. workspace grouping/fold (issue #44) is pure view derivation the
-  // kit does itself from this flat, order-independent list — see triage-screen.tsx.
-  const openSessionId = triage.session?.id ?? null;
-  const logEntries: TpLogEntry[] = [...log.entries].reverse().map((e) => ({
-    ...toLogEntryShape(e, openSessionId),
-    id: e.id, time: fmtTime(e.created_at), agentIcon: icons[e.actor_id],
-    unread: e.unread,
-    // ADR 0466 決定6・9: 展開は task の行の通した完了を描くので、task の行が持つ報告の行にだけ出す(通らなかった報告・止まっている間は出さない)
-    treeContextPresent: e.passed_completion && e.payload.kind === 'completion_reported' && e.payload.tree_context !== null,
-    // ADR 0015 精密化(同日の追記): 人間が書いた完了の記録はペイロードで、訳さない(サーバも拒む)
-    translatable: e.payload.kind !== 'completion_reported' || (!TidepoolRules.writtenByHuman(e.actor_id) && e.payload.completion_report !== null),
-    workspace: e.workspace ?? null,
-  }));
   // the queue is the todo order the slot walks, straight from /api/queue (ADR
   // 0068 決定6) — the server's own row set and its resource-scoped `skipped`,
   // no longer re-derived from the board here. derived-blocked rows keep their
@@ -748,7 +713,7 @@ function mapData(
   const failure = queueEnvelope.lastPollFailure;
   const pollFailureMeta = failure && `${failure.message} · at ${fmtTime(failure.at)}`;
   return {
-    questions, log: logEntries, queue, board: cols, icons,
+    questions, conversations, queue, board: cols, icons,
     scratchpad: triage.scratchpad.map((line): TpScratchLine => ({ id: line.id, text: line.line })),
     // human 宛ての未決着タスクは /api/your-tasks が持つ (issue #301) — 実行キューと
     // 同じく行集合の出所はサーバ1箇所で、blocking(この行が塞いでいる親)も
@@ -761,21 +726,20 @@ function mapData(
     spendDown: pause.spendDown,
     humanShares: pause.humanShares,
     providerUsage,
-    lastLogId: log.entries.at(-1)?.id ?? null,
   };
 }
 
 async function fetchData() {
-  const [board, log, pause, candidates, triage, queue, yourTasks] = await Promise.all([
+  const [board, { conversations }, pause, candidates, triage, queue, yourTasks] = await Promise.all([
     api('GET /api/tasks'),
-    api('GET /api/log'),
+    api('GET /api/conversations'),
     api('GET /api/pause'),
     api('GET /api/registry/candidates').catch(() => ({ icons: {} })),
     api('GET /api/triage'),
     api('GET /api/queue'),
     api('GET /api/your-tasks'),
   ]);
-  return mapData(board, log, pause, candidates.icons, triage, queue, yourTasks);
+  return mapData(board, conversations, pause, candidates.icons, triage, queue, yourTasks);
 }
 
 // Full-screen tide wash overlay. Covers, holds a beat with a serif line, drains.
@@ -879,7 +843,7 @@ function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings,
     );
   }
 
-  // ADR 0190 決定4: 着地 question はここで答えさせない — merge の判断は triage の流し読みの後ろ(ADR 0092 決定4)
+  // ADR 0190 決定4: 着地 question はここで答えさせない — merge の判断は triage の会話の一覧の後ろ(ADR 0092 決定4)
   if (q === null || rawTask?.landing) {
     return (
       <div style={{ height: '100vh', display: 'flex', flexDirection: 'column', justifyContent: 'center', padding: 24, boxSizing: 'border-box', background: 'var(--surface-page)' }}>
@@ -889,7 +853,7 @@ function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings,
               ? rawTask?.settled_by_observation
                 ? <span data-testid="settled-by-observation">The board closed this question without an answer — {SETTLED_BY_OBSERVATION_COPY[rawTask.settled_by_observation]}</span>
                 : 'This question is no longer available — it may already be answered.'
-              : 'Merge decisions are made in triage, after the log.'}
+              : 'Merge decisions are made in triage, after the conversations.'}
           </div>
           {rawTask?.conversation_id && <Button variant="secondary" onClick={() => onOpenConversation(rawTask.conversation_id!)}>会話を開く</Button>}
           <Button variant="primary" onClick={() => onDone(null)}>Open board</Button>
@@ -1586,8 +1550,7 @@ function App() {
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', up);
     // background refresh — never mid-drag, and not over an in-flight triage:
-    // triage state is keyed by stable entry/question ids, but the skim is a
-    // morning snapshot and must not grow new lines under the reader
+    // the questions are a morning snapshot and must not shift under the flow
     const iv = setInterval(() => {
       if (pointerDown.current || tabRef.current === 'triage') return;
       refreshFull();
@@ -1625,7 +1588,7 @@ function App() {
   const refresh = async () => {
     const fresh = await fetchData();
     setData((d) => (tab === 'triage' && d
-      ? { ...fresh, questions: d.questions, log: d.log, lastLogId: d.lastLogId }
+      ? { ...fresh, questions: d.questions }
       : fresh));
     return fresh;
   };
@@ -1642,16 +1605,6 @@ function App() {
     return open && { ...toQuestionCardShape(open, {}), agentIcon: q.agentIcon, landing: null };
   };
 
-  // S2 — the objection annotation lands on the log entry the moment it is raised
-  const objectNow = async (entry: TpLogEntry, direction: string) => {
-    try {
-      await api('/api/triage/objection', { entry_id: entry.id, comment: direction });
-    } catch (err) {
-      say('danger', 'objection failed', String((err as Error).message || err));
-      throw err;
-    }
-  };
-
   const scratchAdd = async (text: string) => {
     try {
       const l = await api('POST /api/triage/scratchpad', { body: { line: text } });
@@ -1660,18 +1613,6 @@ function App() {
       say('danger', 'scratchpad failed', String((err as Error).message || err));
       throw err;
     }
-  };
-
-  // an entry never displayed is unobserved — report each skimmed entry once
-  const displayedReported = React.useRef(new Set<number>());
-  const reportDisplayed = (entries: TpLogEntry[]) => {
-    const ids = entries.map((e) => e.id)
-      .filter((id) => typeof id === 'number' && !displayedReported.current.has(id));
-    if (!ids.length) return;
-    ids.forEach((id) => displayedReported.current.add(id));
-    api('/api/triage/displayed', { entry_ids: ids }).catch(() => {
-      ids.forEach((id) => displayedReported.current.delete(id));
-    });
   };
 
   // S3 — the server's staged preview: this session's front-inserts on top
@@ -1693,18 +1634,13 @@ function App() {
       board.filter((t) => t.type === 'question' && t.landing).map((t) => [t.id, t.landing!]));
   };
 
-  // Commit = close + cursor (ADR 0065 decision 2 / consequences): two calls,
-  // composed client-side. /api/triage/close applies scratchpad dispositions
-  // and closes an open session when there is one — only that first call can
-  // fire the immediate poll. The read cursor is the second call, advanced
-  // after: a failed close never marks the skimmed lines as read, and a
-  // failed cursor advance never masquerades as a failed commit.
+  // /api/triage/close applies scratchpad dispositions and closes an open
+  // session when there is one. It marks nothing as read (ADR 0552 決定2).
   const closeTriage = (body: { scratchpad?: { id: number; disposition: string }[]; close_only?: boolean }) =>
     api('POST /api/triage/close', { body });
 
   const commitTriage = async (
     answers: Record<string, string[]>,
-    objections: Record<string, string[]>,
     scratch: { id: number; text: string; kind: string }[],
   ) => {
     let result;
@@ -1717,8 +1653,7 @@ function App() {
       });
     } catch (err) {
       refresh();
-      say('danger', 'triage commit failed — nothing applied, cursor NOT advanced',
-        String((err as Error).message || err));
+      say('danger', 'triage commit failed — nothing applied', String((err as Error).message || err));
       return;
     }
     for (const [qid, a] of Object.entries(answers)) {
@@ -1726,42 +1661,31 @@ function App() {
       const q = data!.questions.find((x) => x.id === qid);
       if (q && q.blocking) markFront(q.blocking);
     }
-    let cursorNote = '';
-    try {
-      if (data!.lastLogId != null) await api('/api/log/cursor', { last_read: data!.lastLogId });
-    } catch {
-      cursorNote = ' · read cursor NOT advanced (retry from the log)';
-    }
     const answered = Object.values(answers).filter(Boolean).length;
-    const objectedTasks = new Set([...commitPendingObjectionKeys(data!.objectedEntries, objections)]
-      .map((k) => data!.objectedEntries.find((e) => String(e.entry_id) === k)?.task_id ?? data!.log.find((e) => String(e.id) === k)?.taskId)
-      .filter(Boolean)).size;
-    const summary = [`${data!.log.filter((entry) => entry.unread).length} read`];
+    const objectedTasks = countObjected(data!.objectedEntries, 'task_id');
+    const summary: string[] = [];
     if (answered) summary.push(`${answered} answered`);
     if (objectedTasks) summary.push(`${objectedTasks} objected`);
     if (scratch.length) summary.push(`${scratch.length} scratchpad applied`);
     let message = 'triage committed';
-    let outcomeNote = '';
     if (result.outcome === 'closed_now') {
       message = 'triage committed — session closed';
-      outcomeNote = ' · immediate poll fired';
+      summary.push('immediate poll fired');
     } else if (result.outcome === 'already_closed_by_timeout') {
       const closed = new Date(result.closed_at!);
       const hhmm = `${String(closed.getHours()).padStart(2, '0')}:${String(closed.getMinutes()).padStart(2, '0')}`;
       message = 'triage committed — session already timed out';
-      outcomeNote = ` · session closed at ${hhmm}; staged steering was already applied`;
+      summary.push(`session closed at ${hhmm}; staged steering was already applied`);
     }
     runWash('The tide is going out.', '🌊', () => {
       setTab('queue');
-      say(cursorNote ? 'warn' : 'success', message,
-        `${summary.join(' · ')}${outcomeNote}${cursorNote}`);
+      say('success', message, summary.join(' · '));
     });
   };
 
   // The board-wide halt banner is an escape hatch, not the end of the triage
   // flow (ADR 0065 decision 8): it makes the close call alone — no scratchpad
-  // dispositions, no cursor advance. Unlike commitTriage's two-call close +
-  // cursor, the banner is close only.
+  // dispositions.
   const closeTriageSession = async () => {
     try {
       const result = await closeTriage({ close_only: true });
@@ -1868,15 +1792,6 @@ function App() {
     }
   };
 
-  // a completion entry unfolds the task row's outcome in place — its tree context under the stored
-  // titles (ADR 0453 決定4) and the instruction files the board reverted after the report (ADR 0466 決定9) —
-  // the log's link back to the deliverable (issue #5).
-  // a failed fetch surfaces in the expansion via the kit's catch, not as a silent no-op.
-  const loadTreeContext = async (entry: TpLogEntry) => {
-    const task = await api('GET /api/tasks/:id', { params: { id: entry.taskId } });
-    return TidepoolRules.renderPassedCompletionDoc(task, { report: 'omit' }) ?? '(no tree context)';
-  };
-
   const register = async (fields: RegisterScreenFields) => {
     try {
       const t = await api('POST /api/tasks', { body: fields });
@@ -1930,9 +1845,17 @@ function App() {
     history.replaceState(null, '', location.pathname);
     setDeepLinkQuestionId(null);
   };
+  // 読んだ分が盤面に届いてから、一覧と未読の数を読み直す
+  const closeConversation = () => {
+    setConversationId(null);
+    (displayedSending ?? Promise.resolve())
+      .then(() => api('GET /api/conversations'))
+      .then(({ conversations }) => setData((d) => d && { ...d, conversations }))
+      .catch(() => {});
+  };
   const openMemoryEntry = (id: number) => {
     leaveDeepLink();
-    setConversationId(null);
+    closeConversation();
     setActionsTask(null);
     setMemoryFocus(id);
     setTab('settings');
@@ -1944,18 +1867,17 @@ function App() {
       icons={data?.icons ?? {}}
       drafts={objectionDrafts}
       onDraft={(entryId, text) => setObjectionDrafts((prev) => ({ ...prev, [entryId]: text }))}
-      // triage は朝の snapshot を読む —— ここで打った異議も、流し読みの行とコミットの件数に出す。件数は、流し読みに無い指摘や新しい記録も数える
-      onObjected={(entry, comment) => {
+      // triage の中では盤面を読み直さない —— ここで打った異議も、コミットの件数に数える
+      onObjected={(entry) => {
         setObjectionDrafts(({ [entry.id]: _, ...rest }) => rest);
         setData((d) => d && {
           ...d,
-          log: d.log.map((l) => (l.id === entry.id ? { ...l, pendingObjections: [...(l.pendingObjections ?? []), comment] } : l)),
           objectedEntries: [...d.objectedEntries, { entry_id: entry.id, task_id: entry.task_id }],
         });
       }}
       onOpenConversation={setConversationId}
       onOpenMemoryEntry={openMemoryEntry}
-      onClose={() => setConversationId(null)}
+      onClose={closeConversation}
     />
   );
 
@@ -1987,7 +1909,7 @@ function App() {
     );
   }
 
-  const unreadCount = data.log.filter((l) => l.unread).length;
+  const unreadCount = data.conversations.filter(hasUnread).length;
 
   return (
     <div style={{ height: '100vh', display: 'flex', flexDirection: 'column', background: 'var(--surface-page)', boxShadow: '0 0 40px rgba(23,33,30,0.12)', position: 'relative', overflow: 'hidden' }}>
@@ -1995,7 +1917,7 @@ function App() {
       <header style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '14px 16px 10px', borderBottom: '1px solid var(--border-hairline)', position: 'sticky', top: 0, background: 'var(--surface-page)', zIndex: 10 }}>
         <span style={{ fontFamily: 'var(--font-display)', fontStyle: 'italic', fontSize: 22, color: 'var(--tide-5)' }}>tidepool</span>
         <span style={{ marginLeft: 'auto', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: data.paused ? 'var(--rock-4)' : 'var(--text-muted)' }}>
-          {data.paused ? 'pickup paused · ' : ''}{data.questions.length} questions · {unreadCount} new log · queue {data.queue.length}
+          {data.paused ? 'pickup paused · ' : ''}{data.questions.length} questions · {unreadCount} unread · queue {data.queue.length}
         </span>
       </header>
 
@@ -2019,11 +1941,10 @@ function App() {
 
       <main className="tp-scroll" style={{ flex: 1, minHeight: 0, overflowY: tab === 'board' ? 'hidden' : 'auto', paddingBottom: tab === 'board' ? 56 : 76, boxSizing: 'border-box' }}>
         <div key={tab} className={tabDir === 'right' ? 'tp-tab-right' : 'tp-tab-left'} style={tab === 'board' ? { height: '100%' } : { minHeight: '100%' }}>
-        {tab === 'triage' && (data.questions.length || unreadCount || data.scratchpad.length || data.triageActive
-          ? <TriageScreen data={data} onCommit={commitTriage} loadTreeContext={loadTreeContext}
-              onAnswer={answerNow} onObject={objectNow} onScratchAdd={scratchAdd} onDisplayed={reportDisplayed} loadPreview={loadPreview} loadLanding={loadLanding}
+        {tab === 'triage' && (data.questions.length || data.conversations.length || data.scratchpad.length || data.triageActive
+          ? <TriageScreen data={data} onCommit={commitTriage}
+              onAnswer={answerNow} onScratchAdd={scratchAdd} loadPreview={loadPreview} loadLanding={loadLanding}
               onTranslate={onTranslateProp}
-              onOpenMemoryEntry={openMemoryEntry}
               onOpenConversation={setConversationId}
               onOpenSettings={() => setTab('settings')} />
           : <div style={{ padding: '64px 24px', textAlign: 'center' }}>

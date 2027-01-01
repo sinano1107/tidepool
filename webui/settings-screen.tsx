@@ -1759,8 +1759,8 @@ function MetaReviewSettingsCard({ settings, status, say, onSaved, edit }: {
 // a failed or throttled one just stays untranslated. There is no approve action
 // (ADR 0152): a behavior the human writes or edits here is approved on write, and
 // an AI-drafted candidate is approved only through its proposal question.
-// The case picker (#953 / ADR 0153 決定3): the decision-log read model, read-only and narrowed to the
-// workspace, offers "this entry" (a decision) or "this session"; the picked case renders in place, and a
+// The case picker (#953 / ADR 0153 決定3): pick a conversation, narrowed to the workspace, then "this entry" (a record a
+// human can object to, the cases citedEpisode takes) or "this session" in it; the picked case renders in place, and a
 // text selection inside one of its fields reports `{ field, quote }` through `onQuote`. Without `onChange`
 // the case is fixed: an amended exemplar candidate keeps its source (#950).
 type TpMemoryAnchor = NonNullable<WireContract['GET /api/settings/memory/entries']['entries'][number]['annotations']>[number]['anchor'];
@@ -1773,18 +1773,25 @@ function MemoryCasePicker({ workspace, value, onChange, onQuote }: {
   onChange?: (eventId: number | null) => void;
   onQuote?: (anchor: Exclude<TpMemoryAnchor, 'whole'>) => void;
 }) {
-  const { Button, LogEntry } = window.TidepoolDesignSystem_8a0ead;
+  const { Button } = window.TidepoolDesignSystem_8a0ead;
   const muted = { margin: 0, fontSize: 'var(--text-xs)', color: 'var(--text-muted)' };
-  const [log, setLog] = React.useState<WireContract['GET /api/log']['entries'] | string | null>(null); // string → load error
-  const [openSessionId, setOpenSessionId] = React.useState<number | null>(null);
+  const [conversations, setConversations] = React.useState<TpConversationSummary[] | string | null>(null); // string → load error
+  const [opened, setOpened] = React.useState<string | null>(null);
+  const [conversation, setConversation] = React.useState<TpConversation | string | null>(null);
   const [rendered, setRendered] = React.useState<WireContract['GET /api/settings/memory/cases/:event_id'] | string | null>(null);
   React.useEffect(() => {
     // a fixed case never shows the list to pick from
     if (!onChange) return;
-    Promise.all([api('GET /api/log'), api('GET /api/triage')])
-      .then(([{ entries }, { session }]) => { setOpenSessionId(session?.id ?? null); setLog(entries); })
-      .catch((err) => setLog(String(err.message || err)));
+    api('GET /api/conversations').then((listed) => setConversations(listed.conversations)).catch((err) => setConversations(String(err.message || err)));
   }, []);
+  React.useEffect(() => {
+    setConversation(null);
+    if (opened === null) return;
+    let left = false;
+    const show = (read: TpConversation | string) => { if (!left) setConversation(read); };
+    api('GET /api/conversations/:id', { params: { id: opened } }).then(show).catch((err) => show(String(err.message || err)));
+    return () => { left = true; };
+  }, [opened]);
   React.useEffect(() => {
     setRendered(null);
     if (value !== null) {
@@ -1830,25 +1837,33 @@ function MemoryCasePicker({ workspace, value, onChange, onQuote }: {
       </div>
     );
   }
-  const shown = typeof log === 'string' || log === null ? [] : log.filter((e) => !workspace || e.workspace === workspace).reverse();
+  const shown = Array.isArray(conversations) ? conversations.filter((c) => !workspace || c.workspace === workspace) : [];
+  const picked = shown.find(({ id }) => id === opened);
+  const loading = picked ? conversation : conversations;
   return (
     <div data-testid="memory-case-picker" style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 360, overflowY: 'auto' }}>
-      {log === null && <p style={muted}>loading…</p>}
-      {typeof log === 'string' && <p style={muted}>{log}</p>}
-      {log !== null && shown.length === 0 && <p style={muted}>no log entries</p>}
-      {shown.map((e) => {
-        const row = toLogEntryShape(e, openSessionId);
-        return <div key={e.id} data-testid={`memory-case-row-${e.id}`}>
-          <LogEntry entry={{ ...row, objection: objectionBadge(row.pendingObjections), bundledObjection: objectionBadge(row.bundledObjections) }}
-          // scroll only, not the MemoryCard focus: that one fires once per visit, and the draft stays as it is
-          onOpenMemoryEntry={(id: number) => document.querySelector(`[data-testid="memory-entry-${id}"]`)?.scrollIntoView({ block: 'center' })} />
+      {picked && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ ...muted, flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{picked.title}</span>
+          <Button variant="ghost" size="sm" onClick={() => setOpened(null)}>Pick another conversation</Button>
+        </div>
+      )}
+      {loading === null && <p style={muted}>loading…</p>}
+      {typeof loading === 'string' && <p style={muted}>{loading}</p>}
+      {Array.isArray(conversations) && shown.length === 0 && <p style={muted}>no conversations</p>}
+      {!picked && shown.length > 0 && <TpConversationRows conversations={shown} onOpen={setOpened} />}
+      {picked && conversation !== null && typeof conversation !== 'string' && conversation.entries.map((e) => 'objections' in e && (
+        <div key={e.id} data-testid={`memory-case-row-${e.id}`}>
+          <TpEntryAuthor entry={e} taskTitle={conversation.tasks.find(({ id }) => id === e.task_id)?.title} style={{ marginTop: 6 }} />
+          {/* scroll only, not the MemoryCard focus: that one fires once per visit, and the draft stays as it is */}
+          <TpEntryRow entry={e} kindLabel style={{ padding: '4px 0' }}
+            onOpenMemoryEntry={(id) => document.querySelector(`[data-testid="memory-entry-${id}"]`)?.scrollIntoView({ block: 'center' })} />
           <div style={{ display: 'flex', gap: 8 }}>
-            {/* only a decision_logged entry is a citable case by itself (citedEpisode) */}
-            {e.payload.kind === 'decision_logged' && <Button variant="ghost" size="sm" onClick={() => onChange?.(e.id)}>This entry</Button>}
+            <Button variant="ghost" size="sm" onClick={() => onChange?.(e.id)}>This entry</Button>
             {e.worker_spawned_event_id !== null && <Button variant="ghost" size="sm" onClick={() => onChange?.(e.worker_spawned_event_id)}>This session</Button>}
           </div>
-        </div>;
-      })}
+        </div>
+      ))}
     </div>
   );
 }

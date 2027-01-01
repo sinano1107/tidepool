@@ -14,7 +14,7 @@ import {
 } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
 import { type ChildDraftContext, draftCompletion, draftTask } from "./draft.js";
-import { advanceLogCursor, hideTaskCheckoutLocations, listEventsForHumans } from "./events.js";
+import { hideTaskCheckoutLocations, listEventsForHumans } from "./events.js";
 import { executionSettingsChangeSchema, interviewTargetSchema, readExecutionSettingsWithQuarantine, withAgentTiers } from "./execution-setting.js";
 import { ghRefusalText } from "./gh-cli-version.js";
 import { OPEN_ISSUES_LIMIT } from "./github.js";
@@ -22,7 +22,7 @@ import { githubLoggedIn } from "./github-auth.js";
 import { listHeldCheckout, readHeldFile } from "./held-checkout.js";
 import { humanMemoryDoor } from "./human-memory-door.js";
 import { moveThroughHumanDoor } from "./human-queue-door.js";
-import { readBoard, readDecisionLog, readQueue, readQueueFrame, readTask, readYourTasks } from "./human-reads.js";
+import { readBoard, readQueue, readQueueFrame, readTask, readYourTasks } from "./human-reads.js";
 import { humanSettingsDoor } from "./human-settings-door.js";
 import { isKnownHumanShareTarget, listHumanShares, SHARE_KEPT_VALUES, setHumanShare } from "./human-share.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
@@ -111,14 +111,10 @@ import {
 import { PRIORITIES } from "./tier.js";
 import type { TranslationClient } from "./translate.js";
 import {
-  TRANSLATION_FRAGMENTS_PER_CALL,
   TranslationTargetError,
-  translateLogEntries,
-  translateLogEntry,
   translateMemoryEntry,
   translateQuestion,
   translateSource,
-  translateTreeContext,
 } from "./translation.js";
 import {
   activeTriageSession,
@@ -397,10 +393,6 @@ const moveTaskSchema = z.object({
 
 const answerSchema = answerInputSchema.extend({ triage: z.boolean().optional() });
 
-const cursorSchema = z.object({
-  last_read: z.number().int().nonnegative(),
-});
-
 // the standard browser PushSubscription.toJSON() shape (issue #14) —
 // expirationTime is never used, so it's accepted but dropped
 const pushSubscribeSchema = z.object({
@@ -465,10 +457,7 @@ const displayLanguageSchema = z.object({
 });
 
 // display-time translation (issue #47 / ADR 0015): a discriminated union over
-// the 3 UX surfaces (GLOSSARY.md's toggles) — triage log skim (log_entry,
-// any decision-log row by event id: a decision line, a completion report, a
-// premise breach, a memory write; log_entries is the skim's chunk of them,
-// ADR 0296 決定4), question card, tree-context expansion — plus memory (issue
+// what the WebUI shows translated — the question card, and memory (issue
 // #593): an agent-written
 // entry's text for the settings list, and the write form's free text (a
 // human's original into English, and that English back into the display
@@ -476,10 +465,7 @@ const displayLanguageSchema = z.object({
 // Option labels and task title are never a target (out of scope by design,
 // not merely unimplemented).
 const translateRequestSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("log_entry"), event_id: z.number().int() }),
-  z.object({ type: z.literal("log_entries"), event_ids: z.array(z.number().int()).max(TRANSLATION_FRAGMENTS_PER_CALL) }),
   z.object({ type: z.literal("question"), task_id: requiredTextSchema }),
-  z.object({ type: z.literal("tree_context"), task_id: requiredTextSchema }),
   z.object({ type: z.literal("memory_entry"), entry_id: z.number().int() }),
   z.object({ type: z.literal("to_english"), text: requiredTextSchema }),
   z.object({ type: z.literal("back_translation"), text: requiredTextSchema }),
@@ -1363,20 +1349,14 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     try {
       const target = parsed.data;
       let outcome;
-      if (target.type === "log_entry") {
-        outcome = await translateLogEntry(db, translationClient, target.event_id, language, () => clock.now());
-      } else if (target.type === "log_entries") {
-        outcome = await translateLogEntries(db, translationClient, target.event_ids, language, () => clock.now());
-      } else if (target.type === "memory_entry") {
+      if (target.type === "memory_entry") {
         outcome = await translateMemoryEntry(db, translationClient, target.entry_id, language, () => clock.now());
       } else if (target.type === "to_english") {
         outcome = await translateSource(db, translationClient, target.text, "English", () => clock.now(), "human");
       } else if (target.type === "back_translation") {
         outcome = await translateSource(db, translationClient, target.text, language, () => clock.now(), "human");
-      } else if (target.type === "question") {
-        outcome = await translateQuestion(db, translationClient, target.task_id, language, () => clock.now());
       } else {
-        outcome = await translateTreeContext(db, translationClient, target.task_id, language, () => clock.now());
+        outcome = await translateQuestion(db, translationClient, target.task_id, language, () => clock.now());
       }
       sendJson(res, outcome satisfies WireContract["POST /api/translate"]);
     } catch (err) {
@@ -1397,15 +1377,9 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     sendJson(res, { records: listTranslationUsage(db) } satisfies WireContract["GET /api/translate/usage"]);
   });
 
-  // the decision log: events narrowed to human-facing kinds, oldest first,
-  // plus the human's read position
-  router.get("/log", (_req, res) => {
-    sendJson(res, readDecisionLog(db, workspace?.name) satisfies WireContract["GET /api/log"]);
-  });
-
   // ADR 0552: the decision log read as one conversation per root task — the same reads as the management MCP's read_decision_log
   router.get("/conversations", (_req, res) => {
-    sendJson(res, { conversations: listConversations(deps) });
+    sendJson(res, { conversations: listConversations(deps) } satisfies WireContract["GET /api/conversations"]);
   });
 
   router.get("/conversations/:id", (req, res) => {
@@ -1415,15 +1389,6 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       return;
     }
     sendJson(res, conversation satisfies WireContract["GET /api/conversations/:id"]);
-  });
-
-  router.post("/log/cursor", (req, res) => {
-    const parsed = cursorSchema.safeParse(req.body);
-    if (!parsed.success) {
-      sendJson(res.status(400), { error: formatValidationError(parsed.error) });
-      return;
-    }
-    sendJson(res, { cursor: advanceLogCursor(db, parsed.data.last_read) });
   });
 
   router.get("/push/vapid-public-key", (_req, res) => {
@@ -1811,9 +1776,8 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     }
   });
 
-  // The server's half of Commit (ADR 0065 decision 2): apply scratchpad
-  // dispositions and close an open session. The read cursor is the other
-  // half — the client advances it separately via /log/cursor, never here.
+  // Commit (ADR 0065 decision 2): apply scratchpad dispositions and close an
+  // open session. It marks nothing as read (ADR 0552 決定2).
   router.post("/triage/close", async (req, res) => {
     const parsed = closeSchema.safeParse(req.body ?? {});
     if (!parsed.success) {

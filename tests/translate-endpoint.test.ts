@@ -1,11 +1,10 @@
 import { afterEach, expect, it } from "vitest";
 import { recordKnowledge } from "../src/memory.js";
-import { logDecision, registerTask } from "../src/tasks.js";
+import { logDecision } from "../src/tasks.js";
 import { reportProviderUsage } from "../src/throttle.js";
-import { TRANSLATION_FRAGMENTS_PER_CALL } from "../src/translation.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import { FakeTranslationClient } from "./fakes.js";
-import { api, bootTidepool, completedWork, HOUR, HUMAN_WEBUI, registerQuestion, type Tidepool } from "./harness.js";
+import { api, bootTidepool, completedWork, HOUR, registerQuestion, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -14,75 +13,13 @@ it("未配線の場合、POST /api/translate は 503 を返す(LLM unreachable �
   t = await bootTidepool();
 
   const res = await api(t.baseUrl, "POST", "/api/translate", {
-    type: "log_entry",
-    event_id: 1,
+    type: "question",
+    task_id: "any",
   });
   expect(res.status).toBe(503);
 });
 
-it("decision log の一行を翻訳する(type: log_entry)", async () => {
-  const translationClient = new FakeTranslationClient();
-  translationClient.scriptTranslation("アプローチAを採用することにした");
-  t = await bootTidepool({ translationClient });
-
-  // 扉を通さずに置く —— 扉の登録は pickup の契機で、その pickup も view を訳す(ADR 0175)
-  const registered = registerTask(t.db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, t.clock.now(), ...HUMAN_WEBUI);
-  const eventId = logDecision(
-    t.db,
-    registered,
-    "decided to use approach A",
-    "tako",
-    t.clock.now(),
-    "worker",
-  );
-
-  const res = await api(t.baseUrl, "POST", "/api/translate", { type: "log_entry", event_id: eventId });
-
-  expect(res.status).toBe(200);
-  expect(res.json).toEqual({
-    status: "translated",
-    text: "アプローチAを採用することにした",
-    cached: false,
-  });
-  expect(translationClient.calls).toEqual([{ fragments: ["decided to use approach A"], language: "Japanese" }]);
-});
-
-it("decision log の複数行を1リクエストで翻訳し、event id ごとの訳を返す(type: log_entries、ADR 0296 決定4)", async () => {
-  const translationClient = new FakeTranslationClient();
-  t = await bootTidepool({ translationClient });
-  const registered = registerTask(t.db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, t.clock.now(), ...HUMAN_WEBUI);
-  const ids = ["line a", "line b"].map((line) => logDecision(t.db, registered, line, "tako", t.clock.now(), "worker"));
-
-  const res = await api(t.baseUrl, "POST", "/api/translate", { type: "log_entries", event_ids: ids });
-
-  expect(res.status).toBe(200);
-  expect(res.json).toEqual({
-    status: "translated",
-    entries: [
-      { event_id: ids[0], text: "[translated] line a" },
-      { event_id: ids[1], text: "[translated] line b" },
-    ],
-  });
-});
-
-it("log_entries は上限を超える id の配列を 400、解決できない id を含む配列を 404 で断る", async () => {
-  const translationClient = new FakeTranslationClient();
-  t = await bootTidepool({ translationClient });
-  const registered = registerTask(t.db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, t.clock.now(), ...HUMAN_WEBUI);
-  const id = logDecision(t.db, registered, "line a", "tako", t.clock.now(), "worker");
-
-  const overLimit = await api(t.baseUrl, "POST", "/api/translate", {
-    type: "log_entries",
-    event_ids: Array.from({ length: TRANSLATION_FRAGMENTS_PER_CALL + 1 }, () => id),
-  });
-  const unresolvable = await api(t.baseUrl, "POST", "/api/translate", { type: "log_entries", event_ids: [id, 999] });
-
-  expect(overLimit.status).toBe(400);
-  expect(unresolvable.status).toBe(404);
-  expect(translationClient.calls).toEqual([]);
-});
-
-it("同じ event_id への2回目の翻訳リクエストはキャッシュから返し、クライアントを再度呼ばない", async () => {
+it("同じ question への2回目の翻訳リクエストはキャッシュから返し、クライアントを再度呼ばない", async () => {
   const translationClient = new FakeTranslationClient();
   translationClient.scriptTranslation("訳文");
   t = await bootTidepool({ translationClient });
@@ -157,8 +94,7 @@ it("ペース線を越えた 100% 未満の窓でも、翻訳の要求はどの 
   const now = t.clock.now();
   const windows = [{ window: "session", model: null, usedPercent: 99, durationMs: 5 * HOUR, resetsAt: new Date(now.getTime() + HOUR) }];
   reportProviderUsage(t.db, { provider: "anthropic", status: "observed", plan: null, cliVersion: null, observedAt: now, windows });
-  const work = completedWork(t.db, now, "tako");
-  const lines = ["line a", "line b"].map((line) => logDecision(t.db, work, line, "tako", now, "worker"));
+  const cited = logDecision(t.db, completedWork(t.db, now, "tako"), "line a", "tako", now, "worker");
   const question = registerQuestion(t, {
     title: "merge decision",
     purpose: "CI passed, ready to merge?",
@@ -168,16 +104,13 @@ it("ペース線を越えた 100% 未満の窓でも、翻訳の要求はどの 
   const { entry_id } = recordKnowledge(
     t.db,
     fixtureMemoryWrites(declared),
-    { scope: null, path: "build", title: "Use Node 22", text: "Run tests on Node 22.", source: { event_id: lines[0]! }, author: { activity: "worker_verb", name: "deckhand" } },
+    { scope: null, path: "build", title: "Use Node 22", text: "Run tests on Node 22.", source: { event_id: cited }, author: { activity: "worker_verb", name: "deckhand" } },
     "worker",
     now,
   );
 
   for (const request of [
-    { type: "log_entry", event_id: lines[0] },
-    { type: "log_entries", event_ids: [lines[1]] },
     { type: "question", task_id: question.id },
-    { type: "tree_context", task_id: work.id },
     { type: "memory_entry", entry_id },
     { type: "to_english", text: "原文" },
     { type: "back_translation", text: "English text" },
@@ -215,34 +148,26 @@ it("床が待ちを諦めたときは 503 で返り、理由の文が message �
   expect(res.json.error).toContain("waited 30s for the translation floor to clear");
 });
 
-it("木の文脈を翻訳する(type: tree_context)", async () => {
-  const translationClient = new FakeTranslationClient();
-  t = await bootTidepool({ translationClient });
-  const completed = completedWork(t.db, t.clock.now(), "tako");
-
-  const res = await api(t.baseUrl, "POST", "/api/translate", { type: "tree_context", task_id: completed.id });
-
-  expect(res.status).toBe(200);
-  expect(res.json).toMatchObject({ status: "translated", doc: expect.any(String) });
-});
-
 it("存在しない task_id は 404 を返す", async () => {
   const translationClient = new FakeTranslationClient();
   t = await bootTidepool({ translationClient });
 
   const res = await api(t.baseUrl, "POST", "/api/translate", {
-    type: "tree_context",
+    type: "question",
     task_id: "no-such-task",
   });
   expect(res.status).toBe(404);
 });
 
-it("不正なリクエストボディは 400 を返す", async () => {
+it("知らない対象は 400 を返す。判断ログの行と木の文脈はもう対象でない(#5678)", async () => {
   const translationClient = new FakeTranslationClient();
   t = await bootTidepool({ translationClient });
 
-  const res = await api(t.baseUrl, "POST", "/api/translate", { type: "bogus" });
-  expect(res.status).toBe(400);
+  const task_id = completedWork(t.db, t.clock.now(), "tako").id;
+  for (const request of [{ type: "bogus" }, { type: "log_entry", event_id: 1 }, { type: "log_entries", event_ids: [1] }, { type: "tree_context", task_id }]) {
+    expect({ type: request.type, status: (await api(t.baseUrl, "POST", "/api/translate", request)).status }).toEqual({ type: request.type, status: 400 });
+  }
+  expect(translationClient.calls).toEqual([]);
 });
 
 it("GET /api/translate/usage は翻訳の呼び出し1回を1件として返し、測れない費用は null のまま届く(ADR 0296 決定5)", async () => {

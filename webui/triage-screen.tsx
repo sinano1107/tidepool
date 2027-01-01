@@ -1,6 +1,6 @@
-// Triage flow (ADR 0092 決定4) — 質問 → ログ流し読み → merge 判断 → キュー確認 → コミット。
-// 着地 question は先頭の質問ステップではなく流し読みの後ろの merge 判断に並ぶ:
-// 流し読みの前に merge を答えれば異議の機会が失われ、後に答えても修理子がまだ無い。
+// Triage flow (ADR 0092 決定4) — 質問 → 会話の一覧 → merge 判断 → キュー確認 → コミット。
+// 着地 question は先頭の質問ステップではなく会話の一覧の後ろの merge 判断に並ぶ:
+// 会話を読む前に merge を答えれば異議の機会が失われ、後に答えても修理子がまだ無い。
 // Loaded as a text/babel script from index.html; components read from the DS bundle at render time.
 
 // この画面が扱う形 —— 画面内で閉じた型で、集合ごとのサーバ型の移送は issue #352 が持つ。
@@ -54,7 +54,7 @@ function TpCancelledTasks({ tasks, roots }: { tasks: TpTitledTask[]; roots?: boo
     </div>
   );
 }
-type TpAllowlistRefusalSummary = WireContract['GET /api/log']['entries'][number]['allowlist_refusals'];
+type TpAllowlistRefusalSummary = WireContract['GET /api/tasks'][number]['allowlist_refusals'];
 const ALLOWLIST_FLOOR_LABELS = { command: 'コマンド', domain: '通信先' } as const;
 /** 表示だけ1行の120字に縮める —— 記録と title は切り詰めない。 */
 const tpRefusedSubject = (subject: string) => {
@@ -147,36 +147,14 @@ interface TpTriageQuestion extends TpQuestion {
 /** POST /api/translate の対象(ADR 0015)と、その答えの4状態。`translated` の
  *  中身は対象ごとに違う欄に載る —— 呼び手が自分の欄だけを読む。 */
 type TpTranslateTarget =
-  | { type: 'question' | 'tree_context'; task_id: string }
-  | { type: 'log_entries'; event_ids: number[] }
+  | { type: 'question'; task_id: string }
   | { type: 'memory_entry'; entry_id: number }
   | { type: 'to_english' | 'back_translation'; text: string };
-/** 1回の `log_entries` に載せる event id の上限 —— src/translation.ts の同名の定数の写し(超えると 400)。 */
-const TRANSLATION_FRAGMENTS_PER_CALL = 20;
-type TpTranslateFn = (
-  target: TpTranslateTarget,
-  opts?: { signal?: AbortSignal },
-) => Promise<TpTranslation>;
+type TpTranslateFn = (target: TpTranslateTarget) => Promise<TpTranslation>;
 type TpTranslation =
   | { status: 'loading' }
   | { status: 'error'; message: string }
   | WireContract['POST /api/translate'];
-/** 流し読みの1行 —— LogEntry が受け取る形 + この画面が読む欄。 */
-type TpLogEntry = NonNullable<import('../design-system/components/board/LogEntry').LogEntryProps['entry']> & {
-  id: number;
-  taskId: string;
-  unread: boolean;
-  kind: 'completion' | 'decision';
-  treeContextPresent: boolean;
-  /** 訳す原文があるか —— 本文の無い完了報告と人間が書いた完了の記録は log_entries に載せると chunk ごと 404 になる。 */
-  translatable: boolean;
-  workspace?: string | null;
-  pendingObjections?: string[];
-  bundledObjections?: string[];
-  interview?: WireContract['GET /api/log']['entries'][number]['interview'];
-  noWorkRepair?: boolean;
-  allowlistRefusals?: TpAllowlistRefusalSummary;
-};
 /** scratchpad の1行(サーバが id を振る)。 */
 interface TpScratchLine {
   id: number;
@@ -279,35 +257,8 @@ function TpQuestionItemPicker({ item, value, locked, freeText, onChange, transla
   );
 }
 
-// Fires target through onTranslate and folds the outcome into setState as
-// one of this diff's 4 result shapes — {status: 'loading'|'throttled'|
-// 'error'|'translated', ...} — the one seam all 3 toggle sites (question
-// card, log skim, tree-context expansion) route through, so the request/catch
-// shape is written once. `opts.signal` (ADR 0063 決定4) is optional — only
-// the log skim passes one, along with `opts.onAbort` to unwind its own
-// bookkeeping when a not-yet-sent request is cancelled instead of folding
-// the cancellation into `setState` as a 5th state.
-function runTranslate(
-  onTranslate: TpTranslateFn,
-  target: TpTranslateTarget,
-  setState: (result: TpTranslation) => void,
-  opts?: { signal?: AbortSignal; onAbort?: () => void },
-) {
-  setState({ status: 'loading' });
-  onTranslate(target, opts && opts.signal ? { signal: opts.signal } : undefined)
-    .then(setState)
-    .catch((err) => {
-      if (err && err.name === 'AbortError') {
-        if (opts && opts.onAbort) opts.onAbort();
-        return;
-      }
-      setState({ status: 'error', message: String(err.message || err) });
-    });
-}
-
 // The non-'translated' states of a translation result (issue #47) — the
-// 'translated' state renders differently per caller (a string vs a
-// purpose+items bundle vs a doc), so callers render that one themselves.
+// 'translated' state is rendered by the card itself.
 function TpTranslationNote({ result }: { result: Exclude<TpTranslation, { status: 'translated' }> }) {
   if (result.status === 'loading') return <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>…</span>;
   if (result.status === 'throttled') {
@@ -659,9 +610,8 @@ function TpRefusal({ text }: { text: string }) {
 // 0015), a POST /api/translate caller — absent in the standalone kit (no
 // toggle rendered), passed through by both TriageScreen (section 0) and
 // TpSingleQuestion (single-question-view.tsx)'s push-answer flow, since both
-// render this same card. The question card's own toggle (one of the 3
-// switches ADR 0063's table enumerates): translates `purpose`/items'
-// title+detail, never the options an answer is picked from.
+// render this same card. Its toggle translates `purpose`/items' title+detail,
+// never the options an answer is picked from.
 function TpQuestionCard({ q, answer, onAnswer, locked = false, refusal, onTranslate, onOpenSettings, onOpenConversation }: {
   q: TpQuestion;
   onOpenConversation: (rootId: string) => void;
@@ -710,7 +660,9 @@ function TpQuestionCard({ q, answer, onAnswer, locked = false, refusal, onTransl
   React.useEffect(() => {
     if (!translateOn || !onTranslate || translateRequested.current) return;
     translateRequested.current = true;
-    runTranslate(onTranslate, { type: 'question', task_id: q.id }, setTranslation);
+    setTranslation({ status: 'loading' });
+    onTranslate({ type: 'question', task_id: q.id }).then(setTranslation)
+      .catch((err) => setTranslation({ status: 'error', message: String(err.message || err) }));
   }, [translateOn]);
   const translatedItems = translation && translation.status === 'translated' ? translation.items : null;
 
@@ -874,14 +826,9 @@ const TP_SCRATCH_KINDS = [
   { key: 'discard', label: 'discard' },
 ];
 
-// Decision log workspace grouping (issue #44): the API stays flat and only
-// annotates each entry with a resolved `workspace` name (null when neither
-// the task nor the board names one) — grouping, sort order, and the
-// read/unread fold are all client-side view derivation over that flat list,
-// re-run from scratch on every render (nothing about it is persisted).
 // 一本道の5段。番号を直に書くと「どの section が何か」が読めなくなる
 const S_QUESTIONS = 0;
-const S_LOG = 1;
+const S_CONVERSATIONS = 1;
 const S_MERGE = 2;
 const S_QUEUE = 3;
 const S_COMMIT = 4;
@@ -896,130 +843,42 @@ const TP_LANDING_BLOCKED: Record<string, string> = {
   objections: 'objections await commit',
 };
 
-const LOG_READ_BATCH = 8;
-const NO_WORKSPACE_LABEL = 'no workspace';
+/** コミットが束ねる異議の付いた記録の id と、その task の id(TriageScreen の件数と、コミットの結果の文が数える)。 */
+const countObjected = (entries: WireContract['GET /api/triage']['objected_entries'], key: 'entry_id' | 'task_id') => new Set(entries.map((entry) => entry[key])).size;
 
-// Groups `data.log` by workspace — an Interview's root and audit rows by that Interview instead (ADR 0273 決定10), sorted groups-with-unread-first (most
-// recent unread first), then fully-read groups (most recent entry first).
-// Within a group, read and unread entries are each chronological. Human-authored
-// entries are read regardless of their id, so the two sets are partitioned by
-// the server verdict rather than inferred as two sides of the cursor.
-//
-// Ordering inside a group is the entry's own id, which ascends with time.
-function groupLogEntries(entries: TpLogEntry[]) {
-  const byGroup = new Map<string, TpLogEntry[]>();
-  entries.forEach((l) => {
-    const key = l.interview ? `interview:${l.interview.root_id}` : l.workspace || '';
-    if (!byGroup.has(key)) byGroup.set(key, []);
-    byGroup.get(key)!.push(l);
-  });
-  const groups = [...byGroup.entries()].map(([key, groupEntries]) => {
-    const sorted = groupEntries.slice().sort((a, b) => a.id - b.id);
-    const unreadEntries = sorted.filter((l) => l.unread);
-    const readEntries = sorted.filter((l) => !l.unread);
-    // ADR 0268 決定6 の印は見出しに: probe の題と実環境の名前
-    const interview = groupEntries[0]!.interview;
-    return {
-      key,
-      label: interview ? `interview · ${interview.title} · ${interview.workspace || NO_WORKSPACE_LABEL}` : key || NO_WORKSPACE_LABEL,
-      readEntries,
-      unreadEntries,
-      unreadCount: unreadEntries.length,
-      readCount: readEntries.length,
-      mostRecentUnread: unreadEntries.length ? Math.max(...unreadEntries.map((l) => l.id)) : null,
-      mostRecent: Math.max(...sorted.map((l) => l.id)),
-    };
-  });
-  groups.sort((a, b) => {
-    if ((a.unreadCount > 0) !== (b.unreadCount > 0)) return a.unreadCount > 0 ? -1 : 1;
-    return a.unreadCount > 0 ? b.mostRecentUnread! - a.mostRecentUnread! : b.mostRecent - a.mostRecent;
-  });
-  return groups;
-}
-
-// Multiple objections on one entry render as a bullet list, matching the
-// server's own bundling (renderObjectionPairs in src/triage.ts); a single
-// objection keeps its original plain-text look (issue #251).
-const objectionBadge = (comments?: string[] | null) =>
-  (comments?.length)! > 1 ? comments!.map((c) => `- ${c}`).join('\n') : comments?.[0];
-
-// A `GET /api/log` entry as a LogEntry row — shared by webui/app.tsx's triage log
-// and the settings case picker, so the two never drift apart again (#1102).
-// ADR 0085: the entry's `objections` (every one ever raised) split by whether it
-// belongs to the currently open session — the sole fact `session_id` carries —
-// into commit-pending vs. already-bundled. No open session → all bundled.
-// biome-ignore lint/correctness/noUnusedVariables: used by webui/app.tsx and webui/settings-screen.tsx — one concatenated bundle
-const toLogEntryShape = (e: WireContract['GET /api/log']['entries'][number], openSessionId: number | null) => ({
-  taskId: e.task_id, agent: e.actor_id, human: TidepoolRules.writtenByHuman(e.actor_id),
-  kind: e.payload.kind === 'completion_reported' ? 'completion' as const : 'decision' as const,
-  text: e.payload.kind === 'completion_reported' ? (e.payload.completion_report ?? '(no outcome recorded)') : e.payload.line,
-  cause: e.cause ?? undefined,
-  causeEntries: e.wrong_memory_entries ?? undefined,
-  causeEvidence: e.evidence ?? undefined,
-  // 記憶の書き込みの行は触ったエントリへのリンクを持つ(ADR 0252 決定3)
-  memoryEntries: e.payload.kind === 'memory_written' ? [...e.payload.created, ...e.payload.invalidated] : undefined,
-  pendingObjections: e.objections.filter((o) => o.session_id === openSessionId).map((o) => o.comment),
-  bundledObjections: e.objections.filter((o) => o.session_id !== openSessionId).map((o) => o.comment),
-  interview: e.interview,
-  // 異議しても work の修理子が立たない判断の行(ADR 0301 決定6)
-  noWorkRepair: e.no_work_repair,
-  allowlistRefusals: e.allowlist_refusals,
-});
-
-// The entry keys with a commit-pending objection (ADR 0085): the union of
-// this tab's own immediate reflection (`localObjections`, populated the
-// moment Object is tapped) and the entries the board says the commit will
-// bundle — findings and newer records too, which the skim's rows do not hold. Shared by TriageScreen's
-// own nObjections and webui/app.tsx's commit summary — the same count.
-function commitPendingObjectionKeys(objectedEntries: WireContract['GET /api/triage']['objected_entries'], localObjections: Record<string, string[]>) {
-  return new Set([...Object.keys(localObjections), ...objectedEntries.map(({ entry_id }) => String(entry_id))]);
-}
-
-// onAnswer / onObject / onScratchAdd persist immediately (中断安全),
-// onDisplayed records the skimmed entries, loadPreview fetches the server's
-// staged S3 queue, loadLanding re-reads the landing questions' answerability.
-// onCommit always closes the flow.
+// onAnswer / onScratchAdd persist immediately (中断安全), loadPreview fetches
+// the server's staged S3 queue, loadLanding re-reads the landing questions'
+// answerability. onCommit always closes the flow.
 // biome-ignore lint/correctness/noUnusedVariables: rendered by webui/app.tsx — one concatenated bundle
-function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onScratchAdd, onDisplayed, loadPreview, loadLanding, onTranslate, onOpenMemoryEntry, onOpenConversation, onOpenSettings }: {
-  data: { questions: TpTriageQuestion[]; log: TpLogEntry[]; objectedEntries: WireContract['GET /api/triage']['objected_entries']; scratchpad?: TpScratchLine[] };
-  onCommit: (
-    answers: Record<string, string[]>,
-    objections: Record<string, string[]>,
-    scratch: { id: number; text: string; kind: string }[],
-  ) => void;
-  loadTreeContext: (entry: TpLogEntry) => Promise<string>;
+function TriageScreen({ data, onCommit, onAnswer, onScratchAdd, loadPreview, loadLanding, onTranslate, onOpenConversation, onOpenSettings }: {
+  data: { questions: TpTriageQuestion[]; conversations: TpConversationSummary[]; objectedEntries: WireContract['GET /api/triage']['objected_entries']; scratchpad?: TpScratchLine[] };
+  onCommit: (answers: Record<string, string[]>, scratch: { id: number; text: string; kind: string }[]) => void;
   /** 閉じない答え(ADR 0485 決定2)には、開いたまま読み直したカードを返す。 */
   onAnswer: (q: TpTriageQuestion, answers: string[], amendment?: TpAmendment, comment?: string) => Promise<TpTriageQuestion | undefined>;
-  onObject: (entry: TpLogEntry, comment: string) => Promise<void>;
   onScratchAdd: (text: string) => Promise<TpScratchLine>;
-  onDisplayed: (entries: TpLogEntry[]) => void;
   loadPreview: () => Promise<QueueScreenTask[]>;
   loadLanding: () => Promise<Record<string, TpLanding>>;
   onTranslate?: TpTranslateFn;
-  onOpenMemoryEntry: (id: number) => void;
   onOpenConversation: (rootId: string) => void;
   onOpenSettings: () => void;
 }) {
-  const { Button, Input, LogEntry, Switch } = window.TidepoolDesignSystem_8a0ead;
+  const { Button } = window.TidepoolDesignSystem_8a0ead;
   // 着地 question(`landing` を持つ行)は merge 判断ステップの持ち物 — 先頭の質問
   // ステップが数えるのも描くのも一般 question だけ(ADR 0092 決定4)
   const generalQuestions = data.questions.filter((q) => !q.landing);
   const landingQuestions = data.questions.filter((q) => q.landing);
   const nQuestions = generalQuestions.length;
-  // no questions overnight → the flow still exists for the log skim; start at the log
-  const [section, setSection] = React.useState(nQuestions ? S_QUESTIONS : S_LOG);
+  // no questions overnight → the flow still exists for the conversations; start there
+  const [section, setSection] = React.useState(nQuestions ? S_QUESTIONS : S_CONVERSATIONS);
   const [answers, setAnswers] = React.useState<Record<string, string[]>>({});
   // 段は入るたびに作り直すので、拒否文はカードでなくここに question id ごとに持つ(#3204)
   const [refusals, setRefusals] = React.useState<Record<string, string>>({});
-  const [objections, setObjections] = React.useState<Record<string, string[]>>({});
-  const [objecting, setObjecting] = React.useState<number | null>(null);
-  const [draft, setDraft] = React.useState('');
   const [scratch, setScratch] = React.useState(data.scratchpad ?? []); // [{ id, text }]
   const [dropped, setDropped] = React.useState<TpScratchLine[]>([]);       // persisted lines removed in-UI → discard at commit
   const [scratchKinds, setScratchKinds] = React.useState<Record<number, string>>({}); // keyed by line id
   const [preview, setPreview] = React.useState<QueueScreenTask[] | null>(null);
   // data.questions はフロー1回分の凍結 snapshot(webui/app.tsx の refresh)なので、
-  // 流し読みで打った異議はそこに映らない。merge 判断に入る瞬間に盤面へ回答可否を
+  // 会話で打った異議はそこに映らない。merge 判断に入る瞬間に盤面へ回答可否を
   // 訊き直す — 判定は盤面側のまま、UI は今の答えを引くだけ(ADR 0092 決定4/決定5)。
   const [landingNow, setLandingNow] = React.useState<Record<string, TpLanding> | null>(null); // { [questionId]: landing }
 
@@ -1057,199 +916,8 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
   React.useEffect(() => {
     if (section === S_MERGE) loadLanding().then(setLandingNow).catch(() => {});
   }, [section]);
-  // "displayed" is an event: the objection-rate denominator counts only what
-  // was actually put in front of the human — an entry reports once it is
-  // genuinely in the viewport, not merely because the skim section mounted
-  const logListRef = React.useRef<HTMLDivElement | null>(null);
-  const displayedSeen = React.useRef(new Set<string>());
-  React.useEffect(() => {
-    if (section !== S_LOG || !logListRef.current) return;
-    const byId = new Map(data.log.filter((l) => l.unread).map((l) => [String(l.id), l]));
-    const io = new IntersectionObserver((observed) => {
-      const shown: TpLogEntry[] = [];
-      for (const o of observed) {
-        if (!o.isIntersecting) continue;
-        const id = (o.target as HTMLElement).dataset.entryId!;
-        if (byId.has(id) && !displayedSeen.current.has(id)) {
-          displayedSeen.current.add(id);
-          shown.push(byId.get(id)!);
-        }
-      }
-      if (shown.length) onDisplayed(shown);
-    }, { threshold: 0.5 });
-    logListRef.current.querySelectorAll('[data-entry-id]').forEach((el) => io.observe(el));
-    return () => io.disconnect();
-  }, [section]);
-  // completion rows carry a tree context behind their own chevron. Row taps
-  // always open the same objection path, regardless of entry kind. Per-entry
-  // state below is keyed by the entry's own id, so a log refresh can't retarget
-  // an objection at a different line, and grouping/reordering can't either.
-  // one fold per workspace group (issue #44): how many of a group's read
-  // entries are revealed, keyed by group key, growing by LOG_READ_BATCH per
-  // tap starting from the most recent (closest to the unread boundary) and
-  // working backward. A group with zero unread stays hidden entirely until
-  // the section-wide toggle below flips it into view — the one control that
-  // makes every workspace reachable; its own read entries still fold same as
-  // any other group's, one more tap away.
-  const [revealedRead, setRevealedRead] = React.useState<Record<string, number>>({});
-  const [showFullyReadWorkspaces, setShowFullyReadWorkspaces] = React.useState(false);
-  const allLogGroups = React.useMemo(() => groupLogEntries(data.log), [data.log]);
-  const fullyReadGroups = allLogGroups.filter((g) => g.unreadCount === 0);
-  // memoized (not a bare .filter() per render): renderedLogEntries below
-  // depends on this, and an unstable reference here would defeat that
-  // useMemo on every unrelated re-render — including the very re-renders a
-  // translation result landing causes (see the note above the fanout effect).
-  const logGroups = React.useMemo(
-    () => (showFullyReadWorkspaces ? allLogGroups : allLogGroups.filter((g) => g.unreadCount > 0)),
-    [allLogGroups, showFullyReadWorkspaces],
-  );
-  // the log skim's own toggle (one of the 3 switches ADR 0063's table
-  // enumerates, issue #47): one switch governs every entry currently
-  // rendered in this section — not
-  // just unread — keyed by entry id so a fold/reveal never re-requests an
-  // entry already translated this session. `renderedLogEntries` mirrors
-  // exactly what the two .map calls below actually paint (visible-read +
-  // unread, per group), minus the rows with no source text to translate.
-  const [logTranslateOn, setLogTranslateOn] = React.useState(false);
-  const [logTranslations, setLogTranslations] = React.useState<Record<number, TpTranslation>>({});
-  const logTranslateRequested = React.useRef(new Set<number>());
-  const renderedLogEntries = React.useMemo(() => {
-    const rendered: TpLogEntry[] = [];
-    for (const g of logGroups) {
-      const revealed = Math.min(revealedRead[g.key] || 0, g.readCount);
-      const hiddenCount = g.readCount - revealed;
-      rendered.push(...g.readEntries.slice(hiddenCount), ...g.unreadEntries);
-    }
-    return rendered.filter((entry) => entry.translatable);
-  }, [logGroups, revealedRead]);
-  // ADR 0063 決定4: the AbortController's lifecycle is the *toggle*
-  // (logTranslateOn alone), not the fanout below — deliberately narrower
-  // than renderedLogEntries' own deps. Before `logGroups` above was
-  // memoized, its identity was unstable across *any* re-render of this
-  // component, including the one `setLogTranslations` itself causes when a
-  // translation lands; keying the controller to renderedLogEntries too
-  // (measured, via browser console instrumentation) turned that instability
-  // into a self-sustaining loop: a result arrives → re-render → new
-  // renderedLogEntries identity → cleanup aborts whatever is still queued →
-  // onAbort deletes its key → re-scan re-queues it → repeat. `logGroups` is
-  // fixed now, but the controller's own deps stay narrow regardless — cancel
-  // belongs only to "スイッチを戻した", not to every re-render, memoized or
-  // not. The fanout effect below reads the current controller via a ref and
-  // carries no cleanup of its own — re-running it on a re-render is harmless
-  // (it just skips already-requested keys).
-  const logTranslateAbort = React.useRef<AbortController | null>(null);
-  React.useEffect(() => {
-    if (!logTranslateOn) return;
-    const controller = new AbortController();
-    logTranslateAbort.current = controller;
-    return () => controller.abort();
-  }, [logTranslateOn]);
-  // ADR 0296 決定4: the not-yet-requested rows go out as `log_entries` chunks
-  // of the server's per-call limit, one request each; a chunk's answer fills
-  // its rows (a translated one per event id, any other state the same for
-  // all of them), so the progress number below steps per chunk.
-  // Toggling off cancels this cycle's not-yet-sent chunks (the controller
-  // above) — already-dispatched ones ignore it and run to completion
-  // (translateTarget's own gate). The trap: a cancelled chunk's keys must come
-  // back out of `logTranslateRequested`, or turning the switch back on never
-  // re-requests them and the rows stay on 'loading' forever.
-  React.useEffect(() => {
-    if (!logTranslateOn || !onTranslate) return;
-    const signal = logTranslateAbort.current!.signal;
-    const ids = renderedLogEntries.map((entry) => entry.id).filter((k) => !logTranslateRequested.current.has(k));
-    for (let at = 0; at < ids.length; at += TRANSLATION_FRAGMENTS_PER_CALL) {
-      const chunk = ids.slice(at, at + TRANSLATION_FRAGMENTS_PER_CALL);
-      for (const k of chunk) logTranslateRequested.current.add(k);
-      runTranslate(onTranslate, { type: 'log_entries', event_ids: chunk },
-        (result) => setLogTranslations((prev) => {
-          const next = { ...prev };
-          for (const k of chunk) next[k] = result;
-          if (result.status === 'translated') for (const e of result.entries ?? []) next[e.event_id] = { status: 'translated', text: e.text };
-          return next;
-        }),
-        {
-          signal,
-          onAbort: () => {
-            for (const k of chunk) logTranslateRequested.current.delete(k);
-            setLogTranslations((prev) => {
-              const next = { ...prev };
-              for (const k of chunk) delete next[k];
-              return next;
-            });
-          },
-        });
-    }
-  }, [logTranslateOn, renderedLogEntries]);
-  // one switch covers a whole morning's worth of entries — a throttled
-  // reading is the same fact for every one of them, so it renders once next
-  // to the switch rather than once per row (a real skim can have many
-  // unread entries; N identical notes would just be noise).
-  const logThrottled = logTranslateOn && Object.values(logTranslations).some((v) => v && v.status === 'throttled');
-  // ADR 0063 決定3: one number next to the switch, derived from state the
-  // kit already holds — no new wiring. Not a progress bar (it steps a whole
-  // chunk at a time, too coarse to read as motion, and it can't distinguish
-  // "stalled" from "slow").
-  const logTranslateTotal = logTranslateOn
-    ? renderedLogEntries.length
-    : 0;
-  const logTranslateDone = logTranslateOn
-    ? renderedLogEntries.filter((entry) => {
-        const v = logTranslations[entry.id];
-        return v && v.status !== 'loading';
-      }).length
-    : 0;
-  // iOS Safari has no CSS overflow-anchor: revealing an older batch inserts
-  // content above the reader's current position, which would otherwise jump
-  // the viewport by the inserted height. Captured synchronously in the click
-  // handler (before the reveal), applied in the same frame the reveal paints.
-  // `<main class="tp-scroll">` (public/index.html) is the actual scrolling
-  // element — this list's own div is just a layout container inside it.
-  const scrollContainer = () => logListRef.current && logListRef.current.closest('.tp-scroll');
-  const pendingScrollFix = React.useRef<{ scrollTop: number; scrollHeight: number } | null>(null);
-  React.useLayoutEffect(() => {
-    const fix = pendingScrollFix.current;
-    pendingScrollFix.current = null;
-    const container = scrollContainer();
-    if (!fix || !container) return;
-    container.scrollTop = fix.scrollTop + (container.scrollHeight - fix.scrollHeight);
-  });
-  const expandRead = (groupKey: string) => {
-    const container = scrollContainer();
-    pendingScrollFix.current = container
-      ? { scrollTop: container.scrollTop, scrollHeight: container.scrollHeight }
-      : null;
-    setRevealedRead((prev) => ({ ...prev, [groupKey]: (prev[groupKey] || 0) + LOG_READ_BATCH }));
-  };
-  const [treeContextOpen, setTreeContextOpen] = React.useState<Record<number, boolean>>({});
-  const treeContextCache = React.useRef<Record<number, string>>({});
-  // the tree-context expansion's own toggle (one of the 3 switches ADR 0063's
-  // table enumerates, issue #47) — one instance per expanded entry (its own
-  // on/off + cached result), keyed the same as treeContextOpen.
-  const [treeContextTranslateOn, setTreeContextTranslateOn] = React.useState<Record<number, boolean>>({});
-  const [treeContextTranslations, setTreeContextTranslations] = React.useState<Record<number, TpTranslation>>({});
-  const treeContextTranslateRequested = React.useRef(new Set<number>());
-  const toggleObjecting = (k: number) => { setObjecting(objecting === k ? null : k); setDraft(''); };
-  const toggleTreeContext = async (k: number, entry: TpLogEntry) => {
-    if (treeContextOpen[k]) { setTreeContextOpen((prev) => ({ ...prev, [k]: false })); return; }
-    if (treeContextCache.current[k] == null) {
-      try {
-        treeContextCache.current[k] = await loadTreeContext(entry);
-      } catch {
-        treeContextCache.current[k] = '(tree context failed to load)';
-      }
-    }
-    setTreeContextOpen((prev) => ({ ...prev, [k]: true }));
-  };
-  const setTreeContextTranslate = (k: number, entry: TpLogEntry, next: boolean) => {
-    setTreeContextTranslateOn((prev) => ({ ...prev, [k]: next }));
-    if (!next || !onTranslate || treeContextTranslateRequested.current.has(k)) return;
-    treeContextTranslateRequested.current.add(k);
-    runTranslate(onTranslate, { type: 'tree_context', task_id: entry.taskId }, (result) =>
-      setTreeContextTranslations((prev) => ({ ...prev, [k]: result })));
-  };
   const answered = generalQuestions.filter((q) => answers[q.id]).length;
-  const nObjections = commitPendingObjectionKeys(data.objectedEntries, objections).size;
-  const unread = data.log.filter((l) => l.unread);
+  const nObjections = countObjected(data.objectedEntries, 'entry_id');
   const progress = (section + (section === S_QUESTIONS ? answered / Math.max(1, nQuestions) : 0)) / (S_COMMIT + 1);
   // カードを出すかは盤面が言う(`landing.blocked_by`)。merge 判断に入ったときの読み直しが
   // あればそれを、無ければ凍結 snapshot の注釈を使う。回答済みは locked のまま残す。
@@ -1271,8 +939,8 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
   const landingBlocked = landingQuestions.filter((q) => !answers[q.id] && landingBlockOf(q) !== null);
 
   const steps = [
-    { step: 'questions', title: `The tide brought ${nQuestions} question${nQuestions === 1 ? '' : 's'}.`, sub: 'answers persist at once; unblocked parents surface at the front on commit.', next: answered === nQuestions ? 'Log skim' : `Log skim (${nQuestions - answered} unanswered)` },
-    { step: nQuestions ? 'decision log' : 'decision log · no questions today', title: `${unread.length} decisions made overnight.`, sub: 'silence is consent — tap an entry to object.', next: 'Merge decisions' },
+    { step: 'questions', title: `The tide brought ${nQuestions} question${nQuestions === 1 ? '' : 's'}.`, sub: 'answers persist at once; unblocked parents surface at the front on commit.', next: answered === nQuestions ? 'Conversations' : `Conversations (${nQuestions - answered} unanswered)` },
+    { step: 'conversations', title: data.conversations.some(hasUnread) ? '未読の会話' : '未読なし', next: 'Merge decisions' },
     { step: 'merge decisions', title: `${nLandable} branch${nLandable === 1 ? '' : 'es'} ready to land.`, sub: 'you have read the decisions behind these — merge or hold.', next: 'Queue check' },
     { step: 'queue', title: 'The tide is going out.', sub: 'front-inserted by this session highlighted. read-only — reorder on the Queue screen. applies at commit.', next: 'Wrap up' },
     { step: 'commit', title: 'One last sort.', sub: 'lines you leave unsorted carry over to the next triage.', next: 'Commit' },
@@ -1288,8 +956,8 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
   return (
     <div key={section} style={{ padding: '20px 16px 28px' }}>
       <div className="tp-rise" style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--tide-4)', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 8 }}>{cur.step}</div>
-      <h1 className="tp-rise" style={{ fontFamily: 'var(--font-display)', fontStyle: 'italic', fontSize: 'var(--text-2xl)', fontWeight: 400, color: 'var(--tide-5)', margin: '0 0 4px', lineHeight: 1.15, animationDelay: '60ms' }}>{cur.title}</h1>
-      <p className="tp-rise" style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)', margin: '0 0 20px', animationDelay: '120ms' }}>{cur.sub}</p>
+      <h1 className="tp-rise" style={{ fontFamily: 'var(--font-display)', fontStyle: section === S_CONVERSATIONS ? 'normal' : 'italic', fontSize: 'var(--text-2xl)', fontWeight: 400, color: 'var(--tide-5)', margin: '0 0 4px', lineHeight: 1.15, animationDelay: '60ms' }}>{cur.title}</h1>
+      {'sub' in cur && <p className="tp-rise" style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)', margin: '0 0 20px', animationDelay: '120ms' }}>{cur.sub}</p>}
       {section === S_QUESTIONS ? <TpSegmentGauge total={nQuestions} filled={answered} /> : <TpWaterline progress={progress} />}
       <div style={{ height: 20 }}></div>
 
@@ -1303,127 +971,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
         </div>
       )}
 
-      {section === S_LOG && (() => {
-        // renders one entry row + its tree-context/objection expansion — shared by
-        // every group's revealed-read and unread rows below
-        const renderLogRow = (l: TpLogEntry) => {
-          const k = l.id;
-          const hasTreeContext = l.kind === 'completion' && l.treeContextPresent;
-          return (
-            <div key={k} data-entry-id={l.unread ? l.id : undefined}>
-              <LogEntry
-                entry={{
-                  ...l,
-                  // server-delivered commit-pending + this tab's own immediate
-                  // reflection never overlap: `data.log` is a fixed snapshot
-                  // for the whole triage flow (App component), so an entry
-                  // objected-to in this same load never re-appears from the
-                  // server mid-session (issue #371)
-                  objection: objectionBadge([...(l.pendingObjections ?? []), ...(objections[k] ?? [])]),
-                  bundledObjection: objectionBadge(l.bundledObjections),
-                }}
-                active={objecting === k}
-                onObject={() => toggleObjecting(k)}
-                onExpand={hasTreeContext ? () => toggleTreeContext(k, l) : undefined}
-                onOpenMemoryEntry={onOpenMemoryEntry}
-              />
-              {l.allowlistRefusals && <div style={{ padding: '2px 14px 10px' }}><TpAllowlistRefusals summary={l.allowlistRefusals} /></div>}
-              {logTranslateOn && logTranslations[k] && logTranslations[k].status !== 'throttled' && (
-                <div style={{ padding: '2px 14px 10px', background: 'var(--surface-recessed)' }}>
-                  {logTranslations[k].status === 'translated'
-                    ? <div style={{ fontSize: 'var(--text-sm)', color: 'var(--tide-5)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{logTranslations[k].text}</div>
-                    : <TpTranslationNote result={logTranslations[k]} />}
-                </div>
-              )}
-              {treeContextOpen[k] && (
-                <div style={{ padding: '10px 14px 12px', background: 'var(--surface-recessed)' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>tree context — {l.taskId}</span>
-                    {onTranslate && !l.human && (
-                      <Switch label="訳を添える" checked={!!treeContextTranslateOn[k]} onChange={(next) => setTreeContextTranslate(k, l, next)} style={{ marginLeft: 'auto' }} />
-                    )}
-                  </div>
-                  <pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', lineHeight: 1.6, color: 'var(--text-body)', overflowX: 'auto' }}>{treeContextCache.current[k]}</pre>
-                  {treeContextTranslateOn[k] && treeContextTranslations[k] && (
-                    treeContextTranslations[k].status === 'translated'
-                      ? <pre style={{ margin: '8px 0 0', paddingTop: 8, borderTop: '1px dashed var(--border-hairline)', whiteSpace: 'pre-wrap', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', lineHeight: 1.6, color: 'var(--tide-5)', overflowX: 'auto' }}>{treeContextTranslations[k].doc}</pre>
-                      : <div style={{ marginTop: 8 }}><TpTranslationNote result={treeContextTranslations[k]} /></div>
-                  )}
-                  {objecting !== k && (
-                    <button onClick={() => toggleObjecting(k)} style={{ background: 'none', border: 'none', color: 'var(--coral-4)', fontSize: 'var(--text-xs)', cursor: 'pointer', padding: '8px 0 0', display: 'block' }}>object to this entry…</button>
-                  )}
-                </div>
-              )}
-              {objecting === k && l.noWorkRepair && (
-                <div style={{ padding: '10px 12px 0', background: 'var(--coral-1)', fontSize: 'var(--text-xs)', color: 'var(--text-secondary)' }}>
-                  No repair task can land here: objecting raises only attribution and an RCA.
-                </div>
-              )}
-              {objecting === k && (
-                <div style={{ padding: '10px 12px', background: 'var(--coral-1)', display: 'flex', gap: 8, alignItems: 'flex-end' }}>
-                  <Input multiline rows={2} placeholder="direction — steering, not rollback" value={draft} onChange={(e) => setDraft(e.target.value)} style={{ flex: 1 }} />
-                  <Button variant="danger" size="sm" disabled={!!TidepoolRules.whyBlank(draft)} onClick={async () => {
-                    // the annotation is persisted the moment it is raised
-                    try { await onObject(l, draft); } catch { return; }
-                    setObjections({ ...objections, [k]: [...(objections[k] ?? []), draft] });
-                    setObjecting(null);
-                  }}>Object</Button>
-                </div>
-              )}
-            </div>
-          );
-        };
-        return (
-          <div>
-            <p style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', margin: '0 0 10px' }}>
-              tap an entry to object · use a completion’s chevron to read its tree context
-            </p>
-            {onTranslate && (
-              <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 10, marginBottom: 10 }}>
-                {logTranslateOn && logTranslateTotal > 0 && (
-                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)' }}>{logTranslateDone} / {logTranslateTotal}</span>
-                )}
-                {logThrottled && <TpTranslationNote result={{ status: 'throttled' }} />}
-                <Switch label="訳を添える" checked={logTranslateOn} onChange={setLogTranslateOn} />
-              </div>
-            )}
-            {fullyReadGroups.length > 0 && (
-              <button onClick={() => setShowFullyReadWorkspaces((v) => !v)}
-                style={{ display: 'block', width: '100%', textAlign: 'left', background: 'none', border: 'none', cursor: 'pointer', padding: '0 2px 10px', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--tide-4)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-                {showFullyReadWorkspaces
-                  ? 'hide fully-read groups'
-                  : `show ${fullyReadGroups.length} fully-read group${fullyReadGroups.length > 1 ? 's' : ''} too`}
-              </button>
-            )}
-            <div ref={logListRef} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {logGroups.map((g) => {
-                const revealed = Math.min(revealedRead[g.key] || 0, g.readCount);
-                const hiddenCount = g.readCount - revealed;
-                const visibleReadEntries = g.readEntries.slice(hiddenCount);
-                const unreadEntries = g.unreadEntries;
-                return (
-                  <div key={g.key} style={{ background: 'var(--surface-card)', border: '1px solid var(--border-hairline)', borderRadius: 'var(--radius-md)', overflow: 'hidden' }}>
-                    <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, padding: '8px 12px', background: 'var(--surface-recessed)', borderBottom: '1px solid var(--border-hairline)' }}>
-                      <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', fontWeight: 'var(--weight-semibold)', color: 'var(--text-heading)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>{g.label}</span>
-                      <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', marginLeft: 'auto' }}>
-                        {g.unreadCount > 0 ? `${g.unreadCount} unread` : `${g.readCount} read`}
-                      </span>
-                    </div>
-                    {hiddenCount > 0 && (
-                      <button onClick={() => expandRead(g.key)}
-                        style={{ display: 'block', width: '100%', textAlign: 'left', background: 'none', border: 'none', borderBottom: '1px solid var(--border-hairline)', cursor: 'pointer', padding: '8px 12px', fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
-                        {hiddenCount} more read decision{hiddenCount > 1 ? 's' : ''} — show
-                      </button>
-                    )}
-                    {visibleReadEntries.map(renderLogRow)}
-                    {unreadEntries.map(renderLogRow)}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        );
-      })()}
+      {section === S_CONVERSATIONS && <TpConversationList conversations={data.conversations} onOpen={onOpenConversation} />}
 
       {section === S_MERGE && (
         <div>
@@ -1520,13 +1068,13 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
       })()}
 
       <div style={{ display: 'flex', gap: 8, marginTop: 20 }}>
-        {section > (nQuestions ? S_QUESTIONS : S_LOG) && <Button variant="ghost" size="lg" onClick={() => setSection(section - 1)}>Back</Button>}
-        <Button variant="primary" size="lg" full onClick={() => (section < S_COMMIT ? setSection(section + 1) : onCommit(answers, objections, scratchResolved()))}>{cur.next}</Button>
+        {section > (nQuestions ? S_QUESTIONS : S_CONVERSATIONS) && <Button variant="ghost" size="lg" onClick={() => setSection(section - 1)}>Back</Button>}
+        <Button variant="primary" size="lg" full onClick={() => (section < S_COMMIT ? setSection(section + 1) : onCommit(answers, scratchResolved()))}>{cur.next}</Button>
       </div>
       <TpScratchpad lines={scratch} onAdd={addScratch} onRemove={removeScratch} />
       {section === S_COMMIT && (
         <p style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', textAlign: 'center', marginTop: 12 }}>
-          commit applies scratchpad dispositions and advances the read cursor
+          commit applies scratchpad dispositions
         </p>
       )}
     </div>

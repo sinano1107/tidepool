@@ -39,8 +39,8 @@ test("一本道は5段で、着地 question は質問ステップではなく me
   await expect(page.getByText("which way?").first()).toBeVisible();
   await expect(page.getByText("land completed task:")).toHaveCount(0);
 
-  await page.getByRole("button", { name: /^Log skim/ }).click();
-  await expect(page.getByText("2 / 5 — decision log")).toBeVisible();
+  await page.getByRole("button", { name: /^Conversations/ }).click();
+  await expect(page.getByText("2 / 5 — conversations")).toBeVisible();
 
   await page.getByRole("button", { name: "Merge decisions" }).click();
   await expect(page.getByText("3 / 5 — merge decisions")).toBeVisible();
@@ -54,7 +54,7 @@ test("一本道は5段で、着地 question は質問ステップではなく me
   await expect(page.getByText("5 / 5 — commit")).toBeVisible();
 });
 
-test("流し読みで異議を打ったタスクの着地 question は、件数と理由の1行になり merge ボタンが出ない(ADR 0092 決定5)", async ({
+test("会話で異議を打ったタスクの着地 question は、件数と理由の1行になり merge ボタンが出ない(ADR 0092 決定5)", async ({
   boot,
   page,
 }) => {
@@ -65,13 +65,16 @@ test("流し読みで異議を打ったタスクの着地 question は、件数�
   landQuestion(t, work.id, "land completed task: the objected branch");
 
   await page.goto(t.baseUrl);
-  await expect(page.getByText("2 / 5 — decision log")).toBeVisible();
+  await expect(page.getByText("2 / 5 — conversations")).toBeVisible();
 
   // 異議はこの面に来るまでに打たれる — 凍結した snapshot ではなく、merge 判断に
   // 入る瞬間の盤面が回答可否を答えなければ、押せば 409 になる merge ボタンが出る
-  await page.getByText("異議を打たれる判断").click();
-  await page.getByRole("textbox").fill("この判断のまま着地させたくない");
-  await page.getByRole("button", { name: "Object", exact: true }).click();
+  await page.getByRole("button", { name: "the objected branch" }).click();
+  await page.getByRole("button", { name: "異議を打たれる判断" }).click();
+  await page.getByRole("textbox", { name: "異議" }).fill("この判断のまま着地させたくない");
+  await page.getByRole("button", { name: "異議を送る" }).click();
+  await expect(page.getByText("コミット待ち · この判断のまま着地させたくない")).toBeVisible();
+  await page.getByRole("button", { name: "会話を閉じる" }).click();
 
   await page.getByRole("button", { name: "Merge decisions" }).click();
 
@@ -91,7 +94,7 @@ test("人間の merge の回答を待つ conflict の注釈が付いた question
   settleReviews(t.db, at);
 
   await page.goto(t.baseUrl);
-  await expect(page.getByText("2 / 5 — decision log")).toBeVisible();
+  await expect(page.getByText("2 / 5 — conversations")).toBeVisible();
   await page.getByRole("button", { name: "Merge decisions" }).click();
 
   await expect(page.getByText("1 branch ready to land.")).toBeVisible();

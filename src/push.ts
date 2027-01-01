@@ -54,7 +54,7 @@ export interface PushClient {
  *  link the service worker opens straight into that single question's
  *  answer view on tap. A landing question (PR merge or purely-local land)
  *  instead lands on the board root: the merge decision belongs after the
- *  log skim, so the push must not open its answer view (ADR 0190). */
+ *  conversations, so the push must not open its answer view (ADR 0190). */
 export function buildQuestionPushPayload(task: Task): PushPayload {
   return { title: task.title, body: task.purpose, url: isLandingQuestion(task) ? "/" : `/?question=${task.id}` };
 }
@@ -224,7 +224,7 @@ function getDigestCursor(db: Db): number {
  *  a total would repeat every morning while one stays unread) — "the notification text doubles as the morning
  *  session's budget estimate" (GLOSSARY.md's Digest). The triage tab badge
  *  (public/index.html) is deliberately NOT grown to match: it counts the
- *  triage surface (questions to answer + unread log to skim), and your-tasks
+ *  triage surface (questions to answer + conversations to read), and your-tasks
  *  is a separate list that isn't triaged — the digest reaches wider than the
  *  badge because it estimates everything the morning holds, not just triage. */
 export interface MorningDigest {
