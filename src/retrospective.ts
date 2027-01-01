@@ -58,7 +58,7 @@ import { type WorkspaceConfig, type WorkspaceResolver } from "./workspace.js";
  *  `human_stop` は同じ session の人間の停止と生で解いた理由。作業記録の切れ目では切らない(ADR 0308)。
  *  `written` は記憶の書き込みの行だけが持つ: 書いたエントリの本文、無効化なら落とした本文(ADR 0252 決定4)。
  *  `agent_definition` は異議された entry の session の spawn で記録した当時版の部分で、記録が読めなければ null(ADR 0291 決定2 /
- *  ADR 0314 決定1・3)。`board_text` は同じ記録の盤面の文(doctrine / protocol / Interview の規律)の text の列で、記録が無ければ空(ADR 0314 決定4)。
+ *  ADR 0314 決定1・3)。`board_text` は同じ記録の盤面の文(doctrine / protocol / Interview の規律 / 指示の file)の text の列で、記録が無ければ空(ADR 0314 決定4)。
  *  `workspace_instructions` は同じ記録の workspace が持つ指示の部分の逐語(ADR 0326 追記 / ADR 0448 決定6)。
  *  `task` は同じ記録の `user`(spawn で渡した task の文面)の逐語で、記録が読めなければ null(ADR 0320 決定3)。 */
 export interface AttributionInput {

@@ -1,5 +1,7 @@
 # worker が従う指示の file は、信頼できる書き手が書いた版だけである —— spawn の線が checkout の中身を確かめ、指示の file を変えてよいのは指示の保守役だけ
 
+**Status 追記: 決定2・3 の決まりは、線・門・分解に当たる前に spawn の prompt でも伝える —— checkout に書く worker(work)と、分解で仕事を渡せる worker に、集合に当たる path・変えてよいのは指示の保守役だけであること・registry の保守役の名前・保守役でない worker の checkout では書けないことがあり、人間の答えでは書けるようにならないことを、どの Harness でも同じ文で言う。保守役が走らせる work には、自分が変えてよいと言う。決定8 の木には出さない(2027-01-01、issue #5751)。**
+
 **Status 追記: 決定6・7 に例外を足す —— 解き手の merge で conflict した注入の skill と Codex の root の指示の file は、checkout の版でなく書く先の側の版(線が確かめた HEAD の版)から届ける([ADR 0536](0536-instructions-the-board-delivers-itself-come-from-the-write-target-side-when-the-merge-conflicted-them.md)、2026-12-28、issue #5269)。**
 
 **Status 追記: 決定7 の注入の列の線「必ず読むものは注入する」は、「呼ばれなければ困ると定義の著者が判断したものを注入する」に改める。本文での名指しは呼べることだけを約束する([ADR 0513](0513-naming-a-skill-in-a-definition-body-promises-only-that-it-can-be-called-and-the-author-injects-what-must-not-be-skipped-including-tidepool-skills.md)、2026-12-18、issue #4841)。**

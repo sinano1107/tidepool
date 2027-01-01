@@ -194,6 +194,7 @@ export const TERM_EXCEPTIONS: Readonly<Record<string, string>> = {
   "Instruction file": "(d) 使う文自身が「agents read them as instructions」と言う",
   "Worker session": "(d) 平叙の英語「worker の1回の実行」",
   Claude: "(d) model の名前(claude-sonnet-5-5 等)と製品名で、盤面の語ではない",
+  Codex: "(d) path の名前(`.codex/skills/**`)の中にだけ出て、盤面の語ではない",
   "stop attribution": "(c) management の halted refire の行の種別の名前で、同じ文が target(人間の停止の event id)を言う",
   type: "(d) 平叙の英語「種類」: task の type の値(work / review / interview)を名指す",
   "Interview room": "(d) 使う文自身が「your checkout of the interview room」と、読み手の作業ディレクトリとして言う",

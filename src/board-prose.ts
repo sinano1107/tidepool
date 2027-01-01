@@ -9,7 +9,8 @@ import { type EventRow, getEvent, keptWorkRefPrefix, keptWorktreeRef, latestEven
 import { fenced } from "./fence.js";
 import { displayWorktreePath } from "./git.js";
 import type { GitHubVerb } from "./github-verbs.js";
-import { resolverInstructionReworkText } from "./instruction-stop.js";
+import { instructionFilesText } from "./instruction-files.js";
+import { maintainerNames, resolverInstructionReworkText } from "./instruction-stop.js";
 import { projectSession, readsWholeSession, skillsFollowed } from "./precedent.js";
 import { type ProxiedGrant, READ_NEXT_TOOL } from "./proxied-mcp.js";
 import { refusedWorkFacts } from "./refused-entries.js";
@@ -24,6 +25,7 @@ import {
   carriesReadOnly,
   getTask,
   HUMAN_ROSTER_AGENT,
+  inInterviewRoomTree,
   instructedReviewStage,
   isIntegrationReview,
   isRca,
@@ -550,15 +552,15 @@ export type PromptPart =
   /** `name` と `path` は、workspace の `pr_body` が skill を名指すときだけ(ADR 0453 決定5)。 */
   | { part: "pr_body_form"; text: string; workspace: string; name?: string; path?: string }
   | {
-      part: "roster" | "doctrine" | "interview_discipline" | "protocol" | "task_diff" | "kept_work" | "instruction_rework" | "declined_children" | "review_instruction_replacement" | "write_target_instructions" | "historical_definition" | "memory" | "meta_review_material";
+      part: "roster" | "doctrine" | "interview_discipline" | "protocol" | "instruction_files" | "task_diff" | "kept_work" | "instruction_rework" | "declined_children" | "review_instruction_replacement" | "write_target_instructions" | "historical_definition" | "memory" | "meta_review_material";
       text: string;
     };
 
 /** 盤面の文の部分(ADR 0314 決定4)—— 持ち主は盤面で、従った結果は `environment`。帰責の入力の `board_text` はこの部分の text。 */
-export const BOARD_TEXT_PARTS: ReadonlyArray<PromptPart["part"]> = ["doctrine", "interview_discipline", "protocol"];
+export const BOARD_TEXT_PARTS: ReadonlyArray<PromptPart["part"]> = ["doctrine", "interview_discipline", "protocol", "instruction_files"];
 
 /** 盤面が書いた文面の全体(ADR 0157 決定1)を持ち主つきの部分の列で返す(ADR 0313 決定2)。節の順序は Harness を問わず
- *  定義本文 → authority → roster → doctrine → (Interview の root なら)Interview の規律 → protocol → 当時版 → 記憶の注入 →
+ *  定義本文 → authority → roster → doctrine → (Interview の root なら)Interview の規律 → protocol → 指示の file → 当時版 → 記憶の注入 →
  *  主題の材料(ADR 0180 決定2・ADR 0279 決定2)。組まなかった節は列に無い。
  *  doctrine は adapter が自分の語彙で組んで渡す(決定2)。review task は registry の
  *  profile でなく reviewer の authority と、被レビュー task の executor 1名の roster を
@@ -572,7 +574,7 @@ export function boardProse(input: {
   task: Task;
   /** この文面で起こす session の `worker_spawned` の id(ADR 0295 決定3)。 */
   spawnedEventId: number;
-  definition: Pick<AgentDefinition, "systemPrompt" | "version" | "builtin">;
+  definition: Pick<AgentDefinition, "systemPrompt" | "version" | "builtin" | "instructionMaintainer">;
   workspaceSkillNames?: ReadonlySet<string>;
   /** ADR 0448 決定7: 解錠の列で届けた skill の呼び名(`expandSkillReferences`)。 */
   skillCallNames?: ReadonlyMap<string, string>;
@@ -582,6 +584,8 @@ export function boardProse(input: {
   profile: AuthorityProfile;
   doctrine: string;
   allowedDomains: string[] | undefined;
+  /** workspace が宣言した `instruction_paths`(ADR 0448 決定2)。 */
+  instructionPaths?: readonly string[];
   /** この session が走る Review command allowlist の前置(ADR 0490 決定7)—— その床を持たない session(Codex、review 以外の type)は undefined。 */
   reviewAllowedCommands?: readonly string[];
   /** この session の盤面 verb の集合(adapter が doctrine を組んだのと同じ値)。 */
@@ -617,6 +621,13 @@ export function boardProse(input: {
     ["doctrine", `\n\n${input.doctrine}${instructed ? `\n\n${stageInstruction(instructed)}` : ""}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
     ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.reviewAllowedCommands, input.verbs, input.githubVerbs, input.proxied, findingsHandlingLine(db, task, source), earlierSessionSentence(task, instructed, pastEvents, turnsBySpawn))}`],
+    // ADR 0438 決定1: 書く読み手と、分解で仕事を渡せる読み手にだけ。面接室の木は指示の file の仕組みの外(ADR 0448 決定8)
+    [
+      "instruction_files",
+      (task.type === "work" || input.verbs.has("decompose")) && !inInterviewRoomTree(db, task)
+        ? instructionFilesSection(task.type === "work", input.definition.instructionMaintainer === true, input.registry, input.instructionPaths ?? [])
+        : "",
+    ],
     ["task_diff", opened?.task_diff ? `\n\n${taskDiffSentence(opened.task_diff, task.id)}` : ""],
     ["kept_work", keptWorkSection(task.id, opened?.board_refs ?? [], pastEvents)],
     ["instruction_rework", instructionReworkSection(undelivered, input.verbs.has("hand_conflict_to_human"))],
@@ -650,6 +661,18 @@ export function boardProse(input: {
     })) ?? []),
     ...(input.prBodyForm ? [prBodyFormPart(input.prBodyForm)] : []),
   ];
+}
+
+/** ADR 0448 決定2・3: 指示の file に当たる path と、変えてよいのは指示の保守役だけという決まりを、書く前・仕事を渡す前に事実だけで伝える。 */
+function instructionFilesSection(writes: boolean, maintainer: boolean, registry: Registry, declared: readonly string[]): string {
+  // Roster でなく registry 全体から —— レビュアーの Roster は実装者1人で、「いない」と誤って伝わる
+  const names = [...maintainerNames(Object.values(registry.agents))].map((name) => JSON.stringify(name)).join(", ");
+  return `\n\n## Instruction files\n\nAgents read these files of this workspace as instructions:\n${instructionFilesText(declared)}\n\n` +
+    "Only an instruction maintainer may change them; a change any other agent makes does not go through without a human's approval. " +
+    `${names ? `Instruction maintainers in the registry: ${names}.` : "No agent in the registry is an instruction maintainer."}\n\n` +
+    (writes && maintainer
+      ? "You are an instruction maintainer, so you may change them."
+      : `The checkout of ${writes ? "a worker" : "an assignee"} that is not an instruction maintainer may refuse writes to these files, and no answer from a human makes them writable there.`);
 }
 
 /** ADR 0453 決定5・6: 着地する根が `pr_body` を書くことと、その形。形の本文は workspace のもので、盤面は書き足さない。 */

@@ -1,5 +1,7 @@
 # 当時版は再構成せず spawn 時に記録した prompt の部分から読み、`authority` の部分は出所の印を持つ
 
+**Status 追記: 決定4 の盤面の文に、指示の file の節(`instruction_files` の部分)が加わる —— 持ち主は盤面で `environment`(2027-01-01、issue #5751)。**
+
 2026-10-26 の triage → grilling(issue #2603、ADR 0313 決定7 の派生)で決定。帰責 judge の `agent_definition`(ADR 0291 決定2)と self RCA の
 証拠節(ADR 0020 決定3)は、`worker_spawned` の `registry_commit` / `definition_version` から registry と盤面 code の本文履歴表
 (ADR 0270 決定2)で当時版を組み直していた。spawn 時の prompt 一式が transcript の3本目として記録される(ADR 0313 決定1・2)今、

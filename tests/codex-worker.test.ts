@@ -147,6 +147,16 @@ it("Codex does not start in a workspace whose registry entry declares invalid tr
   expect(proc.calls).toHaveLength(0);
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
+it("Codex の user turn にも指示の file の節が、workspace の instruction_paths を名指して届く(ADR 0448 決定2・3)", async () => {
+  const proc = await bootCodexOn(await makeWorkspace("codex-instruction-files"), false, undefined, undefined, undefined, { instruction_paths: ["STYLE.md"] });
+  await registerWork(t, "told before it writes");
+
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+  const prompt = proc.processes[0]!.stdin.read()?.toString();
+  expect(prompt).toContain("## Instruction files");
+  expect(prompt).toContain("- declared by this workspace: `STYLE.md`");
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
 it("Codex receives the resolver handoff in its user turn and enabled verbs", async () => {
   const workspace = await makeWorkspace("resolver-codex-prompt");
   commitWork(workspace.path, "conflict.txt", "original\n");

@@ -2,7 +2,8 @@ import { posix } from "node:path";
 import type { CompletionRecords } from "./completion-records.js";
 import type { TreeDeltaEntry } from "./git.js";
 
-/** ADR 0448 決定2: 指示の file の集合はこの2つの列で1度だけ綴る —— 判定の正規表現も spawn の Edit の deny もここから作る。 */
+/** ADR 0448 決定2: 指示の file の集合は、深さを問わないこの2つの列と root だけの2つの列(`ROOT_FILES`・`ROOT_DIRS`)で1度だけ綴る ——
+ *  判定の正規表現も spawn の Edit の deny も文面の節もここから作る。 */
 const INSTRUCTION_BASENAMES = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md"];
 export const CHECKOUT_SKILL_DIRS = [".claude/skills", ".agents/skills", ".codex/skills"] as const;
 const INSTRUCTION_DIRS = [...CHECKOUT_SKILL_DIRS, ".claude/rules", ".claude/commands"];
@@ -12,6 +13,12 @@ const escaped = (text: string) => text.toUpperCase().replace(/[.*+?^${}()|[\]\\]
 /** ADR 0493 決定7: `.tidepool/` は root のこの2つだけ —— 保守役の例外を `.tidepool/` の他(#3759 の agent の定義)に及ぼさない。 */
 export const WORKER_INSTRUCTIONS_PATH = ".tidepool/worker-instructions.yaml";
 export const TIDEPOOL_SKILLS_DIR = ".tidepool/skills";
+const ROOT_FILES = [WORKER_INSTRUCTIONS_PATH];
+const ROOT_DIRS = [TIDEPOOL_SKILLS_DIR];
+
+/** 集合の glob —— 深さを問わないものと、root だけのもの。spawn の Edit の deny と文面の節が同じここを読む。 */
+const ANY_DEPTH_GLOBS = [...INSTRUCTION_BASENAMES, ...INSTRUCTION_DIRS.map((dir) => `${dir}/**`)];
+const ROOT_GLOBS = [...ROOT_FILES, ...ROOT_DIRS.map((dir) => `${dir}/**`)];
 
 /** 深さを問わない basename と、dir の下(dir 自身と、その祖先の tree でない entry を含む —— `diff-tree -r` は tree を行に出さないので、
  *  その名前で終わる行は tree でない entry)。大文字に畳んでから照らす(ADR 0362 の Status 追記: `ſ` → `S`、`ﬁ` → `FI` も畳まれる)。 */
@@ -20,7 +27,7 @@ const INSTRUCTION_PATH = new RegExp(
     ...INSTRUCTION_BASENAMES.map(escaped),
     ...new Set(INSTRUCTION_DIRS.map((dir) => escaped(dir.split("/")[0]!))),
     ...INSTRUCTION_DIRS.map((dir) => `${escaped(dir)}(/.*)?`),
-  ].join("|")})$|^(${[escaped(".tidepool"), escaped(WORKER_INSTRUCTIONS_PATH), `${escaped(TIDEPOOL_SKILLS_DIR)}(/.*)?`].join("|")})$`,
+  ].join("|")})$|^(${[escaped(".tidepool"), ...ROOT_FILES.map(escaped), ...ROOT_DIRS.map((dir) => `${escaped(dir)}(/.*)?`)].join("|")})$`,
   "s",
 );
 
@@ -92,17 +99,25 @@ function importsOf(body: string, from: string): string[] {
  *  shortcut: `@import` の先は名指さない(spawn の時点で辿る読みが要る)—— 門が拾う。早めに知らせる面で漏れが観測されたら足す。 */
 export function instructionFileEditDeny(workspacePath: string, declared: readonly string[]): string[] {
   return [
-    ...INSTRUCTION_BASENAMES.flatMap((name) => [`Edit(/${workspacePath}/${name})`, `Edit(/${workspacePath}/**/${name})`]),
-    ...INSTRUCTION_DIRS.flatMap((dir) => [`Edit(/${workspacePath}/${dir}/**)`, `Edit(/${workspacePath}/**/${dir}/**)`]),
-    `Edit(/${workspacePath}/${WORKER_INSTRUCTIONS_PATH})`,
-    `Edit(/${workspacePath}/${TIDEPOOL_SKILLS_DIR}/**)`,
-    ...declared.map((glob) => `Edit(/${workspacePath}/${glob})`),
+    ...ANY_DEPTH_GLOBS.flatMap((glob) => [`Edit(/${workspacePath}/${glob})`, `Edit(/${workspacePath}/**/${glob})`]),
+    ...[...ROOT_GLOBS, ...declared].map((glob) => `Edit(/${workspacePath}/${glob})`),
   ];
+}
+
+/** worker に事前に伝える、指示の file に当たる path の列(ADR 0448 決定2)。`@import` の先は辿らず、含むことだけを言う。 */
+export function instructionFilesText(declared: readonly string[]): string {
+  const code = (globs: readonly string[]) => globs.map((glob) => `\`${glob}\``).join(", ");
+  return [
+    `- at any depth: ${code(ANY_DEPTH_GLOBS)}`,
+    `- at the repository root: ${code(ROOT_GLOBS)}`,
+    ...(declared.length > 0 ? [`- declared by this workspace: ${code(declared)}`] : []),
+    "- every file imported with `@import` from a `CLAUDE.md`, a `CLAUDE.local.md` or a file under `.claude/rules/`, directly or through other imported files",
+  ].join("\n");
 }
 
 /** `instructionFileEditDeny` が名指す root の path(workspace が宣言した glob を除く)。checkout に無いものには CLI が
  *  置き物を作ると読んでいる(deny が sandbox の bind に変わるところは直接確かめていない)。 */
-export const INSTRUCTION_ROOT_PATHS: readonly string[] = [...INSTRUCTION_BASENAMES, ...INSTRUCTION_DIRS, WORKER_INSTRUCTIONS_PATH, TIDEPOOL_SKILLS_DIR];
+export const INSTRUCTION_ROOT_PATHS: readonly string[] = [...INSTRUCTION_BASENAMES, ...INSTRUCTION_DIRS, ...ROOT_FILES, ...ROOT_DIRS];
 
 /** 書き手は盤面の記録から引く(どの task のブランチで、どの門を通ったか)—— git の author 欄からは引かない(ADR 0448 決定1)。 */
 type InstructionWriter = { kind: "human" } | { kind: "board_revert" } | { kind: "board_merge" } | { kind: "task"; id?: string; maintainer: boolean };

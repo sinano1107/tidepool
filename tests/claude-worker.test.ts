@@ -1955,6 +1955,10 @@ describe("ClaudeCodeWorker", () => {
     const { deny } = JSON.parse(readFileSync(calls[0]!.args[calls[0]!.args.indexOf("--settings") + 1]!, "utf8")).permissions;
     expect(deny.includes(`Edit(/${FIXTURE_WORKSPACE}/**/CLAUDE.md)`)).toBe(denied);
     expect(deny.includes(`Edit(/${FIXTURE_WORKSPACE}/CODING_STANDARDS.md)`)).toBe(denied);
+    // 文面の節も同じ宣言と同じ保守役の印を読む
+    const prompt = systemText(calls[0]!.args);
+    expect(prompt).toContain("- declared by this workspace: `CODING_STANDARDS.md`");
+    expect(prompt.includes("You are an instruction maintainer")).toBe(!denied);
   });
 
   it.each([
