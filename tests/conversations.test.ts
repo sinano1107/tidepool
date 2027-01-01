@@ -18,7 +18,7 @@ import {
   registerTask,
   type Task,
 } from "../src/tasks.js";
-import { closeTriageSessionOnly, raiseObjection } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import {
   AS_AGENT,
   answerQuestionViaWebui,
@@ -30,6 +30,7 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HUMAN_WEBUI,
+  handOverAll,
   humanDecomposeTaskViaWebui,
   interviewExaminee,
   makeWorkspace,
@@ -144,7 +145,7 @@ it("盤面の告知・続行の判断・人間が分解した理由・前提の�
   ]);
 });
 
-it("異議は、コミットの前はコミット待ち、後は修理へ渡ったか修理なしかを言う。修理なしは、行の種類と帰り先でなく、修理が立ったかで決まり、後で task を取りやめても変わらない", () => {
+it("異議は、渡す前は修理へ渡す前、後は修理へ渡ったか修理なしかを言う。修理なしは、行の種類と帰り先でなく、修理が立ったかで決まり、後で task を取りやめても変わらない", () => {
   const db = openDb(":memory:");
   const [root, dropped] = [work(db, "chart the shoals"), work(db, "drop it")];
   for (const { id } of [root, dropped]) markPickedUp(db, id, AT);
@@ -155,15 +156,15 @@ it("異議は、コミットの前はコミット待ち、後は修理へ渡っ�
   cancel(dropped);
   const statuses = () => [root, dropped].flatMap((task) => entriesOf(db, task)).flatMap((entry) => ("objections" in entry ? [[entry.id, entry.objections.map(({ status }) => status)]] : []));
   for (const id of [kept, written, lost]) raiseObjection(db, id, "redo it", AT);
-  expect(statuses()).toEqual([[kept, ["awaiting_commit"]], [written, ["awaiting_commit"]], [lost, ["awaiting_commit"]]]);
+  expect(statuses()).toEqual([[kept, ["awaiting_hand_over"]], [written, ["awaiting_hand_over"]], [lost, ["awaiting_hand_over"]]]);
 
-  closeTriageSessionOnly(db, AT, "commit");
+  handOverAll(db, AT);
   const handed = [[kept, ["handed_to_repair"]], [written, ["handed_to_repair"]], [lost, ["no_repair"]]];
   expect(statuses()).toEqual(handed);
   cancel(root);
   expect(statuses()).toEqual(handed);
   raiseObjection(db, kept, "and again", AT);
-  closeTriageSessionOnly(db, AT, "commit");
+  handOverAll(db, AT);
   expect(statuses()[0]).toEqual([kept, ["handed_to_repair", "no_repair"]]);
 });
 
@@ -173,7 +174,7 @@ it("修理の担い手を人間に訊いている異議は修理へ渡し済み�
   const kept = says(db, root, decision("use low water"));
   const status = () => entriesOf(db, root).flatMap((entry) => ("objections" in entry ? entry.objections.map((objection) => objection.status) : []));
   raiseObjection(db, kept, "redo it", AT);
-  closeTriageSessionOnly(db, AT, "commit");
+  handOverAll(db, AT);
 
   const asked = listChildren(db, root.id).find(({ type }) => type === "question")!;
   expect(status()).toEqual(["handed_to_repair"]);

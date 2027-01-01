@@ -14,7 +14,7 @@ import { createBehaviorCandidate, defineMemoryByMetaReview, invalidateMemoryByMe
 import { registerMetaReview } from "../src/meta-review.js";
 import { questionKindOf } from "../src/question-kind.js";
 import { completeInterview, completeTask, getTask, listBoard, listChildren, logDecision, recordTaskLog, registerTask, retryInterviewRoot, settleQuestionAsObserved, type Task } from "../src/tasks.js";
-import { commitTriage, raiseObjection } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
   answerQuestionViaWebui,
@@ -25,6 +25,7 @@ import {
   examineeRootId,
   failureQuestion,
   HUMAN_WEBUI,
+  handOverAll,
   humanDecomposeTaskViaWebui,
   interviewExaminee,
   judgedMemoryReview,
@@ -842,7 +843,7 @@ it("仕事の課題の行は種類 work を持ち、費用から RCA と記憶�
   // 記憶の書き込みの行への異議で memory_repair が立つ
   const written = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: null, path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", AT, work.id);
   raiseObjection(db, written.event_id, "undo it", AT);
-  commitTriage(db, AT);
+  handOverAll(db, AT);
   session(db, childTitled(db, work.id, "repair:").id, "deckhand", "claude-code", 2);
   session(db, childTitled(db, work.id, "rca (self)").id, "deckhand", "claude-code", 4);
   session(db, childTitled(db, work.id, "rca (auditor)").id, "fugu", "claude-code", 8);
@@ -864,7 +865,7 @@ it("課題の行は記録から導く agent の動きの列を持つ: 分けた�
   auditorRcaOn(db, getTask(db, root.id)!, AT, "deckhand");
   const written = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: null, path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", AT, root.id);
   raiseObjection(db, written.event_id, "undo it", AT);
-  commitTriage(db, AT);
+  handOverAll(db, AT);
   // failure question: 1つは retry、1つは abandon
   answerQuestionViaWebui(db, failureQuestion(db, first.id, AT), ["retry"], AT);
   answerQuestionViaWebui(db, failureQuestion(db, root.id, AT), ["abandon"], AT);

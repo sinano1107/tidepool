@@ -14,12 +14,12 @@ import { completeRca, listHaltedRefires, markHaltedRefire, proposeFromMaterial, 
 import { Slot } from "../src/slot.js";
 import { answerQuestion, cancelTaskDirectly, getTask, listBoard, listChildren, logDecision, pickupTask, recordTaskLog, registerTask, type Task, taskHistoryRows } from "../src/tasks.js";
 import { runTeardownSteps, sessionCloseSteps } from "../src/teardown.js";
-import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import { recordHumanStop } from "../src/watchdog.js";
 import { stampTaskRecord } from "../src/workspace.js";
 import { declared, fixtureMemoryBoard } from "./declared.js";
 import { cutMarkLine, definitionPart, FakeAttributionClient, FakeBehaviorDraftClient, FakeClock, noRetrospectiveCalls, recordPrompt } from "./fakes.js";
-import { api, bootTidepool, followedRows, HUMAN_WEBUI, interviewExaminee, judgmentRows, QUIET_EXIT, registerWork, skillCall, skillsInit, type Tidepool, toolCall, WORKER_SPAWNED } from "./harness.js";
+import { api, bootTidepool, followedRows, HUMAN_WEBUI, handOverAll, interviewExaminee, judgmentRows, QUIET_EXIT, registerWork, skillCall, skillsInit, type Tidepool, toolCall, WORKER_SPAWNED } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 const at = new Date("2026-10-25T00:00:00Z");
@@ -535,9 +535,8 @@ it.each([
 
 it("a stop on a session whose entry already has an objection-bundle RCA registers its own RCAs beside it", async () => {
   const b = fixture();
-  startTriage(b.db, at);
   const objection = raiseObjection(b.db, b.entry, "redo it", at);
-  commitTriage(b.db, at, [], new Map([[b.entry, { cause: "capability", evidence: "e", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
+  handOverAll(b.db, at, new Map([[b.entry, { cause: "capability", evidence: "e", wrong_memory_entries: null }]]));
 
   const stop = await stoppedAndJudged(b);
 
@@ -589,9 +588,8 @@ it("a stop RCA proposes from its stop: a Behavior candidate from the latest stop
 
 it("an RCA opened on objections refuses a stop's id", async () => {
   const b = fixture();
-  startTriage(b.db, at);
-  const objection = raiseObjection(b.db, b.entry, "redo it", at);
-  commitTriage(b.db, at, [], new Map([[b.entry, { cause: "capability", evidence: "e", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
+  raiseObjection(b.db, b.entry, "redo it", at);
+  handOverAll(b.db, at, new Map([[b.entry, { cause: "capability", evidence: "e", wrong_memory_entries: null }]]));
   const stop = await stoppedAndJudged(b);
   const objectionSelf = rcas(b)[0]!.task;
 

@@ -9,10 +9,10 @@ import { proposeRoutingChange, type RoutingObject, routingMaterial } from "../sr
 import { boardVerbsOf } from "../src/task-verbs.js";
 import { getTask, listBoard, listChildren, registerTask, type Task, taskHistoryRows } from "../src/tasks.js";
 import { tierIdOf } from "../src/tier.js";
-import { commitTriage, raiseObjection } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import { declared } from "./declared.js";
 import { unusedLanding } from "./fakes.js";
-import { DECKHAND_AGENT, divergedSession, HUMAN_WEBUI, judgedRoutingReview, OPUS_ROW, routedOpusSessions, routingJudgmentRepairTask } from "./harness.js";
+import { DECKHAND_AGENT, divergedSession, HUMAN_WEBUI, handOverAll, judgedRoutingReview, OPUS_ROW, routedOpusSessions, routingJudgmentRepairTask } from "./harness.js";
 
 /** routing meta-review の判断の行への異議の修理子 routing_repair(ADR 0279 決定4 / ADR 0278 決定5、issue #2305)のドメイン層。tool の
  *  登録と Codex の宣言はサーバ境界(tests/mcp-memory-write-record.test.ts・tests/codex-worker.test.ts)が言う。 */
@@ -30,7 +30,7 @@ it("routing の型つきの判断への異議は meta-review の Executor 宛て
   const { db, review, row } = board();
   const completed = latestEventOfTask(db, review.id, "completion_reported")!.id;
   const objections = [raiseObjection(db, row({ row: OPUS_ROW }), "move it to frontier", at), raiseObjection(db, row({ learner: true }), "promote the learner", at)];
-  commitTriage(db, at);
+  handOverAll(db, at);
 
   const repairs = listChildren(db, review.id).filter((child) => child.type === "routing_repair" || child.type === "work" || child.type === "memory_repair");
   expect(repairs.map(({ type, assignee }) => [type, assignee])).toEqual([["routing_repair", "auditor"]]);
@@ -43,7 +43,7 @@ it("routing の型つきの判断への異議は meta-review の Executor 宛て
   const freeText = appendEvent(db, { taskId: review.id, actorId: "auditor", origin: "worker", at, payload: { kind: "decision_logged", line: "the table looks fine overall" } });
   raiseObjection(db, completed, "you should have proposed something", at);
   raiseObjection(db, freeText, "it does not", at);
-  commitTriage(db, at);
+  handOverAll(db, at);
 
   expect(listChildren(db, review.id).filter((child) => child.type === "routing_repair" || child.type === "work")).toHaveLength(1);
 });
@@ -51,8 +51,8 @@ it("routing の型つきの判断への異議は meta-review の Executor 宛て
 it("routing_repair の purpose と get_current_task の親の history は親の判断の行・異議の対・帰責の判定を運ぶ(ADR 0279 決定4)", () => {
   const { db, review, row } = board();
   const learner = row({ learner: true });
-  const objection = raiseObjection(db, learner, "promote the learner", at);
-  commitTriage(db, at, [], new Map([[learner, { cause: "capability", evidence: "the track records favour the learner", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
+  raiseObjection(db, learner, "promote the learner", at);
+  handOverAll(db, at, new Map([[learner, { cause: "capability", evidence: "the track records favour the learner", wrong_memory_entries: null }]]));
   const repair = listChildren(db, review.id).find((child) => child.type === "routing_repair")!;
 
   expect(repair.purpose).toContain("> no_change: the learner\n- promote the learner\nboard judged: capability — the track records favour the learner");
@@ -128,7 +128,7 @@ it.each(proposals)("修理子の op %s の提案は、運ぶ判断の行が写�
   const { db, evidence, review, row } = board();
   const repairOn = (object: RoutingObject) => {
     raiseObjection(db, row(object), "redo it", at);
-    commitTriage(db, at);
+    handOverAll(db, at);
     return listChildren(db, review.id).filter((child) => child.type === "routing_repair").at(-1)!;
   };
   const [outside, inside] = [repairOn(other), repairOn(covers(db))];
@@ -142,9 +142,9 @@ it.each(proposals)("修理子の op %s の提案は、運ぶ判断の行が写�
 it("修理子の下の提案 question は open な間は次の routing meta-review の登録を止め、承認で盤面が表に適用し、次の周期の材料の Settled proposals に載る(ADR 0279 決定4・7)", async () => {
   const { db, evidence, review, row } = board();
   const objected = row({ row: OPUS_ROW });
-  const objection = raiseObjection(db, objected, "move it to frontier", at);
+  raiseObjection(db, objected, "move it to frontier", at);
   // RCA の要らない cause —— 開いた RCA の子が登録を止めない
-  commitTriage(db, at, [], new Map([[objected, { cause: "preference", evidence: "the human wants frontier", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
+  handOverAll(db, at, new Map([[objected, { cause: "preference", evidence: "the human wants frontier", wrong_memory_entries: null }]]));
   const repair = listChildren(db, review.id).find((child) => child.type === "routing_repair")!;
   const { question_id } = proposeRoutingChange(db, repair.id, { op: "row", row: OPUS_ROW, change: { tier: "frontier" }, evidence: [evidence[0]!], rationale: "r" }, "auditor", at, declared);
   db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(repair.id);

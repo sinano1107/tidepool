@@ -19,7 +19,7 @@ import {
   mergeQuestions,
   openPushedPr,
   profile,
-  raiseUnbundledObjection,
+  raiseUnhandedObjection,
   resolversOf,
   unresolvable,
 } from "./landing-fixture.js";
@@ -59,7 +59,7 @@ it.each<[string, (pr: Queued) => unknown, ReturnType<typeof waiting>]>([
   ["check が未報告の猶予の間", ({ github }) => github.scriptCiStatus("unreported"), waiting("ci")],
   ["赤でも実行中の check が残る間", ({ github }) => github.scriptChecks([...RED, { name: "lint", verdict: null }]), waiting("ci")],
   ["付帯子の決着", ({ db, clock, work }) => attachUnsettledChild(db, clock, work.id), waiting("landing_gate")],
-  ["異議の決着", ({ db, clock, work }) => raiseUnbundledObjection(db, clock, work.id), waiting("landing_gate")],
+  ["異議の決着", ({ db, clock, work }) => raiseUnhandedObjection(db, clock, work.id), waiting("landing_gate")],
   ["盤面が頼んだジョブの再実行", ({ github }) => github.scriptChecks(RED), waiting("ci_rerun")],
   ["実行中の保護ブランチの CI", (pr) => failOnBase(pr, null), waiting("protected_branch_ci")],
   ["保護ブランチを取り込む push", moveProtectedBranch, waiting("catch_up")],

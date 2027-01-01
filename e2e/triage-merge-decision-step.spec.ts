@@ -73,7 +73,7 @@ test("会話で異議を打ったタスクの着地 question は、件数と理�
 
   await page.getByRole("button", { name: "Merge decisions" }).click();
 
-  await expect(page.getByText("1 landing question not yet answerable — objections await commit")).toBeVisible();
+  await expect(page.getByText("1 landing question not yet answerable — objections not handed over to repair yet")).toBeVisible();
   await expect(page.getByRole("button", { name: /^merge/ })).toHaveCount(0);
   // 答えられなくても、題が見え、会話は開ける(#5678)
   await expect(page.getByText("land completed task: the objected branch")).toBeVisible();
@@ -93,7 +93,7 @@ test("merge 判断のカードから開いた会話で異議を打って閉じ�
   const card = page.getByTestId(`question-card-${question.id}`);
   await objectInConversation(page, card.getByRole("button", { name: "会話を開く" }), "異議を打たれる判断", "この判断のまま着地させたくない");
 
-  await expect(page.getByText("1 landing question not yet answerable — objections await commit")).toBeVisible();
+  await expect(page.getByText("1 landing question not yet answerable — objections not handed over to repair yet")).toBeVisible();
   await expect(page.getByRole("button", { name: /^merge/ })).toHaveCount(0);
 });
 

@@ -1,5 +1,7 @@
 # 帰責の単位は異議群で、entry を1つの値で読む読み手は最後の異議群の判定を読む
 
+**Status 追記: 決定1 の単位(entry × 束ねた session)は、entry × 修理へ渡した1回になる —— 異議は triage session に預けず、会話ごとにまとめて渡す。異議群の名前(決定4)と、最後の異議群を読む規則(決定2)は変わらない([ADR 0552](0552-the-decision-log-is-read-as-one-conversation-per-root-whose-messages-are-written-when-a-session-ends-and-reading-advances-only-over-what-was-shown.md) 決定13、2026-12-30、issue #5247)。**
+
 **Status 追記: 決定1 の単位(異議群)と並んで、停止の帰責は停止ごと(ADR 0310 決定1)** —— 決定3 の負の信号の列に停止の帰責が並ぶ。
 
 **Status: 決定5 は ADR 0171 が置き換え、決定2 の読み手の列挙から `propose_from_objection` を外した。**

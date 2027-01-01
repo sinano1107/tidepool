@@ -726,7 +726,6 @@ function mapData(
     humanTasks: yourTasks.map((t) => ({ id: t.id, title: liveTitle(t), blocking: t.blocking, waiting: waitingOnText(t.waiting_on) })),
     slot, pollFailureMeta, pickupHalt, running: !!running, paused: !!paused,
     triageActive: halts.some((h) => h.kind === 'triage'),
-    objectedEntries: triage.objected_entries,
     // Spend-down (ADR 0143 / 0260) — Provider × 窓ごとの盤面状態応答から素通し
     spendDown: pause.spendDown,
     humanShares: pause.humanShares,
@@ -1677,10 +1676,8 @@ function App() {
       if (q && q.blocking) markFront(q.blocking);
     }
     const answered = Object.values(answers).filter(Boolean).length;
-    const objectedTasks = countObjected(data!.objectedEntries, 'task_id');
     const summary: string[] = [];
     if (answered) summary.push(`${answered} answered`);
-    if (objectedTasks) summary.push(`${objectedTasks} objected`);
     if (scratch.length) summary.push(`${scratch.length} scratchpad applied`);
     let message = 'triage committed';
     if (result.outcome === 'closed_now') {
@@ -1882,14 +1879,7 @@ function App() {
       icons={data?.icons ?? {}}
       drafts={objectionDrafts}
       onDraft={(entryId, text) => setObjectionDrafts((prev) => ({ ...prev, [entryId]: text }))}
-      // triage の中では盤面を読み直さない —— ここで打った異議も、コミットの件数に数える
-      onObjected={(entry) => {
-        setObjectionDrafts(({ [entry.id]: _, ...rest }) => rest);
-        setData((d) => d && {
-          ...d,
-          objectedEntries: [...d.objectedEntries, { entry_id: entry.id, task_id: entry.task_id }],
-        });
-      }}
+      onObjected={(entry) => setObjectionDrafts(({ [entry.id]: _, ...rest }) => rest)}
       onOpenConversation={setConversationId}
       onOpenMemoryEntry={openMemoryEntry}
       onClose={closeConversation}

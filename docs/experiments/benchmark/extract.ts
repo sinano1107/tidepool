@@ -346,8 +346,8 @@ const tallyBy = (entries: readonly Priced[]) =>
 // shortcut: landing.ts の LANDING_ENDED_KINDS は SQL の断片で export されない —— 着地の事実の種類を足したらここも足す
 const LANDINGS = ["local_merge_executed", "pr_merged", "landing_finished", "nothing_to_land"] as const;
 
-/** 人間が盤面の面で見た・異議を打った記録(triage)—— 仕事の時間を伸ばさない。 */
-const HUMAN_VIEWING = new Set(["log_entry_displayed", "objection_raised"]);
+/** 人間が盤面の面で見た・異議を打った・修理へ渡した記録 —— 仕事の時間を伸ばさない。 */
+const HUMAN_VIEWING = new Set(["log_entry_displayed", "objection_raised", "objections_handed_over"]);
 
 /** 木の event(人間が見ただけの記録を除く)。 */
 const workEvents = (db: Db, tasks: readonly Task[]) => tasks.flatMap((task) => listEvents(db, task.id)).filter((e) => !HUMAN_VIEWING.has(e.kind));
@@ -425,7 +425,7 @@ function exerciseRecord(db: Db, logDir: string, files: Map<string, string>, boar
     prev = latestEventOfTask(db, earlier.id, "interview_retried")?.payload.previous_root_id;
   }
   const decomposed = tree.flatMap((t) => (t.type !== "question" && t.based_on_decision !== null ? [{ based_on_decision: t.based_on_decision }] : []));
-  // 修理子は異議の束ねが立てる子(登録の記録が異議を運ぶ)のうち RCA でないもの —— 題では見分けない(ADR 0171)
+  // 修理子は渡された異議から立つ子(登録の記録が異議を運ぶ)のうち RCA でないもの —— 題では見分けない(ADR 0171)
   const repairs: Record<string, number> = {};
   for (const task of tree) {
     if (latestEventOfTask(db, task.id, "task_registered")?.payload.opened_on_event_ids?.length && !isRca(db, task.id)) repairs[task.type] = (repairs[task.type] ?? 0) + 1;

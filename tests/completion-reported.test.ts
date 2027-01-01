@@ -14,6 +14,7 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
+  handOver,
   makeWorkspace,
   object,
   questions,
@@ -105,9 +106,8 @@ it("approve は盤面の task_completed だけを書いて task の行に報告�
   expect(await reviewOf(task.id)).toBeDefined();
 
   const [entry] = await logEntryOf(task.id);
-  await api(t.baseUrl, "POST", "/api/triage/start");
   await object(t, entry.id, "the house rules were not yours to change");
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
 
   expect(attributionClient.calls.map(({ input }) => input)).toEqual([
     expect.objectContaining({

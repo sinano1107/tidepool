@@ -119,7 +119,7 @@ it("RCA の分解は今のまま修理子を複数立てる(ADR 0468 決定3 —
   const work = registerTask(db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
   markPickedUp(db, work.id, NOW, "deckhand");
   const entryId = logDecision(db, work, "kept the old index", "deckhand", NOW, "worker");
-  const objection = appendEvent(db, { taskId: work.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: NOW, payload: { kind: "objection_raised", entry_id: entryId, comment: "why?", session_id: 0 } });
+  const objection = appendEvent(db, { taskId: work.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: NOW, payload: { kind: "objection_raised", entry_id: entryId, comment: "why?" } });
   const rca = registerTask(db, { type: "review", title: "rca", purpose: "p", completion_criteria: "c", parent_id: work.id, opened_on_event_ids: [objection] }, NOW, ...HUMAN_WEBUI);
 
   expect(decompose(db, rca, [FIX, { ...FIX, title: "fix 2" }])).toHaveLength(2);

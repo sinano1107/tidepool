@@ -6,7 +6,7 @@ import { listChildren } from "../src/tasks.js";
 import { boardReaders } from "./board-term-check.js";
 import { fixtureMemoryWrites } from "./declared.js";
 import { FakeAttributionClient } from "./fakes.js";
-import { api, bootTidepool, callAsTask, checkoutOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, mcpClient, object, RESPONSE_BUDGET_BYTES, readFollowingNext, registerWork, runNow, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { bootTidepool, callAsTask, checkoutOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, handOver, makeWorkspace, mcpClient, object, RESPONSE_BUDGET_BYTES, readFollowingNext, registerWork, runNow, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -41,7 +41,6 @@ async function loggedSession(attributionClient: FakeAttributionClient, more: (wr
   };
   const completed = await callAsTask(t, work.id, "complete_task", { ...task_log, nothing_to_report: ITEMS_TO_ANSWER.map(({ item }) => item) });
   if (completed.isError) throw new Error(completed.content[0].text);
-  await api(t.baseUrl, "POST", "/api/triage/start");
   const id = (kind: string, nth = 0) => listEvents(t.db, work.id).filter((e) => e.kind === kind)[nth]!.id;
   const log = [
     { id: id("fact_recorded"), fact: "The tests import the tokenizer." },
@@ -64,7 +63,7 @@ it("the judge reads the objected decision, finding or completion as its record, 
     client.scriptJudgment(entry, { cause: "requirement_change", evidence: "asked for later" });
     await object(t, entry, "do it the other way");
   }
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
 
   const input = (entry: number) => client.calls.find((c) => c.input.entry_id === entry)!.input;
   for (const entry of [s.kept, s.named, s.finding, s.completion]) {
@@ -86,7 +85,7 @@ it("an RCA reads, in get_current_task, the log, the notes and the commits of eac
   client.scriptJudgment(s.finding, { cause: "capability", evidence: "it was in scope" });
   await object(t, s.finding, "fix it");
   await object(t, s.kept, "drop it");
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
   const rca = listChildren(t.db, s.taskId).find((child) => child.title.startsWith("rca (auditor)"))!;
   await runNow(t, rca.id);
 
@@ -101,7 +100,7 @@ it("an RCA reads every record and note of a session over the response budget by 
   const s = await loggedSession(client, (write) => long.map((body) => ({ id: write({ kind: "note_written", body }), note: body })));
   client.scriptJudgment(s.finding, { cause: "capability", evidence: "it was in scope" });
   await object(t, s.finding, "fix it");
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
   const rca = listChildren(t.db, s.taskId).find((child) => child.title.startsWith("rca (auditor)"))!;
   await runNow(t, rca.id);
 
@@ -143,9 +142,8 @@ it("the judge gets the subjects of the commits that the board carried from the s
   commitWork(checkoutOf(t.db, work.id), "parser.txt", "parser\n");
   const [subject] = git(checkoutOf(t.db, work.id), "log", "-1", "--format=%s").split("\n");
   expect((await callAsTask(t, work.id, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
-  await api(t.baseUrl, "POST", "/api/triage/start");
   await object(t, listEvents(t.db, work.id).find((e) => e.kind === "completion_reported")!.id, "do it the other way");
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
 
   expect(attributionClient.calls.map(({ input }) => input.commits)).toEqual([[subject]]);
 });

@@ -235,7 +235,7 @@ function objectDecisionAt(db: Db, logDir: string, taskId: string, actorId: strin
     taskId,
     actorId: "human",
     origin: "webui",
-    payload: { kind: "objection_raised", entry_id: entryId, comment: "reconsider X", session_id: 1 },
+    payload: { kind: "objection_raised", entry_id: entryId, comment: "reconsider X" },
     at,
   });
   return entryId;
@@ -254,7 +254,7 @@ function insertSelfRca(db: Db, rca: Task): void {
 function objectionOn(db: Db, taskId: string): number {
   const at = new FakeClock().now();
   const entryId = appendEvent(db, { taskId, actorId: "deckhand", origin: "worker", payload: { kind: "decision_logged", line: "accepted" }, at });
-  return appendEvent(db, { taskId, actorId: "human", origin: "webui", payload: { kind: "objection_raised", entry_id: entryId, comment: "too loose", session_id: 1 }, at });
+  return appendEvent(db, { taskId, actorId: "human", origin: "webui", payload: { kind: "objection_raised", entry_id: entryId, comment: "too loose" }, at });
 }
 
 /** A git runner pinned to the registry fixture clone, identity flags inlined

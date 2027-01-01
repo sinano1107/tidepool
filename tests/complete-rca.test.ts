@@ -7,10 +7,10 @@ import { listMemoryEntries } from "../src/memory.js";
 import { completeRca, type InitialJudgment, proposeFromMaterial } from "../src/retrospective.js";
 import { boardVerbsOf } from "../src/task-verbs.js";
 import { cancelTaskDirectly, completeTask, getTask, listChildren, logDecision, registerTask, type Task } from "../src/tasks.js";
-import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import { baseVerbs } from "./base-verbs.js";
 import { DECLARING_BOARD, fixtureMemoryBoard } from "./declared.js";
-import { HUMAN_WEBUI, humanDecomposeTaskViaWebui, judgmentRows, markPickedUp, WORK_COMPLETION } from "./harness.js";
+import { HUMAN_WEBUI, handOverAll, humanDecomposeTaskViaWebui, judgmentRows, markPickedUp, WORK_COMPLETION } from "./harness.js";
 
 /** RCA は complete_rca で終わり、propose_from_material の起草は RCA の task に記録を残す(ADR 0278 決定1〜5 の RCA・ADR 0280、issue #2285)。 */
 
@@ -18,19 +18,18 @@ const at = new Date("2026-10-19T00:00:00.000Z");
 const draft = { path: "testing/fixtures", title: "Keep fixtures", text: "Never skip the fixtures." };
 const CAUSE = "the fixtures rule was never written down";
 
-/** agent `auditor` が判断した行に cause ごとに異議を打って commit し、盤面が立てた self / auditor の RCA を返す。self の assignee も
+/** agent `auditor` が判断した行に cause ごとに異議を打って修理へ渡し、盤面が立てた self / auditor の RCA を返す。self の assignee も
  *  auditor なので、2本の RCA の書き手の名前は同じ(ADR 0280 の背景)。cause が null の行は未帰責(uncertain と同じに読む)。 */
 function objected(causes: Array<Cause | null>, db: Db = openDb(":memory:")) {
   const work = registerTask(db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c", workspace: "charts" }, at, ...HUMAN_WEBUI);
   markPickedUp(db, work.id, at, "auditor");
   const entries = causes.map((_, i) => logDecision(db, work, `call ${i}`, "auditor", at, "worker"));
-  startTriage(db, at);
-  const objections = entries.map((entry) => raiseObjection(db, entry, "redo it", at));
+  for (const entry of entries) raiseObjection(db, entry, "redo it", at);
   const judged = entries.flatMap<[number, InitialJudgment]>((entry, i) => {
     const cause = causes[i];
-    return cause ? [[entry, { cause, evidence: "e", wrong_memory_entries: null, objection_event_ids: [objections[i]!] }]] : [];
+    return cause ? [[entry, { cause, evidence: "e", wrong_memory_entries: null }]] : [];
   });
-  commitTriage(db, at, [], new Map(judged));
+  handOverAll(db, at, new Map(judged));
   const reviews = listChildren(db, work.id).filter((child) => child.type === "review");
   const self = reviews.find((r) => r.title.startsWith("rca (self)"))!;
   const auditor = reviews.find((r) => r.title.startsWith("rca (auditor)"))!;

@@ -24,10 +24,10 @@ import {
 import { MEMORY_META_REVIEW_VERBS } from "../src/meta-review.js";
 import { boardVerbsOf } from "../src/task-verbs.js";
 import { listChildren, logDecision, registerTask, type Task, taskHistoryRows } from "../src/tasks.js";
-import { commitTriage, raiseObjection } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import { baseVerbs } from "./base-verbs.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
-import { HUMAN_WEBUI, judgedMemoryReview, markPickedUp } from "./harness.js";
+import { HUMAN_WEBUI, handOverAll, judgedMemoryReview, markPickedUp } from "./harness.js";
 
 /** 修理子が基本の一覧の外に持つ verb(記憶の verb だけ)。基本の一覧から何を伏せるかは tests/direct-cancel-scope.test.ts。 */
 const memoryVerbsOf = (db: Db, taskId: string) => [...boardVerbsOf(db, taskId)].filter((verb) => !baseVerbs().has(verb)).sort();
@@ -58,10 +58,10 @@ function board() {
     recordKnowledge(db, fixtureMemoryWrites(declared), { scope, path, title, text: `${title}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   /** 束ねが立てた `type` の修理子(最後の1本)—— 記憶の書き込みの行への異議なら memory_repair、判断の行なら work。 */
   const repairChild = (objected: string, type: "work" | "memory_repair" = "memory_repair"): Task => listChildren(db, objected).filter((c) => c.type === type).at(-1)!;
-  /** 決定ログの行に異議を打って triage を閉じ、その異議を材料にした修理 task を返す。 */
+  /** 決定ログの行に異議を打って修理へ渡し、その異議を材料にした修理 task を返す。 */
   const repairOf = (rowId: number, objected: string): Task => {
     raiseObjection(db, rowId, "undo it", at);
-    commitTriage(db, at);
+    handOverAll(db, at);
     return repairChild(objected);
   };
   const entry = (id: number) => listMemoryEntries(db, {}).find((e) => e.id === id)!;
@@ -79,7 +79,7 @@ it("逆操作: 異議された畳みの後継を無効化し、異議された�
   const drop = invalidateMemoryByMetaReview(db, { entry_id: b, reason: "capability" }, "auditor", "worker", at, reviewed.id);
   raiseObjection(db, fold.event_id, "undo it", at);
   raiseObjection(db, drop, "undo it too", at);
-  commitTriage(db, at);
+  handOverAll(db, at);
   const repair = repairChild(reviewed.id);
   const repairer = { taskId: repair.id, agent: "deckhand" };
 
@@ -103,13 +103,13 @@ it("修理 verb は異議された書き込みが触ったエントリ(path_move
   const wrote = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: worker }, "worker", at, objected.id);
   const untouched = knowledge("Untouched");
   const objection = raiseObjection(db, wrote.event_id, "undo it", at);
-  commitTriage(db, at);
+  handOverAll(db, at);
   const repair = repairChild(objected.id);
   // 同じ書き込みの行への異議を材料にした work の修理子(束ねは立てないので手で)—— 対象は memory_repair の修理子にだけ立つ(ADR 0272 決定3)
   const workWriteRepair = registerTask(db, { type: "work", title: "repair", purpose: "p", completion_criteria: "c", parent_id: objected.id, opened_on_event_ids: [objection] }, at, ...HUMAN_WEBUI);
   const later = moveMemoryByMetaReview(db, declared, { entry_id: wrote.entry_id, scope: "charts", path: "build/squash", mover: metaReview }, "worker", at, reviewed.id).entry_id;
   raiseObjection(db, logDecision(db, objected, "squashed", "deckhand", at, "worker"), "undo it", at);
-  commitTriage(db, at);
+  handOverAll(db, at);
   const decisionRepair = repairChild(objected.id, "work");
   const rca = registerTask(db, { type: "review", title: "rca", purpose: "p", completion_criteria: "c", parent_id: objected.id, opened_on_event_ids: [] }, at, ...HUMAN_WEBUI);
 
@@ -148,7 +148,7 @@ it("置き換え: Knowledge は同じ scope / path の新しい本文に record_
   raiseObjection(db, wrote.event_id, "wrong", at);
   raiseObjection(db, defined.event_id, "wrong too", at);
   raiseObjection(db, moved.event_id, "wrong place", at);
-  commitTriage(db, at);
+  handOverAll(db, at);
   const repairs = new Map([[objected.id, repairChild(objected.id)], [reviewed.id, repairChild(reviewed.id)]]);
   const repairer = (objectedId: string) => ({ taskId: repairs.get(objectedId)!.id, agent: "deckhand" });
 
@@ -217,7 +217,7 @@ it("memory meta-review の型つきの判断の行への異議は memory_repair 
   );
   const objections = [raiseObjection(db, row(note), "fold it into the build note", at), raiseObjection(db, moved!.event_id, "move it back", at)];
 
-  commitTriage(db, at);
+  handOverAll(db, at);
 
   const repairs = listChildren(db, review.id).filter((child) => child.type === "memory_repair");
   expect(repairs).toHaveLength(1);
@@ -239,7 +239,7 @@ it("修理子の記憶の verb は運ぶ行の種類で決まる —— 書き�
   raiseObjection(db, first.row(note), "fold it", at);
   raiseObjection(db, second.row({ branch: "tides", scope: "charts" }), "define it", at);
   raiseObjection(db, moved, "move it back", at);
-  commitTriage(db, at);
+  handOverAll(db, at);
 
   const writes = ["invalidate_memory", "restore_memory", "move_memory", "move_memory_branch", "restore_memory_branch", "replace_memory"];
   expect(memoryVerbsOf(db, repairChild(objected.id).id)).toEqual(writes.sort());
@@ -270,7 +270,7 @@ function unionRepair() {
     },
   );
   for (const id of [misplaced.event_id, defined.event_id, row(c), row(k), row(behavior)]) raiseObjection(db, id, "redo it", at);
-  commitTriage(db, at);
+  handOverAll(db, at);
   const repair = repairChild(review.id);
   return { ...b, repair, o, c, k, behavior, misplaced, defined, mover: { activity: "worker_verb" as const, name: "deckhand" } };
 }
@@ -350,7 +350,7 @@ it("片側の verb の射程は広げない —— define_memory / fold_memory /
     knowledge("High tide", "charts", "tides");
   });
   for (const id of [row(named.c), row(named.k), row(named.k2), row(named.b), row(named.b2), row({ branch: "tides", scope: "charts" })]) raiseObjection(db, id, "redo it", at);
-  commitTriage(db, at);
+  handOverAll(db, at);
   const repair = repairChild(review.id);
   const author = { activity: "worker_verb" as const, name: "deckhand" };
   const define = (path: string) => defineMemoryByMetaReview(db, declared, { scope: "charts", path, text: "Tides.", author }, "worker", at, repair.id);
@@ -389,9 +389,9 @@ it("判断の行の修理子の get_current_task は親の判断の行・異議�
   let named = [0, 0];
   const { review, row } = judged(() => (named = [knowledge("Squash"), knowledge("Squash it")]));
   const [first, second] = named.map((id) => row(id));
-  const objection = raiseObjection(db, first!, "fold the two squash notes", at);
+  raiseObjection(db, first!, "fold the two squash notes", at);
   raiseObjection(db, second!, "fold the two squash notes", at);
-  commitTriage(db, at, [], new Map([[first!, { cause: "capability", evidence: "the two notes say the same", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
+  handOverAll(db, at, new Map([[first!, { cause: "capability", evidence: "the two notes say the same", wrong_memory_entries: null }]]));
   const repair = repairChild(review.id);
 
   expect(repair.purpose).toContain(`> left_as_is: memory entry #${named[0]}\n- fold the two squash notes\nboard judged: capability — the two notes say the same`);
@@ -413,7 +413,7 @@ it("判断の行の修理子の define_memory / move_memory_branch は名指さ�
     for (const scope of ["charts", "docks"]) knowledge("High tide", scope, "tides");
   });
   raiseObjection(db, row({ branch: "tides", scope: "charts" }), "define it", at);
-  commitTriage(db, at);
+  handOverAll(db, at);
   const repair = repairChild(review.id);
   const mover = { activity: "worker_verb" as const, name: "deckhand" };
   const define = (scope: string | null) => defineMemoryByMetaReview(db, declared, { scope, path: "tides", text: "Tides.", author: mover }, "worker", at, repair.id);
@@ -436,7 +436,7 @@ it("判断の行が (path, 盤面全体) を名指す修理子は盤面全体の
     for (const scope of ["charts", "docks"]) knowledge("Low tide", scope, "tides");
   });
   raiseObjection(db, row({ branch: "tides", scope: null }), "define it", at);
-  commitTriage(db, at);
+  handOverAll(db, at);
   const repair = repairChild(review.id);
   const mover = { activity: "worker_verb" as const, name: "deckhand" };
 
@@ -453,7 +453,7 @@ it("判断の行の修理子の fold_memory は後継を畳まれるエントリ
   let named = [0, 0];
   const { review, row } = judged(() => (named = [knowledge("Squash"), knowledge("Squash it")]));
   for (const id of named) raiseObjection(db, row(id), "fold them", at);
-  commitTriage(db, at);
+  handOverAll(db, at);
   const repair = repairChild(review.id);
   const general = knowledge("Squash everywhere", null, "build");
   const decision = logDecision(db, repair, "the two say the same", "deckhand", at, "worker");
@@ -494,7 +494,7 @@ it("判断の行の修理子の define_memory の supersedes は別 workspace �
       docks = docksDefinition(db);
     });
     raiseObjection(db, row({ branch: "tides", scope: "charts" }), "define it", at);
-    commitTriage(db, at);
+    handOverAll(db, at);
     expect(() => define(db, repairChild(review.id).id, [docks])).toThrow("branch tides in the whole board is not named by the objected judgment");
     expect(reason(db, docks)).toBeNull();
   }
@@ -507,7 +507,7 @@ it("判断の行の修理子の define_memory の supersedes は別 workspace �
       knowledge("Low tide", "charts", "tides");
     });
     raiseObjection(db, row({ branch: "tides", scope: null }), "define it", at);
-    commitTriage(db, at);
+    handOverAll(db, at);
     invalidateMemoryEntry(db, { entry_id: wide, reason: "environment" }, HUMAN_ACTOR_ID, "webui", at);
     const docks = docksDefinition(db);
     expect(() => define(db, repairChild(review.id).id, [docks])).toThrow(

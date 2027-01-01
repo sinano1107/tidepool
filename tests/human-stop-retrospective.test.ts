@@ -4,12 +4,12 @@ import { appendEvent, listEvents } from "../src/events.js";
 import { approveMemoryProposal, createBehaviorCandidate, humanEntryInput, readMemory, recordBehavior } from "../src/memory.js";
 import { attributeObjections, completeRca, refireRetrospectiveCalls } from "../src/retrospective.js";
 import { answerQuestion, cancelTaskDirectly, getTask, listBoard, listChildren, logDecision, pickupTask, registerTask } from "../src/tasks.js";
-import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import { recordHumanStop } from "../src/watchdog.js";
 import { stampTaskRecord } from "../src/workspace.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import { FakeAttributionClient, FakeBehaviorDraftClient, noRetrospectiveCalls } from "./fakes.js";
-import { HUMAN_WEBUI, QUIET_EXIT, rcaFindings, WORKER_SPAWNED } from "./harness.js";
+import { HUMAN_WEBUI, handOverAll, QUIET_EXIT, rcaFindings, unhandedPairs, WORKER_SPAWNED } from "./harness.js";
 
 const at = new Date("2026-10-25T00:00:00Z");
 function fixture() {
@@ -21,18 +21,17 @@ function fixture() {
   stampTaskRecord(db, task.id, declared("charts"));
   const spawned = appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
   const entry = logDecision(db, task, "deleted the fixtures", "deckhand", at, "worker");
-  const session = startTriage(db, at);
   raiseObjection(db, entry, "keep the fixtures", at);
   const client = new FakeAttributionClient();
   const deps = { ...noRetrospectiveCalls, attributionClient: client, workspace: declared("charts") };
-  return { db, task, spawned, entry, session, client, deps };
+  return { db, task, spawned, entry, client, deps };
 }
 
 it.each(["deleting unrelated files", undefined])("attribution receives the same session's human stop after its last decision (reason: %s)", async (reason) => {
   const b = fixture();
   recordHumanStop(b.db, b.task.id, reason, at, "webui");
 
-  await attributeObjections(b.db, b.deps, b.session.id, () => at);
+  await attributeObjections(b.db, b.deps, unhandedPairs(b.db), () => at);
 
   expect(b.client.calls[0]!.input).toMatchObject({
     human_stop: { reason: reason ?? "not yet answered" },
@@ -48,7 +47,7 @@ it("a stop in a later retry session does not enter the first session's attributi
   appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
   recordHumanStop(b.db, b.task.id, "retry went wrong", at, "webui");
 
-  await attributeObjections(b.db, b.deps, b.session.id, () => at);
+  await attributeObjections(b.db, b.deps, unhandedPairs(b.db), () => at);
 
   expect(b.client.calls[0]!.input).not.toHaveProperty("human_stop");
 });
@@ -63,7 +62,7 @@ it("stop-approved cancel supplies the human stop to attribution and initial draf
   b.client.scriptJudgment(b.entry, { cause: "preference", evidence: "human preference" });
   const drafter = new FakeBehaviorDraftClient();
   const deps = { ...b.deps, behaviorDraftClient: drafter };
-  commitTriage(b.db, at, [], await attributeObjections(b.db, deps, b.session.id, () => at));
+  handOverAll(b.db, at, await attributeObjections(b.db, deps, unhandedPairs(b.db), () => at));
 
   refireRetrospectiveCalls(b.db, deps, () => at);
   await new Promise((resolve) => setImmediate(resolve));
@@ -74,7 +73,7 @@ it("stop-approved cancel supplies the human stop to attribution and initial draf
 it("second-round attribution and drafting resolve the later answer without changing the historical task log", async () => {
   const b = fixture();
   recordHumanStop(b.db, b.task.id, undefined, at, "webui");
-  commitTriage(b.db, at, [], await attributeObjections(b.db, b.deps, b.session.id, () => at));
+  handOverAll(b.db, at, await attributeObjections(b.db, b.deps, unhandedPairs(b.db), () => at));
   const reason = listBoard(b.db).find((q) => q.question_stop_reason_task_id === b.task.id)!;
   answerQuestion(b.db, getTask(b.db, reason.id)!, ["deleting unrelated files"], at, undefined, undefined, undefined, "webui");
   for (const rca of listChildren(b.db, b.task.id).filter((c) => c.type === "review")) {
@@ -98,7 +97,7 @@ it.each(["deleting unrelated files", undefined, null])("memory cases from attrib
   const b = fixture();
   if (reason !== null) recordHumanStop(b.db, b.task.id, reason, at, "webui");
   b.client.scriptJudgment(b.entry, { cause: "preference", evidence: "human preference" });
-  commitTriage(b.db, at, [], await attributeObjections(b.db, b.deps, b.session.id, () => at));
+  handOverAll(b.db, at, await attributeObjections(b.db, b.deps, unhandedPairs(b.db), () => at));
   const attributed = listEvents(b.db, b.task.id).find((e) => e.kind === "objection_attributed")!;
   const candidate = createBehaviorCandidate(b.db, fixtureMemoryWrites(declared), {
     scope: null, path: "build", title: "Keep fixtures", text: "Keep the fixtures.", addressee: "deckhand",

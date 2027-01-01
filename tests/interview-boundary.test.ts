@@ -16,7 +16,7 @@ import { UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js
 import type { WorkspaceDeletionReferences } from "../src/workspace-create.js";
 import { leaks } from "./board-term-check.js";
 import { FakeContainerRuntime, noSkillPings, recordingSpawn, withHealthyUsage } from "./fakes.js";
-import { addSubmodule, api, type BootOptions, bootTidepool, breakCheckoutStaging, callAsTask, checkoutOf, children, claudeWorkerOnBoard, commit, commitWork, completeMetaReviews, driftable, expectPoseReclaimed, failGitCommits, GIT_FIXTURE_TEST_TIMEOUT, git, gitObjectFileCount, HOUR, leaveBaseline, logLine, makeRemoteBackedWorkspace, makeWorkspace, managementMcpClient, mcpClient, object, poseThroughAudit, QUIET_EXIT, questions, readFollowingNext, registerQuestion, routingMaterialViaWebui, runNow, STAGING_FAILURES, servedQuarantineQuestion, sessionId, shimGit, startFirstMetaReviewViaWebui, submoduleSource, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
+import { addSubmodule, api, type BootOptions, bootTidepool, breakCheckoutStaging, callAsTask, checkoutOf, children, claudeWorkerOnBoard, commitWork, completeMetaReviews, driftable, expectPoseReclaimed, failGitCommits, GIT_FIXTURE_TEST_TIMEOUT, git, gitObjectFileCount, HOUR, handOverForRcas, leaveBaseline, logLine, makeRemoteBackedWorkspace, makeWorkspace, managementMcpClient, mcpClient, object, poseThroughAudit, QUIET_EXIT, questions, readFollowingNext, registerQuestion, routingMaterialViaWebui, runNow, STAGING_FAILURES, servedQuarantineQuestion, sessionId, shimGit, startFirstMetaReviewViaWebui, submoduleSource, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -800,9 +800,8 @@ it("面接室の quarantine が開いている間、root 配下の監査と root
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
   await queueRoutingReviewAhead();
   const { audit_id } = JSON.parse((await callAsTask(t, root.id, "pose_probe", POSE)).content[0].text);
-  await api(t.baseUrl, "POST", "/api/triage/start");
   await object(t, taskDecisionLog(t.db, root.id)[0]!.id, "the probe names the answer");
-  const { self, auditor } = await commit(t, root.id, INTERVIEW.title);
+  const { self, auditor } = await handOverForRcas(t, root.id, INTERVIEW.title);
   const reviews = [audit_id, self.id, auditor.id];
   registerQuarantine(t.db, "workspace", root.id, "the interview room broke", t.clock.now());
   t.worker.exit(root.id);

@@ -22,7 +22,7 @@ const LANDING_RESULT_COPY = {
 const SESSION_CUT_COPY = {
   human: '人間が停止', usage_limit: '使用量の上限', resource: '必要な資源の不足', provider_refusal: 'Provider の拒否', failure: '失敗',
 } satisfies Record<TpEntryOf<'session_ended'>['by'], string>;
-const OBJECTION_STATUS_COPY = { awaiting_commit: 'コミット待ち', handed_to_repair: '修理へ渡し済み', no_repair: '修理なし' } satisfies Record<import('../src/wire-contract').ObjectionStatus, string>;
+const OBJECTION_STATUS_COPY = { awaiting_hand_over: '修理へ渡す前', handed_to_repair: '修理へ渡し済み', no_repair: '修理なし' } satisfies Record<import('../src/wire-contract').ObjectionStatus, string>;
 const OPERATIONS_MISSING_COPY = {
   not_yet: '操作は session が終わると読めます', no_list: '操作の一覧がありません', unreadable: '操作の記録を読み取れません',
 } satisfies Record<Extract<TpConversation['sessions'][number]['operations'], { missing: unknown }>['missing'], string>;
@@ -225,7 +225,7 @@ function TpEntryRow({ entry, amended, kindLabel, onPress, onOpenMemoryEntry, sty
 }) {
   const { LogEntry } = window.TidepoolDesignSystem_8a0ead;
   const objectionsOf = (pending: boolean) => ('objections' in entry
-    ? objectionBadge(entry.objections.filter(({ status }) => (status === 'awaiting_commit') === pending).map(({ status, comment }) => `${OBJECTION_STATUS_COPY[status]} · ${comment}`))
+    ? objectionBadge(entry.objections.filter(({ status }) => (status === 'awaiting_hand_over') === pending).map(({ status, comment }) => `${OBJECTION_STATUS_COPY[status]} · ${comment}`))
     : undefined);
   const hint = tpEntryHint(entry);
   return (
@@ -431,6 +431,10 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
   const [shown, setShown] = React.useState<{ conversation: TpConversation; blocks: TpConversationBlock[]; amended: ReadonlyMap<number, number[]>; line: number | undefined; unread: ReadonlySet<number> } | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [pressed, setPressed] = React.useState<number | null>(null);
+  const [handingOver, setHandingOver] = React.useState(false);
+  // 別の画面か期限が渡している間に押した —— 盤面は判事の答えを待つまで、渡す前のまま出す
+  const [handedElsewhere, setHandedElsewhere] = React.useState(false);
+  const [handOverRefusal, setHandOverRefusal] = React.useState<string | null>(null);
 
   const load = () => api('GET /api/conversations/:id', { params: { id: rootId } })
     .then((conversation) => {
@@ -486,13 +490,31 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
   }, [shown, pressed]);
 
   const conversation = shown?.conversation;
+  const waiting = conversation?.entries.reduce((n, entry) => n + ('objections' in entry ? entry.objections.filter(({ status }) => status === 'awaiting_hand_over').length : 0), 0) ?? 0;
+  /** ADR 0552 決定13: 書きためた異議をまとめて渡す。盤面は判事の答えを待つので、しばらく掛かる。 */
+  const handOver = async () => {
+    setHandingOver(true);
+    setHandOverRefusal(null);
+    setHandedElsewhere(false);
+    try {
+      const { handed } = await api('POST /api/conversations/:id/hand-over', { params: { id: rootId } });
+      setHandedElsewhere(handed === 0);
+    } catch (err) {
+      setHandOverRefusal(String((err as Error).message || err));
+    }
+    await load();
+    setHandingOver(false);
+  };
   const pressedEntry = conversation?.entries.find(({ id }) => id === pressed);
   const taskTitle = (id: string) => conversation?.tasks.find((task) => task.id === id)?.title;
 
   /** 別の記録へ飛ぶリンク。行の押下面の外に置く(#1090)。 */
-  const recordLink = (id: number, text: string) => (
-    <button key={id} type="button" style={{ ...tpLinkButton, display: 'block', padding: '4px 12px', margin: '-6px 0 8px', fontSize: 'var(--text-sm)' }} onClick={() => {
+  const recordLink = (id: number, text: string, key: React.Key = id) => (
+    <button key={key} type="button" style={{ ...tpLinkButton, display: 'block', padding: '4px 12px', margin: '-6px 0 8px', fontSize: 'var(--text-sm)' }} onClick={() => {
       const record = scroller.current?.querySelector(`[data-record="${id}"]`);
+      // 決定が基づかない判明は畳みの中にある
+      const fold = record?.closest('details');
+      if (fold) fold.open = true;
       record?.scrollIntoView({ block: 'start' });
       record?.querySelector<HTMLElement>('[role="button"]')?.focus({ preventScroll: true });
     }}>{text}</button>
@@ -504,6 +526,8 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
       </div>
       {shown!.amended.get(entry.id)?.map((id, i, { length }) => recordLink(id, `改めた決定${length > 1 ? ` ${i + 1} ` : ''}へ ↓`))}
       {entry.kind === 'decision' && entry.amends !== undefined && shown!.amended.has(entry.amends) && recordLink(entry.amends, '元の決定へ ↑')}
+      {'objections' in entry && entry.objections.flatMap(({ id, comment, answers }) => answers.map((answer, i) => recordLink(answer,
+        `${entry.objections.length > 1 ? `「${comment.length > 16 ? `${comment.slice(0, 16)}…` : comment}」` : '異議'}への答え${answers.length > 1 ? ` ${i + 1} ` : ''}へ ↓`, `${id}-${answer}`)))}
     </React.Fragment>
   );
   const card = (entry: TpConversationEntry) =>
@@ -605,6 +629,13 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
             {shown?.blocks.map(blockRow)}
           </div>
         </div>
+        {(waiting > 0 || handOverRefusal) && (
+          <footer style={{ padding: '10px 12px', borderTop: '1px solid var(--border-hairline)' }}>
+            {handedElsewhere && <div style={{ ...tpSecondary, margin: '0 0 8px' }}>すでに修理へ渡しているところです</div>}
+            {handOverRefusal && <div style={{ marginBottom: 8 }}><TpRefusal text={handOverRefusal} /></div>}
+            <Button variant="primary" size="lg" full disabled={handingOver || waiting === 0} onClick={handOver}>{handingOver ? '修理へ渡しています' : `修理へ渡す(${waiting}件)`}</Button>
+          </footer>
+        )}
       </div>
       {pressedEntry && (
         <TpEntryPanel key={pressedEntry.id} entry={pressedEntry} amended={shown!.amended.has(pressedEntry.id)} draft={drafts[pressedEntry.id] ?? ''}
@@ -612,6 +643,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
           onClose={() => setPressed(null)}
           onObjected={() => {
             onObjected(pressedEntry);
+            setHandedElsewhere(false);
             setPressed(null);
             load();
           }} />

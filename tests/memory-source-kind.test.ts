@@ -23,10 +23,10 @@ import {
 } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
 import { answerQuestion, escalateTask, getTask, listChildren, logDecision, registerTask, type Task } from "../src/tasks.js";
-import { commitTriage, raiseObjection } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import { taskCheckoutCommit } from "../src/workspace.js";
 import { declared, FIXTURE_COMMIT_OID, fixtureMemoryWrites } from "./declared.js";
-import { approveCandidateForTest, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, markPickedUp, tempDirSync } from "./harness.js";
+import { approveCandidateForTest, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, handOverAll, makeRemoteBackedWorkspace, makeWorkspace, markPickedUp, tempDirSync } from "./harness.js";
 
 /** 出所の種別は誰が保証しているかの3値(issue #4065 / ADR 0449 決定2)のドメイン層。worker MCP の写像は tests/mcp-memory-pull.test.ts と
  *  tests/mcp-record-knowledge.test.ts が言う。 */
@@ -306,7 +306,7 @@ it("記憶の修理子の置き換えも書き手の系譜で決まる —— �
   const repaired = (writer: Task, event_id: number) => {
     const wrote = write(writer, { commit: "0a46a46" });
     raiseObjection(db, taskDecisionLog(db, writer.id)[0]!.id, "the gauge does not lag", at);
-    commitTriage(db, at);
+    handOverAll(db, at);
     const repair = listChildren(db, writer.id).find((c) => c.type === "memory_repair")!;
     return repairReplace(db, fixtureMemoryWrites(declared), { taskId: repair.id, agent: "deckhand" }, { entry_id: wrote, title: "Tide gauge timing", text: "On time.", source: { event_id } }, at).entry_id;
   };

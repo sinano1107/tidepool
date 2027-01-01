@@ -84,7 +84,7 @@ test("拒否を持つ着地 question が merge の段に入り直して回答不
   await objectInConversation(page, page.getByRole("button", { name: "the objected branch" }), "異議を打たれる判断", "この判断のまま着地させたくない");
   await page.getByRole("button", { name: "Merge decisions" }).click();
 
-  await expect(page.getByText("1 landing question not yet answerable — objections await commit")).toBeVisible();
+  await expect(page.getByText("1 landing question not yet answerable — objections not handed over to repair yet")).toBeVisible();
   await expect(page.getByRole("button", { name: /^merge/ })).toHaveCount(0);
   await expect(page.getByTestId(`landing-refusal-${question.id}`)).toContainText(question.id);
   await expect(page.getByTestId(`landing-refusal-${question.id}`).getByRole("alert")).toHaveText(error);
