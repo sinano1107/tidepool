@@ -1,6 +1,6 @@
 # 塞ぐ根の告知は子を数えない —— どの子がなぜ走らないかは、行と子の詳細が毎回導いて言う
 
-**Status 追記: 決定1・2 の告知は無くなる —— 閉じた根に残った仕事は question が言い、打ち切りは残った task を cancel する([ADR 0555](0555-work-left-under-a-root-whose-pr-was-closed-is-asked-about-once-and-goes-on-in-a-new-pr-or-is-dropped.md) 決定1・5、2027-01-01、issue #5694)。**
+**Status 追記: 決定1・2 の告知は無くなる —— 閉じた根に残った仕事は question が言い、打ち切りは残った task を cancel する([ADR 0555](0555-work-left-under-a-root-whose-pr-was-closed-is-asked-about-and-goes-on-in-a-new-pr-or-is-dropped.md) 決定1・5、2027-01-01、issue #5694)。**
 
 **Status 追記: 決定4 の「行の理由を足すのは塞ぐ根だけ」は終わり、塞ぐ根の理由は専用の欄から「待っている相手の一覧」へ移る。決定3 の「資源単位の停止と重なる行でも、塞ぐ根の理由は出す」は、全部並べる形で保つ([ADR 0543](0543-a-row-the-pickup-passes-over-always-says-why-in-one-list-of-what-it-waits-for.md)、2026-12-28、issue #398)。**
 

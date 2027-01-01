@@ -1,5 +1,7 @@
 # 盤面は委任された issue に「誰が・何を」の label を付け、記録から導き直して揃える —— label は写しで、読み返さない
 
+**Status 追記: 決定6 の「PR が merge されずに閉じた」で label を外すのは、残った仕事を問う question が開いていない時になる —— 開いている間は次に動くのが人間なので、根の issue と、その根が運ぶ子の issue に `human · answer` を出す([ADR 0555](0555-work-left-under-a-root-whose-pr-was-closed-is-asked-about-and-goes-on-in-a-new-pr-or-is-dropped.md) 帰結、2027-01-01、issue #5694)。**
+
 2026-12-28 の grilling(issue #5037)で決定。issue を盤面に委任しても、PR が開くまで GitHub の issue には何も出ない。別の session や人には手つかずに見え、
 誰が動いているか、いつ人間の番になるかは WebUI でしか分からない。着地の流れの調査と実測、spec が決める細部は #5037 のコメントに置く。
 

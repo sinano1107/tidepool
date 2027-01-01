@@ -1,5 +1,7 @@
 # 無人 merge は PR をキューに残す理由を必ず持ち、10分続いた失敗は壊れたものの単位で人間に問い、直れば盤面が閉じる
 
+**Status 追記: 決定5 の「この根の着地を終える」は「打ち切る」(`drop this work`)になり、根の下の未決着の task を一緒に cancel する([ADR 0555](0555-work-left-under-a-root-whose-pr-was-closed-is-asked-about-and-goes-on-in-a-new-pr-or-is-dropped.md) 決定5、2027-01-01、issue #5694)。**
+
 **Status 追記: 決定3 の GitHub の側の question は、issue の読み・registry・workspace の fetch の失敗と repo ごとに1枚へまとまる。退けた形「pickup の issue の読みと question を1枚にまとめる」の理由は、計測を用途ごとに分けたままにするので当たらない。計測は共有の module に移り、昇格失敗 question の印は無人 merge と収束のどちらが立てたかを分ける([ADR 0553](0553-when-the-board-got-no-answer-from-a-remote-it-keeps-trying-and-closes-its-own-question-and-only-a-known-fault-waits-for-a-human.md) 決定7〜9、2026-12-31、issue #2727)。**
 
 **Status 追記: 決定5 の理由「断念はキューの行を外さず、断念した PR が次の tick で merge される」は、#5635 で無くなる —— 断念した根の PR は merge question に倒れる([ADR 0225](0225-abandon-promotion-gives-up-the-content-of-that-moment-and-a-later-change-re-asks.md) の Status 追記)。選択肢を2つにする決定は変えない(2026-12-30、issue #5635)。**

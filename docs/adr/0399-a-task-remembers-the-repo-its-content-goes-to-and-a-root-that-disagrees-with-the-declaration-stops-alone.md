@@ -1,6 +1,6 @@
 # task は自分の中身が向かう repo を覚え、根を指す記録は根の id で持ち、食い違った根だけを止める
 
-**Status 追記: 決定6 の「この根の着地を終える」は「打ち切る」(`drop this work`)になり、根の下の未決着の task を一緒に cancel する。「終えた根の下には子を足さない」も変わる —— 後から異議で修理が登録されれば、続けるか打ち切るかを問い、新しい PR を開けば根は再開する([ADR 0555](0555-work-left-under-a-root-whose-pr-was-closed-is-asked-about-once-and-goes-on-in-a-new-pr-or-is-dropped.md) 決定5〜7、2027-01-01、issue #5694)。**
+**Status 追記: 決定6 の「この根の着地を終える」は「打ち切る」(`drop this work`)になり、根の下の未決着の task を一緒に cancel する。「終えた根の下には子を足さない」も変わる —— 後から異議で修理が登録されれば、続けるか打ち切るかを問い、新しい PR を開けば根は再開する([ADR 0555](0555-work-left-under-a-root-whose-pr-was-closed-is-asked-about-and-goes-on-in-a-new-pr-or-is-dropped.md) 決定5〜7、2027-01-01、issue #5694)。**
 
 **Status 追記: 決定5 の食い違いの question は、食い違いで立ったことを構造で記録し、根ごとに開いている間は中身が変わっても2問目を立てない([ADR 0456](0456-a-questions-purpose-reads-the-same-for-every-reader-and-the-interview-text-only-humans-see-is-shown-where-a-human-reads-the-question.md) 決定3、2026-12-05、issue #4224)。**
 

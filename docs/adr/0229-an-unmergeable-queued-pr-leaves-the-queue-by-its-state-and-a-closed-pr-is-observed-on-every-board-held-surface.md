@@ -1,6 +1,6 @@
 # 無人 merge で merge できない PR は状態で分けてキューから外し、閉じた PR は盤面が決裁を持つ面すべてで観測する
 
-**Status 追記: 決定3 の「閉じた PR への question は立てない」は、閉じた判断を問い返さないことに狭まる —— 根の下に未決着の task か PR に入っていない内容が残れば、それをどうするかを問う。reopen だけで盤面の決裁に戻さないことは変わらない([ADR 0555](0555-work-left-under-a-root-whose-pr-was-closed-is-asked-about-once-and-goes-on-in-a-new-pr-or-is-dropped.md) 決定1・8、2027-01-01、issue #5694)。**
+**Status 追記: 決定3 の「閉じた PR への question は立てない」は、閉じた判断を問い返さないことに狭まる —— 根の下に未決着の task か PR に入っていない内容が残れば、それをどうするかを問う。reopen だけで盤面の決裁に戻さないことは変わらない([ADR 0555](0555-work-left-under-a-root-whose-pr-was-closed-is-asked-about-and-goes-on-in-a-new-pr-or-is-dropped.md) 決定1・8、2027-01-01、issue #5694)。**
 
 **Status 追記: 決定3 の閉じた PR は、根の下に未決着の task が残る間だけ、10分ごとの走査が merge されたかを読む。reopen されてもキューへ戻さないことは変わらない —— `OPEN` の読みは何も刻まない([ADR 0265](0265-a-prs-outcome-is-recorded-on-the-root-that-opened-it-and-every-reader-goes-through-one-predicate.md) 決定6 の Status 追記、2026-12-30、issue #2122)。**
 

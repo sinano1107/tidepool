@@ -27,6 +27,7 @@
 
 - ADR 0265 が退けた「閉じた根の付帯子を question で問う」を採る。退けた理由の「判断は reopen + merge か cancel に残る」が、完了した内容では成り立たない。閉じた時の告知(判断行)は question に置き換わる。
 - 正常に着地した task への異議と修理は変わらない。
+- issue の状態の label は、question が開いている間 `human · answer` を出す。閉じた PR で外すだけだと、人間の番なのに label が無い。
 - 答えない question は triage に残り続ける。頻度がまれなので受け入れる。
 - merge された根の下に残った子を、登録者によらず人間が直接 cancel できるようにすることは、別の issue に分ける。
 - cancel した task を戻せないのは cancel 全体の性質で、ここでは変えない。

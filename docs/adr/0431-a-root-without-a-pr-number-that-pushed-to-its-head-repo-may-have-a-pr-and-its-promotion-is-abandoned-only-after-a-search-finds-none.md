@@ -1,5 +1,7 @@
 # PR 番号の無い根でも出元 repo へ push していれば PR を持ちうるものとして扱い、その昇格の断念は探して PR が無いと確かめたときだけ受ける
 
+**Status 追記: 決定1・4 の「この根の着地を終える」は「打ち切る」(`drop this work`)になり、根の下の未決着の task を一緒に cancel する([ADR 0555](0555-work-left-under-a-root-whose-pr-was-closed-is-asked-about-and-goes-on-in-a-new-pr-or-is-dropped.md) 決定5、2027-01-01、issue #5694)。**
+
 2026-11-27 の triage と grilling(issue #3887)で決定。
 
 PR 昇格失敗の question は、断念を出すかを根の PR 番号の記録で決めていた。盤面は PR を作ってから番号を記録するので、その間に
