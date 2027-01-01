@@ -122,6 +122,7 @@ import {
   type CancelDefaults,
   CHILD_TAKES_NO_WORKSPACE,
   type ChildSpec,
+  CONTINUE_OPTION,
   cancelRcasByAnswer,
   cancelTaskDirectly,
   catchUpPairOf,
@@ -137,6 +138,7 @@ import {
   editTask,
   expandIssue,
   finishTask,
+  forgetPrNumber,
   getTask,
   HELD_CHECKOUT_ANSWERS,
   hasStartedWork,
@@ -1788,8 +1790,8 @@ function humanWorkGate(db: Db, taskId: string, verb: keyof typeof HUMAN_WORK_GAT
 const BLOCKING_ROOT_REFUSAL: Record<BlockingRoot["kind"], (root: BlockingRoot) => string> = {
   pr_closed: ({ task_id, pr_number }) =>
     `cannot start work: this task's work returns to the branch of task ${task_id}, whose PR #${pr_number} was closed outside the board, so it would not land. ` +
-    "To go on, reopen the PR on GitHub and merge it. The board checks the PR about every ten minutes, so this task can stay blocked for that long after the merge; " +
-    "start work again once the board has seen the merge. To stop, cancel this task.",
+    `Answer the board's question about the work left under that PR: after \`${CONTINUE_OPTION}\` you can start this task, and \`${DROP_OPTION}\` cancels it with the rest. ` +
+    "To stop only this task, cancel it.",
   landing_dropped: (root) =>
     `cannot start work: this task's work returns to the branch of task ${root.task_id}, which a human dropped with ${leftOnGitHub(root)} left as it was, so it would not land. ` +
     "Cancel this task; register the work again if it is still wanted.",
@@ -2198,6 +2200,7 @@ export async function submitAnswer(
   // 提案は段を id で持つ。修正値・書き込みは名前で喋るので、いまの名前に引いた形で読む(issue #1436)
   const kind = questionKindOf(task);
   const dropping = kind.kind === "pr_promotion_retry" && answers[0] === DROP_OPTION;
+  const continuing = kind.kind === "pr_promotion_retry" && answers[0] === CONTINUE_OPTION;
   if (stopApproval !== undefined && !dropping) throw new DomainError(`only the answer "${DROP_OPTION}" takes a stop approval`);
   if (kind.kind === "kept_work") {
     // ADR 0485 決定2: 盤面が checkout を持つ間の答えは question を閉じない —— 理由の comment も修正値も受けない(黙って捨てない)
@@ -2289,21 +2292,26 @@ export async function submitAnswer(
             throw new QuestionClosedError();
           });
           notice = verdict?.notice;
-        } else if (dropping) {
+        } else if (dropping || continuing) {
           const root = kind.task_id;
-          // ADR 0555 決定3: 残った task の cancel は戻せないので、merge されていないと読めてから受ける。ここから回答の commit まで await を挟まない
-          if (await deps.landing.observeMergeBeforeDrop(task)) {
+          // ADR 0555 決定3: 残った task の cancel は戻せず、merge された根に2つ目の PR は要らないので、merge されていないと読めてから受ける。ここから回答の commit まで
+          // await を挟まない
+          if (await deps.landing.observeMergeBeforeAnswer(task, { continuing })) {
             return {
               ...presentAnswered(deps, task),
-              notice: `PR #${getTask(deps.db, root)!.pr_number} is already merged, so this work was not dropped and nothing was cancelled. The board closed this question; what is left lands on its own.`,
+              notice: `PR #${getTask(deps.db, root)!.pr_number} is already merged, so ${continuing ? "the board opens no new PR" : "this work was not dropped and nothing was cancelled"}. The board closed this question; what is left lands on its own.`,
             };
           }
           if (getTask(deps.db, task.id)!.status !== "todo") throw new QuestionClosedError();
           // 無人 merge の tick は await をまたいで処理中の印を持つ。印がある間に終えると、キューの行の取り下げ(ADR 0399 決定6)が執行中の merge と競る
           const refusal = inFlightRefusalOf(deps.db, deps.landing, [root]);
           if (refusal) throw new DomainError(refusal);
-          // ADR 0555 決定5 / ADR 0399 決定6: 根の下の未決着の task の cancel と、キューの行と開いた着地の question の後始末は、回答と同じ transaction で
-          withAnswer = (questionId, stopped) => {
+          // 回答と同じ transaction で: 続けるなら、前の PR の記録を終わらせて PR を持たない根に戻す(ADR 0555 決定3)。打ち切るなら、根の下の未決着の task の cancel と、
+          // キューの行と開いた着地の question の後始末(ADR 0555 決定5 / ADR 0399 決定6)
+          withAnswer = continuing ? (questionId) => {
+            rootRecord = { root, payload: { kind: "landing_continued", question_id: questionId, pr_number: getTask(deps.db, root)!.pr_number! } };
+            forgetPrNumber(deps.db, root);
+          } : (questionId, stopped) => {
             dropUnsettledUnder(deps.db, root, questionId, now(), origin, stopped);
             const closed = retireLandingDecisions(deps.db, root, now(), { answering: questionId });
             rootRecord = { root, payload: { ...landingDeclined(questionId, kind), closed_question_ids: closed, dropped: true } };
@@ -2907,6 +2915,16 @@ export async function submitAnswer(
           deps.db,
           answered,
           `PR promotion abandoned for task ${kind.task_id} — this content stays on its task branch; a change from the content this question asked about asks again`,
+          HUMAN_ACTOR_ID,
+          now(),
+          origin,
+        );
+      }
+      if (rootRecord?.payload.kind === "landing_continued") {
+        logDecision(
+          deps.db,
+          answered,
+          `Task ${rootRecord.root} goes on after its PR #${rootRecord.payload.pr_number} was closed — the tasks left under it can start, and once they have settled all of its work goes into one open PR that a human decides to merge`,
           HUMAN_ACTOR_ID,
           now(),
           origin,

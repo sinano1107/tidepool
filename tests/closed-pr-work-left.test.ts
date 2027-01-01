@@ -25,6 +25,7 @@ afterEach(async () => {
   t = undefined;
 });
 
+const CONTINUE = "continue in a new PR";
 const DROP = "drop this work";
 type Pr = Pick<Awaited<ReturnType<typeof askedPr>>, "db" | "clock" | "workspace" | "github" | "landing" | "work">;
 
@@ -52,7 +53,7 @@ async function finishedAfterClose(name: string) {
 it.each([
   ["残りの task を cancel した", true],
   ["残りが無い", false],
-])("閉じた後に完了した task の内容が残れば(%s)、その task を名指す question が、選択肢「打ち切る」だけで推奨なしに1つ開く", async (_, withRest) => {
+])("閉じた後に完了した task の内容が残れば(%s)、その task を名指す question が、選択肢「新しい PR で続ける」と「打ち切る」で推奨なしに1つ開く", async (_, withRest) => {
   const c = await closedPr(`left-finished-${withRest}`);
   const rest = withRest ? attachUnsettledChild(c.db, c.clock, c.work.id) : undefined;
   await completeThroughTaskCheckout(c.db, c.clock, c.workspace, c.child, "repair.txt", "fixed\n");
@@ -64,10 +65,10 @@ it.each([
   const questions = promotionFailures(c.db, c.work.id);
   expect(questions).toHaveLength(1);
   const [question] = questions;
-  expect(question).toMatchObject({ status: "todo", question_pr_promotion_pr_closed: 1, question_items: [{ options: [DROP] }] });
+  expect(question).toMatchObject({ status: "todo", question_pr_promotion_pr_closed: 1, question_items: [{ options: [CONTINUE, DROP] }] });
   expect(question!.question_items![0]!.recommendation).toBeUndefined();
   expect(question!.purpose).toContain(`Finished, but not in the PR: "repair" (task ${c.child.id}).`);
-  expect(question!.purpose).toContain("reopen the PR on GitHub and merge it");
+  expect(question!.purpose).toContain(`To go on, answer \`${CONTINUE}\``);
   expect(question!.purpose).not.toContain("Not finished");
   expect(landingState(c.db, getTask(c.db, c.work.id)!)).toBe("close_observed");
 });

@@ -6,7 +6,7 @@ import { issueStateLabels } from "../src/issue-state-labels.js";
 import { landingDeclined, writePrOutcome } from "../src/landing.js";
 import { registerQuarantine } from "../src/quarantine.js";
 import { type QuestionKind, questionKindOf } from "../src/question-kind.js";
-import { cancelTaskDirectly, declarePremiseBreach, getTask, listBoard, listChildren, pickupTask, placeInAnotherWorkspace, recordPrOpened, registerCiRepair, registerFailureQuestion, registerResolver, registerTask, settleQuestionAsObserved, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, declarePremiseBreach, forgetPrNumber, getTask, listBoard, listChildren, pickupTask, placeInAnotherWorkspace, recordPrOpened, registerCiRepair, registerFailureQuestion, registerResolver, registerTask, settleQuestionAsObserved, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { type FakeClock, fakeHead } from "./fakes.js";
 import { answerQuestionViaWebui, completeOnTaskBranch, decomposedChild, decomposeTaskViaWorker, fileRepair, HUMAN_WEBUI, markPickedUp, settleReview } from "./harness.js";
@@ -520,6 +520,23 @@ it("閉じた PR の根に残った仕事を問う question が開いている�
 
   settleQuestionAsObserved(db, question.id, { kind: "closed_pr_nothing_left" }, clock.now());
   expect([labelsOf(db), labelsOf(db, 8)]).toEqual([[], []]);
+});
+
+it("閉じた PR の根を続けると答えれば、根の issue と、根が運ぶ終わった子の issue は、閉じた PR で外れずに順番待ちになる(ADR 0555)", async () => {
+  const { db, clock } = await openBoard();
+  const root = issueTask(db, clock);
+  markPickedUp(db, root.id, clock.now());
+  const child = issueChild(db, clock, root, 8);
+  finish(db, clock, child);
+  start(db, clock, root);
+  landable(db, clock, root);
+  openPr(db, clock, root, "escalate");
+  writePrOutcome(db, root.id, { kind: "pr_close_observed", pr_number: 11 }, clock.now());
+  appendEvent(db, { taskId: root.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "landing_continued", question_id: "q", pr_number: 11 }, at: clock.now() });
+  forgetPrNumber(db, root.id);
+  for (const { id, question_pending_merge_pr } of listBoard(db)) if (question_pending_merge_pr !== null) settleQuestionAsObserved(db, id, null, clock.now());
+
+  expect([labelsOf(db), labelsOf(db, 8)]).toEqual([["🌊 in the pool"], ["🌊 in the pool"]]);
 });
 
 it("承認を待っていて task がまだ無い子の issue は対象にならず、分解した task の issue が human · answer になる", async () => {

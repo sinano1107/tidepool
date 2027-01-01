@@ -1099,6 +1099,14 @@ export function localLandingExecutedSql(taskRef: string): string {
  *  (`nothing_to_land`)、削除の扉が着地を終えた task(`landing_ended_workspace_deleted`、ADR 0421 決定2)。`landingEndedSql` だけが読む。 */
 const LANDING_ENDED_KINDS_SQL = "('landing_finished', 'nothing_to_land', 'landing_ended_workspace_deleted')";
 
+/** 人間が閉じた PR の根を続けると答えた最新の event の id(ADR 0555 決定3)の SQL 式、無ければ 0 —— これより前の PR の記録は、今の着地のことを言わない。 */
+export function landingContinuedAtSql(taskRef: string): string {
+  return `COALESCE((SELECT MAX(continued.id) FROM events continued WHERE continued.task_id = ${taskRef} AND continued.kind = 'landing_continued'), 0)`;
+}
+
+/** `landingContinuedAtSql` の1件の読み。 */
+export const landingContinuedAt = (db: Db, taskId: string): number => latestEventOfTask(db, taskId, "landing_continued")?.id ?? 0;
+
 /** 人間が打ち切った根(ADR 0555 決定5)の SQL 述語 —— 昇格の断念も同じ kind に刻むので、`dropped` で見分ける。 */
 function landingDroppedSql(taskRef: string): string {
   return `EXISTS (SELECT 1 FROM events dropped WHERE dropped.task_id = ${taskRef} AND dropped.kind = 'landing_declined' AND json_extract(dropped.payload, '$.dropped') = 1)`;
@@ -1138,7 +1146,7 @@ export function landingOver(db: Db, taskId: string): boolean {
 /** 完了タスクが一度着地した(PR を開いた、ローカル着地が人間の手にあるか執行した、着地が終わった)SQL 述語。
  *  workspace の削除の扉が数える線はこれを読む。 */
 function taskHasLandedSql(taskRef: string): string {
-  return `(EXISTS (SELECT 1 FROM events WHERE task_id = ${taskRef} AND kind = 'pr_opened')
+  return `(EXISTS (SELECT 1 FROM events WHERE task_id = ${taskRef} AND kind = 'pr_opened' AND id > ${landingContinuedAtSql(taskRef)})
            OR ${landingEndedSql(taskRef)}
            OR ${localLandingOpenOrExecutedSql(taskRef)})`;
 }
@@ -4324,6 +4332,9 @@ export const PR_PROMOTION_FAILURE_OPTIONS = ["retry", "abandon promotion"] as co
  *  cancel し(`dropUnsettledUnder`)、根の着地を終え、PR は記録の repo に残す。 */
 export const DROP_OPTION = "drop this work";
 
+/** ADR 0555 決定2・3: 閉じた PR に残った仕事を問う question の、続ける答え —— 残った task が走り、決着したら根の内容全部を新しい PR で届ける。 */
+export const CONTINUE_OPTION = "continue in a new PR";
+
 /** ADR 0394 決定2 / ADR 0462 決定3: 外の部分が変わったときや未提示の参照があるときは、開いた question を観測で閉じて立て直す。 */
 export function registerMergeQuestion(
   db: Db,
@@ -4452,8 +4463,13 @@ export function recordPrNumber(db: Db, taskId: string, prNumber: number): void {
   db.prepare("UPDATE tasks SET pr_number = ? WHERE id = ?").run(prNumber, taskId);
 }
 
+/** ADR 0555 決定3: 続けると答えた根は、次の PR を記録するまで PR を持たない根に戻る。`landing_continued` と同じ transaction で呼ぶ。 */
+export function forgetPrNumber(db: Db, taskId: string): void {
+  db.prepare("UPDATE tasks SET pr_number = NULL WHERE id = ?").run(taskId);
+}
+
 /** Records that convergence opened a PR for a root, or found one already open
- *  on its head (ADR 0241): pr_number is set once, paired with a pr_opened
+ *  on its head (ADR 0241): pr_number is set once per PR, paired with a pr_opened
  *  event — the invariant lives here, per ADR 0002. The merge dial then decides
  *  what happens next: `escalate` always asks a human before merging, via a
  *  merge-decision question whose "merge" answer submitAnswer gates on a
@@ -4480,7 +4496,7 @@ export function recordPrOpened(
   mergePathReview?: HumanMergePathReview,
   referenceWarning?: () => MergeReferenceWarning | undefined,
 ): void {
-  const landing = landingSurface(isProtected, isHumanAssigned(task), authority?.merge, task.risk_flag, mergePathReview !== undefined);
+  const landing = landingSurface(isProtected, isHumanAssigned(task), authority?.merge, task.risk_flag, mergePathReview !== undefined, false, landingContinuedAt(db, task.id) > 0);
   const warning = landing.surface === "merge_question" ? referenceWarning?.() : undefined;
   db.transaction(() => {
     recordPrNumber(db, task.id, prNumber);
@@ -4510,6 +4526,9 @@ export function recordPrOpened(
               `"${task.title}" completed and opened PR #${prNumber}, but carries risk — ` +
               `auto_if_ci_green never auto-merges a risky task. Merge it now?`,
             human_merge_paths: `"${task.title}" completed and opened PR #${prNumber}. Merge it now, or hold?`,
+            continued:
+              `An earlier PR of "${task.title}" was closed outside the board, and a human chose to go on. PR #${prNumber} is open with all of its work — ` +
+              "auto_if_ci_green never auto-merges a PR that goes on after a close. Merge it now, or hold?",
           }[landing.reason],
         );
         break;
@@ -4527,7 +4546,7 @@ export function recordPrOpened(
  *  (ADR 0079 決定1): 盤面の merge question / 無人 merge キュー / 盤面の外(`external` の
  *  PR 面)。question 面へ倒れる理由(保護・人間の根・ダイヤル・risk・人間が merge する path、ADR 0395 決定4)にかかわらず面は1つで、違うのは
  *  question 本文に書く理由だけなので `reason` で返す。昇格の断念(`abandoned`)が効いている根は、`auto_if_ci_green` でも問う(ADR 0225 の Status 追記)——
- *  ほかのダイヤルは自分の行き先のまま。PR を開く時点の呼び手は断念を渡さない —— 開くのは `retry` の結果で、その記録までは古い断念が効いて見える。
+ *  ほかのダイヤルは自分の行き先のまま。閉じた PR から続けた根(`continued`)も同じ(ADR 0555 決定4)。PR を開く時点の呼び手は断念を渡さない —— 開くのは `retry` の結果で、その記録までは古い断念が効いて見える。
  *  保護はダイヤルに依らない資源側の
  *  不変条件なので最初に読む。人間の根は profile を持たず、dial に依らず常に問う(ADR 0374 決定13)ので次に読む。
  *  `external` は宣言された不作為(ADR 0079 決定2)で、盤面の外。
@@ -4538,9 +4557,9 @@ type LandingSurface<Reason> =
   | { surface: "merge_question"; reason: Reason }
   | { surface: "auto_merge_queue" }
   | { surface: "outside_board" };
-export type MergeQuestionReason = "protected" | "human_root" | "dial" | "abandoned" | "risk" | "human_merge_paths";
-export function landingSurface(isProtected: boolean | undefined, humanRoot: false, merge: MergeDial | undefined, riskFlag: number, humanMergeRequired: boolean, abandoned: boolean): LandingSurface<Exclude<MergeQuestionReason, "human_root">>;
-export function landingSurface(isProtected: boolean | undefined, humanRoot: boolean, merge: MergeDial | undefined, riskFlag: number, humanMergeRequired?: boolean): LandingSurface<Exclude<MergeQuestionReason, "abandoned">>;
+export type MergeQuestionReason = "protected" | "human_root" | "dial" | "abandoned" | "risk" | "human_merge_paths" | "continued";
+export function landingSurface(isProtected: boolean | undefined, humanRoot: false, merge: MergeDial | undefined, riskFlag: number, humanMergeRequired: boolean, abandoned: boolean, continued: boolean): LandingSurface<Exclude<MergeQuestionReason, "human_root">>;
+export function landingSurface(isProtected: boolean | undefined, humanRoot: boolean, merge: MergeDial | undefined, riskFlag: number, humanMergeRequired?: boolean, abandoned?: false, continued?: boolean): LandingSurface<Exclude<MergeQuestionReason, "abandoned">>;
 export function landingSurface(
   isProtected: boolean | undefined,
   humanRoot: boolean,
@@ -4548,6 +4567,7 @@ export function landingSurface(
   riskFlag: number,
   humanMergeRequired = false,
   abandoned = false,
+  continued = false,
 ): LandingSurface<MergeQuestionReason> {
   if (isProtected) return { surface: "merge_question", reason: "protected" };
   if (humanRoot) return { surface: "merge_question", reason: "human_root" };
@@ -4558,6 +4578,7 @@ export function landingSurface(
       if (abandoned) return { surface: "merge_question", reason: "abandoned" };
       if (riskFlag) return { surface: "merge_question", reason: "risk" };
       if (humanMergeRequired) return { surface: "merge_question", reason: "human_merge_paths" };
+      if (continued) return { surface: "merge_question", reason: "continued" };
       return { surface: "auto_merge_queue" };
     case "external":
     case undefined:
@@ -6545,7 +6566,7 @@ export function recipientAnnotation(task: QuestionColumns<TierRef> & Pick<Task, 
 }
 
 /** 盤面が固定する選択肢ごとの1行(ADR 0459 決定8): 答えると何が起き、次に誰が動くか。埋めるのは宛先の question の「登録しない」、盤面が checkout を持つ取り置きの question の2つの答え、
- *  昇格失敗の question の打ち切り(他の question は #4291)。 */
+ *  昇格失敗の question の打ち切りと、新しい PR で続ける答え(他の question は #4291)。 */
 export function optionDescriptions(db: Db, task: QuestionColumns<TierRef> & Pick<Task, "parent_id" | "question_items">): Record<string, string> {
   const kind = questionKindOf(task);
   // ADR 0485 決定2: 盤面が checkout を持つ間の2つの答え —— どちらも question を閉じない
@@ -6556,7 +6577,12 @@ export function optionDescriptions(db: Db, task: QuestionColumns<TierRef> & Pick
     };
   }
   if (offersDrop(task)) {
-    return { [DROP_OPTION]: "Finished work that has not landed is not delivered, and every unsettled task under this one is cancelled. The branch and any PR stay as they are." };
+    return {
+      ...(task.question_items![0]!.options.includes(CONTINUE_OPTION) && {
+        [CONTINUE_OPTION]: "The tasks that wait under this one can start. Once they have settled, the board opens one new PR with all of its work, and a human decides on the merge. If the closed PR is open again by then, the board uses it instead.",
+      }),
+      [DROP_OPTION]: "Finished work that has not landed is not delivered, and every unsettled task under this one is cancelled. The branch and any PR stay as they are.",
+    };
   }
   if (kind.kind !== "recipient") return {};
   const { option, description } = recipientDecline(db, getTask(db, task.parent_id!)!, kind.pending_child);

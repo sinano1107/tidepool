@@ -4870,7 +4870,7 @@ const waitedRootText = (waited) => {
 const waitedRootDetail = (waited, root) => {
   switch (waited.reason) {
     case "pr_closed":
-      return /* @__PURE__ */ React.createElement(React.Fragment, null, "Will not run: PR #", waited.pr_number, " of ", root, " was closed outside the board. Reopen the PR on GitHub and merge it \u2014 once the board sees the merge, this task runs and lands as a root of its own. The board checks the PR about every ten minutes, so this task can stay blocked for that long after the merge. Or cancel this task.");
+      return /* @__PURE__ */ React.createElement(React.Fragment, null, "Will not run: PR #", waited.pr_number, " of ", root, " was closed outside the board. Answer the question about the work left under that PR: \u201Ccontinue in a new PR\u201D lets this task run, and \u201Cdrop this work\u201D cancels it with the rest. To stop only this task, cancel it.");
     case "landing_dropped":
       return /* @__PURE__ */ React.createElement(React.Fragment, null, "Will not run: ", root, " was dropped with ", waited.pr_number === null ? "the branch it pushed" : `PR #${waited.pr_number}`, " left as it was. Cancel this task; register the work again if it is still wanted.");
     case "overlap_landing":

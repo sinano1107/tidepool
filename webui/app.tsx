@@ -137,7 +137,7 @@ const waitedRootText = (waited: WaitedRoot): string => {
 /** 根を待つ task の詳細の文 —— 塞ぐ根なら出口まで言う(ADR 0413 決定3)。`root` は根か先の解き手の id のチップ。事情を足して文を足さないと typecheck が落ちる。 */
 const waitedRootDetail = (waited: WaitedRoot, root: React.ReactNode): React.JSX.Element => {
   switch (waited.reason) {
-    case 'pr_closed': return <>Will not run: PR #{waited.pr_number} of {root} was closed outside the board. Reopen the PR on GitHub and merge it — once the board sees the merge, this task runs and lands as a root of its own. The board checks the PR about every ten minutes, so this task can stay blocked for that long after the merge. Or cancel this task.</>;
+    case 'pr_closed': return <>Will not run: PR #{waited.pr_number} of {root} was closed outside the board. Answer the question about the work left under that PR: “continue in a new PR” lets this task run, and “drop this work” cancels it with the rest. To stop only this task, cancel it.</>;
     case 'landing_dropped': return <>Will not run: {root} was dropped with {waited.pr_number === null ? 'the branch it pushed' : `PR #${waited.pr_number}`} left as it was. Cancel this task; register the work again if it is still wanted.</>;
     case 'overlap_landing': return <>Waits for PR #{waited.pr_number} of {root}: it changes some of the same files and lands first.</>;
     case 'overlap_resolver': return <>Waits for {root}: it resolves a conflict over some of the same files and goes first.</>;
