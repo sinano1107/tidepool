@@ -2288,6 +2288,14 @@ export async function submitAnswer(
           notice = verdict?.notice;
         } else if (dropping) {
           const root = kind.task_id;
+          // ADR 0555 決定3: 残った task の cancel は戻せないので、merge されていないと読めてから受ける。ここから回答の commit まで await を挟まない
+          if (await deps.landing.observeMergeBeforeDrop(task)) {
+            return {
+              ...presentAnswered(deps, task),
+              notice: `PR #${getTask(deps.db, root)!.pr_number} is already merged, so this work was not dropped and nothing was cancelled. The board closed this question; what is left lands on its own.`,
+            };
+          }
+          if (getTask(deps.db, task.id)!.status !== "todo") throw new QuestionClosedError();
           // 無人 merge の tick は await をまたいで処理中の印を持つ。印がある間に終えると、キューの行の取り下げ(ADR 0399 決定6)が執行中の merge と競る
           const refusal = inFlightRefusalOf(deps.db, deps.landing, [root]);
           if (refusal) throw new DomainError(refusal);

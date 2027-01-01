@@ -741,7 +741,7 @@ it("盤面の行に以前の RCA 子や帰責があっても第2回と起草の�
   expect(listEvents(db, task.id).filter((e) => e.kind === "objection_attribution_failed" || e.kind === "memory_draft_failed")).toEqual([]);
 });
 
-it("着地の根への告知は worker が走行中でも流し読みに spawn が付かず、異議は修理子だけを立てる(ADR 0437)", async () => {
+it("着地の根への盤面の告知は worker が走行中でも流し読みに spawn が付かず、異議は修理子だけを立てる(ADR 0437)", async () => {
   const db = openDb(":memory:");
   const work = registerTask(db, { type: "work", title: "publish charts", purpose: "p", completion_criteria: "c", assignee: "deckhand" }, at, ...HUMAN_WEBUI);
   const spawned = appendEvent(db, { taskId: work.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
@@ -749,10 +749,10 @@ it("着地の根への告知は worker が走行中でも流し読みに spawn �
   recordPrOpened(db, root, 42, "f".repeat(40), at, undefined, false);
   registerTask(db, { type: "work", title: "pending follow-up", purpose: "p", completion_criteria: "c", parent_id: root.id }, at, ...HUMAN_WEBUI);
   writePrOutcome(db, root.id, { kind: "pr_close_observed", pr_number: 42 }, at);
-  const notice = taskDecisionLog(db, root.id).find((e) => e.payload.kind === "decision_logged")!;
+  const notice = logDecision(db, root, "PR #42 is closed", BOARD_ACTOR_ID, at, "board");
   const priorChildren = new Set(listChildren(db, root.id).map((child) => child.id));
   const session = startTriage(db, at);
-  raiseObjection(db, notice.id, "explain how to reopen it", at);
+  raiseObjection(db, notice, "explain how to reopen it", at);
   const client = new FakeAttributionClient();
 
   commitTriage(db, at, [], await attributeObjections(db, { ...noRetrospectiveCalls, attributionClient: client }, session.id, () => at));

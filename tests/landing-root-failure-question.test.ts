@@ -406,12 +406,13 @@ it("走査が GitHub を待つ間に打ち切った `external` の根には、�
   await failForTenMinutes(pr, "outside_merge");
   const [question] = asked(pr);
   const window = awaitWindow();
-  vi.spyOn(pr.github, "getPullRequestState").mockImplementation(async () => {
+  vi.spyOn(pr.github, "getPullRequestState").mockImplementationOnce(async () => {
     await window.hold();
     throw BUG;
   });
   const scan = pr.landing.tick("outside_merge");
   await window.entered;
+  // 回答の直前の読みも落ちるが、PR を読めないことを問う question では「打ち切る」が出口なので受ける
   await answerPromotion(pr.db, pr.clock, pr.landing, pr.workspace, question!, "drop this work");
   window.open();
   await scan;

@@ -94,6 +94,8 @@ export type SettledByObservation =
   | "pr_promotion_observed"
   | "landing_failure_over"
   | "landing_failure_replaced"
+  | "closed_pr_nothing_left"
+  | "root_pr_merged_observed"
   | "conflict_settled_outside_observed"
   | "task_branch_lost_observed"
   | "pair_retired_observed"

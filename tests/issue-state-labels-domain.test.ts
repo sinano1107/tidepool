@@ -6,7 +6,7 @@ import { issueStateLabels } from "../src/issue-state-labels.js";
 import { landingDeclined, writePrOutcome } from "../src/landing.js";
 import { registerQuarantine } from "../src/quarantine.js";
 import { type QuestionKind, questionKindOf } from "../src/question-kind.js";
-import { cancelTaskDirectly, declarePremiseBreach, getTask, listBoard, listChildren, pickupTask, placeInAnotherWorkspace, recordPrOpened, registerCiRepair, registerFailureQuestion, registerResolver, registerTask, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, declarePremiseBreach, getTask, listBoard, listChildren, pickupTask, placeInAnotherWorkspace, recordPrOpened, registerCiRepair, registerFailureQuestion, registerResolver, registerTask, settleQuestionAsObserved, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { type FakeClock, fakeHead } from "./fakes.js";
 import { answerQuestionViaWebui, completeOnTaskBranch, decomposedChild, decomposeTaskViaWorker, fileRepair, HUMAN_WEBUI, markPickedUp, settleReview } from "./harness.js";
@@ -501,6 +501,25 @@ it("根の PR が閉じられれば終わった子の issue からも外れ、�
   expect(labelsOf(db)).toEqual([]);
   writePrOutcome(db, child.id, { kind: "pr_merged", pr_number: 11, head: fakeHead(11) }, clock.now());
   expect(labelsOf(db, 8)).toEqual([]);
+});
+
+it("閉じた PR の根に残った仕事を問う question が開いている間は、根の issue にも、根が運ぶ終わった子の issue にも human · answer が出て、閉じれば外れる(ADR 0555)", async () => {
+  const { db, clock } = await openBoard();
+  const root = issueTask(db, clock);
+  markPickedUp(db, root.id, clock.now());
+  const child = issueChild(db, clock, root, 8);
+  finish(db, clock, child);
+  start(db, clock, root);
+  landable(db, clock, root);
+  openPr(db, clock, root, "external");
+  writePrOutcome(db, root.id, { kind: "pr_close_observed", pr_number: 11 }, clock.now());
+  expect([labelsOf(db), labelsOf(db, 8)]).toEqual([[], []]);
+
+  const question = boardAsks(db, clock, { kind: "pr_promotion_retry", task_id: root.id, tip: null, pr_closed: true }, ["drop this work"]);
+  expect([labelsOf(db), labelsOf(db, 8)]).toEqual([["🐚 human · answer"], ["🐚 human · answer"]]);
+
+  settleQuestionAsObserved(db, question.id, { kind: "closed_pr_nothing_left" }, clock.now());
+  expect([labelsOf(db), labelsOf(db, 8)]).toEqual([[], []]);
 });
 
 it("承認を待っていて task がまだ無い子の issue は対象にならず、分解した task の issue が human · answer になる", async () => {

@@ -336,15 +336,16 @@ async function retryHeldAt(name: string, read: "getPullRequestState" | "findPull
   const held = awaitWindow();
   const reading = scene.github[read].bind(scene.github) as (input: never) => Promise<never>;
   scene.github[read] = (async (input: never) => {
-    if (outcome === "merged") scene.github.scriptMergedOutside(1);
     const answered = await reading(input);
     await held.hold();
     if (outcome === "failed") throw new TypeError("a board bug");
     if (outcome === "unanswered") throw DOWN;
-    return answered;
+    return outcome === "merged" ? { ...(answered as object), state: "MERGED" } : answered;
   }) as never;
   const checking = recheckFor(scene, 10);
   await held.entered;
+  // 止まっているのはこの読みだけ —— 「打ち切る」の回答も PR を読む(ADR 0555 決定3)
+  scene.github[read] = reading as never;
   return { ...scene, release: async () => { held.open(); await checking; } };
 }
 

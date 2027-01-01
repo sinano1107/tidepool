@@ -461,6 +461,8 @@ it("閉じた PR の根の読み取りの失敗の間に、決着だけを刻む
   pr.github.scriptClosedOutside(2);
   const { registry, landing } = boardWithRegistry(pr, "escalate");
   await landing.tick("outside_merge");
+  // 走査が閉じた PR を読むのは、残った仕事を問う question が開いている間だけ(ADR 0555 決定8)
+  await landing.converge();
   pr.github.scriptStateReadFailure(2, down());
   await landing.tick("outside_merge");
   await pr.clock.advance(5 * MINUTE);
@@ -490,6 +492,7 @@ it.each(surfaces.flatMap(([name, scene]) => ([
 ] as const)))("%s PR の question は、%sなっても閉じず、回答は原因つきで拒まれ、読めるようになれば閉じる", async (_, __, scene, failure) => {
   const pr = await scene("github-failure-unresolved");
   const { registry, landing } = boardWithRegistry(pr, dialOf(scene));
+  if (scene === closedPr) await landing.converge();
   pr.github.scriptStateReadFailure(1, down());
   await failForTenMinutes({ landing, clock: pr.clock }, "outside_merge");
   expect(asked(pr)).toHaveLength(1);

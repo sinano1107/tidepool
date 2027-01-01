@@ -30,6 +30,8 @@ const examples: { [K in QuestionKind["kind"]]: Extract<QuestionKind, { kind: K }
     // 積み残しの question は tip を読めなくても立つ(ADR 0403 決定1)
     { kind: "pr_promotion_retry", task_id: "t-2", tip: null, left_behind: true },
     { kind: "pr_promotion_retry", task_id: "t-2", tip: "c".repeat(40), left_behind: true },
+    { kind: "pr_promotion_retry", task_id: "t-2", tip: null, pr_closed: true },
+    { kind: "pr_promotion_retry", task_id: "t-2", tip: "c".repeat(40), pr_closed: true },
   ],
   proposal: [{ kind: "proposal", proposal: { kind: "memory", op: "approve", candidate_id: 1, replaces: [] } }],
   quarantine: [
@@ -105,6 +107,18 @@ it.each([
   ["premise_breach", { kind: "premise_breach", cancel_option: "abandon", breached_decision: 7 }],
 ] as const)("%s の項目は肢1個では登録できない", (_, kind) => {
   expect(registerQuestion(kind, ["abandon"])).toThrow("a question item carries 2 to 4 options");
+});
+
+it("閉じた PR に残った仕事を問う昇格失敗の question だけが、肢1個で推奨なしに登録できる(ADR 0555)", () => {
+  const register = (kind: QuestionKind, options: string[]) => () =>
+    registerTask(openDb(":memory:"), {
+      type: "question", title: "q", purpose: "p", completion_criteria: "c", question: [{ title: "q", options }], question_kind: kind,
+    }, new Date(0), BOARD_ACTOR_ID, "board");
+  const failed = { kind: "pr_promotion_retry", task_id: "t", tip: null } as const;
+
+  expect(register({ ...failed, pr_closed: true }, ["drop this work"])).not.toThrow();
+  expect(register(failed, ["drop this work"])).toThrow("a question item carries 2 to 4 options");
+  expect(register(failed, ["retry", "drop this work"])).toThrow("a question item carries the registrant's recommendation");
 });
 
 it("stop_reason の項目は肢を持つと登録できない", () => {

@@ -45,6 +45,7 @@ import {
   cancelResolverByBoard,
   catchUpPairOf,
   clearPendingAutoMerge,
+  closedPrQuestionOpen,
   contentGivenUp,
   countLiveReceivers,
   countUnsettledAttachedChildren,
@@ -67,7 +68,6 @@ import {
   liveMergeBackReceiverOn,
   liveRootResolver,
   localLandingOpenOrExecutedSql,
-  logDecision,
   lostWorkIsDead,
   MERGE_QUESTION_OPTIONS,
   type MergeQuestionReason,
@@ -93,6 +93,7 @@ import {
   resolverMarkOf,
   resolverRaisedInPeriod,
   resolverSql,
+  retireLandingDecisions,
   rootResolversAhead,
   runningInCiRepairOf,
   settleQuestionAsObserved,
@@ -101,8 +102,10 @@ import {
   type Task,
   type TaskType,
   type TierRef,
+  type TitledTask,
   teardownUnfinishedUnder,
   unsettledCiRepairOf,
+  unsettledUnderClosedPr,
   whyNoReturnDestination,
 } from "./tasks.js";
 import { stopRunningTaskByBoard } from "./teardown.js";
@@ -120,6 +123,7 @@ import {
   clearRefusedOnce,
   compareRefsBeforeLanding,
   DeclaredRepoMismatchError,
+  declaredRepoDisagreement,
   deliverMergeBacks,
   type EnteredPlace,
   FirstCaptureRefusedError,
@@ -247,6 +251,52 @@ export function taskIdsAwaitingLandingInWorkspace(db: Db, resolve: WorkspaceReso
     .map(({ id }) => id);
 }
 
+/** PR の根 `rootId` の下の、盤面が PR へ最後に push した head に入っていない完了済みの内容を持つ task の id。根のブランチが無いか、比べられなければ投げる ——
+ *  読めないことをどう扱うかは呼び手が決める(削除の確認は数えず、閉じた PR の question は読めなかったと言う)。 */
+function contentMissingFromPr(db: Db, workspace: WorkspaceConfig, rootId: string): string[] {
+  if (!taskBranchExists(workspace, rootId)) throw new Error(`${taskBranch(rootId)} is not in the checkout of workspace ${workspace.name}`);
+  return contentLeftBehindLocally(db, workspace, rootId, lastPushedHead(db, rootId), "board");
+}
+
+/** 閉じた PR の根に残った仕事(ADR 0555 決定1): 未決着の task と、PR に入っていない完了済みの内容を持つ task(null は読めなかった)。 */
+type WorkLeft = { unsettled: TitledTask[]; undelivered: TitledTask[] | null };
+
+/** ADR 0555 決定1: 閉じたと記録した PR の根 `rootId` に残った仕事 —— question を立てる・閉じる・立て直すのが読む1つの判定(走査は、開いた question を通して読む)。
+ *  昇格を断念した時のままの内容は、届けないと人間が決めた記録があるので数えない(同決定、ADR 0225)。`landed` は、根のブランチの内容が別の経路で全部保護ブランチに届いていること —— 根はもう子を塞がず、残りは自分で根になって着地する(ADR 0250 決定1)。 */
+function workLeftUnderClosedPr(db: Db, workspace: WorkspaceConfig, rootId: string): WorkLeft | "landed" {
+  const unsettled = unsettledUnderClosedPr(db, rootId);
+  const abandoned = declineInForce(db, rootId, "pr_promotion_retry");
+  const read = tryRead("contentLeftBehind", () => {
+    const missing = contentMissingFromPr(db, workspace, rootId);
+    return taskHasContentToLand(workspace, rootId) ? missing : "landed";
+  });
+  if (!read.ok) {
+    console.error(`[landing] could not read what is left under closed root ${rootId}:`, read.reason);
+    return { unsettled, undelivered: null };
+  }
+  if (read.value === "landed") return "landed";
+  if (abandoned && !declinedContentChanged(() => workspace, getTask(db, rootId)!, abandoned.payload)) return { unsettled, undelivered: [] };
+  // 根のブランチは子孫の内容も持つので、子孫があれば子孫を名指す(`outsidePushOf` と同じ)
+  const descendants = read.value.filter((id) => id !== rootId);
+  return { unsettled, undelivered: (descendants.length > 0 ? descendants : read.value).map((id) => getTask(db, id)!) };
+}
+
+/** 閉じた PR の question の本文: 何が残っているかと、続ける道。`unreachable` は、記録の repo が今の宣言と食い違って盤面がその PR を読めない理由。 */
+function closedPrPurpose(root: Task, { unsettled, undelivered }: WorkLeft, unreachable: string | undefined): string {
+  const names = (tasks: TitledTask[]) => tasks.map(({ id, title }) => `"${title}" (task ${id})`).join(", ");
+  const left = [
+    ...(undelivered === null ? ["The board could not read whether finished work is missing from the PR."] : []),
+    ...(undelivered?.length ? [`Finished, but not in the PR: ${names(undelivered)}.`] : []),
+    ...(unsettled.length > 0 ? [`Not finished: ${names(unsettled)}. Tasks that return to its branch do not start while the PR stays closed; one that is already running can finish.`] : []),
+  ];
+  const goOn = unreachable === undefined
+    ? "To go on, reopen the PR on GitHub and merge it. While this question is open the board checks the PR about every ten minutes; once it sees the merge it closes this question, " +
+      "and the work left lands in pull requests of its own. Reopening the PR alone changes nothing."
+    : `The board cannot read this PR, so a merge of it does not reach the board: ${unreachable}`;
+  return `PR #${root.pr_number} of completed task "${root.title}" was closed outside the board, and work is left under it.\n\n${left.join("\n")}\n\n${goOn}\n\n` +
+    "If you have not decided yet, leave this question open: nothing is discarded, and those tasks stay where they are.";
+}
+
 /** 名前の場所のタスクブランチが、盤面が PR へ push していない内容を持つ PR の根(着地が終わった根は除く)。内容を読めない根(名前を解決
  *  できない、根のブランチが無い、比べられない)は数えない(issue #3893 の (b)、spec #3891)—— 数えるとブランチの無い checkout で扉が止まる。
  *  積み残しの fail-closed(ADR 0242 決定3)とは逆の向きである。2つの読み手がある:
@@ -266,7 +316,7 @@ export function prRootIdsWithUnpushedContentInWorkspace(db: Db, resolve: Workspa
     if (!declined && rootPrOutcome(db, id) !== null) return false;
     if (!declined && (declineInForce(db, id, "pr_promotion_retry") || declineInForce(db, id, "pr_merge")?.payload.outside != null)) return false;
     try {
-      return taskBranchExists(workspace, id) && contentLeftBehindLocally(db, workspace, id, lastPushedHead(db, id), "board").length > 0;
+      return contentMissingFromPr(db, workspace, id).length > 0;
     } catch {
       return false;
     }
@@ -893,25 +943,11 @@ function rootBlocking(db: Db, root: Pick<Task, "id" | "pr_number">): Omit<Blocki
 /** 打ち切った根が GitHub に残したもの —— 番号の無い根は PR が在るか分からず、push が一度も届いていないこともある(ADR 0553 決定7)ので、ブランチを名指す(ADR 0431 決定4)。 */
 export const leftOnGitHub = ({ task_id, pr_number }: BlockingRoot) => (pr_number === null ? `its branch ${taskBranch(task_id)}` : `PR #${pr_number}`);
 
-const closedPrNotice = (prNumber: number | null) =>
-  `PR #${prNumber} was closed outside the board. Tasks under it that return to its branch will not run until its content reaches the protected branch ` +
-  "— the queue marks them skipped. To go on, reopen the PR on GitHub and merge it; the board checks the PR about every ten minutes, " +
-  "so they can stay blocked for that long after the merge. To stop, cancel them.";
-
 /** 根の下に未決着の task(question を除く)が残っているか。 */
 function hasUnsettledTaskUnder(db: Db, rootId: string): boolean {
   return db
     .prepare(`${subtreeSql("?")} SELECT 1 FROM tasks WHERE id IN (SELECT id FROM subtree) AND type <> 'question' AND ${unsettledSql("status")} LIMIT 1`)
     .get(rootId) !== undefined;
-}
-
-/** 閉じた PR の根の告知(ADR 0265 決定6 / ADR 0413 決定1・2): 根の下に未決着の子(question を除く、走っているものを含む)があれば、
- *  盤面名義の判断行を根に1行。子を数えず git を読まない —— どの子がなぜ走らないかはキューの行と子の詳細が毎回導く。
- *  PR は呼び手が同じ transaction で刻んだ閉じた観測から読む(ADR 0405 決定2)。打ち切りは子を cancel するので告知しない(ADR 0555 決定5)。 */
-function announceClosedPr(db: Db, rootId: string, now: Date): void {
-  const root = getTask(db, rootId)!;
-  const blocking = rootBlocking(db, root);
-  if (blocking?.kind === "pr_closed" && hasUnsettledTaskUnder(db, rootId)) logDecision(db, root, closedPrNotice(blocking.pr_number), BOARD_ACTOR_ID, now, "board");
 }
 
 /** 根に塞がれた子(ADR 0265 決定6)の唯一の述語: lineage の帰り先を辿ると盤面の外で閉じた PR の根(人間が打ち切った根も、ADR 0399 決定6)のブランチに行き着き、
@@ -986,6 +1022,8 @@ const QUESTION_RECORDED_SQL = Object.keys({
   pr_promotion_observed: true,
   landing_failure_over: true,
   landing_failure_replaced: true,
+  closed_pr_nothing_left: true,
+  root_pr_merged_observed: true,
   conflict_settled_outside_observed: true,
   task_branch_lost_observed: true,
   pair_retired_observed: true,
@@ -1049,7 +1087,9 @@ export function awaitedCarrier(db: Db, task: Task): Task | undefined {
     carrier = getTask(db, carrier.parent_id)!;
     if (carrier.type === "work" && carrier.status === "cancelled") return undefined;
   }
-  if (rootPrOutcome(db, carrier.id) !== null || landingOver(db, carrier.id)) return undefined;
+  if (landingOver(db, carrier.id)) return undefined;
+  // ADR 0555 帰結: 閉じた PR の根に残った仕事を問う question が開いている間は、人間の番である
+  if (rootPrOutcome(db, carrier.id) !== null) return closedPrQuestionOpen(db, carrier.id) ? carrier : undefined;
   return !isSettled(carrier.status) || yetToLand(db, carrier.id) || yetToLand(db, task.id) ? carrier : undefined;
 }
 
@@ -1219,6 +1259,10 @@ export interface Landing {
   /** `merge` 回答が自分で読んだ、OPEN でない PR を、`observePullRequestOutcome` と同じ形で決着させる。印は見ない —— 別の経路が根の印を持って
    *  いないことは、呼び手が読みの後の同期区間で確かめる(ADR 0236 決定3)。 */
   settleReadOutcome(question: Task, read: PrStateRead): void;
+  /** 「打ち切る」を受ける直前の、根の PR の読み(ADR 0555 決定3)。merge されていれば、それを記録して昇格失敗の question `question` を回答なしで閉じ、true —— 呼び手は答えを
+   *  実行しない。閉じた PR の question なら、読めなければ DomainError を投げる。受けてよければ false: 開いているか閉じている、番号の無い根、記録の repo が今の宣言と
+   *  食い違って読む先が無い根、merge をもう記録した根(着地の終わらない根の出口、ADR 0500 決定9)、ほかの理由の question の読めない PR。印の付いた根も false で、呼び手が印を見て拒む。 */
+  observeMergeBeforeDrop(question: Task): Promise<boolean>;
   observeAutoMergeOutcomes(agentName: string): Promise<void>;
   /** Annotates a replacement question with the diff of the head it asks about. */
   reviewMergePaths(workspace: WorkspaceConfig, task: Task, pr: PrDiff | undefined): HumanMergePathReview | undefined;
@@ -1439,8 +1483,8 @@ function registerPrPromotionQuestion(
   purpose: string,
   now: Date,
   tip: string | null,
-  /** 立った理由。question の列に残るのは、repo の食い違い(ADR 0456 決定3)と積み残し(ADR 0492 決定4)だけ。 */
-  cause?: "repo_mismatch" | "left_behind" | "keeps_failing" | "remote_unanswered",
+  /** 立った理由。question の列に残るのは、repo の食い違い(ADR 0456 決定3)と積み残し(ADR 0492 決定4)と閉じた PR(ADR 0555 決定1)だけ。 */
+  cause?: "repo_mismatch" | "left_behind" | "pr_closed" | "keeps_failing" | "remote_unanswered",
   recommendation = "retry",
 ): Task {
   return registerTask(
@@ -1449,18 +1493,21 @@ function registerPrPromotionQuestion(
       type: "question",
       title,
       purpose,
-      completion_criteria: "a human decides whether to retry PR promotion",
+      completion_criteria: cause === "pr_closed" ? "a human decides what becomes of the work left under the closed PR" : "a human decides whether to retry PR promotion",
       question: [
         {
           title,
           // ADR 0553 決定7: 中身を理由に断られ続ける push は、まだ何も届いていない根でも起きる —— PR を持ちうるかに依らず、打ち切る手を出す
-          options: cause === "remote_unanswered"
+          options: cause === "pr_closed"
+            ? [DROP_OPTION]
+            : cause === "remote_unanswered"
             ? [PR_PROMOTION_FAILURE_OPTIONS[0], DROP_OPTION]
             : promotionFailureOptions(db, task.id, cause === "repo_mismatch" || cause === "keeps_failing"),
-          recommendation,
+          // 続けるかは人間の意図だけで決まる(ADR 0555)
+          ...(cause !== "pr_closed" && { recommendation }),
         },
       ],
-      question_kind: { kind: "pr_promotion_retry", task_id: task.id, tip, ...(cause === "repo_mismatch" && { repo_mismatch: true as const }), ...(cause === "left_behind" && { left_behind: true as const }) },
+      question_kind: { kind: "pr_promotion_retry", task_id: task.id, tip, ...(cause === "repo_mismatch" && { repo_mismatch: true as const }), ...(cause === "left_behind" && { left_behind: true as const }), ...(cause === "pr_closed" && { pr_closed: true as const }) },
       workspace: task.workspace ?? undefined,
     },
     now,
@@ -1592,7 +1639,7 @@ function listPendingAutoMerges(db: Db): PendingAutoMerge[] {
 
 /** ADR 0079 決定3: the slow scan settles the merge questions the board holds.
  *  The conflict scan records outcomes for `external` PRs (ADR 0482 決定9 / ADR 0502 決定2), and for the PRs of abandoned roots (ADR 0225).
- *  The outcome scan records them for every other PR whose root has unsettled tasks under it (ADR 0265 決定6 の Status 追記). */
+ *  The outcome scan records them for every other PR `outcomeIsScanned` names. */
 interface OpenMergeQuestion {
   id: string;
   pr_number: number;
@@ -1611,10 +1658,13 @@ function openPrRootsOffTheBoardSurfaces(db: Db): Array<{ id: string; pr_number: 
 const unendedPrRoots = (db: Db) =>
   db.prepare(`SELECT t.id, t.pr_number FROM tasks t WHERE t.pr_number IS NOT NULL AND ${landingUnendedSql("t")} ORDER BY t.rowid`).all() as Array<{ id: string; pr_number: number }>;
 
-/** ADR 0265 決定6 の Status 追記: 走査が決着を読む PR —— 着地が終わっておらず、merge を記録しておらず、根の下に未決着の task が残る間だけ。
- *  Merge ダイヤルにも着地の面にも依らない。 */
-const prRootsWithUnsettledTasks = (db: Db) =>
-  unendedPrRoots(db).filter(({ id }) => rootPrOutcome(db, id)?.state !== "MERGED" && hasUnsettledTaskUnder(db, id));
+/** 走査が根の PR の決着を読む間か —— 決着を記録していなければ、根の下に未決着の task が残る間(ADR 0265 決定6 の Status 追記)、閉じたと記録していれば、残った仕事を
+ *  問う question が開いている間(ADR 0555 決定8)。Merge ダイヤルにも着地の面にも依らない。 */
+const outcomeIsScanned = (db: Db, rootId: string): boolean => {
+  const outcome = rootPrOutcome(db, rootId);
+  return outcome === null ? hasUnsettledTaskUnder(db, rootId) : outcome.state === "CLOSED" && closedPrQuestionOpen(db, rootId);
+};
+const prRootsWithScannedOutcome = (db: Db) => unendedPrRoots(db).filter(({ id }) => outcomeIsScanned(db, id));
 
 /** ADR 0535 決定4: 開いている PR の、盤面が最後に push した head が、赤でない(cancel か未報告の)保護ブランチの commit `base` を待っているもの、登録順。
  *  `since` は今の理由の待ちの記録の時刻。待ちの記録は PR の決着や hold では消えないので、記録の決着と hold も読む —— GitHub での決着は呼び手が読む。 */
@@ -1655,11 +1705,13 @@ export function writePrOutcome(
   now: Date,
   by: { actorId: string; origin: EventOrigin } = { actorId: BOARD_ACTOR_ID, origin: "board" },
 ): void {
-  // ADR 0405 決定1・2: 外すことと記録を1つにする —— 片方だけで無言で消える経路を残さない。閉じた観測の判断行も同じ transaction で
+  // ADR 0405 決定1・2: 外すことと記録を1つにする —— 片方だけで無言で消える経路を残さない。merge で問うものの無くなった、閉じた PR の question も同じ transaction で閉じる
   db.transaction(() => {
     clearPendingAutoMerge(db, taskId);
     appendEvent(db, { taskId, ...by, payload, at: now });
-    if (payload.kind === OBSERVED.CLOSED) announceClosedPr(db, taskId, now);
+    if (payload.kind !== OBSERVED.CLOSED && closedPrQuestionOpen(db, taskId)) {
+      for (const id of openPrPromotionQuestionIds(db, taskId)) settleQuestionAsObserved(db, id, { kind: "root_pr_merged_observed" }, now);
+    }
   })();
 }
 
@@ -2348,7 +2400,8 @@ export function createLanding(deps: LandingDeps): Landing {
   const stopForRepoMismatch = (root: string, error: DeclaredRepoMismatchError, now: Date) => {
     try {
       const task = getTask(deps.db, root);
-      if (!task || openPrPromotionQuestionIds(deps.db, root).some((id) => getTask(deps.db, id)?.question_pr_promotion_repo_mismatch === 1)) return;
+      // ADR 0555 決定7: 閉じた PR の根では、残った仕事を問う question が食い違いを本文で言う
+      if (!task || prRecordedClosed(root) || openPrPromotionQuestionIds(deps.db, root).some((id) => getTask(deps.db, id)?.question_pr_promotion_repo_mismatch === 1)) return;
       // biome-ignore lint/plugin: the ticks do not stop on a workspace Quarantine alone (ADR 0429 決定4 / ADR 0399 決定5)
       registerPrPromotionFailureQuestion(deps.db, task, error.message, now, error.message, null, true);
     } catch (questionError) {
@@ -2551,7 +2604,7 @@ export function createLanding(deps: LandingDeps): Landing {
   const changedSince = (task: Task, declined: Declined, current?: DeclinedOutside) =>
     declinedContentChanged(buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace), task, declined, current);
   /** ADR 0500 決定5: PR の決着を根に書く1つの口 —— 決着の記録は事実なので必ず書く。`question` を渡せばその merge question を観測で閉じ(根に先に
-   *  記録があれば重ねない)、渡さなければキューの行を外して刻む。ADR 0405 決定2: 閉じた観測の判断行は同じ transaction で。merge の着地を終える記録
+   *  記録があれば重ねない)、渡さなければキューの行を外して刻む。merge の着地を終える記録
    *  (`landing_finished`)は、保護ブランチの写しを読み直し merge された head を取り込める収束だけが書く(`finishMerged`)—— 収束の外の書き手
    *  (`inPass` でない)は収束を突く(ADR 0482 決定7: merge された根を待つ解き手も次の契機まで待たせない)。 */
   const recordPrOutcome = (
@@ -2567,9 +2620,7 @@ export function createLanding(deps: LandingDeps): Landing {
         writePrOutcome(deps.db, root, payload, now);
         return true;
       }
-      if (settleMergeQuestionAsObserved(deps.db, question, payload, now) === null) return false;
-      if (payload.kind === OBSERVED.CLOSED) announceClosedPr(deps.db, root, now);
-      return true;
+      return settleMergeQuestionAsObserved(deps.db, question, payload, now) !== null;
     })();
     if (!recorded) return;
     if (payload.kind === OBSERVED.CLOSED) stopCiPursuitOfClosedPr(root, payload.pr_number);
@@ -3018,7 +3069,7 @@ export function createLanding(deps: LandingDeps): Landing {
       if (answers.some(holds)) watched.set(id, { prNumber: pr_number });
       else if (unread) watched.set(id, { prNumber: pr_number, undecided: { cause: unread.reason } });
     }
-    for (const { id, pr_number } of prRootsWithUnsettledTasks(deps.db)) watched.set(id, { prNumber: pr_number });
+    for (const { id, pr_number } of prRootsWithScannedOutcome(deps.db)) watched.set(id, { prNumber: pr_number });
     for (const { root, pr_number } of listOpenMergeQuestions(deps.db)) watched.set(root, { prNumber: pr_number });
     for (const { task_id, pr_number } of listPendingAutoMerges(deps.db)) watched.set(task_id, { prNumber: pr_number });
     return watched;
@@ -3751,6 +3802,43 @@ export function createLanding(deps: LandingDeps): Landing {
       });
     }
   };
+  /** ADR 0555 決定1: 閉じたと記録した PR の根の回 —— 仕事が残っていれば question を1つだけ開き、残りが変われば今の内容で立て直し、無くなれば閉じる。門は読まない ——
+   *  門を閉じている task が、ここで問う仕事である。Quarantine が抱える workspace の根には重ねない(ADR 0241 決定6)。人間が答えている途中の question は動かさない。 */
+  const settleClosedPr = async (id: string, answering: AnsweringQuestions): Promise<void> => {
+    const task = getTask(deps.db, id)!;
+    const open = () => openPrPromotionQuestionIds(deps.db, id);
+    const beingAnswered = () => open().some((question) => answering.has(question) || isBeingAnswered(question));
+    const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
+    if (beingAnswered() || !resolve) return;
+    const workspace = resolveOrQuarantine(deps.db, resolve, task.workspace, deps.clock.now());
+    if (!workspace || workspaceNeedsHuman(deps.db, workspace.name)) return;
+    stopRootIfRefsMoved(workspace);
+    const left = workLeftUnderClosedPr(deps.db, workspace, id);
+    const unreachable = declaredRepoDisagreement(deps.db, id, workspace);
+    if (left === "landed" && open().length > 0 && deps.github && unreachable === undefined) {
+      // 内容が届いたのは、開き直された PR の merge かもしれない。question を閉じると走査はもう読まないので、その前に読む
+      const { github } = deps;
+      const read = await tryReadAsync("openPrState", () => readPrState(github, enterRoot(workspace, id), task.pr_number!));
+      if (!read.ok || beingAnswered() || !prRecordedClosed(id) || landingEnded(deps.db, id)) return;
+      if (read.value.state === "MERGED") return recordPrOutcome(id, prOutcome(read.value, task.pr_number!), deps.clock.now());
+    }
+    if (left === "landed" || (left.unsettled.length === 0 && left.undelivered?.length === 0)) {
+      for (const question of open()) settleQuestionAsObserved(deps.db, question, { kind: "closed_pr_nothing_left" }, deps.clock.now());
+      return;
+    }
+    const purpose = closedPrPurpose(task, left, unreachable);
+    const asked = open().map((question) => getTask(deps.db, question)!);
+    if (asked.length === 1 && asked[0]!.question_pr_promotion_pr_closed === 1 && asked[0]!.purpose === purpose) return;
+    const tip = questionTip(id, workspace);
+    // 閉じることと立てることを1つにする —— 2つ並ぶことも、間で1つも無くなることも無い。開いている merge question も、閉じた PR には答えようが無い
+    deps.db.transaction(() => {
+      const now = deps.clock.now();
+      for (const question of asked) settleQuestionAsObserved(deps.db, question.id, { kind: "landing_failure_replaced" }, now);
+      retireLandingDecisions(deps.db, id, now, {});
+      // biome-ignore lint/plugin: the tasks this asks about are what closes the gate, and the Quarantine was read above with no await since (ADR 0429 決定1)
+      registerPrPromotionQuestion(deps.db, task, `Work left under closed PR #${task.pr_number}: ${task.title}`, purpose, now, tip, "pr_closed");
+    })();
+  };
   /** ADR 0504 決定1・2・4: 収束が (書く先, 運ばれる側) をもう届いていない内容として導かない受け手を退かせ(解き手は cancel)、その組を名指す question
    *  (作業台・配達を止めた question)を閉じる。workspace ごとに、ref を基準と比べてから読む —— 比べられない(動いていれば比較がその workspace を
    *  Quarantine に落とす)、Quarantine が開いている、workspace を解けない、判じられない受け手と question は残し、次の回が読み直す。 */
@@ -3849,6 +3937,9 @@ export function createLanding(deps: LandingDeps): Landing {
           if (landingWorkspace) landingIn.delete(landingWorkspace);
         }
         if (verdict && gotThrough(verdict)) remoteWaitOver(id, answering);
+        // 閉じたと記録した PR の根は着地の根に入らない。この回が閉じたと読んだ根も、次の契機を待たずに問う
+        const readClosed = verdict?.kind === "failed" && verdict.reason === "pull_request_closed";
+        if ((!root || readClosed) && prRecordedClosed(id) && !landingEnded(deps.db, id)) await settleClosedPr(id, answering);
         // #4152: 開いている PR の根にだけ、印も着地中の印も放した後に —— コメントの await が人間の merge 回答を拒ませない
         if (root && openPrVerdict(verdict)) await commentLaterWork(root.task, verdict.prNumber);
         if (verdict) record(verdict);
@@ -3869,7 +3960,7 @@ export function createLanding(deps: LandingDeps): Landing {
               const task = getTask(deps.db, id);
               const attended = [...answering.keys()].some((question) => answeredRootOf(deps.db, question) === id);
               remoteWaits.delete(id);
-              if (task && stoppingPrPromotionQuestionIds(deps.db, id).length === 0) {
+              if (task && !prRecordedClosed(id) && stoppingPrPromotionQuestionIds(deps.db, id).length === 0) {
                 verdict =
                   stopOrAsk(id, quietlyResolved(task)?.name, attended, () => registerPrPromotionFailureQuestion(deps.db, task, message, deps.clock.now())) ?? verdict;
               }
@@ -3973,7 +4064,7 @@ export function createLanding(deps: LandingDeps): Landing {
     const cleared: string[] = [];
     await Promise.all([...remoteWaits].map(async ([root, wait]) => {
       // 着地が終わったか、盤面が着地させない根
-      if (!candidates.has(root) || (promotionAbandoned(deps.db, root) && rootPrOutcome(deps.db, root)?.state !== "MERGED")) return remoteWaitOver(root);
+      if (!candidates.has(root) || prRecordedClosed(root) || (promotionAbandoned(deps.db, root) && rootPrOutcome(deps.db, root)?.state !== "MERGED")) return remoteWaitOver(root);
       try {
         const workspace = resolvedRoot(getTask(deps.db, root)!);
         if (!workspace.ok) throw workspace.reason;
@@ -4013,6 +4104,19 @@ export function createLanding(deps: LandingDeps): Landing {
         const wait = remoteWaits.get(root);
         if (wait?.cleared) Object.assign(wait, { streak: undefined, cleared: undefined });
       }
+    }
+  };
+
+  /** 回答の受理の直前の PR の読み(ADR 0265 決定4)—— 読めなければ回答を拒む。repo の食い違いは、そのまま呼び手へ投げる。 */
+  const readPrForAnswer = async (workspaceName: string | null, root: string, prNumber: number): Promise<PrStateRead> => {
+    try {
+      const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
+      if (!resolve || !deps.github) throw new Error("no GitHub/workspace is configured");
+      return await readPrState(deps.github, enterRoot(resolve(workspaceName), root), prNumber);
+    } catch (error) {
+      if (error instanceof WorkspaceRepoMismatchError || error instanceof DeclaredRepoMismatchError) throw error;
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new DomainError(`PR #${prNumber}'s state could not be read (${reason}), so the answer was not accepted`);
     }
   };
 
@@ -4058,14 +4162,7 @@ export function createLanding(deps: LandingDeps): Landing {
       const { pr: prNumber, task_id: root } = kind;
       // ADR 0265 決定4: 読めなければ回答を拒む(「観測しなかった」に倒すと merge 済みの PR への hold が残る)。
       // 決着の書き込みの失敗も呼び手(回答)へ投げる
-      let read: PrStateRead;
-      try {
-        read = await readPrState(deps.github, enterRoot(resolve(question.workspace), root), prNumber);
-      } catch (error) {
-        if (error instanceof WorkspaceRepoMismatchError || error instanceof DeclaredRepoMismatchError) throw error;
-        const reason = error instanceof Error ? error.message : String(error);
-        throw new DomainError(`PR #${prNumber}'s state could not be read (${reason}), so the answer was not accepted`);
-      }
+      const read = await readPrForAnswer(question.workspace, root, prNumber);
       // 印の付いた PR の決着は執行側が書く。印は await の後に見る(ADR 0236 決定3)
       if (read.state === "OPEN" || isMarked(root)) return false;
       landing.settleReadOutcome(question, read);
@@ -4076,6 +4173,29 @@ export function createLanding(deps: LandingDeps): Landing {
       if (kind.kind !== "pr_merge") throw new Error(`question ${question.id} does not ask about merging a PR`);
       const { pr: prNumber, task_id: root } = kind;
       recordPrOutcome(root, prOutcome(read, prNumber), deps.clock.now(), { question: { id: question.id, root } });
+    },
+    async observeMergeBeforeDrop(question) {
+      const kind = questionKindOf(question);
+      if (kind.kind !== "pr_promotion_retry") throw new Error(`question ${question.id} does not ask about a PR promotion`);
+      const root = kind.task_id;
+      const prNumber = getTask(deps.db, root)!.pr_number;
+      const mergeRecorded = () => rootPrOutcome(deps.db, root)?.state === "MERGED";
+      if (prNumber === null || mergeRecorded()) return false;
+      let read: PrStateRead;
+      try {
+        read = await readPrForAnswer(question.workspace, root, prNumber);
+      } catch (error) {
+        // ほかの理由の question は、PR を読めないことを問うものでもあり、そこでは「打ち切る」が出口である(ADR 0549 決定5)
+        if (!kind.pr_closed || error instanceof DeclaredRepoMismatchError || error instanceof WorkspaceRepoMismatchError) return false;
+        throw error;
+      }
+      // 読みを待つ間に閉じた question と、印の付いた根の merge の決着は、閉じた側・執行側が書いた(ADR 0236 決定3)
+      if (read.state !== "MERGED" || isMarked(root) || getTask(deps.db, question.id)!.status !== "todo") return false;
+      const now = deps.clock.now();
+      const close = () => void settleQuestionAsObserved(deps.db, question.id, { kind: "root_pr_merged_observed" }, now);
+      if (mergeRecorded()) close();
+      else recordPrOutcome(root, prOutcome(read, prNumber), now, { alongside: close });
+      return true;
     },
     // ADR 0217 決定5: agent 名の quarantine に落ちた agent のキューの PR は、tick の観測
     // (ADR 0079 決定3)に届かない。merge された・閉じられたもの(ADR 0229 決定4)は回答の受理直前にここで決着を
@@ -4142,7 +4262,7 @@ export function createLanding(deps: LandingDeps): Landing {
         const pass = gitHubPass();
         stopCiPursuitsOfClosedPrs();
         // 外の変化の走査は、根の最後の未決着の task だった解き手を cancel しうるので、その前に読む
-        const unsettledAtStart = prRootsWithUnsettledTasks(deps.db);
+        const scannedAtStart = prRootsWithScannedOutcome(deps.db);
         await observeOutsideChanges(resolve, github, pass);
         const catchUps = tickCatchUps();
         /** ADR 0482 決定9: 盤面が最後に push した head の、保護ブランチを base にした開いている PR が conflict していると読んだか。外の head は今の
@@ -4268,9 +4388,9 @@ export function createLanding(deps: LandingDeps): Landing {
           }
         }
         // ADR 0265 決定6 の Status 追記: 上の2つが受け持たない PR は、決着だけを刻む。この回に外の変化の走査が読んだ PR は、その読みを使う
-        for (const { id, pr_number } of unsettledAtStart) {
-          // この回にまだ読んでいない PR は、未決着の task が今も残るときだけ読む
-          if (covered.has(id) || (!pass.scanned.has(id) && !hasUnsettledTaskUnder(deps.db, id))) continue;
+        for (const { id, pr_number } of scannedAtStart) {
+          // この回にまだ読んでいない PR は、読む理由が今も残るときだけ読む
+          if (covered.has(id) || (!pass.scanned.has(id) && !outcomeIsScanned(deps.db, id))) continue;
           try {
             const resolved = resolveOrQuarantine(deps.db, resolve, getTask(deps.db, id)!.workspace, deps.clock.now());
             if (!resolved) {

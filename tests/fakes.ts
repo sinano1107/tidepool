@@ -123,6 +123,9 @@ export const unusedLanding: Landing = {
   settleReadOutcome() {
     throw new Error("unexpected landing call");
   },
+  async observeMergeBeforeDrop() {
+    return false;
+  },
   async observeAutoMergeOutcomes() {},
   reviewMergePaths() { return undefined; },
   async tick() {},

@@ -209,6 +209,8 @@ export interface Task {
   /** ADR 0492 決定4: 1 when the PR promotion failure question says content was left behind (ADR 0241 決定7), else null —
    *  its `retry` is accepted while a live receiver holds that content. */
   question_pr_promotion_left_behind: 1 | null;
+  /** ADR 0555 決定1: 1 when the PR promotion failure question asks about the work left under a root whose PR was closed outside the board, else null. */
+  question_pr_promotion_pr_closed: 1 | null;
   question_landing_tip: string | null;
   question_pr_merge_outside_sha: string | null;
   question_pr_merge_outside_kind: NonNullable<PrMergeQuestionContent["outside"]>["kind"] | null;
@@ -927,7 +929,8 @@ export function assertTargetsRunnable(db: Db, rootId: string, candidates: TaskEx
  *  API (unlike an assignee/worker id), so this floor can't be gamed the same
  *  way — an agent's question is always a real 2-4-way choice. A `failure` question
  *  may also carry its cancel option alone: a retry that only repeats the same
- *  failure is not offered (issue #3289). */
+ *  failure is not offered (issue #3289). The question about the work left under a closed
+ *  PR may offer the drop alone, and carries no recommendation: whether that work goes on is the human's intent alone (ADR 0555). */
 function assertQuestionSpec(input: RegisterTaskInput): void {
   const kind = input.question_kind;
   const cancelOption = kind?.kind === "failure" || kind?.kind === "premise_breach" ? kind.cancel_option : undefined;
@@ -942,8 +945,9 @@ function assertQuestionSpec(input: RegisterTaskInput): void {
   if (!takesNoAnswer && (!items || items.length < 1 || items.length > 4)) {
     throw new DomainError("a question carries 1 to 4 items");
   }
+  const asksClosedPr = kind?.kind === "pr_promotion_retry" && kind.pr_closed === true;
   for (const item of items) {
-    const minOptions = kind?.kind === "quarantine" || kind?.kind === "recipient" || kind?.kind === "merge_back_workbench" || kind?.kind === "merge_back_failure" || (kind?.kind === "failure" && item.options.length === 1 && item.options[0] === kind.cancel_option) ? 1 : 2;
+    const minOptions = asksClosedPr || kind?.kind === "quarantine" || kind?.kind === "recipient" || kind?.kind === "merge_back_workbench" || kind?.kind === "merge_back_failure" || (kind?.kind === "failure" && item.options.length === 1 && item.options[0] === kind.cancel_option) ? 1 : 2;
     if (whyBlank(item.title)) throw new DomainError("a question item carries a title");
     if (item.detail !== undefined && whyBlank(item.detail)) throw new DomainError("a supplied question detail cannot be blank");
     // 理由 question は自由記述だけ(ADR 0310 決定7)、取り置きの question の答えは読む時に導く(ADR 0481 決定5)—— quarantine の
@@ -959,7 +963,7 @@ function assertQuestionSpec(input: RegisterTaskInput): void {
     }
     if (item.options.some(whyBlank)) throw new DomainError("question options cannot be blank");
     // 宛先の question の初期値は肢でなくセレクトボックスの既定 agent(ADR 0459 決定5)—— 推奨を持たない
-    if (kind?.kind === "recipient") continue;
+    if (kind?.kind === "recipient" || asksClosedPr) continue;
     if (item.recommendation === undefined || whyBlank(item.recommendation) || !item.options.includes(item.recommendation)) {
       throw new DomainError(
         "a question item carries the registrant's recommendation, one of its options",
@@ -1142,6 +1146,11 @@ function taskHasLandedSql(taskRef: string): string {
 /** 根 `taskId` の開いている昇格失敗の question。 */
 export function openPrPromotionQuestionIds(db: Db, taskId: string): string[] {
   return db.prepare("SELECT id FROM tasks WHERE question_pending_pr_promotion_task_id = ? AND status = 'todo'").pluck().all(taskId) as string[];
+}
+
+/** 閉じた PR の根 `rootId` に残った仕事を問う昇格失敗の question(ADR 0555 決定1)が開いているか。 */
+export function closedPrQuestionOpen(db: Db, rootId: string): boolean {
+  return db.prepare("SELECT 1 FROM tasks WHERE question_pending_pr_promotion_task_id = ? AND question_pr_promotion_pr_closed = 1 AND status = 'todo'").get(rootId) !== undefined;
 }
 
 /** 盤面が回答なしで閉じてよい、開いている昇格失敗の question のうち、`by` が立てたもの(ADR 0549 決定4 / ADR 0553 決定7)。`root` を渡せば、その根のものだけを引く。 */
@@ -1802,13 +1811,13 @@ export function registerTask(
       `INSERT INTO tasks (id, type, status, assignee, workspace, title, purpose, completion_criteria,
          risk_flag, review_flag, leave_ci_red, review_by, review_tier_id, tier_id, priority, parent_id, based_on_decision, origin_task_id, origin_decision, sort_key, pr_number,
          question_items, question_answer, question_answer_comment, question_cancel_option, question_breached_decision, question_broken_probe_reason,
-         question_pending_child, question_recipient_reason, question_proposal, question_pending_merge_pr, question_pending_merge_task_id, question_pending_local_merge_task_id, question_pending_pr_promotion_task_id, question_pr_promotion_repo_mismatch, question_pr_promotion_left_behind, question_quarantine_kind,
+         question_pending_child, question_recipient_reason, question_proposal, question_pending_merge_pr, question_pending_merge_task_id, question_pending_local_merge_task_id, question_pending_pr_promotion_task_id, question_pr_promotion_repo_mismatch, question_pr_promotion_left_behind, question_pr_promotion_pr_closed, question_quarantine_kind,
          question_landing_tip, question_pr_merge_outside_sha, question_pr_merge_outside_kind, question_pr_merge_missing_branches, question_pr_merge_reason,
          question_quarantine_value, question_intake_workspace, question_cli_auth_expiry, question_stop_reason_task_id, question_instruction_stop, question_issue_version, question_kept_pickup, question_merge_back_target, question_merge_back_carried, question_merge_back_failure_target, question_merge_back_failure_carried, github_issue_number, meta_review_subject, interview_target_id, created_at)
        VALUES (@id, @type, @status, @assignee, @workspace, @title, @purpose, @completion_criteria,
          @risk_flag, @review_flag, @leave_ci_red, @review_by, ${liveTierId("@review_tier")}, ${liveTierId("@tier")}, @priority, @parent_id, @based_on_decision, @origin_task_id, @origin_decision, @sort_key, @pr_number,
          @question_items, @question_answer, @question_answer_comment, @question_cancel_option, @question_breached_decision, @question_broken_probe_reason,
-         @question_pending_child, @question_recipient_reason, @question_proposal, @question_pending_merge_pr, @question_pending_merge_task_id, @question_pending_local_merge_task_id, @question_pending_pr_promotion_task_id, @question_pr_promotion_repo_mismatch, @question_pr_promotion_left_behind, @question_quarantine_kind,
+         @question_pending_child, @question_recipient_reason, @question_proposal, @question_pending_merge_pr, @question_pending_merge_task_id, @question_pending_local_merge_task_id, @question_pending_pr_promotion_task_id, @question_pr_promotion_repo_mismatch, @question_pr_promotion_left_behind, @question_pr_promotion_pr_closed, @question_quarantine_kind,
          @question_landing_tip, @question_pr_merge_outside_sha, @question_pr_merge_outside_kind, @question_pr_merge_missing_branches, @question_pr_merge_reason,
          @question_quarantine_value, @question_intake_workspace, @question_cli_auth_expiry, @question_stop_reason_task_id, @question_instruction_stop, @question_issue_version, @question_kept_pickup, @question_merge_back_target, @question_merge_back_carried, @question_merge_back_failure_target, @question_merge_back_failure_carried, @github_issue_number, @meta_review_subject, @interview_target_id, @created_at)`,
     ).run({
@@ -5672,13 +5681,33 @@ export function registerCiRepair(
   })();
 }
 
+/** CI 修理子として登録された task か —— 印は登録の event だけ。 */
+const ciRepairSql = (rowRef: string): string =>
+  `EXISTS (SELECT 1 FROM events r WHERE r.task_id = ${rowRef}.id AND r.kind = 'task_registered' AND json_extract(r.payload, '$.ci_repair') IS NOT NULL)`;
+
+/** ADR 0555 決定1・9: 閉じた PR の根 `rootId` の下に残った未決着の task(question を除く)、登録順。未決着の CI 修理子と、その PR の conflict を解く根の解き手は
+ *  配下ごと除く —— 閉じたと観測した盤面が片づける。解き手の相手側は、merge back なら `task/<id>`、根の解き手なら保護ブランチの ref(`isRootResolverMark`)。 */
+export function unsettledUnderClosedPr(db: Db, rootId: string): TitledTask[] {
+  return db
+    .prepare(
+      `WITH RECURSIVE left_under(id) AS (
+         SELECT c.id FROM tasks c WHERE c.parent_id = @root AND NOT (${unsettledSql("c.status")} AND (${ciRepairSql("c")}
+           OR EXISTS (SELECT 1 FROM events mark WHERE mark.task_id = c.id AND mark.kind = 'task_registered'
+                AND json_extract(mark.payload, '$.resolver.target') = 'task/' || @root AND json_extract(mark.payload, '$.resolver.counterpart') NOT LIKE 'task/%')))
+         UNION SELECT c.id FROM tasks c JOIN left_under ON c.parent_id = left_under.id)
+       SELECT id FROM tasks WHERE id IN (SELECT id FROM left_under) AND type <> 'question' AND ${unsettledSql("status")} ORDER BY rowid`,
+    )
+    .pluck()
+    .all({ root: rootId })
+    .map((id) => getTask(db, id as string)!);
+}
+
 /** ADR 0516 決定5: 根の下で着地の門を閉じている CI 修理子か、その宛先を問う question の id(決着していないもの)—— merge question の注釈が名指す。 */
 export function unsettledCiRepairOf(db: Db, rootId: string): string | undefined {
   return db
     .prepare(
       `SELECT t.id FROM tasks t WHERE t.parent_id = ? AND ${unsettledSql("t.status")}
-         AND (${pendingCiRepairSql("t")} IS NOT NULL
-           OR EXISTS (SELECT 1 FROM events r WHERE r.task_id = t.id AND r.kind = 'task_registered' AND json_extract(r.payload, '$.ci_repair') IS NOT NULL))
+         AND (${pendingCiRepairSql("t")} IS NOT NULL OR ${ciRepairSql("t")})
        LIMIT 1`,
     )
     .pluck()

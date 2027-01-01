@@ -84,6 +84,8 @@ it("閉じた PR が開き直されて merge され、走査がその merge を�
   const c = await reefWithHumanDoors();
   const h = c.humanChild();
   await c.closeOutside();
+  // 走査が閉じた PR を読むのは、残った仕事を問う question が開いている間だけ(ADR 0555 決定8)
+  await c.landing.converge();
   await mergeOnGitHub(c.workspace, c.root.id);
   c.github.scriptMergedOutside(1);
   expect(await c.start(h)).toMatchObject({ ok: false, failure: { error: closedRefusal(c.root) } });
