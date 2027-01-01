@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { latestEventOfTask } from "../src/events.js";
 import { getTask } from "../src/tasks.js";
 import { TRIAGE_TIMEOUT } from "../src/triage.js";
 import {
@@ -366,10 +367,7 @@ it("着地済みの根の下で自分が着地の根になった付帯子も、�
 });
 
 /** 異議は log entry に対して出る — 完了を出した記録(`completion_reported`)がそのエントリ。 */
-async function completionEntry(pool: Tidepool, taskId: string): Promise<any> {
-  const log = (await api(pool.baseUrl, "GET", "/api/log")).json;
-  return log.entries.find((entry: any) => entry.kind === "completion_reported" && entry.task_id === taskId);
-}
+const completionEntry = async (pool: Tidepool, taskId: string): Promise<any> => latestEventOfTask(pool.db, taskId, "completion_reported");
 
 /** commit が束ねた子(修理 + RCA レビュー)を全部決着させる。commit の即時 poll が
  *  すでに1つを slot へ入れているので、in_progress のものから順に完了させる。 */

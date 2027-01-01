@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test as base } from "@playwright/test";
+import { test as base, expect, type Locator, type Page } from "@playwright/test";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import {
   type BootOptions,
@@ -72,4 +72,14 @@ export function workspaceList(workspaces: unknown[]) {
   return { workspaces, workspacesBaseDir: { path: "/mnt/workspaces", source: "configured" } };
 }
 
-export { expect } from "@playwright/test";
+/** `open` を押して会話を開き、その中の記録 `entry` に異議を打って閉じる。 */
+export async function objectInConversation(page: Page, open: Locator, entry: string, comment: string): Promise<void> {
+  await open.click();
+  await page.getByRole("button", { name: entry }).click();
+  await page.getByRole("textbox", { name: "異議" }).fill(comment);
+  await page.getByRole("button", { name: "異議を送る" }).click();
+  await expect(page.getByText(`コミット待ち · ${comment}`)).toBeVisible();
+  await page.getByRole("button", { name: "会話を閉じる" }).click();
+}
+
+export { expect };

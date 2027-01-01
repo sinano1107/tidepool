@@ -1,6 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import { api, HOUR, logLine, registerQuestion, registerWork, type Tidepool } from "../tests/harness.js";
-import { expect, test } from "./fixtures.js";
+import { expect, objectInConversation, test } from "./fixtures.js";
 
 // #3204: 回答の拒否文は消える toast でなく、拒まれた question のカードの中に次の送信まで残る(方向は #3191)。
 
@@ -55,7 +55,7 @@ test("merge の段で拒まれた着地 question の拒否文はカードに残�
   await expect(card.getByRole("alert")).toHaveText(error);
 
   await page.getByRole("button", { name: "Back" }).click();
-  await expect(page.getByText("2 / 5 — decision log")).toBeVisible();
+  await expect(page.getByText("2 / 5 — conversations")).toBeVisible();
   await page.getByRole("button", { name: "Merge decisions" }).click();
   await expect(card.getByRole("alert")).toHaveText(error);
 
@@ -81,9 +81,7 @@ test("拒否を持つ着地 question が merge の段に入り直して回答不
   await expect(card.getByRole("alert")).toHaveText(error);
 
   await page.getByRole("button", { name: "Back" }).click();
-  await page.getByText("異議を打たれる判断").click();
-  await page.getByRole("textbox").fill("この判断のまま着地させたくない");
-  await page.getByRole("button", { name: "Object", exact: true }).click();
+  await objectInConversation(page, page.getByRole("button", { name: "the objected branch" }), "異議を打たれる判断", "この判断のまま着地させたくない");
   await page.getByRole("button", { name: "Merge decisions" }).click();
 
   await expect(page.getByText("1 landing question not yet answerable — objections await commit")).toBeVisible();
@@ -124,8 +122,8 @@ test("一般 question の段の拒否文は改行を保ち長い path も枠の�
   await page.waitForTimeout(PAST_TOAST_DISMISS_MS);
   await expect(alert).toHaveText(refusal);
 
-  await page.getByRole("button", { name: /^Log skim/ }).click();
-  await expect(page.getByText("2 / 5 — decision log")).toBeVisible();
+  await page.getByRole("button", { name: /^Conversations/ }).click();
+  await expect(page.getByText("2 / 5 — conversations")).toBeVisible();
   await page.getByRole("button", { name: "Back" }).click();
   await expect(alert).toHaveText(refusal);
 

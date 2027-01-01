@@ -227,6 +227,9 @@ function sourceKind(db: Db, author: Actor, source: MemorySource | null, writerTa
   return under(writerTask, task) || under(task, writerTask) ? "inference" : "record";
 }
 
+/** 事例に選べる event(`citedEpisode`)を、拒否文と管理MCP の説明が同じ語で言う。 */
+export const CITABLE_EPISODE = "an entry a human can object to (one that has an objections field in read_decision_log) or a worker_spawned event";
+
 function resolveSource(db: Db, source: SourceInput | undefined): MemorySource {
   if (!source || (source.event_id === undefined) === (source.commit === undefined)) {
     throw new DomainError("source must be exactly one of event_id or commit");
@@ -241,11 +244,12 @@ function resolveSource(db: Db, source: SourceInput | undefined): MemorySource {
   return { kind: event.kind === "decision_logged" ? "decision" : "event", ref: event.id };
 }
 
-/** 事例の Episode を指す出所(ADR 0153 決定1・3): decision_logged か worker_spawned の event で、decision でも型は
+/** 事例の Episode を指す出所(ADR 0153 決定1・3 と Status 追記): 異議を打てる記録(決定・指摘・完了と、1行のまま残る行)か worker_spawned の event で、decision でも型は
  *  event(書き手の推論ではなく記録を指す)。人間の Behavior の出所と Exemplar の出所が通る。 */
 function citedEpisode(db: Db, eventId: number): MemorySource {
-  if (!["decision_logged", "worker_spawned"].includes(getEvent(db, eventId)?.kind ?? "")) {
-    throw new DomainError(`a cited episode must be a decision_logged or worker_spawned event: ${eventId}`);
+  const event = getEvent(db, eventId);
+  if (!isObjectableEntry(event) && event?.kind !== "worker_spawned") {
+    throw new DomainError(`a cited episode must be ${CITABLE_EPISODE}: ${eventId}`);
   }
   return { kind: "event", ref: eventId };
 }
@@ -1471,8 +1475,8 @@ export function createBehaviorCandidate(
   })();
 }
 
-/** 人間が書く Behavior(ADR 0152 決定3・4): 書いた時点で approved。出所は任意で事例の Episode(decision_logged か
- *  worker_spawned の event、ADR 0153 決定3)。渡さなければ `supersedes` の出所が1つに揃うとき(1件の編集も)それを継ぎ
+/** 人間が書く Behavior(ADR 0152 決定3・4): 書いた時点で approved。出所は任意で事例の Episode(`citedEpisode`、
+ *  ADR 0153 決定3)。渡さなければ `supersedes` の出所が1つに揃うとき(1件の編集も)それを継ぎ
  *  (RCA 起草の帰責 event も —— case は編集後も引ける)、揃わなければ自身の作成 event(ADR 0162 決定3)。
  *  `amends` は修正値つき approve の candidate(approveMemoryProposal だけが渡す): 出所の継ぎ方は1件の編集と同じで、無効化は呼び手が持つ。 */
 export function recordBehavior(

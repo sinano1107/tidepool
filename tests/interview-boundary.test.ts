@@ -1471,15 +1471,12 @@ it("却下の後の出し直しは出題の gate が新しい写しを commit �
   expect(git(lastCheckoutOf(examinee.id), "rev-parse", `task/${examinee.id}`)).toBe(heads[1]);
 });
 
-// どの行がグループに入り受験者の行が出ないかは domain 層(tests/interview.test.ts の listLog)が言う。ここは線の上の形だけ
-it("ログ API の root の行は Interview のグループを運び、受験者の行への異議 API は 409 に写る(ADR 0268 決定1 / ADR 0273 決定10)", async () => {
+it("受験者の行への異議 API は 409 に写る(ADR 0268 決定1)", async () => {
   t = await boot();
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
   const [childId] = await pose(root.id);
   const answer = appendEvent(t.db, { taskId: childId, actorId: "fake-worker", origin: "worker", at: t.clock.now(), payload: { kind: "decision_logged", line: "use a hand-written lexer" } });
 
-  const log = (await api(t.baseUrl, "GET", "/api/log")).json;
-  expect(log.entries.find((e: any) => e.task_id === root.id).interview).toEqual({ root_id: root.id, title: POSE.title, workspace: "reef" });
   expect((await api(t.baseUrl, "POST", "/api/triage/objection", { entry_id: answer, comment: "redo it" })).status).toBe(409);
 });
 

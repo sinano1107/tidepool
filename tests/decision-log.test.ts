@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { api, bootTidepool, HOUR, logLine, mcpClient, registerWork, type Tidepool, workCompletion } from "./harness.js";
+import { api, bootTidepool, HOUR, mcpClient, registerWork, type Tidepool, workCompletion } from "./harness.js";
 import { rca } from "./releasing-verb-arrangements.js";
 
 let t: Tidepool;
@@ -60,10 +60,8 @@ it("decompose stamps each child with the registering worker and the decision it 
   await client.close();
 
   // the reason itself is a decision-log entry on the parent
-  const log = (await api(t.baseUrl, "GET", "/api/log")).json;
-  const decisions = log.entries.filter((e: any) => e.kind === "decision_logged");
+  const decisions = (await api(t.baseUrl, "GET", `/api/tasks/${parent.id}/events`)).json.filter((e: any) => e.kind === "decision_logged");
   expect(decisions).toHaveLength(1);
-  expect(decisions[0].task_id).toBe(parent.id);
   expect(decisions[0].payload.line).toContain(decomposition.reason);
 
   // every child records who registered it and which decision it rests on
@@ -163,67 +161,6 @@ it("a task with an unfinished child cannot complete — completion criteria cove
   expect((await api(t.baseUrl, "GET", `/api/tasks/${parent.id}`)).json.status).toBe("blocked");
 });
 
-it("a completion flows through the log as its own kind, carrying the one-line outcome", async () => {
-  t = await bootTidepool();
-  const task = await registerWork(t, "build the parser");
-  await t.clock.advance(HOUR);
-  logLine(t, task.id, "kept the grammar LL(1)");
-  await completeVia(t, task.id);
-
-  const log = (await api(t.baseUrl, "GET", "/api/log")).json;
-  // both entry kinds interleave in event order; the kind is what tells a
-  // completion apart from an ordinary decision line
-  expect(log.entries.map((e: any) => e.kind)).toEqual(["decision_logged", "completion_reported"]);
-  const completion = log.entries[1];
-  expect(completion.task_id).toBe(task.id); // the link back to the task's completion records
-  expect(completion.actor_id).toBe("fake-worker");
-  expect(completion.payload.completion_report).toBe("criteria met");
-});
-
-it("the log keeps a read cursor that only ever advances", async () => {
-  t = await bootTidepool();
-  const task = await registerWork(t, "build the parser");
-  await t.clock.advance(HOUR);
-  logLine(t, task.id, "first decision");
-  logLine(t, task.id, "second decision");
-
-  // everything starts unread
-  const before = (await api(t.baseUrl, "GET", "/api/log")).json;
-  expect(before.cursor).toBe(0);
-  const [first, second] = before.entries;
-
-  const set = await api(t.baseUrl, "POST", "/api/log/cursor", { last_read: second.id });
-  expect(set.status).toBe(200);
-  expect((await api(t.baseUrl, "GET", "/api/log")).json.cursor).toBe(second.id);
-
-  // a stale writer (e.g. an old tab) cannot move the cursor backwards
-  await api(t.baseUrl, "POST", "/api/log/cursor", { last_read: first.id });
-  expect((await api(t.baseUrl, "GET", "/api/log")).json.cursor).toBe(second.id);
-});
-
-it("the log is a filtered view of the event stream, not a copy in its own table", async () => {
-  t = await bootTidepool();
-  const task = await registerWork(t, "build the parser");
-  await t.clock.advance(HOUR);
-  logLine(t, task.id, "kept the grammar LL(1)");
-  await completeVia(t, task.id);
-
-  // the same records, byte for byte — same ids, same payloads, same
-  // timestamps; the log view additionally carries resolved `workspace`
-  // (issue #44), `unread` (ADR 0065), `objections` (ADR 0085), and the
-  // latest attribution `cause` (ADR 0115) with its `wrong_memory_entries` (ADR 0166) and `evidence` (ADR 0213), and the containing session `worker_spawned_event_id` (#953), and the Interview mark `interview` (ADR 0268), and `no_work_repair` (ADR 0301), and `passed_completion` (ADR 0466), and `allowlist_refusals` (ADR 0490)
-  // presentation annotations that the raw event view doesn't have
-  const events = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json;
-  const humanFacing = events.filter((e: any) =>
-    ["decision_logged", "completion_reported"].includes(e.kind),
-  );
-  const log = (await api(t.baseUrl, "GET", "/api/log")).json;
-  expect(log.entries.map(({ workspace, unread, objections, cause, wrong_memory_entries, evidence, worker_spawned_event_id, interview, no_work_repair, passed_completion, allowlist_refusals, ...rest }: any) => rest)).toEqual(
-    humanFacing,
-  );
-  expect(humanFacing.length).toBeGreaterThan(0);
-});
-
 it("decompose refuses an empty child list and leaves the parent in the slot", async () => {
   t = await bootTidepool();
   const parent = await registerWork(t, "build the toolchain");
@@ -237,14 +174,15 @@ it("decompose refuses an empty child list and leaves the parent in the slot", as
   await client.close();
 
   // nothing was logged or registered, and the parent kept the slot
-  expect((await api(t.baseUrl, "GET", "/api/log")).json.entries).toEqual([]);
+  const events = (await api(t.baseUrl, "GET", `/api/tasks/${parent.id}/events`)).json;
+  expect(events.filter((e: any) => e.kind === "decision_logged")).toEqual([]);
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   expect(board).toHaveLength(1);
   expect(board[0].status).toBe("in_progress");
 });
 
 // log_decision を持つのは、作業記録を書かない種類の task(ADR 0551 決定9)—— slot に載った RCA で言う
-it("log_decision records a one-line decision that appears in the log view", async () => {
+it("log_decision records a one-line decision that appears in the conversation", async () => {
   t = await bootTidepool({ auditorName: "keeper" });
   const task = await rca(t);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
@@ -255,13 +193,10 @@ it("log_decision records a one-line decision that appears in the log view", asyn
   expect(res.isError ?? false).toBe(false);
   await client.close();
 
-  const log = (await api(t.baseUrl, "GET", "/api/log")).json;
-  const decisions = log.entries.filter((e: any) => e.kind === "decision_logged" && e.task_id === task.id);
-  expect(decisions).toHaveLength(1);
-  expect(decisions[0].actor_id).toBe("keeper");
-  expect(decisions[0].payload.line).toBe(
-    "chose recursive descent over a parser generator: no new build dep",
-  );
+  const { entries } = (await api(t.baseUrl, "GET", `/api/conversations/${task.id}`)).json;
+  expect(entries.filter((e: any) => e.task_id === task.id)).toEqual([
+    expect.objectContaining({ actor_id: "keeper", kind: "line", line: "chose recursive descent over a parser generator: no new build dep" }),
+  ]);
 });
 
 it("log_decision returns the id of the event it appended, distinct per call", async () => {
@@ -281,9 +216,8 @@ it("log_decision returns the id of the event it appended, distinct per call", as
 
   // the id the worker sees in its transcript is the board-issued event id
   // (ADR 0083): it matches the record exactly, so a later reader can join on it
-  const log = (await api(t.baseUrl, "GET", "/api/log")).json;
   const results = [first, second].map((r) => JSON.parse(r.content[0].text));
   expect(results.map((r) => r.logged)).toEqual([true, true]);
-  expect(results.map((r) => r.event_id)).toEqual(log.entries.filter((e: any) => e.task_id === task.id).map((e: any) => e.id));
+  expect(results.map((r) => r.event_id)).toEqual((await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json.filter((e: any) => e.kind === "decision_logged").map((e: any) => e.id));
   expect(results[0].event_id).not.toBe(results[1].event_id);
 });

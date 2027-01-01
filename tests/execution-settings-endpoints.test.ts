@@ -301,12 +301,10 @@ it("管理MCP の read_execution_settings / change_execution_settings は同じ�
   }
 });
 
-it("task を持たない盤面イベント(execution_settings_changed)が混ざっても decision log の読み口は落ちない(JOIN は kind で絞られる)", async () => {
+it("task を持たない盤面イベント(execution_settings_changed)が混ざっても会話の読み口は落ちない(JOIN は kind で絞られる)", async () => {
   t = await bootTidepool();
   await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "priority", value: "cost" });
-  const log = await api(t.baseUrl, "GET", "/api/log");
-  expect(log.status).toBe(200);
-  expect(log.json.entries).toEqual([]);
+  expect(await api(t.baseUrl, "GET", "/api/conversations")).toMatchObject({ status: 200, json: { conversations: [] } });
 });
 
 /** 学習器を昇格させる —— approve の適用と同じ書き口(扉は true を断るので、盤面の内側から書く)。 */

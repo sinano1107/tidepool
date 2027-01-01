@@ -276,7 +276,6 @@
   "tests/list-queue-excludes-human.test.ts": 0,
   "tests/list-your-tasks.test.ts": 0,
   "tests/local-landing-resolver.test.ts": 33.2,
-  "tests/log-workspace.test.ts": 0.8,
   "tests/lost-task-branch.test.ts": 215.3,
   "tests/mac-first-boot.test.ts": 0,
   "tests/management-mcp-question-annotations.test.ts": 3.5,

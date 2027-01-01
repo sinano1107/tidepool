@@ -66,8 +66,7 @@ it("分解理由を書くと decision log エントリとして残る", async ()
     decompose_reason: "splitting off the edge case first",
   });
 
-  const log = (await api(t.baseUrl, "GET", "/api/log")).json;
-  const decisions = log.entries.filter((e: any) => e.kind === "decision_logged");
+  const decisions = (await api(t.baseUrl, "GET", `/api/tasks/${parent.id}/events`)).json.filter((e: any) => e.kind === "decision_logged");
   expect(decisions).toHaveLength(1);
   expect(decisions[0].payload.line).toBe("splitting off the edge case first");
 });
@@ -85,8 +84,8 @@ it("分解理由が空なら登録を拒否し、子も decision log も残さ�
   });
 
   expect(res.status).toBe(400);
-  const log = (await api(t.baseUrl, "GET", "/api/log")).json;
-  expect(log.entries.filter((e: any) => e.kind === "decision_logged")).toEqual([]);
+  const events = (await api(t.baseUrl, "GET", `/api/tasks/${parent.id}/events`)).json;
+  expect(events.filter((e: any) => e.kind === "decision_logged")).toEqual([]);
 
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   expect(board.some((x: any) => x.title === "child")).toBe(false);

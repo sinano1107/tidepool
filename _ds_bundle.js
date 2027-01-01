@@ -166,15 +166,8 @@ Object.assign(__ds_scope, { IdChip });
 
 // design-system/components/board/LogEntry.jsx
 try { (() => {
-const kindColors = {
-  decision: "var(--text-body)",
-  completion: "var(--grass-4)",
-  escalation: "var(--sun-4)",
-  objection: "var(--coral-4)"
-};
-function LogEntry({ entry = {}, onObject, onExpand, onOpenMemoryEntry, objectionLabels = {}, active = false, style, children }) {
-  const { time, taskId, agent, agentIcon, human = false, kind = "decision", text, objection, bundledObjection, cause, causeEntries = [], causeEvidence, memoryEntries = [], unread = false } = entry;
-  const completion = kind === "completion";
+function LogEntry({ entry = {}, onObject, onOpenMemoryEntry, objectionLabels = {}, style, children }) {
+  const { kind = "decision", objection, bundledObjection, cause, causeEntries = [], causeEvidence, memoryEntries = [] } = entry;
   const clickable = !!onObject;
   const causeText = cause === "uncertain" ? "cause: not yet determined (uncertain)" : cause ? `cause: ${cause}` : null;
   const entryLinks = (ids) => ids.map((id) => /* @__PURE__ */ React.createElement(React.Fragment, { key: id }, " ", /* @__PURE__ */ React.createElement(
@@ -196,16 +189,10 @@ function LogEntry({ entry = {}, onObject, onExpand, onOpenMemoryEntry, objection
     {
       className: "tp-log-entry",
       "data-clickable": clickable ? "" : void 0,
-      "data-active": active ? "" : void 0,
       style: {
-        display: "grid",
-        gridTemplateColumns: onExpand ? "minmax(0, 1fr) auto" : "minmax(0, 1fr)",
-        alignItems: "start",
-        gap: "0 10px",
         padding: "10px 12px",
-        background: completion ? "var(--grass-1)" : void 0,
+        background: kind === "completion" ? "var(--grass-1)" : void 0,
         borderBottom: "1px solid var(--border-hairline)",
-        borderLeft: unread ? "2px solid var(--tide-4)" : "2px solid transparent",
         ...style
       }
     },
@@ -223,21 +210,10 @@ function LogEntry({ entry = {}, onObject, onExpand, onOpenMemoryEntry, objection
         } : void 0,
         style: { minWidth: 0 }
       },
-      children ?? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 6, fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, /* @__PURE__ */ React.createElement("span", null, time), /* @__PURE__ */ React.createElement(__ds_scope.AgentChip, { name: agent, icon: agentIcon, human, size: "sm" }), /* @__PURE__ */ React.createElement(__ds_scope.IdChip, { id: taskId }), active && /* @__PURE__ */ React.createElement("span", { style: { marginLeft: "auto", color: "var(--coral-4)" } }, "objecting\u2026")), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: kindColors[kind], lineHeight: "var(--leading-normal)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, completion && /* @__PURE__ */ React.createElement("strong", { style: { fontWeight: "var(--weight-semibold)", marginRight: 4 } }, "done \u2014"), text))
+      children
     ),
-    onExpand && /* @__PURE__ */ React.createElement(
-      "button",
-      {
-        type: "button",
-        "aria-label": "Expand tree context",
-        title: "Expand tree context",
-        onClick: onExpand,
-        style: { padding: "2px 4px", border: "none", background: "none", color: "var(--text-secondary)", cursor: "pointer", fontSize: "var(--text-sm)", lineHeight: 1 }
-      },
-      "\u2304"
-    ),
-    memoryEntries.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { gridColumn: "1 / -1", fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, /* @__PURE__ */ React.createElement("span", null, "entries:"), entryLinks(memoryEntries)),
-    (objection || bundledObjection) && /* @__PURE__ */ React.createElement("div", { style: { gridColumn: "1 / -1" } }, objection && /* @__PURE__ */ React.createElement("div", { style: { ...band, background: "var(--coral-1)", color: "var(--coral-4)" } }, /* @__PURE__ */ React.createElement("span", null, objectionLabels.pending ?? "objection", ": ", objection), causeNote), bundledObjection && /* @__PURE__ */ React.createElement("div", { style: { ...band, background: "var(--surface-recessed)", color: "var(--text-muted)" } }, /* @__PURE__ */ React.createElement("span", null, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", textTransform: "uppercase", letterSpacing: "0.06em", marginRight: 6 } }, objectionLabels.bundled ?? "bundled"), bundledObjection), !objection && causeNote))
+    memoryEntries.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, /* @__PURE__ */ React.createElement("span", null, "entries:"), entryLinks(memoryEntries)),
+    (objection || bundledObjection) && /* @__PURE__ */ React.createElement("div", null, objection && /* @__PURE__ */ React.createElement("div", { style: { ...band, background: "var(--coral-1)", color: "var(--coral-4)" } }, /* @__PURE__ */ React.createElement("span", null, objectionLabels.pending ?? "objection", ": ", objection), causeNote), bundledObjection && /* @__PURE__ */ React.createElement("div", { style: { ...band, background: "var(--surface-recessed)", color: "var(--text-muted)" } }, /* @__PURE__ */ React.createElement("span", null, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", textTransform: "uppercase", letterSpacing: "0.06em", marginRight: 6 } }, objectionLabels.bundled ?? "bundled"), bundledObjection), !objection && causeNote))
   );
 }
 Object.assign(__ds_scope, { LogEntry });

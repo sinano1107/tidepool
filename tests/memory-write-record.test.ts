@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
-import { appendEvent } from "../src/events.js";
+import { appendEvent, listEventsOfKinds } from "../src/events.js";
 import {
   approveMemoryProposal,
   buildMetaReviewMaterial,
@@ -26,7 +26,7 @@ import { registerMetaReview } from "../src/meta-review.js";
 import { listEpisodes, projectAndPersist } from "../src/precedent.js";
 import { attributeObjections, proposeFromMaterial } from "../src/retrospective.js";
 import { getTask, listBoard, logDecision, registerTask, type Task } from "../src/tasks.js";
-import { listLog, raiseObjection, startTriage } from "../src/triage.js";
+import { raiseObjection, startTriage } from "../src/triage.js";
 import { DECLARING_BOARD, declared, fixtureMemoryBoard, fixtureMemoryWrites } from "./declared.js";
 import { FakeAttributionClient, noRetrospectiveCalls } from "./fakes.js";
 import { attributedObjection, bundledObjection, HUMAN_WEBUI, markPickedUp, settleReview, toolCall, WORKER_SPAWNED } from "./harness.js";
@@ -45,7 +45,7 @@ function board() {
   /** 読み・畳み・移動の対象になる approved の Knowledge —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)。 */
   const knowledge = (title: string, scope: string | null = "charts") =>
     recordKnowledge(db, fixtureMemoryWrites(declared), { scope, path: "build/tests", title, text: `${title}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
-  const rows = () => listLog(db).filter((e) => e.payload.kind === "memory_written");
+  const rows = () => listEventsOfKinds(db, ["memory_written"]);
   return { db, task, knowledge, rows };
 }
 
@@ -105,7 +105,7 @@ it("worker の define_memory_branch・RCA の Knowledge・meta-review の define
   const reasoning = logDecision(db, rca, "the fixture rule was never written down", "auditor", at, "worker");
   proposeFromMaterial(db, rca.id, { material_id: entry, path: "testing", title: "Fixtures", text: "Keep the fixtures.", as: "knowledge", based_on_decision: reasoning }, DECLARING_BOARD, "auditor", at, fixtureMemoryBoard(DECLARING_BOARD));
 
-  expect(rows().map((r) => [r.task_id, r.payload.kind === "memory_written" && r.payload.line.split(" ")[0]])).toEqual([
+  expect(rows().map((r) => [r.task_id, r.payload.line.split(" ")[0]])).toEqual([
     [worked.id, "wrote"],
     [reviewed.id, "wrote"],
     [reviewed.id, "moved"],

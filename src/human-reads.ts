@@ -4,7 +4,6 @@ import { boardHalts } from "./board-halt.js";
 import { completionDeclarationOf } from "./completion-declaration.js";
 import { conversationRoots } from "./conversations.js";
 import type { Db } from "./db.js";
-import { getLogCursor, passedCompletionId, withCheckoutLocationsHidden } from "./events.js";
 import { githubWrites } from "./github-verbs.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";
 import { type DependencyReads, type DependencyWait, dependencyWaits, type MetDependency, waitsThrough } from "./issue-dependencies.js";
@@ -21,7 +20,6 @@ import { isSettled } from "./task-status.js";
 import { approvalAnnotation, type BoardTask, type DependencyOwner, dependencyOwners, derivedWorkspace, directCancelDiscards, fallingRoots, getTask, heldCheckoutTotals, holdsCheckout, interviewRoomPath, isFixedChoiceQuestion, latestPosedProbe, listBoard, listQueue, listYourTasks, needsComment, optionDescriptions, pickupCandidateIds, placedRoots, presentTask, questionBlocking, questionCancelDiscards, type RecipientRegistry, readsGitHubAtPickup, recipientAnnotation, stopsHolding, type Task, type TaskStop, type TierRef, taskHistoryRows } from "./tasks.js";
 import { sessionInTeardown } from "./teardown.js";
 import { getProviderUsage } from "./throttle.js";
-import { listLog } from "./triage.js";
 import { tryRead } from "./unattended-failure.js";
 import type { PendingReclaim } from "./watchdog.js";
 import type { AllowlistRefusalSummary, WaitedFor, WaitedQuestion, WaitedRemote, WireContract } from "./wire-contract.js";
@@ -301,34 +299,6 @@ export async function readTask<Omitted extends "landing_state" | "landing_wait" 
     // ADR 0453 決定4: 人間担当の未決着の task の完了が照らされる欄と、着地する根なら PR 本文の形。宣言が不正か読めなければ null —— 宣言の要る完了と書き始めが理由を言って拒む
     ...(task.assignee === HUMAN_ACTOR_ID && task.type !== "question" && !isSettled(task.status) && declaredCompletionOf(deps, task)),
   });
-}
-
-/** 流し読みの行(古い順)と未読カーソル。読むのは WebUI の流し読みだけで、会話の読み(conversations.ts)に置き換わる(#5678)。同期で、何も書かない。 */
-export function readDecisionLog(db: Db, defaultWorkspaceName: string | undefined) {
-  const cursor = getLogCursor(db);
-  // task ごとに1回だけ引く
-  const passedIds = new Map<string, number | undefined>();
-  const passedId = (taskId: string) => {
-    if (!passedIds.has(taskId)) passedIds.set(taskId, passedCompletionId(db, getTask(db, taskId)!));
-    return passedIds.get(taskId);
-  };
-  const allowlistRefusals = new Map<string, AllowlistRefusalSummary | null>();
-  const allowlistRefusalsOf = (taskId: string) => {
-    if (!allowlistRefusals.has(taskId)) allowlistRefusals.set(taskId, allowlistRefusalSummary(db, taskId));
-    return allowlistRefusals.get(taskId)!;
-  };
-  // ADR 0485 決定3: 判断ログは event を人間に出す面 —— task の checkout の在り処を伏せる
-  const entries = withCheckoutLocationsHidden(db, listLog(db, defaultWorkspaceName)).map((entry) => ({
-    ...entry,
-    // ADR 0065 決定6: a human-authored entry remains in the log and can still be objected
-    // to, but it is never new information to that same single human.
-    unread: entry.actor_id !== HUMAN_ACTOR_ID && entry.id > cursor,
-    // ADR 0466 決定6・9: WebUI の完了の行の展開は task の行の通した完了を描くので、task の行が持つ報告の行にだけ出す
-    passed_completion: entry.payload.kind === "completion_reported" && passedId(entry.task_id) === entry.id,
-    // ADR 0490 決定5: 完了報告の行は、その task の全 session の許可リストの拒否を載せる
-    allowlist_refusals: entry.payload.kind === "completion_reported" ? allowlistRefusalsOf(entry.task_id) : null,
-  }));
-  return { entries, cursor };
 }
 
 /** queue の枠の欄:「今なぜ pickup が起きないか」。型は wire の契約から —— 口は枠を spread で応答に合成するので、ここで照らさないと

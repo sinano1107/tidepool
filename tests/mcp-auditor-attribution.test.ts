@@ -18,7 +18,6 @@ it("review タスクの未設定 assignee での MCP 呼び出しは、既定 ag
 
   await completeIntegrationReviewViaMcp(t, review.id);
 
-  const log = (await api(t.baseUrl, "GET", "/api/log")).json;
-  const completion = log.entries.find((e: any) => e.kind === "completion_reported");
-  expect(completion.actor_id).toBe("keeper");
+  const events = (await api(t.baseUrl, "GET", `/api/tasks/${review.id}/events`)).json;
+  expect(events.find((e: any) => e.kind === "completion_reported").actor_id).toBe("keeper");
 });

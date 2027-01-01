@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { type Db, openDb } from "../src/db.js";
+import { getEvent, listEventsOfKinds, taskDecisionLog } from "../src/events.js";
 import {
   browseMemory,
   buildMemoryInjection,
@@ -18,7 +19,7 @@ import {
   restoreMemoryEntry,
 } from "../src/memory.js";
 import { listChildren, registerTask, type Task } from "../src/tasks.js";
-import { commitTriage, listLog, raiseObjection } from "../src/triage.js";
+import { commitTriage, raiseObjection } from "../src/triage.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import { HUMAN_WEBUI, markPickedUp } from "./harness.js";
 
@@ -163,7 +164,7 @@ it("candidate の Definition を作った書き込みの行の文は、candidate
   const root = define(parent, "Fishing nets.", "nets");
   const revision = defineMemoryByMetaReview(db, declared, { scope: "charts", path: "docks", text: "Docks.", author: { activity: "meta_review", name: "auditor" } }, "worker", at, review.id).entry_id;
 
-  expect(listLog(db).flatMap((e) => (e.payload.kind === "memory_written" ? [e.payload.line] : []))).toEqual([
+  expect(listEventsOfKinds(db, ["memory_written"]).map((e) => e.payload.line)).toEqual([
     `wrote definition #${beside} "Tide gauge readings and their quirks." at tides (charts) as a candidate to replace #${human} once approved: until a human approves it, only task ${parent.id} and the tasks under it see it`,
     `wrote definition #${root} "Fishing nets." at nets (charts) as a candidate: until a human approves it, only task ${parent.id} and the tasks under it see it`,
     `wrote definition #${revision} "Docks." at docks (charts) as a candidate: no task sees it until a human approves it`,
@@ -179,7 +180,7 @@ it("記憶の修理子の Definition の置き換えは旧い定義をその場�
   leaf();
   defineByHuman("What the charts team files about tides.");
   const wrote = define(objected, "Tide gauge readings.");
-  raiseObjection(db, listLog(db).find((e) => e.task_id === objected.id)!.id, "that is not what tides holds", at);
+  raiseObjection(db, taskDecisionLog(db, objected.id)[0]!.id, "that is not what tides holds", at);
   commitTriage(db, at);
   const repair = listChildren(db, objected.id).find((c) => c.type === "memory_repair")!;
 
@@ -238,7 +239,7 @@ it("修理子が盤面全体の candidate の定義を置き換えると、後�
 
   const replaced = repairReplace(db, fixtureMemoryWrites(declared), { taskId: repair.id, agent: "deckhand" }, { entry_id: lifted.entry_id, text: "What every workspace files about the tides." }, at);
 
-  expect(listLog(db).find((e) => e.id === replaced.event_id)?.payload).toMatchObject({
+  expect(getEvent(db, replaced.event_id)?.payload).toMatchObject({
     line: `wrote definition #${replaced.entry_id} "What every workspace files about the tides." at tides (whole board) as a candidate to replace #${workspace} once approved: until a human approves it, only task ${review.id} and the tasks under it see it; folded #${lifted.entry_id} into #${replaced.entry_id}`,
   });
 });

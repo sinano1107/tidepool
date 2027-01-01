@@ -50,6 +50,7 @@ import {
 } from "./mcp.js";
 import {
   ANCHOR_FIELDS,
+  CITABLE_EPISODE,
   changeMemorySettings,
   humanBehaviorSchema,
   humanDefinitionSchema,
@@ -844,10 +845,10 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     "record_behavior",
     {
       description: withDefinitions("Record a Behavior entry: how agents should act, injected into the workers of addressee (an agent name, or null for every agent). " +
-        "To edit an approved behavior, pass [its id] as supersedes. source_event_id optionally cites the episode the rule comes from: a " +
-        "decision_logged or worker_spawned event id; without it the entry keeps the cited source the superseded entries share (one " +
+        "To edit an approved behavior, pass [its id] as supersedes. source_event_id optionally cites the episode the rule comes from: the id of " +
+        `${CITABLE_EPISODE}; ` + "without it the entry keeps the cited source the superseded entries share (one " +
         "superseded entry always shares its own), and cites none otherwise. title and text are the English canonical wording; " +
-        `original_title and original_text go together (both or neither). ${supersedesEffect} ${writtenAs}`, "behavior", "exemplar", "knowledge", "definition"),
+        `original_title and original_text go together (both or neither). ${supersedesEffect} ${writtenAs}`, "objection", "behavior", "exemplar", "knowledge", "definition"),
       inputSchema: humanBehaviorSchema.shape,
     },
     async (input) => domainResult(() => memoryDoor.recordBehavior(requireOriginalLanguage(input))),
@@ -855,9 +856,10 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
   server.registerTool(
     "preview_case",
     {
-      description: withDefinitions("Render the case an exemplar can cite: event_id is a decision_logged event (its decision text, the steering of its objections, " +
-        "and task_log, the records its session wrote, one text each) or a worker_spawned event (that session's task_log alone). An " +
-        "objection_attributed event (the source an exemplar candidate may carry) renders its decision with only that attribution's steering. " +
+      description: withDefinitions("Render the case an exemplar can cite: event_id is the id of " + `${CITABLE_EPISODE}. ` +
+        "An entry renders its own text (the decision field, whatever its kind), the steering of its objections, and task_log, the records its " +
+        "session wrote, one text each; a worker_spawned event renders that session's task_log alone. An " +
+        "objection_attributed event (the source an exemplar candidate may carry) renders the entry objected to with only that attribution's steering. " +
         `steering and task_log come in event order. ${nextDescription("preview_case", "steering lines, or a session's task_log records,", "The rest of the case comes")}`, "objection", "exemplar", "attribution"),
       inputSchema: { event_id: z.number().int().positive().optional(), next: z.string().optional() },
     },
@@ -880,12 +882,12 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     "record_exemplar",
     {
       description: withDefinitions("Record an Exemplar entry: a concrete case agents should learn from, injected into the workers of addressee (an agent name, or null " +
-        "for every agent). source_event_id is the case: a decision_logged or worker_spawned event id (see preview_case); it may be " +
+        "for every agent). source_event_id is the case: the id of " + `${CITABLE_EPISODE} (see preview_case); it may be ` +
         `omitted only with supersedes whose entries share one source, which the exemplar then keeps. ${supersedesEffect} annotations is a ` +
         "non-empty list; each has a polarity (imitate or avoid), an English text, an optional original (the human's own wording that the " +
         `English was made from, translated or cleaned up) with its original_language (${ORIGINAL_LANGUAGES}: the language the human wrote it in), and an ` +
         `anchor: "whole" or { field, quote } where quote is a verbatim substring of that field (one of ${ANCHOR_FIELDS.join(", ")}) ` +
-        "of the rendered case. title is the English one-line label. Written as the human, approved at once. workspace null = the whole board.", "behavior", "exemplar", "knowledge", "definition"),
+        "of the rendered case. title is the English one-line label. Written as the human, approved at once. workspace null = the whole board.", "objection", "behavior", "exemplar", "knowledge", "definition"),
       inputSchema: humanExemplarSchema.shape,
     },
     async (input) => domainResult(() => memoryDoor.recordExemplar(requireOriginalLanguage(input))),

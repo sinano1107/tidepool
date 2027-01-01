@@ -114,8 +114,7 @@ it("the child materialized on approval carries the same decision-log provenance 
 
   await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["approve"] });
 
-  const log = (await api(t.baseUrl, "GET", "/api/log")).json;
-  const decision = log.entries.find((e: any) => e.kind === "decision_logged");
+  const decision = (await api(t.baseUrl, "GET", `/api/tasks/${parent.id}/events`)).json.find((e: any) => e.kind === "decision_logged");
   expect(decision).toBeDefined();
 
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;

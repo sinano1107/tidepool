@@ -5419,7 +5419,7 @@ function unfinishedChildSql(parentRef: string, besidesKeptWork = false): string 
 }
 
 /** 監査 review か(ADR 0273 決定3・4)。印は登録の event の audited_probe だけ —— `auditedPosedEventId` の SQL 側。 */
-export function isAuditSql(taskRef: string): string {
+function isAuditSql(taskRef: string): string {
   return `EXISTS (SELECT 1 FROM events r WHERE r.task_id = ${taskRef} AND r.kind = 'task_registered' AND json_extract(r.payload, '$.audited_probe') IS NOT NULL)`;
 }
 

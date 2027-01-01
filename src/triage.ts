@@ -11,19 +11,12 @@ import {
   appendEvent,
   bundleName,
   currentAttributions,
-  type DecisionLogEntry,
   type EventOrigin,
   type EventRow,
   getEvent,
-  HUMAN_FACING_KINDS,
-  isDecisionLogEntry,
   isObjectableEntry,
   isWorkerEvent,
-  listEventsOfKinds,
   type ObjectableEntry,
-  parseEventRow,
-  SESSION_WINDOW_KINDS,
-  SKIM_TASK_SQL,
   sessionSpawnOf,
 } from "./events.js";
 import type { MetaReviewSubject } from "./meta-review.js";
@@ -32,10 +25,7 @@ import type { GatedJudgment, InitialJudgment } from "./retrospective.js";
 import { logRow, rowText, taskLogRows } from "./task-log-rows.js";
 import {
   type BoardTask,
-  derivedWorkspaceSql,
   getTask,
-  isAuditSql,
-  latestPosedProbe,
   lineageCarrier,
   listBoard,
   moveTask,
@@ -731,43 +721,27 @@ export function commitTriage(
   })();
 }
 
-/** A log entry annotated with its resolved workspace name (issue #44): the
- *  event's own task's `workspace` (written at pickup, ADR 0233), or the
- *  board's default when the task carries none — a task never picked up,
- *  resolved at read time and never stamped onto the event itself. Also carries every objection
- *  ever raised against the entry (ADR 0085) — the annotation is a fact of
- *  the entry, not a session's state, so bundled and still commit-pending
- *  objections both ride along. `session_id` is the sole fact the read model
- *  hands the caller for telling the two apart (against the current open
- *  session, if any); `at` and who raised it are deliberately left out
- *  (issue #371). The entry's current attribution `cause` (and its `wrong_memory_entries`, ADR 0166) — the last
- *  objection bundle's judgment (ADR 0170) — is joined at read time from append-only
- *  `objection_attributed` events (ADR 0115). */
-export interface LogEntry extends DecisionLogEntry {
-  workspace: string | null;
+/** 異議を打てる行に、読む時に導いて添える欄。 */
+export interface EntryAnnotations {
+  /** この行に打たれた異議の全部、古い順(ADR 0085)。`session_id` は、どの triage session で打たれたか。 */
   objections: { comment: string; session_id: number }[];
+  /** 今の判定(最後の異議群の帰責、ADR 0170)。未帰責は null で、下の2つも null。 */
   cause: Cause | null;
-  /** 今の判定(`currentAttributions`)が `memory` のとき名指された entry の id 列(ADR 0166 決定6)。他の cause・未帰責のエントリは null。 */
+  /** 今の判定(`currentAttributions`)が `memory` のとき名指された entry の id 列(ADR 0166 決定6)。他の cause では null。 */
   wrong_memory_entries: number[] | null;
-  /** 今の判定の evidence —— 人間の面の異議注釈に出す(ADR 0213 決定4)。未帰責のエントリは null。 */
+  /** 今の判定の evidence —— 人間の面の異議注釈に出す(ADR 0213 決定4)。 */
   evidence: string | null;
   /** エントリを含む worker session の `worker_spawned` の id(case 描画の `sessionOf` と同じ窓、`sessionSpawnOf`)。窓の外なら null。 */
   worker_spawned_event_id: number | null;
-  /** Interview のグループ(ADR 0273 決定10、ADR 0268 決定6 の印の昇格): root と監査 review の行だけが運ぶ —— 鍵は root の id、見出しは
-   *  最新の出題の題(出題前は root の題)と実環境の名前。受験者の行は一覧に出ない(ADR 0268 決定1)。 */
-  interview: { root_id: string; title: string; workspace: string | null } | null;
-  /** 異議しても work の修理子が立たない行か(ADR 0301 決定6): 判断の行で、task を親として読んで帰り先が無い。triage 画面の予告が読む。 */
+  /** 異議しても work の修理子が立たない行か(ADR 0301 決定6): 判断の行で、task を親として読んで帰り先が無い。異議の入力の予告が読む。 */
   no_work_repair: boolean;
 }
 
-/** 異議を打てる行に、読む時に導いて添える欄。 */
-export type EntryAnnotations = Pick<LogEntry, "objections" | "cause" | "wrong_memory_entries" | "evidence" | "worker_spawned_event_id" | "no_work_repair">;
-
-/** `EntryAnnotations` を導く手 —— 流し読み(`listLog`)と会話(conversations.ts)が共有する。`sessionEvents` は `SESSION_WINDOW_KINDS` を含む、
- *  行の task の event。`entryIds` を渡せばその行の異議だけを引く。 */
-export function entryAnnotator(db: Db, sessionEvents: readonly EventRow[], entryIds?: number[]): (entry: ObjectableEntry) => EntryAnnotations {
+/** `EntryAnnotations` を導く手。`sessionEvents` は `SESSION_WINDOW_KINDS` を含む、
+ *  行の task の event。異議は `entryIds` の行の分だけを引く。 */
+export function entryAnnotator(db: Db, sessionEvents: readonly EventRow[], entryIds: number[]): (entry: ObjectableEntry) => EntryAnnotations {
   // flat queries rather than N+1 per entry — grouped in JS below
-  const objectionsByEntry = new Map<number, LogEntry["objections"]>();
+  const objectionsByEntry = new Map<number, EntryAnnotations["objections"]>();
   for (const o of entryObjections(db, entryIds)) {
     const list = objectionsByEntry.get(o.entry_id) ?? [];
     list.push({ comment: o.comment, session_id: o.session_id });
@@ -791,40 +765,4 @@ export function entryAnnotator(db: Db, sessionEvents: readonly EventRow[], entry
       worker_spawned_event_id: isWorkerEvent(entry) ? sessionSpawnOf(sessionEvents, entry)?.id ?? null : null,
     };
   };
-}
-
-export function listLog(db: Db, defaultWorkspaceName?: string): LogEntry[] {
-  const placeholders = HUMAN_FACING_KINDS.map(() => "?").join(", ");
-  // an inner join is safe here only because every HUMAN_FACING_KIND is
-  // task-scoped (asserted against BOARD_SCOPED_KINDS next to HUMAN_FACING_KINDS) and tasks are never deleted
-  // (append-only) — no log entry can end up orphaned, so this can never
-  // silently drop one. 受験者の行は流し読みに出さない —— root の history と task の面では読める(ADR 0268 決定1)
-  const rows = db
-    .prepare(
-      `SELECT events.*, COALESCE(${derivedWorkspaceSql("tasks")}, ?) AS workspace,
-              CASE WHEN tasks.type = 'interview' THEN tasks.id
-                   WHEN ${isAuditSql("tasks.id")} THEN tasks.parent_id END AS interview_root_id
-         FROM events JOIN tasks ON tasks.id = events.task_id
-        WHERE events.kind IN (${placeholders}) AND ${SKIM_TASK_SQL} ORDER BY events.id`,
-    )
-    .all(defaultWorkspaceName ?? null, ...HUMAN_FACING_KINDS)
-    .map((r) => parseEventRow<{ workspace: string | null; interview_root_id: string | null }>(r));
-  // session の窓を切るのに要るのは `SESSION_WINDOW_KINDS` だけ。窓の規則は task で絞るので盤面全体を1回で引いて渡す
-  // shortcut: エントリ数 × session 数の走査。盤面が育って一覧が重くなったら task ごとに束ねる
-  const annotate = entryAnnotator(db, listEventsOfKinds(db, SESSION_WINDOW_KINDS));
-  // Interview ごとに1回だけ引く —— 同じ root の行は同じグループ
-  const groups = new Map<string, NonNullable<LogEntry["interview"]>>();
-  const interviewGroup = (rootId: string) => {
-    let group = groups.get(rootId);
-    if (!group) {
-      const root = getTask(db, rootId)!;
-      group = { root_id: rootId, title: latestPosedProbe(db, rootId)?.probe.title ?? root.title, workspace: root.workspace ?? defaultWorkspaceName ?? null };
-      groups.set(rootId, group);
-    }
-    return group;
-  };
-  return rows.flatMap(({ interview_root_id, ...entry }) => {
-    if (!isDecisionLogEntry(entry)) return []; // SQL で kind を絞り済み —— 型の絞り込みのためだけ
-    return { ...entry, interview: interview_root_id ? interviewGroup(interview_root_id) : null, ...annotate(entry) };
-  });
 }

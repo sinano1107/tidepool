@@ -2,17 +2,17 @@ import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { enumerateHostSkills } from "../src/claude-worker.js";
 import { type Db, openDb } from "../src/db.js";
-import { advanceLogCursor, appendEvent } from "../src/events.js";
+import { appendEvent } from "../src/events.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
 import type { Issue } from "../src/github.js";
-import { questionAnnotations, readBoard, readDecisionLog, readQueue, readTask, type TaskReadDeps } from "../src/human-reads.js";
+import { questionAnnotations, readBoard, readQueue, readTask, type TaskReadDeps } from "../src/human-reads.js";
 import { completeThroughHumanDoor } from "../src/human-verbs.js";
 import { IssueContentCache } from "../src/issue-view.js";
 import { openQuarantineQuestion, registerQuarantine, registerResourceStop, workspaceContainmentValue } from "../src/quarantine.js";
 import { workspaceEntryAt } from "../src/registry.js";
 import { loadRegistryOrStop, RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
-import { expandIssue, getTask, listBoard, logDecision, presentTask, type RegisterTaskInput, raiseIssueVersionQuestion, registerTask, type Task } from "../src/tasks.js";
+import { expandIssue, getTask, listBoard, presentTask, type RegisterTaskInput, raiseIssueVersionQuestion, registerTask, type Task } from "../src/tasks.js";
 import { markTeardown } from "../src/teardown.js";
 import { reportProviderUsage } from "../src/throttle.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
@@ -35,7 +35,6 @@ afterEach(async () => {
 });
 
 const at = new Date("2026-12-24T00:00:00.000Z");
-const REFUSALS = { command: { refused: [{ subject: "gh issue view 5105", count: 1 }], unobserved: false } };
 
 /** setup: worker の session が許可リストに拒まれた work。 */
 function refusedWork(db: Db): Task {
@@ -46,43 +45,6 @@ function refusedWork(db: Db): Task {
   });
   return task;
 }
-
-/** setup: 完了の門が止めた形の、task が通していない完了報告。 */
-const reported = (db: Db, task: Task) =>
-  appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "completion_reported", completion_report: "first try", tree_context: null } });
-
-const decided = (db: Db, task: Task, actorId = "deckhand") => logDecision(db, task, "kept the grammar LL(1)", actorId, at, actorId === HUMAN_ACTOR_ID ? "webui" : "worker");
-
-const rows = (db: Db) => readDecisionLog(db, undefined).entries;
-
-it("判断ログの行は、未読カーソルが指す行までは未読でなく、その先の行が未読になる。人間が書いた行は先にあっても未読でない(ADR 0065 決定6)", () => {
-  const db = openDb(":memory:");
-  const task = refusedWork(db);
-  const [last, next, own] = [decided(db, task), decided(db, task), decided(db, task, HUMAN_ACTOR_ID)];
-  advanceLogCursor(db, last);
-
-  expect(rows(db).map((e) => [e.id, e.unread])).toEqual([[last, false], [next, true], [own, false]]);
-});
-
-it("通した完了の印は、task ごとに、完了した task の最後の完了報告の行だけに付く(ADR 0466 決定6)", () => {
-  const db = openDb(":memory:");
-  const [reworked, other, stopped] = [refusedWork(db), refusedWork(db), refusedWork(db)];
-  reported(db, reworked);
-  completeOnTaskBranch(db, reworked, "deckhand", at);
-  completeOnTaskBranch(db, other, "deckhand", at);
-  reported(db, stopped);
-
-  expect(rows(db).map((e) => [e.task_id, e.passed_completion])).toEqual([[reworked.id, false], [reworked.id, true], [other.id, true], [stopped.id, false]]);
-});
-
-it("許可リストの拒否は、通した完了かどうかによらず、task の完了報告の行の全部に載る(ADR 0490 決定5)", () => {
-  const db = openDb(":memory:");
-  const task = refusedWork(db);
-  reported(db, task);
-  completeOnTaskBranch(db, task, "deckhand", at);
-
-  expect(rows(db).map((e) => e.allowlist_refusals)).toEqual([REFUSALS, REFUSALS]);
-});
 
 /** 人間面の読みが元の行に足した欄。 */
 const added = (row: object, base: object) => Object.entries(row).filter(([field, value]) => !(field in base) && value !== undefined).map(([field]) => field).sort();

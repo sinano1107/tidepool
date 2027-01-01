@@ -1,7 +1,7 @@
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import { allowlistRefusalSummary } from "./allowlist-refusals.js";
 import type { Db } from "./db.js";
-import { type EventKind, type EventOrigin, type EventRow, type EventRowOf, getEvent, hideCheckoutLocationsIn, isObjectableEntry, isWorkerEvent, latestEventOfTask, listEvents, OBJECTABLE_KINDS, type ObjectableEntry, passedCompletionId, SESSION_WINDOW_KINDS, SKIM_TASK_SQL, sessionSpawnOf } from "./events.js";
+import { type EventKind, type EventOrigin, type EventRow, type EventRowOf, getEvent, hideCheckoutLocationsIn, isObjectableEntry, isWorkerEvent, latestEventOfTask, listEvents, OBJECTABLE_KINDS, type ObjectableEntry, passedCompletionId, SESSION_WINDOW_KINDS, sessionSpawnOf } from "./events.js";
 import { settledByObservation, stillToLand } from "./landing.js";
 import { questionKindOf } from "./question-kind.js";
 import type { CompletionRecord, DecisionRecord, FactRecord, FindingRecord } from "./task-log.js";
@@ -90,6 +90,9 @@ export function conversationRoots(db: Db): Map<string, string> {
   return roots;
 }
 
+/** 会話に行を出す task。`tasks` を join した SQL に置く —— 受験者の行は出さない(ADR 0268 決定1)。 */
+const SHOWN_TASK_SQL = "tasks.interview_target_id IS NULL";
+
 /** 未読の1件。`root` は会話の根。 */
 type UnreadEntry = { id: number; root: string; kind: EventKind; origin: EventOrigin; caution: 0 | 1 };
 
@@ -108,7 +111,7 @@ function unreadEntries(db: Db, roots: ReadonlyMap<string, string>): UnreadEntry[
     .prepare(
       `SELECT events.id, events.task_id, events.kind, events.origin, json_extract(events.payload, '$.decision.caution') IS NOT NULL AS caution
          FROM events JOIN tasks ON tasks.id = events.task_id
-        WHERE events.kind IN (${OBJECTABLE_KINDS.map(() => "?").join(", ")}) AND events.actor_id <> ? AND ${SKIM_TASK_SQL} ORDER BY events.id`,
+        WHERE events.kind IN (${OBJECTABLE_KINDS.map(() => "?").join(", ")}) AND events.actor_id <> ? AND ${SHOWN_TASK_SQL} ORDER BY events.id`,
     )
     .all(...OBJECTABLE_KINDS, HUMAN_ACTOR_ID) as Array<Omit<UnreadEntry, "root"> & { task_id: string }>;
   return rows.flatMap(({ task_id, ...row }) => {
@@ -144,7 +147,7 @@ function readBoardConversations(db: Db) {
   const newestFirst = db
     .prepare(
       `SELECT events.id, events.task_id, events.created_at FROM events JOIN tasks ON tasks.id = events.task_id
-        WHERE events.kind IN (${ENTRY_KINDS.map(() => "?").join(", ")}) AND (events.kind <> 'task_registered' OR tasks.type = 'question') AND ${SKIM_TASK_SQL} ORDER BY events.id DESC`,
+        WHERE events.kind IN (${ENTRY_KINDS.map(() => "?").join(", ")}) AND (events.kind <> 'task_registered' OR tasks.type = 'question') AND ${SHOWN_TASK_SQL} ORDER BY events.id DESC`,
     )
     .all(...ENTRY_KINDS) as Array<{ id: number; task_id: string; created_at: string }>;
   for (const { id, task_id, created_at } of newestFirst) {

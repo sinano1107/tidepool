@@ -5,7 +5,7 @@ import { BOARD_TERMS, definitionsOf } from "../src/board-terms.js";
 import type { Cause } from "../src/cause.js";
 import { type Db, openDb } from "../src/db.js";
 import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
-import { appendEvent, listEvents, taskDecisionLog } from "../src/events.js";
+import { appendEvent, latestEventOfTask, listEvents, taskDecisionLog } from "../src/events.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import { landingBlock, registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { completeMemoryReview, moveMemoryByMetaReview, recordKnowledge, repairReplace } from "../src/memory.js";
@@ -15,11 +15,11 @@ import { loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
 import { attributeObjections, completeRca, type InitialJudgment } from "../src/retrospective.js";
 import { boardVerbsOf } from "../src/task-verbs.js";
 import { answerQuestion, cancelTaskDirectly, completeTask, finishTask, getTask, humanDecomposeTask, listBoard, listChildren, logDecision, nextSlotTask, openPrPromotionQuestionIds, optionDescriptions, pickupTask, questionBlocking, registerTask, type Task } from "../src/tasks.js";
-import { activeTriageSession, addScratchpadLine, closeStaleTriage, closeTriageSessionOnly, commitTriage, entryObjections, listLog, listScratchpad, objectionsById, raiseObjection, recordDisplayedEntries, stageFrontInsert, startTriage, TRIAGE_TIMEOUT, TriageError } from "../src/triage.js";
+import { activeTriageSession, addScratchpadLine, closeStaleTriage, closeTriageSessionOnly, commitTriage, entryObjections, listScratchpad, objectionsById, raiseObjection, recordDisplayedEntries, stageFrontInsert, startTriage, TRIAGE_TIMEOUT, TriageError } from "../src/triage.js";
 import { resolveTaskBranchLineage } from "../src/workspace.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import { FakeAttributionClient, noRetrospectiveCalls, unusedLanding } from "./fakes.js";
-import { answerQuestionViaWebui, api, auditorRcaOn, bootTidepool, decomposeTaskViaWorker, examineeRootId, FIXTURE_SPAWNED_EVENT_ID, FIXTURE_TASK, failEventInsert, HOUR, HUMAN_WEBUI, injectMemoryMaterial, interviewExaminee, loggedEntry, makeWorkspace, markPickedUp, mcpClient, quarantineTestAgent, queueWork, rcaFindings, registerWork, seedFixtureBoard, settleReview, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
+import { answerQuestionViaWebui, api, auditorRcaOn, bootTidepool, conversationEntry, decomposeTaskViaWorker, examineeRootId, FIXTURE_SPAWNED_EVENT_ID, FIXTURE_TASK, failEventInsert, HOUR, HUMAN_WEBUI, injectMemoryMaterial, interviewExaminee, loggedEntry, makeWorkspace, markPickedUp, mcpClient, quarantineTestAgent, queueWork, rcaFindings, registerWork, seedFixtureBoard, settleReview, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
 import { makeRegistry } from "./registry-fixture.js";
 
 let t: Tidepool;
@@ -213,32 +213,6 @@ async function completeVia(t: Tidepool, taskId: string) {
   await client.close();
 }
 
-it("Decision log は human のエントリを保持するが未読には数えない", async () => {
-  t = await bootTidepool();
-  const agentTask = await registerWork(t, "agent decision");
-  await t.clock.advance(HOUR);
-  const agentEntry = await loggedEntry(t, agentTask.id, "agent が選んだ方針");
-  const humanTask = (
-    await api(t.baseUrl, "POST", "/api/tasks", {
-      type: "work",
-      title: "human work",
-      purpose: "p",
-      completion_criteria: "c",
-      assignee: "human",
-    })
-  ).json;
-  await api(t.baseUrl, "POST", `/api/tasks/${humanTask.id}/complete`, { conclusion: "done" });
-
-  const log = (await api(t.baseUrl, "GET", "/api/log")).json;
-  const humanEntry = log.entries.find(
-    (entry: any) => entry.kind === "completion_reported" && entry.task_id === humanTask.id,
-  );
-
-  expect(agentEntry).toBeDefined();
-  expect(log.entries.find((entry: any) => entry.id === agentEntry.id)?.unread).toBe(true);
-  expect(humanEntry).toMatchObject({ actor_id: "human", unread: false });
-});
-
 it("an objection needs a direction comment and lands durably on the log entry", async () => {
   t = await bootTidepool();
   const task = await registerWork(t, "logged work");
@@ -263,38 +237,6 @@ it("an objection needs a direction comment and lands durably on the log entry", 
   expect(objections[0].actor_id).toBe("human");
   expect(objections[0].payload.entry_id).toBe(entry.id);
   expect(objections[0].payload.comment).toBe("plan B breaks the fixtures — go back to plan A");
-});
-
-it("ログ配信がエントリごとの異議注釈を運ぶ — 束ね済みも commit 待ちも全件、無い場合は空配列(issue #371)", async () => {
-  t = await bootTidepool();
-  const task = await registerWork(t, "objected work");
-  await t.clock.advance(HOUR);
-  const objectedEntry = await loggedEntry(t, task.id, "went with plan B");
-  const untouchedEntry = await loggedEntry(t, task.id, "an unrelated decision");
-
-  await api(t.baseUrl, "POST", "/api/triage/objection", {
-    entry_id: objectedEntry.id,
-    comment: "束ね済みになる1件目",
-  });
-  await api(t.baseUrl, "POST", "/api/triage/close"); // commits session 1, bundles the objection above
-  await api(t.baseUrl, "POST", "/api/triage/objection", {
-    entry_id: objectedEntry.id,
-    comment: "commit 待ちの2件目",
-  }); // opens a fresh session 2
-
-  const log = (await api(t.baseUrl, "GET", "/api/log")).json;
-  const entries = log.entries as any[];
-  const objected = entries.find((e) => e.id === objectedEntry.id);
-  const untouched = entries.find((e) => e.id === untouchedEntry.id);
-
-  expect(untouched.objections).toEqual([]);
-  expect(objected.objections).toHaveLength(2);
-  expect(objected.objections.map((o: any) => o.comment)).toEqual([
-    "束ね済みになる1件目",
-    "commit 待ちの2件目",
-  ]);
-  // 異なるセッション由来であることが読み分けの唯一の事実(ADR 0085)
-  expect(objected.objections[0].session_id).not.toBe(objected.objections[1].session_id);
 });
 
 it("the S3 preview stages the queue with this session's front-inserts highlighted", async () => {
@@ -530,7 +472,7 @@ it("showing a log entry to the human is itself a recorded event", async () => {
 
 it("displaying a new log entry keeps an open triage session alive", async () => {
   t = await bootTidepool();
-  const task = await registerWork(t, "long log skim");
+  const task = await registerWork(t, "long read");
   await t.clock.advance(HOUR);
   const entry = await loggedEntry(t, task.id, "a late decision");
   await api(t.baseUrl, "POST", "/api/triage/start");
@@ -665,9 +607,7 @@ it("完了報告が null の完了エントリへの異議には no outcome reco
   const task = await registerWork(t, "完了報告なし", undefined, "human");
   // 完了報告を書かずに終われるのは RCA と meta-review の verb だけ —— その記録の形を直に作る
   finishTask(t.db, getTask(t.db, task.id)!, { completion_report: null, tree_context: null }, "human", t.clock.now(), "webui");
-  const completed = (await api(t.baseUrl, "GET", "/api/log")).json.entries.find(
-    (entry: any) => entry.kind === "completion_reported" && entry.task_id === task.id,
-  );
+  const completed = latestEventOfTask(t.db, task.id, "completion_reported")!;
 
   await api(t.baseUrl, "POST", "/api/triage/start");
   await api(t.baseUrl, "POST", "/api/triage/objection", {
@@ -1084,7 +1024,7 @@ it.each(["commit", "close-only", "timeout"] as const)("%s で閉じても人間�
   expect(listEvents(db, question.id).filter((e) => e.kind === "objection_attributed" || e.kind === "objection_attribution_failed")).toEqual([]);
 });
 
-it("ルートの question の人間の判断の行は帰り先がある —— 異議は human 宛ての work の修理子を立て、流し読みの no_work_repair は false(ADR 0237 決定3 / #2377 / ADR 0301 決定1)", () => {
+it("ルートの question の人間の判断の行は帰り先がある —— 異議は human 宛ての work の修理子を立てる(ADR 0237 決定3 / #2377 / ADR 0301 決定1)", () => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-23T00:00:00.000Z");
   const question = registerTask(
@@ -1097,7 +1037,6 @@ it("ルートの question の人間の判断の行は帰り先がある —— �
   answerQuestionViaWebui(db, question, ["hold"], at);
   const entry = logDecision(db, getTask(db, question.id)!, "hold", HUMAN_ACTOR_ID, at, "webui");
 
-  expect(listLog(db).find((e) => e.id === entry)!.no_work_repair).toBe(false);
   startTriage(db, at);
   raiseObjection(db, entry, "merge it", at);
   commitTriage(db, at);
@@ -1457,7 +1396,7 @@ it("人間が直接 cancel した review 子と、cancelled の work の祖先�
   }
 });
 
-it("流し読みのエントリの no_work_repair は、帰り先の無い task の判断の行(Interview の root・その下の RCA・meta-review の自由文の行・cancelled の task)で true、独立監査とその RCA・普通の work の判断の行・記憶の書き込みの行・meta-review の型つきの判断の行では false(ADR 0301 決定6)", () => {
+it("会話のエントリの no_work_repair は、帰り先の無い task の判断の行(Interview の root・その下の RCA・meta-review の自由文の行・cancelled の task)で true、独立監査とその RCA・普通の work の判断の行・記憶の書き込みの行・meta-review の型つきの判断の行では false(ADR 0301 決定6)", () => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-22T00:00:00.000Z");
   const root = interviewRoot(db, at);
@@ -1479,10 +1418,8 @@ it("流し読みのエントリの no_work_repair は、帰り先の無い task 
   const work = registerTask(db, { type: "work", title: "plain", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   const workRow = logDecision(db, work, "use a lexer", "deckhand", at, "worker");
 
-  const noWorkRepair = new Map(listLog(db).map((entry) => [entry.id, entry.no_work_repair]));
-
-  for (const row of [rootRow, rootRcaRow, metaRow, cancelledRow]) expect(noWorkRepair.get(row)).toBe(true);
-  for (const row of [rootMemoryRow, typedRow, auditRow, auditRcaRow, workRow]) expect(noWorkRepair.get(row)).toBe(false);
+  for (const row of [rootRow, rootRcaRow, metaRow, cancelledRow]) expect(conversationEntry(db, row).no_work_repair).toBe(true);
+  for (const row of [rootMemoryRow, typedRow, auditRow, auditRcaRow, workRow]) expect(conversationEntry(db, row).no_work_repair).toBe(false);
 });
 
 const interviewRoot = (db: Db, at: Date, assignee?: string) =>

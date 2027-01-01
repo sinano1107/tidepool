@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { openDb } from "../src/db.js";
-import { getEvent, listEvents } from "../src/events.js";
+import { getEvent, listEvents, listEventsOfKinds, taskDecisionLog } from "../src/events.js";
 import {
   approvedMemoryEntries,
   browseMemory,
@@ -19,7 +19,7 @@ import {
   searchMemory,
 } from "../src/memory.js";
 import { listChildren, logDecision, registerTask, type Task } from "../src/tasks.js";
-import { commitTriage, listLog, raiseObjection } from "../src/triage.js";
+import { commitTriage, raiseObjection } from "../src/triage.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import { examineeRootId, HUMAN_WEBUI, interviewExaminee, markPickedUp } from "./harness.js";
 
@@ -155,7 +155,7 @@ it("candidate を作った書き込みの行の文は、candidate であるこ�
   const restored = repairRestore(db, declared, { taskId: repair.id, agent: "deckhand" }, { entry_id: child }, at);
 
   const subtree = (id: string) => `until a human approves it, only task ${id} and the tasks under it see it`;
-  expect(listLog(db).flatMap((e) => (e.payload.kind === "memory_written" ? [e.payload.line] : []))).toEqual([
+  expect(listEventsOfKinds(db, ["memory_written"]).map((e) => e.payload.line)).toEqual([
     `wrote knowledge #${child} "Child note" at tides (charts) as a candidate: ${subtree(parent.id)}`,
     `wrote knowledge #${root} "Root note" at tides (charts) as a candidate: ${subtree(parent.id)}`,
     `wrote knowledge #${fold.entry_id} "Tide gauge delay" at tides (charts) as a candidate to replace #${a}, #${b} once approved: no task sees it until a human approves it`,
@@ -242,7 +242,7 @@ it("candidate を作った書き込みの行に異議でき、記憶の修理子
   const sibling = task("sibling", parent);
   markPickedUp(db, writer.id, at);
   const wrote = write(writer);
-  raiseObjection(db, listLog(db).find((e) => e.task_id === writer.id)!.id, "the gauge does not lag", at);
+  raiseObjection(db, taskDecisionLog(db, writer.id)[0]!.id, "the gauge does not lag", at);
   commitTriage(db, at);
   const repair = listChildren(db, writer.id).find((c) => c.type === "memory_repair")!;
 

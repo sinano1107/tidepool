@@ -6,7 +6,7 @@ import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
 import { type AllowlistRefusals, appendEvent } from "../src/events.js";
 import type { QuestionKind } from "../src/question-kind.js";
 import { registerTask } from "../src/tasks.js";
-import { api, bootTidepool, HOUR, HUMAN_WEBUI, logLine, mcpClient, QUIET_EXIT, quarantineTestAgent, registerWork, type Tidepool, WORK_COMPLETION } from "./harness.js";
+import { api, bootTidepool, HOUR, HUMAN_WEBUI, mcpClient, QUIET_EXIT, quarantineTestAgent, registerWork, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 // ADR 0490 決定5: 許可リストの拒否は task の全 session を床ごとにまとめ、完了報告の行と worker の session を持つ task についての question に載る。
 // まとめ方は domain の継ぎ目(allowlistRefusalSummary)で、どの行と question に載るかは server の境界で言う(ADR 0107)。
@@ -64,7 +64,7 @@ async function complete(tidepool: Tidepool, taskId: string) {
   await client.close();
 }
 
-it("完了報告の行はその task のまとめを載せ、拒否の無い task の完了報告と判断の行は null を載せる", async () => {
+it("会話の完了はその task のまとめを載せ、拒否の無い task の完了は null を載せる", async () => {
   t = await bootTidepool();
   // refused の完了時レビューは clean より先に枠を取る(ADR 0524 決定1)
   quarantineTestAgent(t.db, DEFAULT_AUDITOR_NAME);
@@ -74,17 +74,13 @@ it("完了報告の行はその task のまとめを載せ、拒否の無い tas
   await complete(t, refused.id);
   exited(t.db, refused.id, ONE_REFUSAL);
   await t.clock.advance(HOUR);
-  logLine(t, clean.id, "kept the printer pure");
   await complete(t, clean.id);
   exited(t.db, clean.id, { command: [], domain: null });
 
-  const { entries } = (await api(t.baseUrl, "GET", "/api/log")).json;
-
-  expect(entries.map((e: any) => [e.task_id, e.payload.kind, e.allowlist_refusals])).toEqual([
-    [refused.id, "completion_reported", ONE_SUMMARY],
-    [clean.id, "decision_logged", null],
-    [clean.id, "completion_reported", null],
-  ]);
+  const { baseUrl } = t;
+  const refusals = async (id: string) =>
+    (await api(baseUrl, "GET", `/api/conversations/${id}`)).json.entries.filter((e: any) => e.kind === "completion").map((e: any) => e.allowlist_refusals);
+  expect([await refusals(refused.id), await refusals(clean.id)]).toEqual([[ONE_SUMMARY], [null]]);
 });
 
 const QUESTIONS: Record<string, (target: string) => { parent_id?: string; question_kind?: QuestionKind; options: string[] }> = {
