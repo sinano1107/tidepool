@@ -461,7 +461,8 @@ export type EventPayload =
   | { kind: "workspace_deleted_observed"; workspace: string }
   // ADR 0394 決定5: 断る回答(`pr_merge` と local_merge の hold、abandon promotion、ADR 0555 決定5・6 の打ち切り)が断った question と、その question が問うた
   // 内容の写し —— 盤面の部分(tip、書き換えの question では欠けたブランチも)と、`pr_merge` では外の部分。判断は question の decision log に、
-  // 断った内容はこの事実として根に残る(ADR 0073 決定2)。何を止め、いつ効かなくなるかは question の種類で読む(決定6)。tip が null は「変わった」
+  // 断った内容はこの事実として根に残る(ADR 0073 決定2)。何を止め、いつ効かなくなるかは question の種類で読む(決定6)。tip が null は「変わった」。
+  // 打ち切り(`dropped`)だけは違う: tip は question の写しでなく答えた時の根の tip で、null(読めなかった)は「変わった」と読まない(ADR 0555 決定6)
   | {
       kind: "landing_declined";
       question_id: string;

@@ -2310,7 +2310,7 @@ export async function submitAnswer(
           if (refusal) throw new DomainError(refusal);
           const { pr_number, workspace: rootWorkspace } = getTask(deps.db, root)!;
           resumed = continuing && landingDropped(deps.db, root);
-          // 打ち切りが断るのは、question が立った時でなく答えた時の内容の全部 —— その間に完了した内容だけで問い直さない(ADR 0555 決定6)
+          // 打ち切りが断るのは、question が立った時でなく答えた時の内容の全部 —— その間に完了した内容だけで問い直さない(ADR 0555 決定6、ADR 0394 決定5 の例外)
           const tip = continuing ? null : questionTip(root, resolvedOrUndefined(rootWorkspace));
           // 回答と同じ transaction で: 続けるなら、前の PR の記録を終わらせて PR を持たない根に戻す(ADR 0555 決定3)。打ち切るなら、根の下の未決着の task の cancel と、
           // キューの行と開いた着地の question の後始末(ADR 0555 決定5 / ADR 0399 決定6)

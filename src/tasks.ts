@@ -929,8 +929,8 @@ export function assertTargetsRunnable(db: Db, rootId: string, candidates: TaskEx
  *  API (unlike an assignee/worker id), so this floor can't be gamed the same
  *  way — an agent's question is always a real 2-4-way choice. A `failure` question
  *  may also carry its cancel option alone: a retry that only repeats the same
- *  failure is not offered (issue #3289). The question about the work left under a closed
- *  PR may offer the drop alone, and carries no recommendation: whether that work goes on is the human's intent alone (ADR 0555). */
+ *  failure is not offered (issue #3289). The question about the work left under a closed or
+ *  dropped root may offer the drop alone, and carries no recommendation: whether that work goes on is the human's intent alone (ADR 0555). */
 function assertQuestionSpec(input: RegisterTaskInput): void {
   const kind = input.question_kind;
   const cancelOption = kind?.kind === "failure" || kind?.kind === "premise_breach" ? kind.cancel_option : undefined;
@@ -945,10 +945,10 @@ function assertQuestionSpec(input: RegisterTaskInput): void {
   if (!takesNoAnswer && (!items || items.length < 1 || items.length > 4)) {
     throw new DomainError("a question carries 1 to 4 items");
   }
-  // 閉じた PR に残った仕事か、打ち切った根に現れた仕事を問う
-  const asksClosedPr = kind?.kind === "pr_promotion_retry" && kind.pr_closed === true;
+  // 閉じた PR の根に残った仕事か、打ち切った根に現れた仕事を問う(`leftWorkQuestionOpen` と同じ question)
+  const asksLeftWork = kind?.kind === "pr_promotion_retry" && kind.pr_closed === true;
   for (const item of items) {
-    const minOptions = asksClosedPr || kind?.kind === "quarantine" || kind?.kind === "recipient" || kind?.kind === "merge_back_workbench" || kind?.kind === "merge_back_failure" || (kind?.kind === "failure" && item.options.length === 1 && item.options[0] === kind.cancel_option) ? 1 : 2;
+    const minOptions = asksLeftWork || kind?.kind === "quarantine" || kind?.kind === "recipient" || kind?.kind === "merge_back_workbench" || kind?.kind === "merge_back_failure" || (kind?.kind === "failure" && item.options.length === 1 && item.options[0] === kind.cancel_option) ? 1 : 2;
     if (whyBlank(item.title)) throw new DomainError("a question item carries a title");
     if (item.detail !== undefined && whyBlank(item.detail)) throw new DomainError("a supplied question detail cannot be blank");
     // 理由 question は自由記述だけ(ADR 0310 決定7)、取り置きの question の答えは読む時に導く(ADR 0481 決定5)—— quarantine の
@@ -964,7 +964,7 @@ function assertQuestionSpec(input: RegisterTaskInput): void {
     }
     if (item.options.some(whyBlank)) throw new DomainError("question options cannot be blank");
     // 宛先の question の初期値は肢でなくセレクトボックスの既定 agent(ADR 0459 決定5)—— 推奨を持たない
-    if (kind?.kind === "recipient" || asksClosedPr) continue;
+    if (kind?.kind === "recipient" || asksLeftWork) continue;
     if (item.recommendation === undefined || whyBlank(item.recommendation) || !item.options.includes(item.recommendation)) {
       throw new DomainError(
         "a question item carries the registrant's recommendation, one of its options",
@@ -1108,8 +1108,9 @@ export function landingContinuedAtSql(taskRef: string): string {
 /** `landingContinuedAtSql` の1件の読み。 */
 export const landingContinuedAt = (db: Db, taskId: string): number => latestEventOfTask(db, taskId, "landing_continued")?.id ?? 0;
 
-/** 人間が打ち切った根(ADR 0555 決定5)の SQL 述語 —— 昇格の断念も同じ kind に刻むので、`dropped` で見分ける。後の「続ける」(決定6)か、後に観測した PR の merge で
- *  効かなくなる。打ち切る前の merge では効いたまま —— 着地の終わらない根の出口(ADR 0500 決定9)である。 */
+/** 人間が打ち切った根(ADR 0555 決定5)の SQL 述語 —— 昇格の断念も同じ kind に刻むので、`dropped` で見分ける。後の「続ける」(決定6)か、後に記録した PR の merge で
+ *  効かなくなる。打ち切る前に記録した merge では効いたまま —— 着地の終わらない根の出口(ADR 0500 決定9)である。その根も、下に仕事が現れれば収束が merge をもう一度記録する
+ *  (`settleDroppedRoot`)ので、そこで効かなくなり、仕事は自分の PR で着地する。 */
 function landingDroppedSql(taskRef: string): string {
   return `EXISTS (SELECT 1 FROM events dropped WHERE dropped.task_id = ${taskRef} AND dropped.kind = 'landing_declined' AND json_extract(dropped.payload, '$.dropped') = 1
             AND NOT EXISTS (SELECT 1 FROM events later WHERE later.task_id = dropped.task_id AND later.id > dropped.id AND later.kind IN ('landing_continued', 'pr_merged', 'pr_merge_observed')))`;

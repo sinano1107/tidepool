@@ -272,6 +272,7 @@ import {
   isRootResolver,
   issueRepoOf,
   landedTipForLineage,
+  landingDropped,
   landingOver,
   lineageCarrier,
   liveCatchUpWorkbench,
@@ -8079,14 +8080,26 @@ const heldByAnotherHand = (db: Db, workspace: WorkspaceConfig, { taskId, target 
     resolverInTeardownOn(db, target) !== undefined;
 };
 
-/** 今運べる届いていない内容 —— ほかの手が専有する書く先(ADR 0492 決定5)、盤面のバグが配達を止めた書く先(決定9)と、運ばれる側の記録が今の宣言と
- *  食い違うもの(ADR 0435 決定1)を除く。最後の1つは配達だけが外す —— 書く先の pickup と完了の門は、届いていない内容として読み続ける。 */
+/** ADR 0555 決定5・6: 書く先 `target` が、打ち切りが効いている根のブランチか、そこへ帰るブランチか。打ち切りは今ある内容を届けないと決めたので、そこへ運べば、答えた時に
+ *  あった仕事が後から現れたと読まれる。 */
+function returnsToDroppedRoot(db: Db, named: WorkspaceConfig, target: string): boolean {
+  for (let branch: string | undefined = target; branch !== undefined; ) {
+    const owner = getTask(db, taskIdOfBranch(branch))!;
+    if (landingDropped(db, owner.id)) return true;
+    branch = lineageTaskBranch(db, named, owner, exactProtectedBranchRef(named));
+  }
+  return false;
+}
+
+/** 今運べる届いていない内容 —— ほかの手が専有する書く先(ADR 0492 決定5)、盤面のバグが配達を止めた書く先(決定9)、打ち切った根へ帰る書く先(続けると答えるまで、
+ *  ADR 0555 決定6)と、運ばれる側の記録が今の宣言と食い違うもの(ADR 0435 決定1)を除く。最後の1つは配達だけが外す —— 書く先の pickup と完了の門は、届いていない内容として読み続ける。 */
 const deliverable = (db: Db, workspace: WorkspaceConfig, defaultWorkspaceName: string | undefined, root: string | undefined, now: () => Date, answeredReceiver?: string) => {
   const recordAgrees = recordAgreesIn(db, workspace);
   return undeliveredMergeBacks(db, workspace, defaultWorkspaceName, root, now).filter(
     (candidate) =>
       !heldByAnotherHand(db, workspace, candidate, answeredReceiver) &&
       deliveryStopOn(db, candidate.target) === undefined &&
+      !returnsToDroppedRoot(db, workspace, candidate.target) &&
       recordAgrees(candidate),
   );
 };

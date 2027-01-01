@@ -1,11 +1,13 @@
+import { renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { blockingRootOf, createLanding, landingState, registerPrPromotionFailureQuestion, settledByObservation, stillToLand } from "../src/landing.js";
-import { cancelTaskDirectly, getTask, nextSlotTask, optionDescriptions, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, getTask, landingDropped, nextSlotTask, optionDescriptions, type Task } from "../src/tasks.js";
 import { dropWorkspaceState, refreshProtectedBranch } from "../src/workspace.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, git, makeRemoteBackedWorkspace } from "./harness.js";
 import {
-  answerPromotion, askedPr, attachUnsettledChild, commitThroughTaskCheckout, completeThroughTaskCheckout, doneRoot, mergeOnGitHub, mergeOutside, openPromotionQuestions, profile, pushPrHead, queuedPr,
-  recordPushedHeadRepo,
+  answerPromotion, askedPr, attachUnsettledChild, commitThroughTaskCheckout, completeResolver, completeThroughTaskCheckout, doneRoot, mergeBackResolverUnderRoot, mergeOnGitHub, mergeOutside,
+  openPromotionQuestions, profile, pushPrHead, queuedPr, recheckFor, recordPushedHeadRepo, resolversOf, settleRepairNotMergedBack, tearDownRepair,
 } from "./landing-fixture.js";
 
 // ADR 0555 決定6: 打ち切った根に新しい仕事が現れたら、もう一度問う。domain 層の釘(ADR 0107)。打ち切りが何を倒すかは dropped-landing.test.ts、閉じた PR の根を続けた後の
@@ -106,6 +108,57 @@ it("打ち切った後に何も変わっていなければ、question が立っ�
   expect(asked(c)).toEqual([]);
 });
 
+it("修理の merge back が conflict したまま打ち切った根には、収束が解き手を立て直さず、もう一度は問わない。続ければ解き手が立ち、解いた内容が残りと一緒に届く", async () => {
+  const scene = await mergeBackResolverUnderRoot("resume-pending-conflict", { pr: true });
+  const c = { ...scene, work: scene.root };
+  registerPrPromotionFailureQuestion(c.db, c.work, "push rejected", c.clock.now());
+  await answer(c, DROP);
+
+  await c.landing.converge();
+  await c.landing.converge();
+
+  expect(asked(c)).toEqual([]);
+  expect(resolversOf(c.db, c.work.id).map(({ id, status }) => [id, status])).toEqual([[scene.resolver.id, "cancelled"]]);
+
+  const { repair } = await askedAgain(c);
+  await answer(c, RESUME);
+  await c.landing.converge();
+  const resolver = resolversOf(c.db, c.work.id).find(({ status }) => status === "todo")!;
+  await completeResolver(c.db, c.clock, c.workspace, resolver, (checkout) => writeFileSync(join(checkout, "repair.txt"), "resolved\n"));
+  await completeThroughTaskCheckout(c.db, c.clock, c.workspace, repair, "later.txt", "later\n");
+  await c.landing.converge();
+
+  expect([onHeadRepo(c, "repair.txt"), onHeadRepo(c, "later.txt")]).toEqual(["resolved", "later"]);
+  expect(asked(c)).toEqual([]);
+});
+
+it.each([
+  ["根", false],
+  ["根へ帰る task", true],
+])("打ち切る前に完了して%sへまだ merge back されていない修理は、打ち切りが効いている間は運ばれず、もう一度は問わない。続ければ残りと一緒に届く", async (_, nested) => {
+  const c = await askedPr(`resume-pending-merge-back-${nested ? "nested" : "root"}`);
+  const parent = nested ? repairUnder(c) : c.work;
+  if (nested) await completeThroughTaskCheckout(c.db, c.clock, c.workspace, parent, "parent.txt", "parent\n");
+  const pending = await settleRepairNotMergedBack(c.db, c.clock, c.workspace, parent.id, "pending.txt");
+  registerPrPromotionFailureQuestion(c.db, c.work, "push rejected", c.clock.now());
+  await answer(c, DROP);
+  const tips = () => [c.work, parent].map(({ id }) => git(c.workspace.path, "rev-parse", `task/${id}`));
+  const atDrop = tips();
+
+  tearDownRepair(c.db, c.clock, c.workspace, pending);
+  await c.landing.converge();
+
+  expect(tips()).toEqual(atDrop);
+  expect(asked(c)).toEqual([]);
+
+  const { repair, question } = await askedAgain(c);
+  expect(question.purpose).not.toContain(pending.id);
+  await answer(c, RESUME);
+  await finishRepair(c, repair);
+  await c.landing.converge();
+  expect([onHeadRepo(c, "pending.txt"), onHeadRepo(c, "repair.txt")]).toEqual(["fixed", "fixed"]);
+});
+
 it("打ち切った後に根の内容が変われば、登録された task が無くても、完了した内容を持つ task を名指す question が立つ", async () => {
   const c = await droppedOpen("resume-content");
   await commitThroughTaskCheckout(c.db, c.clock, c.workspace, c.work, "late.txt", "late\n");
@@ -168,6 +221,27 @@ it.each([
   expect(asked(c)).toEqual([]);
 });
 
+it.each([
+  ["開いていると言った", false],
+  ["読めなかったと言った", true],
+])("question が PR は%s後に PR が閉じられ、次の走査の前に続けると答えても、新しい PR が元の内容と修理を届け、もう一度は問わない", async (_, unread) => {
+  const c = await droppedOpen(`resume-closed-before-answer-${unread ? "unread" : "open"}`);
+  if (unread) c.github.scriptStateReadFailure(1, new Error("gh pr view failed"));
+  const { repair } = await askedAgain(c);
+  c.github.scriptStateReadFailure(1, null);
+  c.github.scriptClosedOutside(1);
+
+  await answer(c, RESUME);
+  await finishRepair(c, repair);
+  await c.landing.converge();
+  await c.landing.converge();
+
+  expect(asked(c)).toEqual([]);
+  expect(rootOf(c).pr_number).toBe(2);
+  expect(opened(c)).toHaveLength(2);
+  expect([onHeadRepo(c, "feature.txt"), onHeadRepo(c, "repair.txt")]).toEqual(["ready", "fixed"]);
+});
+
 it("`auto_if_ci_green` の根でも、続けた根の開いたままの PR は無人で merge されず、merge question が立つ", async () => {
   const c = await dropped(await queuedPr("resume-auto"));
   const { repair } = await askedAgain(c);
@@ -212,6 +286,37 @@ it.each([
   expect(getTask(c.db, repair.id)!.pr_number).toBe(2);
 });
 
+it.each([
+  ["読める", false],
+  ["読めない", true],
+])("merge を記録した後に打ち切った根(着地を終えられずに打ち切った形)は、後から修理が登録されれば、PR が%s時も続けるか打ち切るかを問わず、打ち切りが効かなくなり、修理は自分の PR で着地する", async (_, unread) => {
+  const c = await askedPr(`resume-merged-before-drop-${unread ? "unread" : "read"}`);
+  await mergeOutside(c.workspace, c.github, c.work.id, "squash");
+  await c.landing.tick("outside_merge");
+  // 保護ブランチの写しを読み直せない間、着地は終わらない
+  renameSync(c.workspace.repo!, `${c.workspace.repo!}.away`);
+  await c.landing.converge();
+  await recheckFor(c, 11);
+  await answer(c, DROP);
+  expect(landingDropped(c.db, c.work.id)).toBe(true);
+  await c.landing.converge();
+  expect(asked(c)).toEqual([]);
+  renameSync(`${c.workspace.repo!}.away`, c.workspace.repo!);
+  if (unread) c.github.scriptStateReadFailure(1, new Error("gh pr view failed"));
+
+  const repair = repairUnder(c);
+  await c.landing.converge();
+  expect(asked(c)).toEqual([]);
+  expect(landingDropped(c.db, c.work.id)).toBe(false);
+  await c.landing.converge();
+
+  expect(nextToRun(c)).toBe(repair.id);
+  await finishRepair(c, repair);
+  await c.landing.converge();
+  expect(getTask(c.db, repair.id)!.pr_number).toBe(2);
+  expect(asked(c)).toEqual([]);
+});
+
 it.each([RESUME, DROP] as const)("答える直前に PR を読めなければ「%s」は拒まれ、question は開いたまま、修理は残る", async (option) => {
   const c = await droppedOpen("resume-answer-unread");
   const { repair, question } = await askedAgain(c);
@@ -247,6 +352,46 @@ it("立てる時に PR を読めなければ、読めなかったと言う quest
   expect(question.question_items).toMatchObject([{ options: [RESUME, DROP] }]);
 });
 
+/** 打ち切った根の PR を読めないまま立った question と、読めるように戻す手。`found` は PR の番号の記録が無い根 —— 走査は読まない。 */
+async function askedUnread(name: string, found: boolean) {
+  const c = await (found ? droppedWithoutPr(name) : droppedOpen(name));
+  if (found) pushPrHead(c.github, c.workspace, c.work.id, 1);
+  const fails = (error: Error | null) => (found ? c.github.scriptFindFailure(error) : c.github.scriptStateReadFailure(1, error));
+  fails(new Error("gh failed"));
+  const { question } = await askedAgain(c);
+  expect(question.purpose).toContain("could not read");
+  return { ...c, question, readable: () => fails(null) };
+}
+
+it.each([
+  ["番号の記録がある根", false],
+  ["番号の記録が無い根", true],
+])("PR を読めなかったと言う question(%s)は、次の収束が読み直す。また読めなければ同じ question が開いたまま、読めれば今の状態を言う question に1度だけ立て直る", async (_, found) => {
+  const c = await askedUnread(`resume-reread-${found ? "found" : "recorded"}`, found);
+  await c.landing.converge();
+  expect(asked(c).map(({ id }) => id)).toEqual([c.question.id]);
+
+  c.readable();
+  await c.landing.converge();
+  const [replaced, ...others] = asked(c);
+  expect(others).toEqual([]);
+  expect(replaced!.purpose).toContain("PR #1 is still open");
+  await c.landing.converge();
+  expect(asked(c).map(({ id }) => id)).toEqual([replaced!.id]);
+});
+
+it("PR を読めなかったと言う question が開いている間に、番号の記録が無い根の PR が merge されれば、次の収束が merge を記録して question を閉じる", async () => {
+  const c = await askedUnread("resume-reread-merged", true);
+  c.readable();
+  c.github.scriptMergedOutside(1);
+
+  await c.landing.converge();
+
+  expect(asked(c)).toEqual([]);
+  expect(observed(c, c.question)).toBe("root_pr_merged_observed");
+  expect(stateOf(c)).toBe("merge_observed");
+});
+
 it("question が開いている間だけ走査が PR を読み、閉じたと読めば、question は閉じた PR の根として立て直る", async () => {
   const c = await droppedOpen("resume-closed-while-open");
   const readsOfScan = async () => {
@@ -279,7 +424,7 @@ it("もう一度「打ち切る」と答えれば、その修理は cancel さ�
   expect((await askedAgain(c)).question.purpose).not.toContain(repair.id);
 });
 
-it("打ち切った根の下でも、自分の PR で着地する task への修理は、根を問わずに走る", async () => {
+it("打ち切った根の下でも、自分の PR で着地する task への修理は、根を問わずに走り、その PR に届く", async () => {
   const c = await askedPr("resume-nested");
   await mergeOnGitHub(c.workspace, c.work.id);
   await refreshProtectedBranch(c.db, c.workspace, undefined, () => c.clock.now(), null);
@@ -295,6 +440,9 @@ it("打ち切った根の下でも、自分の PR で着地する task への修
 
   expect(asked(c)).toEqual([]);
   expect(nextToRun(c)).toBe(repair.id);
+  await completeThroughTaskCheckout(c.db, c.clock, c.workspace, repair, "own-repair.txt", "fixed\n");
+  await c.landing.converge();
+  expect(git(c.workspace.head_repo!, "show", `task/${own.id}:own-repair.txt`)).toBe("fixed");
 });
 
 it("記録の repo が今の宣言と食い違う根では、食い違いを言って「打ち切る」だけを出し、PR は読まずに受ける", async () => {

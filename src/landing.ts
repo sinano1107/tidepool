@@ -344,8 +344,8 @@ function workSinceDrop(db: Db, resolve: WorkspaceResolver, workspace: WorkspaceC
 }
 
 /** 打ち切った根の PR の今の状態。`unread` は、読めなかった。 */
-const DROPPED_PR_STATES = ["closed", "open", "none", "unread"] as const;
-type DroppedPrState = (typeof DROPPED_PR_STATES)[number];
+const READ_PR_STATES = ["closed", "open", "none"] as const;
+type DroppedPrState = (typeof READ_PR_STATES)[number] | "unread";
 
 /** 打ち切った根を続ける答え(ADR 0555 決定6)—— 新しい PR を約束するのは、PR が閉じている根だけ。 */
 const goOnOption = (pr: DroppedPrState): string => (pr === "closed" ? CONTINUE_OPTION : RESUME_OPTION);
@@ -439,7 +439,8 @@ type DeclinedOutside = Pick<Declined, "outside" | "missing_branches">;
 /** 断る回答を受ける question の種類(ADR 0394 決定5)。 */
 type DeclinableQuestion = Extract<QuestionKind, { kind: "pr_merge" | "local_merge" | "pr_promotion_retry" }>;
 
-/** ADR 0394 決定5: 断る回答が根に刻む記録 —— 答えた question が問うた内容を、その question の列から写す。 */
+/** ADR 0394 決定5: 断る回答が根に刻む記録 —— 答えた question が問うた内容を、その question の列から写す。打ち切りだけは、呼び手が `kind.tip` に答えた時の根の tip を
+ *  入れて渡す(ADR 0555 決定6)。 */
 export function landingDeclined(questionId: string, kind: DeclinableQuestion): Declined {
   const pr = kind.kind === "pr_merge" ? kind : undefined;
   return { kind: "landing_declined", question_id: questionId, tip: kind.tip, outside: pr?.outside ?? null, missing_branches: pr?.missingBranches ?? null };
@@ -1346,7 +1347,7 @@ export interface Landing {
    *  いないことは、呼び手が読みの後の同期区間で確かめる(ADR 0236 決定3)。 */
   settleReadOutcome(question: Task, read: PrStateRead): void;
   /** 続ける答え(`continuing`)か「打ち切る」を受ける直前の、根の PR の読み(ADR 0555 決定3)。merge されていれば、それを記録して昇格失敗の question `question` を回答なしで閉じ、true —— 呼び手は答えを
-   *  実行しない。閉じた PR の question なら、読めなければ DomainError を投げる。受けてよければ false: 開いているか閉じている、番号の無い根(続けた根と、出元 repo へ push して打ち切った根は除く —— PR を探して読む)、記録の repo が今の宣言と
+   *  実行しない。閉じた PR の question なら、読めなければ DomainError を投げる。受けてよければ false: 開いているか閉じている(続けるときは、閉じたことを先に記録する)、番号の無い根(続けた根と、出元 repo へ push して打ち切った根は除く —— PR を探して読む)、記録の repo が今の宣言と
    *  食い違って読む先が無い根、merge をもう記録した根(着地の終わらない根の出口、ADR 0500 決定9)、ほかの理由の question の読めない PR。印の付いた根も false で、呼び手が印を見て拒む。
    *  続けるときは食い違いも投げる —— 新しい PR を開けない(同 決定7)。 */
   observeMergeBeforeAnswer(question: Task, answer: { continuing: boolean }): Promise<boolean>;
@@ -3946,7 +3947,7 @@ export function createLanding(deps: LandingDeps): Landing {
     })();
   };
   /** ADR 0555 決定6: 打ち切りが効いている根の回 —— 打ち切った後に仕事が現れていれば、続けるか打ち切るかをもう一度問い、無くなれば閉じる。立てる時と閉じる時に PR を1回読み、
-   *  merge されていれば記録して問わない。開いている question の言うことが変わらない間は読まない(走査が読む)。 */
+   *  merge されていれば記録して問わない。開いている question の言うことが変わらない間は読まない(走査が読む)。PR を読めなかったと言う question だけは読み直し、言うことが変わった時だけ立て直す。 */
   const settleDroppedRoot = async (id: string, answering: AnsweringQuestions): Promise<void> => {
     const open = () => openPrPromotionQuestionIds(deps.db, id);
     const beingAnswered = () => open().some((question) => answering.has(question) || isBeingAnswered(question));
@@ -3960,13 +3961,20 @@ export function createLanding(deps: LandingDeps): Landing {
     const asks = work.blocked.length > 0 || work.arrived.length > 0;
     const asked = open().map((question) => getTask(deps.db, question)!);
     if (!asks && work.registered.length === 0 && asked.length === 0) return;
+    const merge = rootPrOutcome(deps.db, id);
+    if (merge?.state === "MERGED") {
+      // 打ち切る前に記録した merge(着地の終わらない根の出口、ADR 0500 決定9)も、問わずに残りを自分の PR へ帰す。打ち切りより新しい記録だけが打ち切りを終わらせるので、読み直さずに刻み直す
+      recordPrOutcome(id, { kind: merge.observed ? OBSERVED.MERGED : "pr_merged", pr_number: merge.prNumber, head: merge.head }, deps.clock.now());
+      return;
+    }
     stopRootIfRefsMoved(workspace);
     const mismatch = declaredRepoDisagreement(deps.db, id, workspace);
     const unlandable = mismatch ?? (taskBranchExists(workspace, id) ? undefined : `${taskBranch(id)} is not in the checkout of workspace ${workspace.name}.`);
     const purposeOf = (pr: DroppedPrState) => droppedPurpose(getTask(deps.db, id)!, work, pr, unlandable);
     const closedSinceAsked = (question: Task) =>
       task.pr_number !== null && rootPrOutcome(deps.db, id, { prNumber: task.pr_number, since: latestEventOfTask(deps.db, question.id, "task_registered")!.id }) !== null;
-    if (asks && asked.length === 1 && !closedSinceAsked(asked[0]!) && DROPPED_PR_STATES.some((pr) => purposeOf(pr) === asked[0]!.purpose)) return;
+    const alreadySays = (pr: DroppedPrState) => asks && asked.length === 1 && purposeOf(pr) === asked[0]!.purpose;
+    if (asked.length === 1 && !closedSinceAsked(asked[0]!) && READ_PR_STATES.some(alreadySays)) return;
     let pr: DroppedPrState = rootPrRecord(deps.db, id) === "none" ? "none" : prRecordedClosed(id) ? "closed" : "unread";
     const { github } = deps;
     if (github && mismatch === undefined && pr !== "none") {
@@ -3990,7 +3998,7 @@ export function createLanding(deps: LandingDeps): Landing {
         pr = state === "OPEN" ? "open" : "closed";
       }
     }
-    if (workspaceNeedsHuman(deps.db, workspace.name)) return;
+    if (workspaceNeedsHuman(deps.db, workspace.name) || alreadySays(pr)) return;
     const tip = questionTip(id, workspace);
     deps.db.transaction(() => {
       const now = deps.clock.now();
@@ -4367,14 +4375,23 @@ export function createLanding(deps: LandingDeps): Landing {
           throw error;
         }
         // 読みを待つ間に閉じた question と、ほかの経路の印が付いた根の merge の決着は、閉じた側・執行側が書いた(ADR 0236 決定3)
-        if (read?.state !== "MERGED" || (!release && isMarked(root)) || getTask(deps.db, question.id)!.status !== "todo") return false;
+        if (!read || read.state === "OPEN" || (!release && isMarked(root)) || getTask(deps.db, question.id)!.status !== "todo") return false;
         const { number } = read;
+        const outcome = prOutcome(read, number);
         const now = deps.clock.now();
+        const found = () => {
+          if (recorded === null) recordPrNumber(deps.db, root, number);
+        };
+        if (read.state === "CLOSED") {
+          // ADR 0555 決定3: 続けた後の探索は、閉じたと記録した PR だけを除く —— 刻まずに受けると、この PR をまた見つけて新しい PR を開かない。答えが受けられなくても真の事実
+          if (continuing && !closedPrNumbers(deps.db, root).includes(number)) recordPrOutcome(root, outcome, now, { alongside: found });
+          return false;
+        }
         const close = () => void settleQuestionAsObserved(deps.db, question.id, { kind: "root_pr_merged_observed" }, now);
         if (mergeRecorded()) close();
-        else recordPrOutcome(root, prOutcome(read, number), now, {
+        else recordPrOutcome(root, outcome, now, {
           alongside: () => {
-            if (recorded === null) recordPrNumber(deps.db, root, number);
+            found();
             close();
           },
         });
