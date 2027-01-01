@@ -4756,7 +4756,7 @@ const SETTLED_BY_OBSERVATION_COPY = {
   pr_promotion_observed: "observed \xB7 PR promoted",
   landing_failure_over: "observed \xB7 the PR no longer fails, or the board no longer handles it",
   landing_failure_replaced: "observed \xB7 replaced by a newer question about this landing",
-  closed_pr_nothing_left: "observed \xB7 no work is left under the closed PR",
+  closed_pr_nothing_left: "observed \xB7 no work is left to decide on",
   root_pr_merged_observed: "observed \xB7 the PR was merged",
   conflict_settled_outside_observed: "observed \xB7 conflict settled outside the board",
   task_branch_lost_observed: "observed \xB7 task branch lost",
@@ -4872,7 +4872,7 @@ const waitedRootDetail = (waited, root) => {
     case "pr_closed":
       return /* @__PURE__ */ React.createElement(React.Fragment, null, "Will not run: PR #", waited.pr_number, " of ", root, " was closed outside the board. Answer the question about the work left under that PR: \u201Ccontinue in a new PR\u201D lets this task run, and \u201Cdrop this work\u201D cancels it with the rest. To stop only this task, cancel it.");
     case "landing_dropped":
-      return /* @__PURE__ */ React.createElement(React.Fragment, null, "Will not run: ", root, " was dropped with ", waited.pr_number === null ? "the branch it pushed" : `PR #${waited.pr_number}`, " left as it was. Cancel this task; register the work again if it is still wanted.");
+      return /* @__PURE__ */ React.createElement(React.Fragment, null, "Will not run: ", root, " was dropped with ", waited.pr_number === null ? "the branch it pushed" : `PR #${waited.pr_number}`, " left as it was. Answer the question about the work that appeared under it: the answer to continue lets this task run, and \u201Cdrop this work\u201D cancels it with the rest. To stop only this task, cancel it.");
     case "overlap_landing":
       return /* @__PURE__ */ React.createElement(React.Fragment, null, "Waits for PR #", waited.pr_number, " of ", root, ": it changes some of the same files and lands first.");
     case "overlap_resolver":

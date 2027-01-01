@@ -522,6 +522,28 @@ it("閉じた PR の根に残った仕事を問う question が開いている�
   expect([labelsOf(db), labelsOf(db, 8)]).toEqual([[], []]);
 });
 
+it("打ち切った根に後から現れた仕事を問う question が開いている間だけ、根の issue にも、根が運ぶ終わった子の issue にも human · answer が出る(ADR 0555 決定6)", async () => {
+  const { db, clock } = await openBoard();
+  const root = issueTask(db, clock);
+  markPickedUp(db, root.id, clock.now());
+  const child = issueChild(db, clock, root, 8);
+  finish(db, clock, child);
+  start(db, clock, root);
+  landable(db, clock, root);
+  openPr(db, clock, root, "external");
+  appendEvent(db, {
+    taskId: root.id, actorId: HUMAN_ACTOR_ID, origin: "webui", at: clock.now(),
+    payload: { kind: "landing_declined", question_id: "q", tip: null, outside: null, missing_branches: null, dropped: true },
+  });
+  expect([labelsOf(db), labelsOf(db, 8)]).toEqual([[], []]);
+
+  const question = boardAsks(db, clock, { kind: "pr_promotion_retry", task_id: root.id, tip: null, pr_closed: true }, ["drop this work"]);
+  expect([labelsOf(db), labelsOf(db, 8)]).toEqual([["🐚 human · answer"], ["🐚 human · answer"]]);
+
+  settleQuestionAsObserved(db, question.id, { kind: "closed_pr_nothing_left" }, clock.now());
+  expect([labelsOf(db), labelsOf(db, 8)]).toEqual([[], []]);
+});
+
 it("閉じた PR の根を続けると答えれば、根の issue と、根が運ぶ終わった子の issue は、閉じた PR で外れずに順番待ちになる(ADR 0555)", async () => {
   const { db, clock } = await openBoard();
   const root = issueTask(db, clock);

@@ -32,7 +32,7 @@ export type QuestionKind<T extends TierRef = TierId> =
   /** landing.ts(ADR 0053): task_id はローカルだけのブランチが merge / hold を待つ完了済みの task。 */
   | { kind: "local_merge"; task_id: string; tip: string | null }
   /** landing.ts(issue #66): task_id は PR 昇格に失敗した完了済みの task。repo_mismatch は repo の食い違いで立ったこと(ADR 0456 決定3)、left_behind は積み残しで立ったこと(ADR 0492 決定4)、
-   *  pr_closed は閉じた PR の根に仕事が残ったこと(ADR 0555 決定1)。 */
+   *  pr_closed は閉じた PR の根に仕事が残ったこと(ADR 0555 決定1)か、打ち切った根に仕事が現れたこと(同 決定6 —— PR は開いていることも無いこともある)。 */
   | { kind: "pr_promotion_retry"; task_id: string; tip: string | null; repo_mismatch?: true; left_behind?: true; pr_closed?: true }
   /** memory.ts・routing-review.ts の提案 question(ADR 0120 決定4)。副種別は proposal の kind / op に残す。 */
   | { kind: "proposal"; proposal: QuestionProposal<T> }

@@ -21,7 +21,7 @@ const SETTLED_BY_OBSERVATION_COPY = {
   pr_promotion_observed: 'observed · PR promoted',
   landing_failure_over: 'observed · the PR no longer fails, or the board no longer handles it',
   landing_failure_replaced: 'observed · replaced by a newer question about this landing',
-  closed_pr_nothing_left: 'observed · no work is left under the closed PR',
+  closed_pr_nothing_left: 'observed · no work is left to decide on',
   root_pr_merged_observed: 'observed · the PR was merged',
   conflict_settled_outside_observed: 'observed · conflict settled outside the board',
   task_branch_lost_observed: 'observed · task branch lost',
@@ -138,7 +138,7 @@ const waitedRootText = (waited: WaitedRoot): string => {
 const waitedRootDetail = (waited: WaitedRoot, root: React.ReactNode): React.JSX.Element => {
   switch (waited.reason) {
     case 'pr_closed': return <>Will not run: PR #{waited.pr_number} of {root} was closed outside the board. Answer the question about the work left under that PR: “continue in a new PR” lets this task run, and “drop this work” cancels it with the rest. To stop only this task, cancel it.</>;
-    case 'landing_dropped': return <>Will not run: {root} was dropped with {waited.pr_number === null ? 'the branch it pushed' : `PR #${waited.pr_number}`} left as it was. Cancel this task; register the work again if it is still wanted.</>;
+    case 'landing_dropped': return <>Will not run: {root} was dropped with {waited.pr_number === null ? 'the branch it pushed' : `PR #${waited.pr_number}`} left as it was. Answer the question about the work that appeared under it: the answer to continue lets this task run, and “drop this work” cancels it with the rest. To stop only this task, cancel it.</>;
     case 'overlap_landing': return <>Waits for PR #{waited.pr_number} of {root}: it changes some of the same files and lands first.</>;
     case 'overlap_resolver': return <>Waits for {root}: it resolves a conflict over some of the same files and goes first.</>;
   }

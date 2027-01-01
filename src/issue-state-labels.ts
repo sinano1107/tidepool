@@ -7,7 +7,7 @@ import { awaitedCarrier, landingState, mergeLeftToHuman } from "./landing.js";
 import { type QuestionKind, questionKindOf } from "./question-kind.js";
 import type { RegistryCandidates } from "./registry.js";
 import { isSettled, unsettledSql } from "./task-status.js";
-import { delegationScope, derivedWorkspace, derivedWorkspaceSql, getTask, hasUnfinishedChildren, heldTasks, isHumanAssigned, isRepairType, issueRepoOf, landingEndedSql, localLandingExecutedSql, namedTaskOf, type Task, type TierRef, taskIdsOfIssue, taskIssueRef } from "./tasks.js";
+import { delegationScope, derivedWorkspace, derivedWorkspaceSql, getTask, hasUnfinishedChildren, heldTasks, isHumanAssigned, isRepairType, issueRepoOf, landingEndedSql, leftWorkQuestionOpenSql, localLandingExecutedSql, namedTaskOf, type Task, type TierRef, taskIdsOfIssue, taskIssueRef } from "./tasks.js";
 import { loggedAs, settleFailure, tryRead } from "./unattended-failure.js";
 import type { WorkspaceConfig, WorkspaceResolver } from "./workspace.js";
 
@@ -134,7 +134,7 @@ export function issueStateLabels(
       `SELECT t.id, ${derivedWorkspaceSql("t")} AS workspace, t.issue_repo, t.github_issue_number AS number FROM tasks t
         WHERE t.github_issue_number IS NOT NULL AND t.issue_repo IS NOT NULL
           AND t.status <> 'cancelled'
-          AND (${unsettledSql("t.status")} OR NOT (${landingEndedSql("t.id")} OR ${localLandingExecutedSql("t.id")})) ORDER BY t.rowid`,
+          AND (${unsettledSql("t.status")} OR NOT (${landingEndedSql("t.id")} OR ${localLandingExecutedSql("t.id")}) OR ${leftWorkQuestionOpenSql("t.id")}) ORDER BY t.rowid`,
     )
     .all() as Array<{ id: string; workspace: string | null; issue_repo: string; number: number }>;
   const held = heldTasks(db);

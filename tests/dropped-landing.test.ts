@@ -123,7 +123,7 @@ it("question は「打ち切る」の結果の説明と、cancel で成果が捨
   expect(annotations.discards).toEqual([{ id: done!.id, title: "finished part" }]);
 });
 
-it("断念した根を後から打ち切れば、断念とは読まれず、収束も問い直さず、走査は下に task が登録されても PR を読まない", async () => {
+it("断念した根を後から打ち切れば、断念とは読まれず、収束も問い直さず、走査も PR を読まない", async () => {
   const c = failed(await askedPr("drop-after-abandon"));
   const { db, clock, root, landing, github } = c;
   const readsOfScan = async () => {
@@ -137,7 +137,6 @@ it("断念した根を後から打ち切れば、断念とは読まれず、収�
   expect(await readsOfScan()).toBe(1);
 
   await failed(c).answer(DROP);
-  attachUnsettledChild(db, clock, root.id);
 
   expect(promotionAbandoned(db, root.id)).toBe(false);
   expect(await readsOfScan()).toBe(0);

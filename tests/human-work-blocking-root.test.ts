@@ -56,7 +56,8 @@ async function reefWithHumanDoors() {
 
 const droppedRefusal = (root: Task) =>
   `cannot start work: this task's work returns to the branch of task ${root.id}, which a human dropped with PR #1 left as it was, so it would not land. ` +
-  "Cancel this task; register the work again if it is still wanted.";
+  "Answer the board's question about the work that appeared under it: after `continue this work` or `continue in a new PR`, whichever it offers, you can start this task, and `drop this work` cancels it with the rest. " +
+  "To stop only this task, cancel it.";
 const closedRefusal = (root: Task) =>
   `cannot start work: this task's work returns to the branch of task ${root.id}, whose PR #1 was closed outside the board, so it would not land. ` +
   "Answer the board's question about the work left under that PR: after `continue in a new PR` you can start this task, and `drop this work` cancels it with the rest. " +
