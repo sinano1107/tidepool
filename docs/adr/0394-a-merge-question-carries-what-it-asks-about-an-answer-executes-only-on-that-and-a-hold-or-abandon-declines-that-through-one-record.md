@@ -1,5 +1,7 @@
 # merge question は問うた内容を持ち、回答はその内容にだけ執行し、hold と abandon は1つの記録でその内容を断る
 
+**Status 追記: 決定3: ADR 0387 の反映待ちの間は、問うていない外の head として立て直さず、同じ question への `merge` の答え直しを求める。寄り道の push が置き換えた同じ書き換えへ戻されても、5分未満はこの拒否になり、merge しない。**
+
 **Status 追記: 決定5 の「断るのは答えた question の内容」と「回答の時点の head を刻む形は改める」には例外が1つある —— 昇格失敗の question の「打ち切る」(`drop this work`)は、回答の時点の根の tip を記録する。打ち切りは question が問うた内容だけでなく、根の下の未決着の task を全部 cancel し、その時までに根にある内容の全部を届けないと決める。question の tip を写すと、question が立ってから答えるまでに完了した内容だけで問い直すことになり、「前の答えの時にあったものだけでは問い直さない」と食い違う。tip を読めなかった打ち切りは「変わった」と読まず、後から task が登録された時だけ問い直す。hold と昇格の断念は今のまま、question の内容を写す(出所は [ADR 0555](0555-work-left-under-a-root-whose-pr-was-closed-is-asked-about-and-goes-on-in-a-new-pr-or-is-dropped.md) 決定6、2027-01-01、issue #5799)。**
 
 **Status 追記: 決定1 の例外(理由を判定に使う question)に、昇格の断念を理由に立った question が加わる —— 後の `retry` で断念が終われば、盤面が閉じて無人 merge のキューに戻す。決定6 の、断念が効かなくなる契機には、受理された `retry` が加わる —— push するものが無ければ `pr_branch_pushed` は刻まれない([ADR 0225](0225-abandon-promotion-gives-up-the-content-of-that-moment-and-a-later-change-re-asks.md) の Status 追記、2026-12-30、issue #5635)。**

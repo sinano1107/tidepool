@@ -134,6 +134,13 @@ it("無人 merge は直接 commit で保護ブランチが進み、ログが読�
     pr_number: 1, head: c.pushed, base: null, tip: git(c.workspace.path, "rev-parse", "origin/main"), trigger: "auto_merge",
   }]);
 
+  c.github.scriptHead(1, c.pushed);
+  c.github.scriptCiStatus("failure");
+  await c.landing.tick("auto_merge");
+  expect(c.github.merged).toEqual([]);
+  expect(askedMergeQuestions(c.db)).toEqual([]);
+  c.github.scriptHead(1, head);
+  c.github.scriptCiStatus("success");
   await c.landing.tick("auto_merge");
   expect(c.github.mergedHeads).toEqual([head]);
   expect(c.github.jobLogReads).toEqual(["12"]);
@@ -1671,6 +1678,25 @@ it("merge の失敗の間に保護ブランチが進んだ PR は、失敗の後
   expect(mergeQuestions(c.db)).toEqual([]);
 });
 
+it("追いつきだけの収束で PR の状態と探索がともに前の head を返しても、次の保護ブランチの先端を運ぶ", async () => {
+  const c = await prOnMovedProtected("catch-up-delayed-head", "auto_if_ci_green", { conflict: false });
+  c.github.scriptMergeable(1, "CONFLICTING");
+  await c.landing.tick("auto_merge");
+  const pushed = forkHead(c.workspace, c.work.id);
+  c.publish("next.txt", "next\n", "move main again");
+  const state = c.github.getPullRequestState.bind(c.github);
+  vi.spyOn(c.github, "getPullRequestState").mockImplementationOnce(async (ref) => {
+    c.github.scriptHead(1, c.pushed);
+    return state(ref);
+  });
+
+  await c.landing.tick("auto_merge");
+
+  const head = forkHead(c.workspace, c.work.id);
+  expect(git(c.workspace.path, "rev-parse", `${head}^1`)).toBe(pushed);
+  expect(git(c.workspace.path, "show", `${head}:next.txt`)).toBe("next");
+});
+
 it("conflict と読んだ後、収束の読みまでに head が外で動いた PR は、その回の収束が退き、作業台も question も立てない", async () => {
   const c = await prOnMovedProtected("conflicting-moved-before-convergence", "auto_if_ci_green");
   c.github.scriptMergeable(1, "CONFLICTING");
@@ -2650,4 +2676,17 @@ it("external の merge を観測した根は、保護ブランチの写しを読
   ]);
   expect(promotionFailures(c.db, c.work.id)).toEqual([]);
   expect(c.github.stateChecks.map(({ number }) => number)).toEqual([1]);
+});
+
+it("push が置き換えた head を pickup 前に読んでも根の解き手を残す", async () => {
+  const c = await prOnMovedProtected("resolver-delayed-head", "escalate");
+  conflictBeforeGreen(c);
+  await c.landing.tick("outside_merge");
+  const [resolver] = c.resolvers();
+  const sha = await pushOutsideBoard(c.workspace, c.work.id);
+  appendEvent(c.db, { taskId: c.work.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_branch_pushed", pr_number: 1, sha, replaced_head: c.pushed }, at: c.clock.now() });
+  c.github.scriptHead(1, c.pushed);
+
+  expect(await c.landing.cancelResolverBeforePickup(resolver!)).toBe(false);
+  expect(getTask(c.db, resolver!.id)?.status).toBe("todo");
 });

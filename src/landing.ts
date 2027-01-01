@@ -666,7 +666,7 @@ export function lastPushedHead(db: Db, taskId: string): string | undefined {
 export type OutsidePush = { head: string; lastPushed: string; rewound: boolean; droppedBranches: string[]; unpushedBranches: string[] };
 
 /** head は手元にある前提。最後に push した値が無い・その commit が手元に無い・head の祖先なら undefined —— 収束はそれを止めない
- *  (ADR 0376 決定2)。無人 merge と人間の `merge` 回答は、祖先関係を確かめてから中身を読むためだけに呼ぶ(`prHeadOrigin`)。 */
+ *  (ADR 0376 決定2)。無人 merge と人間の `merge` 回答は、祖先関係を確かめてから中身を読むためだけに呼ぶ(`classifyOutsideHead`)。 */
 function outsidePushOf(
   workspace: WorkspaceConfig,
   taskId: string,
@@ -694,14 +694,29 @@ function outsidePushOf(
   };
 }
 
+const PR_HEAD_LAG_MS = 5 * 60_000;
+
+type PrHeadOrigin = { kind: "pushed" } | { kind: "lagging"; lastPushed: string } | { kind: "outside" };
+
+/** ADR 0387 Status 追記: 根の印が外れた後も、GitHub は直近の push の lease に載せた head を返しうる。 */
+export function prHeadOrigin(db: Db, taskId: string, head: string, lastPushed: string | undefined, now: Date): PrHeadOrigin {
+  if (head === lastPushed) return { kind: "pushed" };
+  if (lastPushed === undefined) return { kind: "outside" };
+  const replaced = db.prepare(
+    `SELECT 1 FROM events WHERE task_id = ? AND kind IN ('pr_opened', 'pr_branch_pushed')
+       AND created_at > ? AND json_extract(payload, '$.replaced_head') = ? LIMIT 1`,
+  ).get(taskId, new Date(now.getTime() - PR_HEAD_LAG_MS).toISOString(), head);
+  return replaced ? { kind: "lagging", lastPushed } : { kind: "outside" };
+}
+
 /** ADR 0387 決定1・2: 記録済みの PR の head の出所 —— 盤面が最後に push した値(`pushed`)、それを祖先に持たないと確かめられた
  *  書き換え・巻き戻し(`rewritten`、ADR 0376 決定7)、それ以外(`not_pushed` —— 外から進んだ head、祖先関係を確かめられない head、
  *  最後に push した値が無い head)。 */
-export type PrHeadOrigin = { kind: "pushed" } | { kind: "rewritten"; outside: OutsidePush } | { kind: "not_pushed"; lastPushed: string | undefined };
+export type ResolvedPrHeadOrigin = Extract<PrHeadOrigin, { kind: "pushed" }> | { kind: "rewritten"; outside: OutsidePush } | { kind: "not_pushed"; lastPushed: string | undefined };
 
 /** 無人 merge と人間の `merge` 回答が読む1つの判定。判定は一致だけで、祖先関係は倒し先を選ぶのにだけ使う —— 確かめられなければ
  *  `not_pushed`(fail-closed)。`lastPushed` は呼び手が head を読んだ同期区間で読んだ値(ADR 0387 決定4)。 */
-function prHeadOrigin(workspace: WorkspaceConfig, taskId: string, head: string, lastPushed: string | undefined, targets: string[]): PrHeadOrigin {
+function classifyOutsideHead(workspace: WorkspaceConfig, taskId: string, head: string, lastPushed: string | undefined, targets: string[]): ResolvedPrHeadOrigin {
   if (head === lastPushed) return { kind: "pushed" };
   const rewritten = tryRead(
     "prHeadAncestry",
@@ -802,7 +817,7 @@ export async function checkPrMergeContent(
   taskId: string,
   pr: PrDiff & { number: number; lastPushed: string | undefined },
   { auth, compareRefs, now, fetchProtectedBase }: { auth: GitHubAuth | undefined; compareRefs: () => void; now: () => Date; fetchProtectedBase?: boolean },
-): Promise<{ left: string[]; head: PrHeadOrigin }> {
+): Promise<{ left: string[]; head: ResolvedPrHeadOrigin }> {
   compareRefs();
   let targets = leftBehindTargets(db, workspace, taskId);
   const forContent = targets.length > 0;
@@ -825,7 +840,7 @@ export async function checkPrMergeContent(
     targets = leftBehindTargets(db, workspace, taskId);
   }
   const left = targetsLeftBehind(workspace, taskId, targets, pr.head, "outside");
-  return { left, head: prHeadOrigin(workspace, taskId, pr.head, pr.lastPushed, targets) };
+  return { left, head: classifyOutsideHead(workspace, taskId, pr.head, pr.lastPushed, targets) };
 }
 
 /** 記録と手元の git から導く欄が同じことを言う、tick の待ち —— 二重に出さない(ADR 0549 決定2)。 */
@@ -1948,7 +1963,7 @@ function askMerge(
   pr: number,
   now: Date,
   observed: PrDiff,
-  origin: PrHeadOrigin,
+  origin: ResolvedPrHeadOrigin,
   prompt?: MergeQuestionPrompt,
   mergePathReview?: HumanMergePathReview,
   referenceWarning = tryCheckMergeReferences(workspace, observed)?.warning,
@@ -1985,7 +2000,7 @@ export function checkMergeReferenceApproval(
   workspace: WorkspaceConfig,
   question: Task,
   { pr, origin, now, beforeReplacement, reviewPaths, previous }: {
-    pr: PrDiff & { number: number }; origin: PrHeadOrigin; now: () => Date; beforeReplacement: () => void;
+    pr: PrDiff & { number: number }; origin: ResolvedPrHeadOrigin; now: () => Date; beforeReplacement: () => void;
     reviewPaths: (root: Task) => HumanMergePathReview | undefined; previous?: MergeReferenceCheck;
   },
 ): { kind: "approved"; inspected: MergeReferenceCheck } | { kind: "unreadable" } | { kind: "replacement"; id: string } {
@@ -2230,7 +2245,7 @@ export function refuseUnaskedHead(
   workbenchBase: string,
   root: Task,
   { pr, origin, answeredQuestion, ciRed = false, pathReview }: {
-    pr: PrDiff & { number: number }; origin: Exclude<PrHeadOrigin, { kind: "pushed" }>; answeredQuestion: string; ciRed?: boolean;
+    pr: PrDiff & { number: number }; origin: Exclude<ResolvedPrHeadOrigin, { kind: "pushed" }>; answeredQuestion: string; ciRed?: boolean;
     pathReview?: HumanMergePathReview;
   },
   now: Date,
@@ -3093,7 +3108,7 @@ export function createLanding(deps: LandingDeps): Landing {
     if (isMarked(root) || lastPushedHead(deps.db, root) !== pushedBefore) return undefined;
     if (read.state === "CLOSED") return "pr_close_observed";
     if (read.state === "MERGED") return prOutcomeKind(read.state, read.mergedBy) === "pr_merged" ? undefined : "pr_merge_observed";
-    return read.head === lastPushedHead(deps.db, root) ? undefined : "pr_head_moved";
+    return prHeadOrigin(deps.db, root, read.head, pushedBefore, deps.clock.now()).kind === "outside" ? "pr_head_moved" : undefined;
   };
   /** ADR 0482 決定4 / ADR 0504 決定2: 解き手を盤面の名義で cancel する。走っている解き手は watchdog がその session を止める手の中で cancel する ——
    *  止められなければ次の走査が止め直す。 */
@@ -3535,7 +3550,11 @@ export function createLanding(deps: LandingDeps): Landing {
           if (read.ok) return read.value;
           throw retold(`could not read head repo ${headRepoLabel}'s ${branch} (${read.reason instanceof Error ? read.reason.message : String(read.reason)}), so the board did not push.`, read.reason);
         };
-        const head = pr?.head ?? readable(await tryReadAsync("headBeforePush", () => readTaskBranchHead(deps.db, workspace, deps.githubAuth, branch, now)));
+        const observed = pr?.head ?? readable(await tryReadAsync("headBeforePush", () => readTaskBranchHead(deps.db, workspace, deps.githubAuth, branch, now)));
+        const lastPushed = lastPushedHead(deps.db, task.id);
+        const origin = observed !== undefined && task.pr_number !== null
+          ? prHeadOrigin(deps.db, task.id, observed, lastPushed, deps.clock.now()) : undefined;
+        const head = origin?.kind === "lagging" ? origin.lastPushed : observed;
         const fetchingHead = head === undefined ? undefined : readable(tryRead("headBeforePush", () => prepareFetchCommitIfMissing(deps.db, workspace, head, deps.githubAuth, now)));
         const fetchingBase = pr && prepareQuestionProtectedBaseFetch(deps.db, workspace, pr, deps.githubAuth, now);
         const [fetch, fetchBase] = fetchingHead || fetchingBase
@@ -3550,7 +3569,8 @@ export function createLanding(deps: LandingDeps): Landing {
         fetchBase?.();
         if (head === undefined) return "";
         const prNumber = task.pr_number;
-        const outside = prNumber === null ? undefined : outsidePushOf(workspace, task.id, head, leftBehindTargets(deps.db, workspace, task.id), lastPushedHead(deps.db, task.id));
+        const outside = origin?.kind === "outside"
+          ? outsidePushOf(workspace, task.id, head, leftBehindTargets(deps.db, workspace, task.id), lastPushed) : undefined;
         const answeringMerge = ctx.intake?.entry === "landing_merge";
         // ADR 0503 決定4: 倒れた `merge` がこの head の上に書くともう答えていれば、その追いつきの作業台への retry が push まで進む —— その merge question が
         // まだ開いている間だけ(後の `hold` が答えを替える、ADR 0394 決定6)
@@ -3702,7 +3722,7 @@ export function createLanding(deps: LandingDeps): Landing {
         // ADR 0241 決定3: 盤面の外で閉じられた PR には push しない。人間の close を question で問い返さない
         if (state === "CLOSED") return closedPr(task.pr_number);
         // ADR 0482 決定4・9: 追いつきだけの回は、tick の読みの後に head が外で動いたなら退く
-        if (catchUpOnly && pr.head !== lastPushedHead(deps.db, task.id)) return undefined;
+        if (catchUpOnly && prHeadOrigin(deps.db, task.id, pr.head, lastPushedHead(deps.db, task.id), deps.clock.now()).kind === "outside") return undefined;
         // 追いつきは保護ブランチの写しを merge する —— GitHub の保護ブランチは写しより進んでいうるので、先に読み直す
         if (catchUpDue()) {
           await refreshProtectedBranch(deps.db, workspace, deps.githubAuth, now, task.id);
@@ -3755,13 +3775,13 @@ export function createLanding(deps: LandingDeps): Landing {
           }, expected);
           if (refusal) return refusal;
           // push の直後に刻む —— 後段が throw しても、GitHub に載った head の猶予の起点は失わない(ADR 0227 決定2)
-          recordBoardFact(task.id, { kind: "pr_branch_pushed", pr_number: task.pr_number, sha: sha! });
+          recordBoardFact(task.id, { kind: "pr_branch_pushed", pr_number: task.pr_number, sha: sha!, replaced_head: expected });
         } catch (error) {
           // 転送の後に失敗と報告された push(ADR 0243 決定2 の形)も、出元 repo に載っていれば盤面の push —— 印を持ったまま1度だけ読んで刻む。
           // 刻まなければ、次の tick と回答は盤面自身の commit を盤面の push していない head と読む(ADR 0387 決定1)。読めなければ刻まない
           if (sha !== undefined && !(error instanceof RootStopped)) {
             const landed = await tryReadAsync("failedPushHead", () => readTaskBranchHead(deps.db, workspace, deps.githubAuth, taskBranch(task.id), now));
-            if (landed.ok && landed.value === sha) recordBoardFact(task.id, { kind: "pr_branch_pushed", pr_number: task.pr_number, sha });
+            if (landed.ok && landed.value === sha) recordBoardFact(task.id, { kind: "pr_branch_pushed", pr_number: task.pr_number, sha, replaced_head: expected });
           }
           throw error;
         } finally {
@@ -3863,6 +3883,7 @@ export function createLanding(deps: LandingDeps): Landing {
           protectedWorkspace,
           inspectPr ? mergePathReview(workspace, openedPr, dial) : undefined,
           () => tryCheckMergeReferences(workspace, openedPr ?? { head: sha })?.warning,
+          found ? expected : undefined,
         ));
         if (!("written" in recorded)) return recorded;
         return afterPush({ kind: "landed", form: "pull_request_opened", prNumber }, sha);
@@ -4692,6 +4713,10 @@ export function createLanding(deps: LandingDeps): Landing {
           }
           // 状態が読めなければ、面が変わっていてもキューに残す(ADR 0238 決定3)
           if (pr.state === "unreadable") return failedOn(pr.reason, "pr_unreadable", null);
+          // ADR 0387 決定4: tick は印を持って読む。push の記録後も GitHub が古い head を返す間は CI を判じない。
+          const lastPushed = lastPushedHead(deps.db, task_id);
+          const readOrigin = prHeadOrigin(deps.db, task_id, pr.head, lastPushed, deps.clock.now());
+          if (readOrigin.kind === "lagging") return waiting("ci");
           observePrHead(deps.db, task_id, pr_number, pr.head, deps.clock.now());
           endProtectedBranchWaitIfGreen(task_id, pr_number, pr);
           const { ci, head } = pr;
@@ -4707,8 +4732,6 @@ export function createLanding(deps: LandingDeps): Landing {
             return withdrawIfSurfaceChanged(task, resolved.profile, pr_number, workspace.name, deps.clock.now(), askQuestion, pathReview !== undefined)
               ? { kind: "handed_over" } : null;
           };
-          // tick は印を持って読むので、収束の push と記録の間の値を読まない(ADR 0387 決定4)
-          const lastPushed = lastPushedHead(deps.db, task_id);
           const red = ci === "failure" || (ci === "unreported" && unreportedCiGraceElapsed(deps.db, task_id, head, deps.clock.now()));
           // ADR 0529 決定4: 順番を持ち続けるのは、CI の結果を待つ間と、緑の PR が merge されるか merge できない理由が決まるまで。conflict は理由だが、
           // 緑の head の追いつきをまだ push できていなければ、その追いつきが conflict を読む
@@ -4790,7 +4813,7 @@ export function createLanding(deps: LandingDeps): Landing {
             }
           }
           // 比べられなかった head は、最後に push した値と違えば祖先関係を確かめられない head と読む(ADR 0387 決定1)
-          const origin: PrHeadOrigin = content?.head ?? (head === lastPushed ? { kind: "pushed" } : { kind: "not_pushed", lastPushed });
+          const origin: ResolvedPrHeadOrigin = content?.head ?? (readOrigin.kind === "pushed" ? readOrigin : { kind: "not_pushed", lastPushed });
           const ask = (prompt?: MergeQuestionPrompt, referenceWarning?: MergeReferenceWarning) =>
             deps.db.transaction(() => {
               // biome-ignore lint/plugin: the ticks do not stop on a workspace Quarantine alone (ADR 0429 決定4 / ADR 0370 決定1)
@@ -4911,6 +4934,7 @@ export function createLanding(deps: LandingDeps): Landing {
               recordPrOutcome(task_id, prOutcome(after, pr_number), deps.clock.now());
               return { kind: "settled" };
             }
+            if (prHeadOrigin(deps.db, task_id, after.head, lastPushed, deps.clock.now()).kind === "lagging") return waiting("ci");
             observePrHead(deps.db, task_id, pr_number, after.head, deps.clock.now());
             // head が動いただけなら、次の tick で新しい head の CI を読む(ADR 0231 決定1)。gh の文面では見分けない
             if (after.head !== head) return waiting("ci");

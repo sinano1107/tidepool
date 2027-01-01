@@ -345,7 +345,7 @@ export type EventPayload =
   // leaves the PR to GitHub's own surface — ADR 0079) reads back. sha は PR の作成前に盤面が push した
   // タスクブランチの commit(ADR 0231 決定4)。pr_body_fallback は、PR 本文の形を渡された根が書かずに完了し、その後に入った中身が着地したので、
   // 本文を盤面が作業記録から組んだ文に落としたこと(GLOSSARY.md「PR body」、issue #4144)
-  | { kind: "pr_opened"; pr_number: number; sha: string; pr_body_fallback?: true }
+  | { kind: "pr_opened"; pr_number: number; sha: string; replaced_head?: string; pr_body_fallback?: true }
   // ADR 0516 決定2: 盤面が最後に push した head の、run が全部終わった後のコードの失敗を読み、追うと決めた —— 根に head ごとに1回刻む。待つ tick は刻まない
   | { kind: "ci_red_read"; pr_number: number; head: string; failed_checks: string[] }
   // ADR 0516 決定2・4: 盤面が最後に push した head の失敗した(cancel だけなら cancel された)ジョブだけを run ごとに再実行させた —— GitHub が全部受けた後に
@@ -392,7 +392,7 @@ export type EventPayload =
   | { kind: "ci_pursuit_stopped"; pr_number: number; head: string; reason: CiPursuitStop; cancelled_task_id?: string }
   // ADR 0227 決定2: 盤面が開いている PR へ修理を push した —— 盤面名義の外向きの行為で、`pr_opened` と並んで
   // その sha の head の check 未報告の猶予の起点になる
-  | { kind: "pr_branch_pushed"; pr_number: number; sha: string }
+  | { kind: "pr_branch_pushed"; pr_number: number; sha: string; replaced_head?: string }
   // #4152 / ADR 0453 決定7: 盤面が PR 本文の後に根のブランチへ入った task を PR へコメントした —— GitHub が受けた後に刻み、task_ids が
   // 「もう載せた」集合。comment_id は gh の出力から読めなければ null
   | { kind: "pr_comment_posted"; pr_number: number; task_ids: string[]; comment_id: number | null }
