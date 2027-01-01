@@ -6,6 +6,7 @@
 
 1. **盤面は、自分で作る sandbox(盤面の sandbox)を持つ。** Harness が作る worker の sandbox とは別のもので、session の間ずっと続けて動くものを置く。最初の中身はブラウザと、worker が起こすプログラム。後者を要しない task が普通にあるので、ブラウザだけでも成り立つ形にする。作るのは最初の呼び出しの時で、使わない session には何も作らない。session が終わる時は、盤面が成果を取り込む前に消す。
 2. **届く範囲は、その session の worker の床を越えない。例外は unix socket の1点である。** 読み書きの範囲は worker と同じ型の床、通信先は workspace の `allowed_domains`、資源は session の取り分に数える。盤面の資格情報と env は渡さない。ブラウザを動かすには unix socket を許す必要があり、[ADR 0517](0517-the-worker-floor-opens-no-unix-socket-with-a-path-on-any-harness.md) が塞いだ Harness の messaging socket に届いてはならない。だから **worker の task temp は見せず、専用の一時領域を持たせる**。
+   メモリと process の数には、session の取り分の内側でさらに小さい上限を付ける。当たったら盤面の sandbox だけを消し、verb が当たった上限を名指すエラーを返す。次の呼び出しで作り直せる。取り分に当たった session は回収され、pickup も止まる([ADR 0477](0477-the-floor-bounds-how-much-a-worker-consumes-and-an-allotment-hit-stops-pickup-once.md) 決定6)ので、内側の上限が無いと、重いページ1つで盤面が止まる。大きさは取り分と同じく、コードの規則がホストの大きさから導く。
 3. **床が効いていることを確かめてから使う。** 作れない、または閉じているはずのものが開いている host では、verb を伏せ、伏せた事実を記録する。弱い sandbox で動かすことはしない。
 4. **床は sandbox-runtime で作る。** どちらの Harness の worker にも同じものを使え、ログインが要らない。
 5. **worker に見せるのは盤面の verb で、ブラウザを操作する engine は既製品に任せる。** [ADR 0450](0450-a-worker-files-and-reads-issues-through-board-github-verbs-and-what-it-may-reach-is-the-intersection-of-its-request-its-authority-ceiling-and-its-roles-ceiling.md) の GitHub と同じ形で、そこでも実行は `gh` がする。verb なら、出す操作を盤面の言葉で決められ、engine を替えても worker から見える形は変わらない。ページの中で任意の script を動かす操作は出さない。最初の engine は agent-browser とする。普段は操作できる要素だけを返せ、読む量が少ない。ページから来た文は信頼できない文として、盤面の文と区別できる印で囲む。
