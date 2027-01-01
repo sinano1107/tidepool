@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { appendEvent } from "../src/events.js";
 import { blockingRootOf, createLanding, landingState, registerPrPromotionFailureQuestion, settledByObservation, stillToLand } from "../src/landing.js";
-import { cancelTaskDirectly, countUnsettledTasksReferencing, fillEmptyWorkspace, getTask, nextSlotTask, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, countUnsettledTasksReferencing, fillEmptyWorkspace, getTask, listBoard, nextSlotTask, type Task, unsettledCiRepairOf } from "../src/tasks.js";
 import { dropWorkspaceState, refreshProtectedBranch } from "../src/workspace.js";
 import { awaitWindow } from "./fakes.js";
 import {
@@ -216,13 +216,15 @@ it("`external` の根の続けた PR は、盤面が question を立てずに Gi
   expect(opened(c)).toHaveLength(1);
 });
 
-it("続けた PR の CI が赤ければ、CI 修理子が立つ", async () => {
+it("続けた PR の CI が赤ければ、CI 修理子が立ち、後の走査も、閉じた PR のものとして止めない", async () => {
   const c = await secondPr(await queuedPr("continue-ci-red"));
   c.github.scriptChecks([{ name: "test", verdict: "FAILURE" }]);
 
   await c.landing.tick("outside_merge");
+  await c.landing.tick("outside_merge");
 
   expect(boardEvents(c.db, c.work.id, "ci_repair_registered")).toMatchObject([{ payload: { pr_number: 2, failed_checks: ["test"] } }]);
+  expect(unsettledCiRepairOf(c.db, c.work.id)).toBeDefined();
 });
 
 it("続けた PR の merge は、その PR のものとして記録される", async () => {
@@ -322,7 +324,7 @@ it("答えた時に元の PR を読めなければ拒まれ、question は開い
   expect(nextToRun(c)).toBeUndefined();
 });
 
-it("question が立った後に宣言の repo が変わった根では、続ける答えは拒まれ、次の収束が「打ち切る」だけの question に立て直す", async () => {
+it("question が立った後に宣言の repo が変わった根では、続ける答えは拒まれ、question は開いたまま残る", async () => {
   const c = await closeWithWorkLeft(await askedPr("continue-repo-mismatch"));
   // 覚えた値の確かめで workspace が止まらず、根の記録との比較に届く(landing-reopened-pr.test.ts と同じ床)
   dropWorkspaceState(c.db, c.workspace.name);
@@ -332,10 +334,89 @@ it("question が立った後に宣言の repo が変わった根では、続け�
 
   await expect(answer({ ...c, landing }, c.question)).rejects.toThrow(`now declares repo ${moved.repo}`);
   expect(asked(c).map(({ id }) => id)).toEqual([c.question.id]);
-  await landing.converge();
-
-  expect(asked(c)).toMatchObject([{ question_items: [{ options: [DROP] }], purpose: expect.stringContaining(`now declares repo ${moved.repo}`) }]);
   expect(stateOf(c)).toBe("close_observed");
+});
+
+/** PR `pr` を問う開いた merge question の id。 */
+const mergeAsked = ({ db }: Scene, pr: number) => listBoard(db).find(({ question_pending_merge_pr, status }) => question_pending_merge_pr === pr && status === "todo")!.id;
+const settledAs = ({ db }: Scene, question: string) => settledByObservation(db, getTask(db, question)!);
+
+it.each([
+  ["merge された", (c: Scene) => c.github.scriptMergedOutside(2), "pr_merge_observed"],
+  ["閉じられた", (c: Scene) => c.github.scriptClosedOutside(2), "pr_close_observed"],
+])("merge question が閉じた理由は、続けた直後も、次の PR が%s後も、その question が問うた PR の決着を言う", async (_, settle, outcome) => {
+  const pr = await askedPr(`continue-old-question-${outcome}`);
+  const first = mergeAsked(pr, 1);
+  const c = await continued(pr);
+  expect(settledAs(c, first)).toBe("pr_close_observed");
+
+  await finishChild(c);
+  await c.landing.converge();
+  const second = mergeAsked(c, 2);
+  settle(c);
+  await c.landing.tick("outside_merge");
+
+  expect(settledAs(c, first)).toBe("pr_close_observed");
+  expect(settledAs(c, second)).toBe(outcome);
+});
+
+it("開き直された元の PR を問う merge question を打ち切りが閉じれば、前に閉じられたことを理由に言わない", async () => {
+  const c = await continued(await askedPr("continue-reopened-dropped"));
+  c.github.scriptReopened(1);
+  await finishChild(c);
+  await c.landing.converge();
+  const reopened = mergeAsked(c, 1);
+  registerPrPromotionFailureQuestion(c.db, rootOf(c), "push rejected", c.clock.now());
+
+  await answerPromotion(c.db, c.clock, c.landing, c.workspace, asked(c)[0]!, DROP);
+
+  expect(getTask(c.db, reopened)!.status).toBe("done");
+  expect(settledAs(c, reopened)).toBeNull();
+});
+
+/** 続けた後、次の PR を記録する前に昇格が失敗した根の、昇格失敗の question。 */
+async function failedAfterContinuing(name: string) {
+  const c = await continued(await askedPr(name));
+  registerPrPromotionFailureQuestion(c.db, rootOf(c), "push rejected", c.clock.now());
+  return { c, failure: asked(c)[0]! };
+}
+
+it("続けた後の昇格が失敗した根を打ち切る時も、元の PR が merge されていれば、それを記録して question を閉じ、何も cancel せずに PR を名指して返す", async () => {
+  const { c, failure } = await failedAfterContinuing("continue-failed-merged");
+  await mergeOutside(c.workspace, c.github, c.work.id, "squash");
+
+  await expect(answerPromotion(c.db, c.clock, c.landing, c.workspace, failure, DROP)).resolves.toMatchObject({
+    settled_by_observation: "root_pr_merged_observed", notice: expect.stringContaining("PR #1 is already merged"),
+  });
+
+  expect(stateOf(c)).toBe("merge_observed");
+  expect(asked(c)).toEqual([]);
+  expect(getTask(c.db, c.child.id)!.status).toBe("todo");
+});
+
+it.each([
+  ["元の PR が閉じたままなら", false],
+  ["元の PR を読めなくても", true],
+])("続けた後の昇格が失敗した根は、%s打ち切れる", async (_, unread) => {
+  const { c, failure } = await failedAfterContinuing(`continue-failed-dropped-${unread}`);
+  if (unread) c.github.scriptFindFailure(new Error("HTTP 502"));
+
+  await answerPromotion(c.db, c.clock, c.landing, c.workspace, failure, DROP);
+
+  expect(stateOf(c)).toBe("dropped");
+  expect(getTask(c.db, c.child.id)!.status).toBe("cancelled");
+});
+
+it("着地の門で待ったことは、続けた後の着地でももう一度、1回だけ記録される", async () => {
+  const pr = await askedPr("continue-deferred");
+  // 最初の着地も門で待っていた
+  appendEvent(pr.db, { taskId: pr.work.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "landing_deferred", reason: "attached_children", count: 1 }, at: pr.clock.now() });
+  const c = await continued(pr);
+
+  await c.landing.converge();
+  await c.landing.converge();
+
+  expect(boardEvents(c.db, c.work.id, "landing_deferred")).toHaveLength(2);
 });
 
 it("閉じた PR の根に「新しい PR で続ける」と答えれば、残りの task が走り、それが完了すると新しい PR が開く", async () => {

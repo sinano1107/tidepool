@@ -932,17 +932,20 @@ function prOutcome({ state, mergedBy, head }: Pick<PrStateRead, "state" | "merge
 
 /** 根の PR の決着(ADR 0265 決定2): merge されたか閉じられたか、盤面の執行(`pr_merged`)か観測か。決着していなければ null。
  *  決着はどの経路でも PR を開いた根の id に刻まれる(決定1)ので、根の記録だけを読む。読み手はすべてこれを通る。merge なら GitHub が merge した
- *  head も返す(ADR 0500 決定5)。続けると答えた根では、それより前の決着は前の PR のもので、今の PR(まだ無くても)の決着ではない(ADR 0555 決定3)。 */
+ *  head も返す(ADR 0500 決定5)。続けると答えた根では、それより前の決着は前の PR のもので、今の PR(まだ無くても)の決着ではない(ADR 0555 決定3)。
+ *  `asked` を渡せば、今の PR でなく、`since` の event の後に刻まれた PR `prNumber` の決着を返す。 */
 export function rootPrOutcome(
   db: Db,
   taskId: string,
+  asked?: { prNumber: number; since: number },
 ): { state: "MERGED"; observed: boolean; prNumber: number; head: string } | { state: "CLOSED"; observed: true; prNumber: number } | null {
   const row = db
     .prepare(
       `SELECT kind, json_extract(payload, '$.pr_number') AS pr_number, json_extract(payload, '$.head') AS head FROM events
-        WHERE task_id = ? AND kind IN ('pr_merged', '${OBSERVED.MERGED}', '${OBSERVED.CLOSED}') AND id > ${landingContinuedAtSql("?")} ORDER BY id DESC LIMIT 1`,
+        WHERE task_id = @taskId AND kind IN ('pr_merged', '${OBSERVED.MERGED}', '${OBSERVED.CLOSED}') AND id > COALESCE(@since, ${landingContinuedAtSql("@taskId")})
+          AND (@prNumber IS NULL OR json_extract(payload, '$.pr_number') = @prNumber) ORDER BY id DESC LIMIT 1`,
     )
-    .get(taskId, taskId) as { kind: string; pr_number: number; head: string } | undefined;
+    .get({ taskId, since: asked?.since ?? null, prNumber: asked?.prNumber ?? null }) as { kind: string; pr_number: number; head: string } | undefined;
   if (!row) return null;
   if (row.kind === OBSERVED.CLOSED) return { state: "CLOSED", observed: true, prNumber: row.pr_number };
   return { state: "MERGED", observed: row.kind !== "pr_merged", prNumber: row.pr_number, head: row.head };
@@ -1060,8 +1063,9 @@ const QUESTION_RECORDED_SQL = Object.keys({
   .join(", ");
 
 /** 観測で閉じた question の印(ADR 0265 決定7): 回答なしで done の question の観測の種類、それ以外は null。question 自身の記録を先に引き、
- *  記録の無い merge question の決着は根に刻まれる(決定1)ので根の決着の読みから引く。 */
-export function settledByObservation(db: Db, question: Pick<Task, "id" | "question_pending_merge_task_id">): SettledByObservation | null {
+ *  記録の無い merge question の決着は根に刻まれる(決定1)ので、question が問うた PR の、立った後の決着を根の決着の読みから引く —— 続けた根は複数の PR の
+ *  決着を持ち、開き直された PR は前に閉じられた決着も持つ(ADR 0555 決定3)。 */
+export function settledByObservation(db: Db, question: Pick<Task, "id" | "question_pending_merge_task_id" | "question_pending_merge_pr">): SettledByObservation | null {
   const row = db
     .prepare(
       `SELECT status = 'done' AND NOT EXISTS (SELECT 1 FROM events WHERE task_id = tasks.id AND kind = 'question_answered') AS observed,
@@ -1073,7 +1077,8 @@ export function settledByObservation(db: Db, question: Pick<Task, "id" | "questi
   // ADR 0407 決定2: 失われた ref を諦める受理が閉じた merge question は、根の決着でなく question 自身の記録が理由を言う
   if (row.kind !== null || question.question_pending_merge_task_id === null) return row.kind;
   if (mergeQuestionWasReplaced(db, question)) return null;
-  const outcome = rootPrOutcome(db, question.question_pending_merge_task_id);
+  const since = latestEventOfTask(db, question.id, "task_registered")!.id;
+  const outcome = rootPrOutcome(db, question.question_pending_merge_task_id, { prNumber: question.question_pending_merge_pr!, since });
   return outcome && (outcome.observed ? OBSERVED[outcome.state] : "pr_merged");
 }
 
@@ -1284,7 +1289,7 @@ export interface Landing {
    *  いないことは、呼び手が読みの後の同期区間で確かめる(ADR 0236 決定3)。 */
   settleReadOutcome(question: Task, read: PrStateRead): void;
   /** 「新しい PR で続ける」(`continuing`)か「打ち切る」を受ける直前の、根の PR の読み(ADR 0555 決定3)。merge されていれば、それを記録して昇格失敗の question `question` を回答なしで閉じ、true —— 呼び手は答えを
-   *  実行しない。閉じた PR の question なら、読めなければ DomainError を投げる。受けてよければ false: 開いているか閉じている、番号の無い根、記録の repo が今の宣言と
+   *  実行しない。閉じた PR の question なら、読めなければ DomainError を投げる。受けてよければ false: 開いているか閉じている、番号の無い根(続けた根は除く —— 元の PR を探して読む)、記録の repo が今の宣言と
    *  食い違って読む先が無い根、merge をもう記録した根(着地の終わらない根の出口、ADR 0500 決定9)、ほかの理由の question の読めない PR。印の付いた根も false で、呼び手が印を見て拒む。
    *  続けるときは食い違いも投げる —— 新しい PR を開けない(同 決定7)。 */
   observeMergeBeforeAnswer(question: Task, answer: { continuing: boolean }): Promise<boolean>;
@@ -2219,16 +2224,15 @@ export function unreportedCiGraceElapsed(db: Db, taskId: string, head: string, n
   return at !== null && now.getTime() - Date.parse(at) >= UNREPORTED_CI_GRACE_MS;
 }
 
-/** 門で止まったことを board 名義で1回だけ刻む(ADR 0092 決定1)。着地は1つのタスクに
- *  つき一度きりなので、「この待ちで既に刻んだか」は「このタスクに landing_deferred が
- *  あるか」で足りる — 付帯子が決着するたびの再検査で重複させない。 */
+/** 門で止まったことを board 名義で、着地1回につき1回だけ刻む(ADR 0092 決定1)。人間が続けると答えた根はもう一度着地する(ADR 0555 決定3)ので、
+ *  「この着地で既に刻んだか」は「最新の `landing_continued` の後に landing_deferred があるか」で読む — 付帯子が決着するたびの再検査で重複させない。 */
 function recordLandingDeferred(
   db: Db,
   taskId: string,
   block: LandingBlock,
   now: Date,
 ): void {
-  if (latestEventOfTask(db, taskId, "landing_deferred")) return;
+  if ((latestEventOfTask(db, taskId, "landing_deferred")?.id ?? 0) > landingContinuedAt(db, taskId)) return;
   appendEvent(db, {
     taskId,
     actorId: BOARD_ACTOR_ID,
@@ -2675,6 +2679,11 @@ export function createLanding(deps: LandingDeps): Landing {
     for (const { id } of unendedPrRoots(deps.db)) {
       const outcome = rootPrOutcome(deps.db, id);
       if (outcome?.state === "CLOSED") stopCiPursuitOfClosedPr(id, outcome.prNumber);
+    }
+    // 人間が続けると答えた根は、閉じたことをもう読まない(ADR 0555 決定3)。答えより前に立った CI 修理子は、閉じた PR のもの
+    for (const { task_id: root } of listEventsOfKinds(deps.db, ["landing_continued"])) {
+      const repair = latestEventOfTask(deps.db, root!, "ci_repair_registered");
+      if (repair && repair.id < landingContinuedAt(deps.db, root!) && unsettledCiRepairOf(deps.db, root!)) stopCiPursuitOfClosedPr(root!, repair.payload.pr_number);
     }
   };
   /** ADR 0555 決定9: 閉じたと刻んだ PR の CI の赤は、どの面も追わない —— 収束は merge question を開いたまま閉じたことを刻むので、面ごとの `live` では分からない。
@@ -4214,24 +4223,41 @@ export function createLanding(deps: LandingDeps): Landing {
       const kind = questionKindOf(question);
       if (kind.kind !== "pr_promotion_retry") throw new Error(`question ${question.id} does not ask about a PR promotion`);
       const root = kind.task_id;
-      const prNumber = getTask(deps.db, root)!.pr_number;
+      const recorded = getTask(deps.db, root)!.pr_number;
       const mergeRecorded = () => rootPrOutcome(deps.db, root)?.state === "MERGED";
-      if (prNumber === null || mergeRecorded()) return false;
-      let read: PrStateRead;
+      if ((recorded === null && landingContinuedAt(deps.db, root) === 0) || mergeRecorded()) return false;
+      // 続けた根は次の PR まで番号を持たないので、元の PR を収束と同じ探索で読む。その間に収束が別の PR を作って記録しないように、印を持つ(ADR 0236 決定2)
+      const release = recorded === null ? takeInFlightMark(root) : undefined;
+      if (release === null) return false;
       try {
-        read = await readPrForAnswer(question.workspace, root, prNumber);
-      } catch (error) {
-        // ほかの理由の question は、PR を読めないことを問うものでもあり、そこでは「打ち切る」が出口である(ADR 0549 決定5)
-        if (!continuing && (!kind.pr_closed || error instanceof DeclaredRepoMismatchError || error instanceof WorkspaceRepoMismatchError)) return false;
-        throw error;
+        let read: (Pick<PrStateRead, "state" | "mergedBy" | "head"> & { number: number }) | undefined;
+        try {
+          if (recorded === null) {
+            const found = await landing.findPrOf(root);
+            // 名義を見ないのは、収束が見つけた PR と同じ —— 盤面は記録した番号の PR にしか merge を撃たない
+            if (found) read = { ...found, mergedBy: null };
+          } else read = { ...(await readPrForAnswer(question.workspace, root, recorded)), number: recorded };
+        } catch (error) {
+          // ほかの理由の question は、PR を読めないことを問うものでもあり、そこでは「打ち切る」が出口である(ADR 0549 決定5)
+          if (!continuing && (!kind.pr_closed || error instanceof DeclaredRepoMismatchError || error instanceof WorkspaceRepoMismatchError)) return false;
+          throw error;
+        }
+        // 読みを待つ間に閉じた question と、ほかの経路の印が付いた根の merge の決着は、閉じた側・執行側が書いた(ADR 0236 決定3)
+        if (read?.state !== "MERGED" || (!release && isMarked(root)) || getTask(deps.db, question.id)!.status !== "todo") return false;
+        const { number } = read;
+        const now = deps.clock.now();
+        const close = () => void settleQuestionAsObserved(deps.db, question.id, { kind: "root_pr_merged_observed" }, now);
+        if (mergeRecorded()) close();
+        else recordPrOutcome(root, prOutcome(read, number), now, {
+          alongside: () => {
+            if (recorded === null) recordPrNumber(deps.db, root, number);
+            close();
+          },
+        });
+        return true;
+      } finally {
+        release?.();
       }
-      // 読みを待つ間に閉じた question と、印の付いた根の merge の決着は、閉じた側・執行側が書いた(ADR 0236 決定3)
-      if (read.state !== "MERGED" || isMarked(root) || getTask(deps.db, question.id)!.status !== "todo") return false;
-      const now = deps.clock.now();
-      const close = () => void settleQuestionAsObserved(deps.db, question.id, { kind: "root_pr_merged_observed" }, now);
-      if (mergeRecorded()) close();
-      else recordPrOutcome(root, prOutcome(read, prNumber), now, { alongside: close });
-      return true;
     },
     // ADR 0217 決定5: agent 名の quarantine に落ちた agent のキューの PR は、tick の観測
     // (ADR 0079 決定3)に届かない。merge された・閉じられたもの(ADR 0229 決定4)は回答の受理直前にここで決着を
