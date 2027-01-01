@@ -1116,7 +1116,7 @@ export function displayedEntries(db: Db, ids: readonly number[]): Set<number> {
  *  `objections` は積まれるので、共有せず毎回新しく作る。 */
 const noOutcome = (): DecisionOutcome => ({ line: null, displayed: false, objections: [], cause: null, wrong_memory_entries: null });
 
-/** decision マーカーの outcome — 表示済み(異議の分母)と異議の本文。`listLog` と
+/** decision マーカーの outcome — 表示済み(異議の分母)と異議の本文。会話の読みと
  *  同じ形で `entry_id` で引く: エントリを指す id であって task_id ではないので、
  *  同じタスクかどうかは仮定しない。 */
 function decisionOutcomes(db: Db, markerRows: MarkerRow[]): Map<number, DecisionOutcome> {

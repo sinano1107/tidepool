@@ -428,8 +428,18 @@ interface MovedPin {
 /** 異議の状態(ADR 0552 決定8)。`no_repair` は、コミットされたが修理が立たなかったか、立てるのを人間が断った。 */
 export type ObjectionStatus = "awaiting_commit" | "handed_to_repair" | "no_repair";
 
-/** 異議を打てる発言に添える欄。`objections` のほかは流し読みの行と同じ。 */
-type ConversationAnnotations = { objections: Array<{ comment: string; status: ObjectionStatus }> } & Pick<WireContract["GET /api/log"]["entries"][number], "cause" | "wrong_memory_entries" | "evidence" | "worker_spawned_event_id" | "no_work_repair">;
+/** 異議を打てる発言に添える欄(src/triage.ts の EntryAnnotations)。 */
+type ConversationAnnotations = {
+  objections: Array<{ comment: string; status: ObjectionStatus }>;
+  cause: Cause | null;
+  /** 今の判定が memory のとき名指された entry の id 列。他は null。 */
+  wrong_memory_entries: number[] | null;
+  evidence: string | null;
+  /** エントリを含む worker session の worker_spawned の id。窓の外なら null。 */
+  worker_spawned_event_id: number | null;
+  /** 異議しても work の修理子が立たない判断の行か(ADR 0301 決定6)。 */
+  no_work_repair: boolean;
+};
 
 /** 会話の1件の中身(src/conversations.ts の ConversationEntry)。`objections` を持つものだけが異議を打てる(ADR 0552 決定9・12)。 */
 type ConversationContent =
@@ -572,43 +582,25 @@ export interface WireContract {
   "POST /api/spend-down": Pick<WireContract["GET /api/pause"], "spendDown">;
   /** 形の不正と、リセット直後の拒否(ADR 0260 決定4)。 */
   "POST /api/spend-down 400": { error: string };
-  "GET /api/log": {
-    entries: Array<{
-      id: number;
-      created_at: string;
-      task_id: string;
-      actor_id: string;
-      /** 値集合の正本は src/events.ts の HUMAN_FACING_KINDS(移送は issue #352)。 */
-      payload:
-        /** 完了を出した記録(src/events.ts の completion_reported): 完了報告と、書いたときの木の文脈。 */
-        | { kind: "completion_reported"; completion_report: string | null; tree_context: TreeContextField[] | null }
-        | { kind: "decision_logged" | "premise_breached"; line: string }
-        /** AI の記憶の書き込み(src/events.ts の memory_written): 作った・無効化したエントリの id。 */
-        | { kind: "memory_written"; line: string; created: number[]; invalidated: number[] };
-      unread: boolean;
-      workspace: string | null;
-      cause: Cause | null;
-      /** 今の判定(最後の異議群の帰責)が memory のとき名指された entry の id 列(src/triage.ts の LogEntry)。他は null。 */
-      wrong_memory_entries: number[] | null;
-      /** 今の判定の evidence(src/triage.ts の LogEntry)。未帰責は null。 */
-      evidence: string | null;
-      objections: Array<{ comment: string; session_id: number }>;
-      /** エントリを含む worker session の worker_spawned の id(src/triage.ts の LogEntry)。窓の外なら null。 */
-      worker_spawned_event_id: number | null;
-      /** Interview のグループ(src/triage.ts の LogEntry、ADR 0273 決定10): root と監査の行だけ。鍵は root_id、見出しは title と workspace。 */
-      interview: { root_id: string; title: string; workspace: string | null } | null;
-      /** 異議しても work の修理子が立たない判断の行か(src/triage.ts の LogEntry、ADR 0301 決定6)—— triage 画面の予告が読む。 */
-      no_work_repair: boolean;
-      /** task の行が持つ報告の完了の行か(src/events.ts の passedCompletionId、ADR 0466 決定6)—— 完了の行の展開と木の文脈の訳はこの行にだけ出す。 */
-      passed_completion: boolean;
-      /** 完了報告の行だけ: その task の全 session の許可リストの拒否のまとめ(src/allowlist-refusals.ts、ADR 0490 決定5)。拒否が無ければ・他の行は null。 */
-      allowlist_refusals: AllowlistRefusalSummary | null;
-    }>;
-    cursor: number;
+  /** 会話の一覧(ADR 0552 決定3)。盤面が並べた順。 */
+  "GET /api/conversations": {
+    conversations: Array<
+      Pick<WireContract["GET /api/conversations/:id"], "title" | "type" | "state" | "waiting_for_answer" | "cancelled"> & {
+        /** 根の task の id。 */
+        id: string;
+        workspace: string | null;
+        /** 根の task 自身の、通した完了の結論。 */
+        conclusion: string | null;
+        /** `entries` が未読の全部で、残りは内訳 —— 0件の種類は欄が無い。 */
+        unread: { entries: number; decisions?: number; findings?: number; cautions?: number };
+      }
+    >;
   };
   /** 根の task 1つの会話(ADR 0552 決定1)。`entries` は書かれた順。 */
   "GET /api/conversations/:id": {
     title: string;
+    /** 根の task の種類。 */
+    type: BoardTask["type"];
     state: "landing_decision" | "ended" | "in_progress";
     /** 着地の question のほかに、答えを待つ question が開いている。 */
     waiting_for_answer: boolean;
@@ -623,7 +615,7 @@ export interface WireContract {
     session: { id: number } | null;
     queue: Array<QueueTask & { front_inserted: boolean }>;
     scratchpad: ScratchpadLine[];
-    /** 開いている session で異議を打たれた記録 —— コミットが束ねるもの。流し読みに出ない指摘も含む。 */
+    /** 開いている session で異議を打たれた記録 —— コミットが束ねるもの。 */
     objected_entries: Array<{ entry_id: number; task_id: string }>;
   };
   "POST /api/triage/scratchpad": ScratchpadLine;
@@ -648,9 +640,6 @@ export interface WireContract {
         text?: string;
         purpose?: string;
         items?: Array<{ title: string; detail?: string }>;
-        doc?: string;
-        /** log_entries の訳は要求の event id ごとに来る(ADR 0296 決定4)。 */
-        entries?: Array<{ event_id: number; text: string }>;
       }
     | { status: "throttled" };
   /** 人間の分解の子は、親の作業台に取り込まれていない commit があれば警告の1行を添える(spec #3273 group C)。 */

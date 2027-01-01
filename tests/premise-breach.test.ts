@@ -22,7 +22,6 @@ import {
   type Task,
   taskHistoryRows,
 } from "../src/tasks.js";
-import { listLog } from "../src/triage.js";
 import { answerQuestionViaWebui, decomposeTaskViaWorker, HUMAN_WEBUI, humanDecomposeTaskViaWebui, workCompletion } from "./harness.js";
 
 const at = new Date("2026-09-15T00:00:00.000Z");
@@ -279,7 +278,7 @@ it("破綻の question が立っている間、その木への直接 cancel は�
   db.close();
 });
 
-it("前提の破綻の宣言は判断ログの一覧(盤面全体・宣言者の task)に異議を向けられるエントリとして並ぶ", () => {
+it("前提の破綻の宣言は、宣言者の task の判断ログに異議を向けられるエントリとして並ぶ", () => {
   const db = openDb(":memory:");
   const parent = root(db);
   const [a] = agentDecompose(db, parent, "A");
@@ -292,6 +291,5 @@ it("前提の破綻の宣言は判断ログの一覧(盤面全体・宣言者の
     payload: expect.objectContaining({ line: "module M is broken" }),
   });
   expect(taskDecisionLog(db, a!.id)).toEqual([breach]);
-  expect(listLog(db)).toContainEqual(breach);
   db.close();
 });

@@ -2,30 +2,24 @@ import { LogEntry } from 'tidepool-design-system';
 
 const column = { width: 420, display: 'flex', flexDirection: 'column' as const };
 
-// The four kinds a morning skim actually scrolls through.
 export const Kinds = () => (
   <div style={column}>
-    <LogEntry entry={{ time: '07:14', taskId: 'tp-0133', agent: 'reef-crab', kind: 'decision', text: 'picked esbuild over rollup — smaller config surface' }} />
-    <LogEntry entry={{ time: '03:52', taskId: 'tp-0139', agent: 'anemone', kind: 'completion', text: 'criteria met — PR #58' }} onExpand={() => {}} />
-    <LogEntry entry={{ time: '09:21', taskId: 'tp-0142', agent: 'shako', kind: 'escalation', text: 'blocked — needs a human call on the migration window' }} onObject={() => {}} />
-    <LogEntry
-      entry={{ time: '11:03', taskId: 'tp-0139', agent: 'anemone', kind: 'objection', text: 'reopened after review', objection: 'the fallback path still throws on empty input' }}
-      onObject={() => {}}
-    />
+    <LogEntry entry={{ kind: 'decision' }}>picked esbuild over rollup — smaller config surface</LogEntry>
+    <LogEntry entry={{ kind: 'completion' }}>criteria met — PR #58</LogEntry>
   </div>
 );
 
-// Unread bar (since-last-skim) vs. the user's own entries.
-export const UnreadAndHuman = () => (
+// Objected to: before the commit, and after it with the attribution.
+export const Objected = () => (
   <div style={column}>
-    <LogEntry entry={{ time: '14:02', taskId: 'tp-0144', agent: 'reef-crab', kind: 'completion', text: 'schema migration applied — 0 rows affected', unread: true }} />
-    <LogEntry entry={{ time: '14:10', taskId: 'tp-0144', human: true, kind: 'decision', text: 'approved — ship to the pi tonight' }} />
+    <LogEntry entry={{ objection: 'the fallback path still throws on empty input' }} onObject={() => {}}>kept the fallback path</LogEntry>
+    <LogEntry entry={{ bundledObjection: 'squash the commits', cause: 'memory', causeEntries: [41], causeEvidence: 'followed the stale note' }} onObject={() => {}}>left the commits as they were</LogEntry>
   </div>
 );
 
-// A row with the objection composer open for it.
-export const Objecting = () => (
+// A memory write links the entries it touched.
+export const MemoryWrite = () => (
   <div style={column}>
-    <LogEntry entry={{ time: '09:21', taskId: 'tp-0142', agent: 'shako', kind: 'escalation', text: 'blocked — needs a human call on the migration window' }} onObject={() => {}} active />
+    <LogEntry entry={{ memoryEntries: [41, 42] }} onObject={() => {}}>wrote knowledge #42, dropped #41</LogEntry>
   </div>
 );

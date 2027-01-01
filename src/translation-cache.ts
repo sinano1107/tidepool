@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import type { Db } from "./db.js";
 
 /** The cache key for one translation target's source text (issue #47): a
- *  content hash rather than an event id, so every target shape (an events
- *  row's line/completion report, a task row's purpose/item/tree-context text) shares one
+ *  content hash rather than an id, so every target shape (a task row's
+ *  purpose/item, a memory entry, the wording a human types) shares one
  *  lookup without needing two key strategies. */
 export function hashSource(source: string): string {
   return createHash("sha256").update(source, "utf8").digest("hex");

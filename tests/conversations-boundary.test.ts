@@ -47,3 +47,17 @@ it("GET /api/conversations と read_decision_log は同じ一覧を、根の tas
     await client.close();
   }
 });
+
+it("コミットしても、開いていない会話は未読のまま一覧に残る(ADR 0552 決定2)", async () => {
+  t = await bootTidepool();
+  const [opened, unopened] = [await registerWork(t, "chart the shoals"), await registerWork(t, "paint the hull")];
+  const shown = await loggedEntry(t, opened.id, "use low water");
+  await loggedEntry(t, unopened.id, "use red");
+  const { baseUrl } = t;
+  await api(baseUrl, "POST", "/api/triage/displayed", { entry_ids: [shown.id] });
+
+  expect((await api(baseUrl, "POST", "/api/triage/close", { scratchpad: [] })).status).toBe(200);
+
+  const { conversations } = (await api(baseUrl, "GET", "/api/conversations")).json;
+  expect(conversations.map(({ id, unread }: any) => [id, unread.entries])).toEqual([[unopened.id, 1], [opened.id, 0]]);
+});

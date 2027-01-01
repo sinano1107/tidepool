@@ -375,14 +375,6 @@ function initializeDb(db: Db): void {
     );
     CREATE INDEX IF NOT EXISTS events_task_kind_id ON events (task_id, kind, id);
 
-    -- the human's read position in the decision log (the log itself is the
-    -- events table, never its own entity): one row, the last-read event id
-    CREATE TABLE IF NOT EXISTS log_cursor (
-      id        INTEGER PRIMARY KEY CHECK (id = 1),
-      last_read INTEGER NOT NULL
-    );
-    INSERT OR IGNORE INTO log_cursor (id, last_read) VALUES (1, 0);
-
     -- the morning triage session (issue #6): while one is open (committed_at
     -- IS NULL) pickup pauses and queue application is staged until commit
     CREATE TABLE IF NOT EXISTS triage_sessions (
@@ -577,9 +569,8 @@ function initializeDb(db: Db): void {
       notified_at TEXT NOT NULL
     );
 
-    -- the morning digest's read position in the events table (issue #14) —
-    -- separate from log_cursor (the human's own read/unread position in the
-    -- decision-log UI): this one tracks what the digest has already reported.
+    -- the last event the morning digest has reported (issue #14) — what the human
+    -- has read is not here: conversations.ts derives it from log_entry_displayed
     CREATE TABLE IF NOT EXISTS digest_cursor (
       id            INTEGER PRIMARY KEY CHECK (id = 1),
       last_reported INTEGER NOT NULL
@@ -613,10 +604,9 @@ function initializeDb(db: Db): void {
 
     -- display-time translation cache (issue #47 / ADR 0015): keyed by a hash
     -- of the source fragment (not an event id) so every translation target —
-    -- decision-log line, completion report, question purpose/item, tree-context
-    -- field — shares one lookup shape regardless of whether its source
-    -- lives on an events row or a tasks row. Log entries are immutable
-    -- (GLOSSARY.md: 記録は不滅・不変) so a cache hit never needs invalidating.
+    -- question purpose/item, memory entry, the wording a human types — shares one
+    -- lookup shape. The hash is of the text itself, so a cache hit never needs
+    -- invalidating.
     -- It holds text only: usage belongs to the call, not to a fragment (ADR 0296 決定5).
     CREATE TABLE IF NOT EXISTS translation_cache (
       source_hash TEXT NOT NULL,

@@ -33,6 +33,7 @@ import { CodexWorker, type CodexWorkerOptions } from "../src/codex-worker.js";
 import { AGENT_EMAIL_DOMAIN } from "../src/commit-references.js";
 import { gateWorkerCompletion } from "../src/completion-gate.js";
 import type { CompletionInput, TreeContextField } from "../src/completion-records.js";
+import { readConversation } from "../src/conversations.js";
 import { type Db, openDb } from "../src/db.js";
 import type { Declarations } from "../src/declarations.js";
 import { DomainError } from "../src/domain-error.js";
@@ -1959,10 +1960,13 @@ export function logLine(t: Tidepool, taskId: string, line: string): number {
 }
 
 /** Put one decision line in the log for the slot task and return its entry. */
-export async function loggedEntry(t: Tidepool, taskId: string, line: string): Promise<any> {
-  logLine(t, taskId, line);
-  const log = (await api(t.baseUrl, "GET", "/api/log")).json;
-  return log.entries.find((e: any) => e.payload.line === line);
+export const loggedEntry = async (t: Tidepool, taskId: string, line: string): Promise<any> => getEvent(t.db, logLine(t, taskId, line));
+
+/** 会話の中の、異議を打てる1件。 */
+export function conversationEntry(db: Db, entryId: number) {
+  const entry = readConversation({ db }, getEvent(db, entryId)!.task_id!)!.entries.find(({ id }) => id === entryId);
+  if (!entry || !("objections" in entry)) throw new Error(`no objectable entry ${entryId} in its conversation`);
+  return entry;
 }
 
 /** 盤面全体の knowledge entry を1件置き、その id を返す(setup のみ)。taskId があればその task の書き込みとして記録する。 */

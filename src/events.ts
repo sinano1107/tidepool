@@ -1223,27 +1223,24 @@ export function appendEvent(
 }
 
 /** The decision log is not its own entity: it is the events table narrowed to
- *  the kinds a human skims (issue #5). Kinds join this list; no table is added.
- *  satisfies は listLog の inner join の前提(どれも盤面スコープでない)を型で断言する(issue #927)。 */
+ *  the kinds a human reads (issue #5). Kinds join this list; no table is added.
+ *  satisfies は、どれも盤面スコープでない(task を持つ)ことを型で断言する(issue #927)。 */
 export const HUMAN_FACING_KINDS = ["decision_logged", "completion_reported", "premise_breached", "memory_written"] as const satisfies readonly Exclude<
   EventKind,
   BoardScopedKind
 >[];
-
-/** 流し読み(listLog)と会話の未読に出る行の task の条件。`tasks` を join した SQL に置く —— 受験者の行は出さない(ADR 0268 決定1)。 */
-export const SKIM_TASK_SQL = "tasks.interview_target_id IS NULL";
 
 export type DecisionLogEntry = Omit<EventRow, "payload" | "task_id"> & {
   task_id: string;
   payload: Extract<EventRow["payload"], { kind: (typeof HUMAN_FACING_KINDS)[number] }>;
 };
 
-/** SQL 側(listLog / taskDecisionLog)の `kind IN (...HUMAN_FACING_KINDS)` と同じ定義。kind だけを見る ——
+/** SQL 側(taskDecisionLog)の `kind IN (...HUMAN_FACING_KINDS)` と同じ定義。kind だけを見る ——
  *  `task_id: string` への絞り込みは、human-facing kind が BOARD_SCOPED_KINDS に入らないという上の satisfies に依る。 */
 export const isDecisionLogEntry = (e: EventRow | undefined): e is DecisionLogEntry =>
   HUMAN_FACING_KINDS.some((k) => k === e?.kind);
 
-/** 異議を打てる行(ADR 0551 決定1): 判断ログの行と、作業記録の指摘1件。流し読みの一覧は指摘を出さない(会話が出す)ので、判断ログの行とは別に置く。 */
+/** 異議を打てる行(ADR 0551 決定1): 判断ログの行と、作業記録の指摘1件。 */
 export type ObjectableEntry = Omit<DecisionLogEntry, "payload"> & {
   payload: DecisionLogEntry["payload"] | Extract<EventRow["payload"], { kind: "finding_recorded" }>;
 };
@@ -1349,22 +1346,8 @@ export function currentAttributions(db: Db, entryIds?: number[], upTo?: number):
   }));
 }
 
-export function getLogCursor(db: Db): number {
-  const { last_read } = db.prepare("SELECT last_read FROM log_cursor WHERE id = 1").get() as {
-    last_read: number;
-  };
-  return last_read;
-}
-
-/** The cursor only ever advances: a stale writer (an old tab) cannot flip
- *  already-read entries back to unread. */
-export function advanceLogCursor(db: Db, lastRead: number): number {
-  db.prepare("UPDATE log_cursor SET last_read = MAX(last_read, ?) WHERE id = 1").run(lastRead);
-  return getLogCursor(db);
-}
-
 /** One task's own decision log (issue #29's review-context addendum): the
- *  events table narrowed the same way `listLog` narrows the whole board, but
+ *  events table narrowed to the human-facing kinds and
  *  scoped to a single task_id — the primary resource a review's RCA reads
  *  ("自分は何をどの順で判断したか"). No summarizing middle layer: every
  *  human-facing entry, verbatim. */
@@ -1379,10 +1362,10 @@ export function taskDecisionLog(db: Db, taskId: string): DecisionLogEntry[] {
     .filter(isDecisionLogEntry); // SQL で kind を絞り済み —— 型の絞り込みのためだけ
 }
 
-/** events 表の生の行(payload が文字列)を EventRow に戻す。SELECT で足した列(listLog の workspace)は `Extra` としてそのまま通す。 */
-export function parseEventRow<Extra = unknown>(row: unknown): EventRow & Extra {
+/** events 表の生の行(payload が文字列)を EventRow に戻す。 */
+export function parseEventRow(row: unknown): EventRow {
   const raw = row as Omit<EventRow, "payload"> & { payload: string };
-  return { ...raw, payload: JSON.parse(raw.payload) as StoredEventPayload } as EventRow & Extra;
+  return { ...raw, payload: JSON.parse(raw.payload) as StoredEventPayload } as EventRow;
 }
 
 /** 盤面全体の最新の event id(無ければ 0)—— この時点より後に書かれる event を分ける線。 */

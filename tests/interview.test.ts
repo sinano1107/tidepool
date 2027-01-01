@@ -13,7 +13,7 @@ import { executionWaits } from "../src/scheduler.js";
 import { boardVerbsOf } from "../src/task-verbs.js";
 import { abandonConsequence, cancelTaskDirectly, completeAudit, completeInterview, completeTask, countUnsettledTasksReferencing, declarePremiseBreach, escalateTask, getRegistrant, getTask, type InterviewFields, interviewFields, interviewTargets, listBoard, listChildren, listExaminees, logDecision, nextSlotTask, openedPlaceNames, pickupTask, poseProbe, presentTask, recordTaskLog, redecompose, registerFailureQuestion, registerTask, reportBrokenProbe, reportCompletion, resolveTaskAgent, retryInterviewRoot, type Task, taskHistoryRows, unrowedTarget, whyNoReturnDestination } from "../src/tasks.js";
 import { tierIdOf, tierNameOf, tierNames } from "../src/tier.js";
-import { commitTriage, entryObjections, listLog, raiseObjection, startTriage } from "../src/triage.js";
+import { commitTriage, entryObjections, raiseObjection, startTriage } from "../src/triage.js";
 import { whyAssigneeCannotTake, whyReviewDesignationIsInert, whyReviewFlagIsInert } from "../src/webui-rules.js";
 import { baseVerbs } from "./base-verbs.js";
 import { answerQuestionViaWebui, decomposeTaskViaWorker, failureQuestion, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, POSED_HEAD, poseAccepted, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
@@ -1018,15 +1018,8 @@ it("受験者の判断行・完了・記憶の書き込みへの異議は拒ま�
   expect(entryObjections(db).map((o) => o.entry_id)).toEqual([rootEntry, productionEntry]);
 });
 
-it("流し読みの一覧に受験者の行は無く、root と監査の行は Interview のグループ(鍵は root の id、見出しは probe の題と実環境)を運ぶ —— 受験者の task の判断ログには今どおり出る(ADR 0268 決定1 / ADR 0273 決定10)", () => {
-  const { db, root, child, examineeEntries, rootEntry, productionEntry } = examineeLogBoard();
-  const [audit] = listChildren(db, root.id);
-  const group = { root_id: root.id, title: POSE.title, workspace: "reef" };
-  expect(listLog(db, "reef").map((entry) => [entry.task_id, entry.id, entry.interview])).toEqual([
-    [root.id, rootEntry, group],
-    [audit!.id, taskDecisionLog(db, audit!.id).at(-1)!.id, group],
-    [expect.any(String), productionEntry, null],
-  ]);
+it("受験者の task の判断ログには、受験者の行が出る(ADR 0268 決定1)", () => {
+  const { db, child, examineeEntries } = examineeLogBoard();
   expect(taskDecisionLog(db, child.id).map((entry) => entry.id)).toEqual(examineeEntries);
 });
 

@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
-import { latestEventOfTask, listEvents } from "../src/events.js";
+import { latestEventOfTask, listEvents, taskDecisionLog } from "../src/events.js";
 import {
   createBehaviorCandidate,
   defineMemoryBranch,
@@ -24,7 +24,7 @@ import {
 import { MEMORY_META_REVIEW_VERBS } from "../src/meta-review.js";
 import { boardVerbsOf } from "../src/task-verbs.js";
 import { listChildren, logDecision, registerTask, type Task, taskHistoryRows } from "../src/tasks.js";
-import { commitTriage, listLog, raiseObjection } from "../src/triage.js";
+import { commitTriage, raiseObjection } from "../src/triage.js";
 import { baseVerbs } from "./base-verbs.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import { HUMAN_WEBUI, judgedMemoryReview, markPickedUp } from "./harness.js";
@@ -91,7 +91,7 @@ it("逆操作: 異議された畳みの後継を無効化し、異議された�
     { title: "Tests need Node 22", invalidation_reason: null },
     { title: "Node 24 breaks the tests", invalidation_reason: null },
   ]);
-  expect(listLog(db).filter((e) => e.task_id === repair.id).map((e) => [e.id, e.payload])).toEqual([
+  expect(taskDecisionLog(db, repair.id).map((e) => [e.id, e.payload])).toEqual([
     [dropped.event_id, { kind: "memory_written", line: `dropped #${fold.entry_id} (capability)`, created: [], invalidated: [fold.entry_id] }],
     [restoredB.event_id, { kind: "memory_written", line: `restored #${b} as #${restoredB.entry_id} at build (charts)`, created: [restoredB.entry_id], invalidated: [] }],
   ]);

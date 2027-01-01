@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
+import { readConversation } from "../src/conversations.js";
 import { openDb } from "../src/db.js";
-
 import { setDisplayLanguage } from "../src/display-language.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, getEvent, listEvents } from "../src/events.js";
@@ -40,9 +40,8 @@ import {
 } from "../src/memory.js";
 
 import { completeTask, countUnsettledAttachedChildren, getTask, logDecision, type MemoryProposal, pickupTask, registerTask } from "../src/tasks.js";
-import { listLog } from "../src/triage.js";
 import { declared, FIXTURE_COMMIT_OID, fixtureMemoryWrites } from "./declared.js";
-import { approveCandidateForTest, bundledObjection, examineeRootId, HUMAN_WEBUI, interviewExaminee, QUIET_EXIT, WORK_COMPLETION, WORKER_SPAWNED, writerTask } from "./harness.js";
+import { approveCandidateForTest, bundledObjection, conversationEntry, examineeRootId, HUMAN_WEBUI, interviewExaminee, QUIET_EXIT, WORK_COMPLETION, WORKER_SPAWNED, writerTask } from "./harness.js";
 
 
 const at = new Date("2026-09-14T00:00:00.000Z");
@@ -284,7 +283,7 @@ it("Behavior は宛先つきの candidate として作られ、承認される�
   expect(approvedMemoryEntries(db, event_id)).toEqual([]);
 });
 
-it("memory 系の event は決定 log の人間向け種別に入らない", () => {
+it("memory 系の event は会話に出ない", () => {
   const { db, task } = board();
   const entry = record(db, "not for the human log");
   invalidateMemoryEntry(db, { entry_id: entry, reason: "environment" }, "human", "webui", at);
@@ -293,7 +292,7 @@ it("memory 系の event は決定 log の人間向け種別に入らない", () 
   db.prepare("UPDATE memory_index_version SET preprocess_version = 'cjk-bigram-0'").run();
   ensureMemoryIndex(db, at);
   logDecision(db, task, "a decision", "deckhand", at, "worker");
-  expect(listLog(db).map((e) => e.kind)).toEqual(["decision_logged"]);
+  expect(readConversation({ db }, task.id)!.entries.map((e) => e.kind)).toEqual(["line"]);
 });
 
 const definition = {
@@ -571,7 +570,7 @@ it("人間が書く Knowledge に出所を渡すと domain error —— 出所�
   expect(approvedMemoryEntries(db)).toEqual([]);
 });
 
-it("人間が書く Behavior は任意で decision_logged か worker_spawned の event を出所に添えられ(decision でも種別は event)、他の種別の event は domain error —— 添えなければ出所は自身の作成 event(ADR 0153 決定3)", () => {
+it("人間が書く Behavior は任意で異議を打てる記録か worker_spawned の event を出所に添えられ(decision でも種別は event)、他の種別の event は domain error —— 添えなければ出所は自身の作成 event(ADR 0153 決定3)", () => {
   const { db, task } = board();
   const decision = logDecision(db, task, "split the migration", "deckhand", at, "worker");
   // setup のみ: worker session の開始 event
@@ -588,7 +587,7 @@ it("人間が書く Behavior は任意で decision_logged か worker_spawned の
   const fromDecision = write(decision);
   const fromSession = write(spawned);
   const own = write();
-  expect(() => write(1)).toThrow(/decision_logged or worker_spawned/);
+  expect(() => write(1)).toThrow(/an entry a human can object to .* or a worker_spawned event: 1$/);
   expect(() => write(999)).toThrow(DomainError);
 
   expect(approvedMemoryEntries(db).map((e) => [e.id, e.source])).toEqual([
@@ -896,7 +895,7 @@ it("superseded は Behavior と Exemplar を互いに置き換え、path_moved �
   ]);
 });
 
-it("決定ログの各エントリは、それを含む worker session の worker_spawned の id を持ち、session の窓の外なら null(#953 の picker が「この session」に使う)", () => {
+it("会話の各エントリは、それを含む worker session の worker_spawned の id を持ち、session の窓の外なら null(#953 の picker が「この session」に使う)", () => {
   const { db, task } = board();
   const before = logDecision(db, task, "before any session", "human", at, "worker");
   // setup のみ: worker session の開始と終了の event
@@ -917,14 +916,14 @@ it("決定ログの各エントリは、それを含む worker session の worke
   });
   const after = logDecision(db, task, "after the session exited", "human", at, "worker");
 
-  expect(listLog(db).map((e) => [e.id, e.worker_spawned_event_id])).toEqual([
+  expect([before, inside, after].map((id) => [id, conversationEntry(db, id).worker_spawned_event_id])).toEqual([
     [before, null],
     [inside, spawned],
     [after, null],
   ]);
 });
 
-it("決定ログの各エントリは最新の帰責の entries を持つ —— memory なら名指された id 列、他の cause と帰責の無いエントリは null(ADR 0166 決定6)", () => {
+it("会話の各エントリは最新の帰責の entries を持つ —— memory なら名指された id 列、他の cause と帰責の無いエントリは null(ADR 0166 決定6)", () => {
   const { db, task } = board();
   const [followed, overturned, plain] = ["followed the note", "followed then overturned", "no objection"].map((line) => logDecision(db, task, line, "deckhand", at, "worker"));
   // setup のみ: 束ね済みの異議群を1つ足して帰責する(呼ぶたびに後の異議群 —— 最後の異議群の判定が有効、ADR 0170)
@@ -934,20 +933,20 @@ it("決定ログの各エントリは最新の帰責の entries を持つ ——
   attribute(overturned!, "memory", [41]);
   attribute(overturned!, "capability", null);
 
-  expect(listLog(db).map((e) => [e.id, e.cause, e.wrong_memory_entries])).toEqual([
+  expect([followed!, overturned!, plain!].map((id) => conversationEntry(db, id)).map((e) => [e.id, e.cause, e.wrong_memory_entries])).toEqual([
     [followed, "memory", [41, 42]],
     [overturned, "capability", null],
     [plain, null, null],
   ]);
 });
 
-it("決定ログの各エントリは今の判定の evidence を持ち、帰責の無いエントリは null(ADR 0213 決定4)", () => {
+it("会話の各エントリは今の判定の evidence を持ち、帰責の無いエントリは null(ADR 0213 決定4)", () => {
   const { db, task } = board();
   const [judged, plain] = ["retried the fetch", "no objection"].map((line) => logDecision(db, task, line, "deckhand", at, "worker"));
   // setup のみ: 束ね済みの異議群を1つ足して帰責する
   appendEvent(db, { taskId: task.id, actorId: "tidepool", origin: "board", at, payload: { kind: "objection_attributed", entry_id: judged!, objection_event_ids: [bundledObjection(db, task.id, judged!, at)], cause: "environment", evidence: "the registry was down", wrong_memory_entries: null, round: "initial" } });
 
-  expect(listLog(db).map((e) => [e.id, e.evidence])).toEqual([
+  expect([judged!, plain!].map((id) => [id, conversationEntry(db, id).evidence])).toEqual([
     [judged, "the registry was down"],
     [plain, null],
   ]);

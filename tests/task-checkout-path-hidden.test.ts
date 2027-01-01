@@ -97,7 +97,6 @@ const SURFACES: Record<string, (board: Tidepool, scene: Scene) => Promise<unknow
   "notices and refusals": async (_board, scene) => scene.said,
   "GET /api/tasks/:id": async (board, scene) => Promise.all(scene.tasks.map(async (id) => (await api(board.baseUrl, "GET", `/api/tasks/${id}`)).json)),
   "GET /api/tasks/:id/events": async (board, scene) => Promise.all(scene.tasks.map(async (id) => (await api(board.baseUrl, "GET", `/api/tasks/${id}/events`)).json)),
-  "GET /api/log": async (board) => (await api(board.baseUrl, "GET", "/api/log")).json,
   "GET /api/conversations": async (board) => (await api(board.baseUrl, "GET", "/api/conversations")).json,
   "GET /api/conversations/:id": async (board) => Promise.all((await conversationIds(board)).map(async (id) => (await api(board.baseUrl, "GET", `/api/conversations/${id}`)).json)),
   // ADR 0485 決定3: 盤面が持つ checkout の一覧と中身(一覧の file 全部と、一覧に無い path の拒否)
