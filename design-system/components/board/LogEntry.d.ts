@@ -1,7 +1,8 @@
 /**
  * One decision-log line for the morning skim. Silence = approval; tapping a
- * clickable row's body (onObject given) toggles the objection
- * composer — works on touch, no hover required. Completions get a grass fill.
+ * clickable row's body (onObject given) opens what the surface puts behind
+ * it — the skim's objection composer, or a conversation's panel with the
+ * record — and works on touch, no hover required. Completions get a grass fill.
  */
 export interface LogEntryProps {
   entry?: {

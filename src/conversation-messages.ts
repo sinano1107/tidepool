@@ -8,7 +8,7 @@ type EntryOf<K extends ConversationEntry["kind"]> = Extract<ConversationEntry, {
 /** 発言1つ: 記録1件か、1つの session の指摘を扱いごとに分けたもの(ADR 0552 決定4・6)。 */
 type ConversationMessage = Exclude<ConversationEntry, { kind: "finding" }> | { kind: "findings"; groups: Array<{ handling: Handling; findings: EntryOf<"finding">[] }> };
 
-/** 1つの session の発言。session を持たない読むだけの記録は、1件で1つ。`folded` は、決定が基づかない判明。 */
+/** 1つの session の記録。session を言わない記録(質問・回答・着地の結果・取りやめ)は、1件で1つ。`folded` は、決定が基づかない判明。 */
 interface ConversationBlock {
   first: ConversationEntry;
   folded: EntryOf<"fact">[];
@@ -51,7 +51,7 @@ export function conversationBlocks(entries: readonly ConversationEntry[]): Conve
 /** 発言が持つ記録の id を、画面に並ぶ順に。 */
 export const messageIds = (message: ConversationMessage): number[] => (message.kind === "findings" ? message.groups.flatMap(({ findings }) => findings.map(({ id }) => id)) : [message.id]);
 
-/** 画面に出た記録 `seen` のうち、表示済みと盤面に言えるもの。会話の既読の位置は表示済みの一番大きい id なので、指摘は、同じ発言の前の id が全部出てからか、
+/** 画面に出た記録 `seen` のうち、表示済みと盤面に言えるもの。会話の既読の位置は表示済みの一番大きい id なので(ADR 0552 決定2)、指摘は、同じ発言の前の id が全部出てからか、
  *  後の発言まで進んでから言う —— 扱いごとの並びは id の順でなく、先に言えば出ていない指摘まで既読になる。`messages` は発言ごとの未読の id。 */
 export function displayedToReport(messages: ReadonlyArray<readonly number[]>, seen: ReadonlySet<number>): number[] {
   const furthest = messages.reduce((last, ids, at) => (ids.some((id) => seen.has(id)) ? at : last), -1);

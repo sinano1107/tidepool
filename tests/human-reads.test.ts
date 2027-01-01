@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { enumerateHostSkills } from "../src/claude-worker.js";
 import { type Db, openDb } from "../src/db.js";
 import { advanceLogCursor, appendEvent } from "../src/events.js";
@@ -8,7 +8,7 @@ import type { Issue } from "../src/github.js";
 import { questionAnnotations, readBoard, readDecisionLog, readQueue, readTask, type TaskReadDeps } from "../src/human-reads.js";
 import { completeThroughHumanDoor } from "../src/human-verbs.js";
 import { IssueContentCache } from "../src/issue-view.js";
-import { registerQuarantine, registerResourceStop, workspaceContainmentValue } from "../src/quarantine.js";
+import { openQuarantineQuestion, registerQuarantine, registerResourceStop, workspaceContainmentValue } from "../src/quarantine.js";
 import { workspaceEntryAt } from "../src/registry.js";
 import { loadRegistryOrStop, RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
@@ -96,6 +96,22 @@ it("一覧の行が盤面の行に足すのは、会話の根と、question な�
 
   expect(work).toEqual(["conversation_id", "discards", "falling_roots", "landing_state", "landing_wait"]);
   expect(asked).toEqual([...Object.keys(questionAnnotations(db, question)), "conversation_id"].sort());
+});
+
+it("一覧の行と task 1件の読みの conversation_id は、その task や質問が居る会話の根で、どの根にも属さない質問では null", async () => {
+  const db = openDb(":memory:");
+  const root = refusedWork(db);
+  const child = registerTask(db, { type: "work", title: "lexer", purpose: "p", completion_criteria: "c", parent_id: root.id }, at, ...HUMAN_WEBUI);
+  const landing = registerTask(db, {
+    type: "question", title: "land it?", purpose: "p", completion_criteria: "c", question: [{ title: "land it?", options: ["merge", "hold"], recommendation: "merge" }],
+    question_kind: { kind: "local_merge", task_id: child.id, tip: null },
+  }, at, BOARD_ACTOR_ID, "board");
+  registerQuarantine(db, "ghVersion", null, "gh is too old", at);
+  const stopped = openQuarantineQuestion(db, "ghVersion", null)!;
+
+  const expected = [[root.id, root.id], [child.id, root.id], [landing.id, root.id], [stopped.id, null]];
+  expect(readBoard({ db }, { nonQuestion: {} }).map(({ id, conversation_id }) => [id, conversation_id])).toEqual(expect.arrayContaining(expected));
+  expect(await Promise.all([root, child, landing, stopped].map(async (task) => [task.id, (await single({ db }, task)).conversation_id]))).toEqual(expected);
 });
 
 const reads = (db: Db) => ({ clock: new FakeClock(), issueContent: new IssueContentCache(db), queueFailuresJson: () => ({}), taskExecutionCandidates: implicitTaskExecutionCandidates(db) });

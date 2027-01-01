@@ -418,8 +418,11 @@ interface MovedPin {
   scope: string | null;
 }
 
-/** 異議を打てる発言に添える、流し読みの行と同じ欄。 */
-type ConversationAnnotations = Pick<WireContract["GET /api/log"]["entries"][number], "objections" | "cause" | "wrong_memory_entries" | "evidence" | "worker_spawned_event_id" | "no_work_repair">;
+/** 異議の状態(ADR 0552 決定8)。`no_repair` は、コミットされたが修理が立たなかったか、立てるのを人間が断った。 */
+export type ObjectionStatus = "awaiting_commit" | "handed_to_repair" | "no_repair";
+
+/** 異議を打てる発言に添える欄。`objections` のほかは流し読みの行と同じ。 */
+type ConversationAnnotations = { objections: Array<{ comment: string; status: ObjectionStatus }> } & Pick<WireContract["GET /api/log"]["entries"][number], "cause" | "wrong_memory_entries" | "evidence" | "worker_spawned_event_id" | "no_work_repair">;
 
 /** 会話の1件の中身(src/conversations.ts の ConversationEntry)。`objections` を持つものだけが異議を打てる(ADR 0552 決定9・12)。 */
 type ConversationContent =
@@ -437,7 +440,7 @@ type ConversationContent =
   | { kind: "answer"; answers: string[]; comment?: string }
   | { kind: "landing"; result: "merged" | "merge_observed" | "close_observed" | "nothing_to_land" | "landed" | "pr_left" | "workspace_deleted" | "branch_lost"; pr_number?: number }
   | { kind: "cancelled"; reason: string | null }
-  | { kind: "session_ended"; by: "human" | "usage_limit" | "resource" | "provider_refusal" | "failure"; reason?: string };
+  | { kind: "session_ended"; by: "human" | "usage_limit" | "resource" | "provider_refusal" | "failure"; reason?: string; worker_spawned_event_id: number };
 
 export interface WireContract {
   "GET /api/queue": {
@@ -613,6 +616,8 @@ export interface WireContract {
     session: { id: number } | null;
     queue: Array<QueueTask & { front_inserted: boolean }>;
     scratchpad: ScratchpadLine[];
+    /** 開いている session で異議を打たれた記録 —— コミットが束ねるもの。流し読みに出ない指摘も含む。 */
+    objected_entries: Array<{ entry_id: number; task_id: string }>;
   };
   "POST /api/triage/scratchpad": ScratchpadLine;
   "POST /api/triage/close": {

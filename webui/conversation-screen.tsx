@@ -20,6 +20,12 @@ const LANDING_RESULT_COPY = {
 const SESSION_CUT_COPY = {
   human: '人間が停止', usage_limit: '使用量の上限', resource: '必要な資源の不足', provider_refusal: 'Provider の拒否', failure: '失敗',
 } satisfies Record<TpEntryOf<'session_ended'>['by'], string>;
+const OBJECTION_STATUS_COPY = { awaiting_commit: 'コミット待ち', handed_to_repair: '修理へ渡し済み', no_repair: '修理なし' } satisfies Record<import('../src/wire-contract').ObjectionStatus, string>;
+/** 書き手の見出しを持つ種類。ほかは盤面の1行か、人間の吹き出し。 */
+const ENTRY_HAS_AUTHOR = {
+  fact: true, decision: true, finding: true, completion: true, question: true, line: true, premise_breach: true, memory_write: true,
+  answer: false, landing: false, cancelled: false, session_ended: false,
+} satisfies Record<TpConversationEntry['kind'], boolean>;
 
 const tpProse = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } as const;
 const tpSmallHeading = { fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--text-secondary)', margin: '10px 0 2px', letterSpacing: 0 } as const;
@@ -30,11 +36,25 @@ const tpLinkButton = { background: 'none', border: 'none', padding: 0, color: 'v
 
 const tpEntryTime = (iso: string) => new Date(iso).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
-/** 表示済みの報告。失われれば既読が進まないので、届くまで送り直す —— 会話を閉じた後も続ける。盤面が断った報告は、送り直しても通らない。 */
-function reportDisplayedUntilRecorded(ids: number[]) {
-  api('/api/triage/displayed', { entry_ids: ids }).catch((err) => {
-    if (!(err instanceof ApiError) || err.status >= 500) setTimeout(() => reportDisplayedUntilRecorded(ids), 3000);
-  });
+/** 画面に出たが、盤面がまだ記録していない記録。 */
+const displayedUnrecorded = new Set<number>();
+let displayedSending = false;
+/** 表示済みの報告。1度に1つだけ送り、まだ記録されていないものを毎回全部載せて、届くまで送り直す(会話を閉じた後も続ける)—— 既読の位置は表示済みの一番
+ *  大きい id なので、後の id だけが先に届けば、前のものは出たと数えられないまま既読になる(ADR 0552 決定2)。盤面は1つの報告を1つの transaction で書く。 */
+async function reportDisplayed(ids: number[]) {
+  for (const id of ids) displayedUnrecorded.add(id);
+  if (displayedSending) return;
+  displayedSending = true;
+  while (displayedUnrecorded.size > 0) {
+    const batch = [...displayedUnrecorded];
+    try {
+      await api('/api/triage/displayed', { entry_ids: batch });
+      for (const id of batch) displayedUnrecorded.delete(id);
+    } catch {
+      await new Promise((done) => setTimeout(done, 3000));
+    }
+  }
+  displayedSending = false;
 }
 
 /** 出ている間だけ focus を中に置き、消えたら元の所へ返す。 */
@@ -53,7 +73,11 @@ function TpEntryRecord({ entry }: { entry: TpConversationEntry }) {
   const main = { ...tpProse, color: 'var(--text-heading)' } as const;
   switch (entry.kind) {
     case 'fact':
-      return <div style={tpProse}>{entry.fact}</div>;
+      return <>
+        <div style={tpProse}>{entry.fact}</div>
+        {/* 人間の判明は、完了の画面の問いへの答え —— どの問いかが無いと読めない */}
+        {TidepoolRules.writtenByHuman(entry.actor_id) && entry.answers && entry.answers.length > 0 && <div style={{ ...tpMuted, overflowWrap: 'anywhere' }}>{entry.answers.join(', ')}</div>}
+      </>;
     case 'decision':
       return <>
         <div style={{ ...main, fontWeight: 500 }}>{entry.decision}</div>
@@ -117,9 +141,11 @@ function TpEntryPanel({ entry, draft, onDraft, onObjected, onClose }: {
   const held = useHeldFocus();
   const [sending, setSending] = React.useState(false);
   const [refusal, setRefusal] = React.useState<string | null>(null);
+  // 送る間は閉じない: 断られた理由の出る所が無くなり、開き直せば二重に送れる
+  const close = () => { if (!sending) onClose(); };
   // document で聞く: 送る間に無効になったボタンは focus を失い、中の要素には届かない
   React.useEffect(() => {
-    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.isComposing) onClose(); };
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.isComposing) close(); };
     document.addEventListener('keydown', escape);
     return () => document.removeEventListener('keydown', escape);
   });
@@ -141,7 +167,7 @@ function TpEntryPanel({ entry, draft, onDraft, onObjected, onClose }: {
     <ul style={tpList}>{items.map((item, i) => <li key={i}>{item}</li>)}</ul>
   </>;
   return (
-    <Dialog title={ENTRY_KIND_COPY[entry.kind]} onClose={onClose}>
+    <Dialog title={ENTRY_KIND_COPY[entry.kind]} onClose={close}>
       <div ref={held} tabIndex={-1} data-testid="conversation-panel" style={{ outline: 'none', fontSize: 'var(--text-sm)' }}>
         <h3 style={{ ...tpSmallHeading, marginTop: 0 }}>元の記録</h3>
         <TpEntryRecord entry={entry} />
@@ -160,14 +186,14 @@ function TpEntryPanel({ entry, draft, onDraft, onObjected, onClose }: {
         {'objections' in entry && (
           <div style={{ marginTop: 16, paddingTop: 12, borderTop: '1px solid var(--border-hairline)' }}>
             {entry.no_work_repair && <div style={{ ...tpSecondary, margin: '0 0 8px' }}>異議を送っても、修理は立ちません。帰責と RCA だけが行われます。</div>}
-            <Input label="異議" multiline rows={3} placeholder="どうしてほしいか" value={draft} onChange={(e) => onDraft(e.target.value)} />
+            <Input label="異議" multiline rows={3} disabled={sending} placeholder="どうしてほしいか" value={draft} onChange={(e) => onDraft(e.target.value)} />
             {refusal && <div style={{ marginTop: 8 }}><TpRefusal text={refusal} /></div>}
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
               <Button variant="danger" size="sm" disabled={sending || !!TidepoolRules.whyBlank(draft)} onClick={send}>異議を送る</Button>
             </div>
           </div>
         )}
-        <div style={{ marginTop: 12 }}><Button variant="ghost" size="sm" full onClick={onClose}>閉じる</Button></div>
+        <div style={{ marginTop: 12 }}><Button variant="ghost" size="sm" full disabled={sending} onClick={close}>閉じる</Button></div>
       </div>
     </Dialog>
   );
@@ -180,37 +206,36 @@ const TpUnreadLine = () => (
 );
 
 // biome-ignore lint/correctness/noUnusedVariables: rendered by webui/app.tsx — one concatenated bundle
-function ConversationScreen({ rootId, icons, onObjected, onOpenConversation, onOpenMemoryEntry, onClose }: {
+function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpenConversation, onOpenMemoryEntry, onClose }: {
   rootId: string;
   icons: AppIcons;
-  onObjected: (entryId: number, comment: string) => void;
+  drafts: Record<number, string>;
+  onDraft: (entryId: number, text: string) => void;
+  onObjected: (entry: TpConversationEntry, comment: string) => void;
   onOpenConversation: (rootId: string) => void;
   onOpenMemoryEntry: (id: number) => void;
   onClose: () => void;
 }) {
   const { AgentChip, Button, LogEntry } = window.TidepoolDesignSystem_8a0ead;
   const held = useHeldFocus();
-  const [shown, setShown] = React.useState<{ conversation: TpConversation; openSessionId: number | null } | null>(null);
-  // 開いた時の会話: 線の場所と、表示済みを報告する未読は、読み直しても変えない
-  const [opened, setOpened] = React.useState<TpConversation | null>(null);
+  // `line` は線を引く未読の記録で、開いた時のまま変えない。`unread` は表示済みを報告する記録で、読み直して初めて届いた未読を足す
+  const [shown, setShown] = React.useState<{ conversation: TpConversation; blocks: TpConversationBlock[]; line: number | undefined; unread: ReadonlySet<number> } | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [pressed, setPressed] = React.useState<number | null>(null);
-  const [drafts, setDrafts] = React.useState<Record<number, string>>({});
 
-  const load = () => Promise.all([api('GET /api/conversations/:id', { params: { id: rootId } }), api('GET /api/triage')])
-    .then(([conversation, { session }]) => {
-      setShown({ conversation, openSessionId: session?.id ?? null });
-      setOpened((first) => first ?? conversation);
+  const load = () => api('GET /api/conversations/:id', { params: { id: rootId } })
+    .then((conversation) => {
+      const blocks = TidepoolRules.conversationBlocks(conversation.entries);
+      const unread = conversation.entries.filter((entry) => entry.unread).map(({ id }) => id);
+      setShown((prev) => ({
+        conversation, blocks,
+        line: prev ? prev.line : blocks.flatMap((block) => block.messages.flatMap(TidepoolRules.messageIds)).find((id) => unread.includes(id)),
+        unread: new Set([...(prev?.unread ?? []), ...unread]),
+      }));
       setError(null);
     })
     .catch((err) => setError(String(err.message || err)));
   React.useEffect(() => { load(); }, []);
-
-  const unread = React.useMemo(() => {
-    const ids = new Set(opened?.entries.filter((entry) => entry.unread).map(({ id }) => id));
-    const messages = TidepoolRules.conversationBlocks(opened?.entries ?? []).flatMap((block) => block.messages.map((message) => TidepoolRules.messageIds(message).filter((id) => ids.has(id))));
-    return { ids, messages, first: messages.flat()[0] };
-  }, [opened]);
 
   const scroller = React.useRef<HTMLDivElement>(null);
   const seen = React.useRef(new Set<number>());
@@ -218,14 +243,15 @@ function ConversationScreen({ rootId, icons, onObjected, onOpenConversation, onO
   // 線まで送ってから見始める —— 先に見れば、会話の頭が出たことになる
   React.useLayoutEffect(() => {
     const view = scroller.current;
-    if (!view || !opened) return;
+    if (!view || !shown) return;
     const line = view.querySelector('[data-unread-line]');
     view.scrollTop = line ? view.scrollTop + line.getBoundingClientRect().top - view.getBoundingClientRect().top : view.scrollHeight;
-  }, [opened]);
+  }, [shown !== null]);
   // ADR 0552 決定2: 見えている画面に終わりが出た記録だけが既読になる。1枚が開いている間は、下の会話は見えていない
   React.useEffect(() => {
     const view = scroller.current;
-    if (!view || !opened || pressed !== null) return;
+    if (!view || !shown || pressed !== null) return;
+    const messages = shown.blocks.flatMap((block) => block.messages.map((message) => TidepoolRules.messageIds(message).filter((id) => shown.unread.has(id))));
     const look = () => {
       if (document.visibilityState !== 'visible') return;
       const { top, bottom } = view.getBoundingClientRect();
@@ -233,10 +259,10 @@ function ConversationScreen({ rootId, icons, onObjected, onOpenConversation, onO
         const end = el.getBoundingClientRect().bottom;
         if (end > top && end <= bottom + 1) seen.current.add(Number(el.dataset.entryId));
       }
-      const ids = TidepoolRules.displayedToReport(unread.messages, seen.current).filter((id) => !reported.current.has(id));
+      const ids = TidepoolRules.displayedToReport(messages, seen.current).filter((id) => !reported.current.has(id));
       if (ids.length === 0) return;
       for (const id of ids) reported.current.add(id);
-      reportDisplayedUntilRecorded(ids);
+      void reportDisplayed(ids);
     };
     look();
     view.addEventListener('scroll', look, { passive: true });
@@ -248,19 +274,20 @@ function ConversationScreen({ rootId, icons, onObjected, onOpenConversation, onO
       document.removeEventListener('visibilitychange', look);
       resized.disconnect();
     };
-  }, [opened, pressed]);
+  }, [shown, pressed]);
 
   const conversation = shown?.conversation;
-  const blocks = React.useMemo(() => TidepoolRules.conversationBlocks(conversation?.entries ?? []), [conversation]);
   const pressedEntry = conversation?.entries.find(({ id }) => id === pressed);
   const taskTitle = (id: string) => conversation?.tasks.find((task) => task.id === id)?.title;
 
   /** 押せる記録1件。注記とリンクは LogEntry が押下面の外に出す(#1090)。 */
   const entryRow = (entry: TpConversationEntry, kindLabel: boolean, style: React.CSSProperties) => {
-    const objectionsOf = (pending: boolean) => ('objections' in entry ? objectionBadge(entry.objections.filter((o) => (o.session_id === shown!.openSessionId) === pending).map((o) => o.comment)) : undefined);
+    const objectionsOf = (pending: boolean) => ('objections' in entry
+      ? objectionBadge(entry.objections.filter(({ status }) => (status === 'awaiting_commit') === pending).map(({ status, comment }) => `${OBJECTION_STATUS_COPY[status]} · ${comment}`))
+      : undefined);
     const hint = tpEntryHint(entry);
     return (
-      <div key={entry.id} data-entry-id={unread.ids.has(entry.id) ? entry.id : undefined}>
+      <div key={entry.id} data-entry-id={shown!.unread.has(entry.id) ? entry.id : undefined}>
         <LogEntry
           entry={{
             kind: entry.kind === 'completion' ? 'completion' : 'decision',
@@ -268,7 +295,7 @@ function ConversationScreen({ rootId, icons, onObjected, onOpenConversation, onO
             ...('objections' in entry && { cause: entry.cause ?? undefined, causeEntries: entry.wrong_memory_entries ?? undefined, causeEvidence: entry.evidence ?? undefined }),
             ...(entry.kind === 'memory_write' && { memoryEntries: [...entry.created, ...entry.invalidated] }),
           }}
-          objectionLabels={{ pending: '異議 · コミット待ち', bundled: '異議 · 修理へ渡し済み' }}
+          objectionLabels={{ pending: '異議', bundled: '異議' }}
           onObject={() => setPressed(entry.id)}
           onOpenMemoryEntry={onOpenMemoryEntry}
           style={{ borderLeft: 'none', borderBottom: 'none', ...style }}
@@ -296,7 +323,7 @@ function ConversationScreen({ rootId, icons, onObjected, onOpenConversation, onO
                 <h3 style={{ ...tpSmallHeading, marginBottom: 0, ...(handling === 'repair' && { color: 'var(--sun-4)' }) }}>{HANDLING_COPY[handling]} {findings.length}</h3>
                 {findings.map((finding, i) => (
                   <React.Fragment key={finding.id}>
-                    {finding.id === unread.first && finding.id !== TidepoolRules.messageIds(message)[0] && <TpUnreadLine />}
+                    {finding.id === shown!.line && finding.id !== TidepoolRules.messageIds(message)[0] && <TpUnreadLine />}
                     {entryRow(finding, false, { padding: '7px 0', ...(i > 0 && { borderTop: '1px solid var(--border-hairline)' }) })}
                   </React.Fragment>
                 ))}
@@ -326,9 +353,9 @@ function ConversationScreen({ rootId, icons, onObjected, onOpenConversation, onO
   };
 
   const blockRow = ({ first, folded, messages }: TpConversationBlock) => {
-    const spoken = !['answer', 'landing', 'cancelled', 'session_ended'].includes(first.kind);
+    const spoken = ENTRY_HAS_AUTHOR[first.kind];
     const human = TidepoolRules.writtenByHuman(first.actor_id);
-    const lineBefore = (message: TpConversationMessage) => unread.first !== undefined && TidepoolRules.messageIds(message)[0] === unread.first;
+    const lineBefore = (message: TpConversationMessage) => shown?.line !== undefined && TidepoolRules.messageIds(message)[0] === shown.line;
     return (
       <div key={first.id}>
         {messages[0] && lineBefore(messages[0]) && <TpUnreadLine />}
@@ -361,7 +388,8 @@ function ConversationScreen({ rootId, icons, onObjected, onOpenConversation, onO
   return ReactDOM.createPortal(
     <div ref={held} tabIndex={-1} role="dialog" aria-modal="true" aria-label="会話" data-testid="conversation"
       style={{ position: 'fixed', inset: 0, zIndex: 110, outline: 'none', background: 'var(--rock-2)', display: 'flex', justifyContent: 'center' }}>
-      <div style={{ width: '100%', maxWidth: 440, minWidth: 0, display: 'flex', flexDirection: 'column', background: 'var(--surface-page)' }}>
+      {/* 1枚が開いている間は、下の会話に focus も届かせない —— 送る間に会話ごと閉じられなくもなる。React 18 の型に inert は無い */}
+      <div {...(pressedEntry && { inert: '' })} style={{ width: '100%', maxWidth: 440, minWidth: 0, display: 'flex', flexDirection: 'column', background: 'var(--surface-page)' }}>
         <header style={{ display: 'flex', alignItems: 'flex-start', gap: 4, padding: '10px 12px 10px 4px', borderBottom: '1px solid var(--border-hairline)' }}>
           <button onClick={onClose} aria-label="会話を閉じる" style={{ flexShrink: 0, width: 40, height: 40, background: 'none', border: 'none', color: 'var(--tide-4)', fontSize: 24, lineHeight: 1, cursor: 'pointer' }}>‹</button>
           <div style={{ flex: 1, minWidth: 0 }}>
@@ -385,17 +413,16 @@ function ConversationScreen({ rootId, icons, onObjected, onOpenConversation, onO
         <div ref={scroller} className="tp-scroll" data-testid="conversation-entries" style={{ flex: 1, minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain' }}>
           <div style={{ padding: '4px 12px 48px', fontSize: 'var(--text-md)', lineHeight: 1.6 }}>
             {conversation?.entries.length === 0 && boardRow('発言なし')}
-            {blocks.map(blockRow)}
+            {shown?.blocks.map(blockRow)}
           </div>
         </div>
       </div>
       {pressedEntry && (
         <TpEntryPanel key={pressedEntry.id} entry={pressedEntry} draft={drafts[pressedEntry.id] ?? ''}
-          onDraft={(text) => setDrafts((prev) => ({ ...prev, [pressedEntry.id]: text }))}
+          onDraft={(text) => onDraft(pressedEntry.id, text)}
           onClose={() => setPressed(null)}
           onObjected={() => {
-            onObjected(pressedEntry.id, drafts[pressedEntry.id]!);
-            setDrafts(({ [pressedEntry.id]: _, ...rest }) => rest);
+            onObjected(pressedEntry, drafts[pressedEntry.id]!);
             setPressed(null);
             load();
           }} />

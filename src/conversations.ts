@@ -8,8 +8,8 @@ import type { CompletionRecord, DecisionRecord, FactRecord, FindingRecord } from
 import { logRow } from "./task-log-rows.js";
 import { isSettled } from "./task-status.js";
 import { type CommitSubjects, carriesOwnWork, getTask, isLandingQuestion, latestPosedProbe, namedTaskOf, prTitleOf, type QuestionItem, type SessionCutBy, sessionCutShort, type Task } from "./tasks.js";
-import { type EntryAnnotations, entryAnnotator } from "./triage.js";
-import type { AllowlistRefusalSummary, SettledMark } from "./wire-contract.js";
+import { activeTriageSession, type EntryAnnotations, entryAnnotator } from "./triage.js";
+import type { AllowlistRefusalSummary, ObjectionStatus, SettledMark } from "./wire-contract.js";
 import { buildWorkspaceResolver, commitSubjects, type WorkspaceConfig } from "./workspace.js";
 
 /** 会話の読みが使う依存。`workspace` と `resolveWorkspace` は commit の題を読む場所の解決。 */
@@ -23,7 +23,7 @@ type CompletionMarks = { passed_completion: boolean; allowlist_refusals: Allowli
 
 /** 異議を打てる1件(ADR 0552 決定12): 作業記録の決定・指摘・完了と、1行のまま残る行。`line` は盤面の告知・続行の判断・人間が分解した理由・まだ移って
  *  いない種類の行。 */
-type ObjectableContent = EntryAnnotations &
+type ObjectableContent = Omit<EntryAnnotations, "objections"> & { objections: Array<EntryAnnotations["objections"][number] & { status: ObjectionStatus }> } &
   (
     | ({ kind: "decision" } & DecisionRecord)
     | ({ kind: "finding" } & FindingRecord)
@@ -273,14 +273,30 @@ function readOnlyContent(db: Db, task: Task, event: EventRow, events: () => read
   }
 }
 
+/** 会話の異議の状態。修理が立ったかは、修理の task の登録か、その担い手を訊いている開いた question が異議を名指すかで読む —— `no_work_repair` は今打てば立つかで、
+ *  打った後の取りやめで変わり、帰責の原因(memory など)はどの修理が立つかを決めない。 */
+function objectionStatuses(db: Db, tasks: readonly Task[], events: readonly EventRow[]) {
+  const open = activeTriageSession(db)?.id;
+  const handed = new Set([
+    ...events.flatMap(({ payload }) => (payload.kind === "task_registered" && payload.type !== "review" ? payload.opened_on_event_ids ?? [] : [])),
+    ...tasks.flatMap(({ status, question_pending_child }) => (isSettled(status) ? [] : question_pending_child?.objection_repair?.opened_on_event_ids ?? [])),
+  ]);
+  // 束ねは行と session ごとなので、その組の異議は全部同じ状態になる
+  const bundle = (entryId: number, sessionId: number) => `${entryId} ${sessionId}`;
+  const repaired = new Set(events.flatMap(({ id, payload }) => (payload.kind === "objection_raised" && handed.has(id) ? [bundle(payload.entry_id, payload.session_id)] : [])));
+  return (entryId: number, sessionId: number): ObjectionStatus =>
+    sessionId === open ? "awaiting_commit" : repaired.has(bundle(entryId, sessionId)) ? "handed_to_repair" : "no_repair";
+}
+
 /** task 1つの記録 `events` のうち、会話に出るもの。 */
-function taskEntries(db: Db, task: Task, events: readonly EventRow[], annotate: ReturnType<typeof entryAnnotator>, subjects: CommitSubjects, unread: ReadonlySet<number>): ConversationEntry[] {
+function taskEntries(db: Db, task: Task, events: readonly EventRow[], annotate: ReturnType<typeof entryAnnotator>, subjects: CommitSubjects, statusOf: ReturnType<typeof objectionStatuses>, unread: ReadonlySet<number>): ConversationEntry[] {
   const passed = passedCompletionId(db, task);
 
   const objectable = (entry: ObjectableEntry): ObjectableContent => {
     const { payload } = entry;
     const { id: _, ...row } = logRow(entry);
-    const annotations = annotate(entry);
+    const annotated = annotate(entry);
+    const annotations = { ...annotated, objections: annotated.objections.map((objection) => ({ ...objection, status: statusOf(entry.id, objection.session_id) })) };
     if (payload.kind === "completion_reported") {
       return {
         kind: "completion",
@@ -326,6 +342,7 @@ export function readConversation(deps: ConversationReadDeps, taskId: string) {
   const logs = tasks.filter(({ interview_target_id }) => interview_target_id === null).map((task) => ({ task, events: listEvents(db, task.id) }));
   const all = logs.flatMap(({ events }) => events);
   const annotate = entryAnnotator(db, all.filter(({ kind }) => SESSION_WINDOW_KINDS.includes(kind)), all.filter(isObjectableEntry).map(({ id }) => id));
+  const statusOf = objectionStatuses(db, tasks, all);
   const placed = db.prepare("SELECT id, origin_task_id FROM tasks WHERE origin_task_id IS NOT NULL ORDER BY rowid").all() as Array<{ id: string; origin_task_id: string }>;
   const nameOf = (id: string) => titleOf(db, getTask(db, id)!);
   return hideCheckoutLocationsIn(db, tasks.map(({ id }) => id), {
@@ -335,6 +352,6 @@ export function readConversation(deps: ConversationReadDeps, taskId: string) {
     placed_roots: placed.flatMap(({ id, origin_task_id }) => (roots.get(origin_task_id) === rootId ? [{ id, title: nameOf(id), placed_by: origin_task_id }] : [])),
     /** 行の `task_id` が名指す task。質問は行が自分の題を持ち、受験者は行を持たない。 */
     tasks: tasks.flatMap((task) => (task.type === "question" || task.interview_target_id !== null ? [] : [{ id: task.id, title: prTitleOf(db, task), type: task.type, status: task.status }])),
-    entries: logs.flatMap(({ task, events }) => taskEntries(db, task, events, annotate, subjects, unread)).sort((a, b) => a.id - b.id),
+    entries: logs.flatMap(({ task, events }) => taskEntries(db, task, events, annotate, subjects, statusOf, unread)).sort((a, b) => a.id - b.id),
   });
 }

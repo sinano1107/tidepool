@@ -968,14 +968,11 @@ const toLogEntryShape = (e: WireContract['GET /api/log']['entries'][number], ope
 
 // The entry keys with a commit-pending objection (ADR 0085): the union of
 // this tab's own immediate reflection (`localObjections`, populated the
-// moment Object is tapped) and the server-delivered entries whose
-// objections already resolved as commit-pending. Shared by TriageScreen's
+// moment Object is tapped) and the entries the board says the commit will
+// bundle — findings and newer records too, which the skim's rows do not hold. Shared by TriageScreen's
 // own nObjections and webui/app.tsx's commit summary — the same count.
-function commitPendingObjectionKeys(log: TpLogEntry[], localObjections: Record<string, string[]>) {
-  return new Set([
-    ...Object.keys(localObjections),
-    ...log.filter((l) => l.pendingObjections?.length).map((l) => String(l.id)),
-  ]);
+function commitPendingObjectionKeys(objectedEntries: WireContract['GET /api/triage']['objected_entries'], localObjections: Record<string, string[]>) {
+  return new Set([...Object.keys(localObjections), ...objectedEntries.map(({ entry_id }) => String(entry_id))]);
 }
 
 // onAnswer / onObject / onScratchAdd persist immediately (中断安全),
@@ -984,7 +981,7 @@ function commitPendingObjectionKeys(log: TpLogEntry[], localObjections: Record<s
 // onCommit always closes the flow.
 // biome-ignore lint/correctness/noUnusedVariables: rendered by webui/app.tsx — one concatenated bundle
 function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onScratchAdd, onDisplayed, loadPreview, loadLanding, onTranslate, onOpenMemoryEntry, onOpenConversation, onOpenSettings }: {
-  data: { questions: TpTriageQuestion[]; log: TpLogEntry[]; scratchpad?: TpScratchLine[] };
+  data: { questions: TpTriageQuestion[]; log: TpLogEntry[]; objectedEntries: WireContract['GET /api/triage']['objected_entries']; scratchpad?: TpScratchLine[] };
   onCommit: (
     answers: Record<string, string[]>,
     objections: Record<string, string[]>,
@@ -1251,7 +1248,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
       setTreeContextTranslations((prev) => ({ ...prev, [k]: result })));
   };
   const answered = generalQuestions.filter((q) => answers[q.id]).length;
-  const nObjections = commitPendingObjectionKeys(data.log, objections).size;
+  const nObjections = commitPendingObjectionKeys(data.objectedEntries, objections).size;
   const unread = data.log.filter((l) => l.unread);
   const progress = (section + (section === S_QUESTIONS ? answered / Math.max(1, nQuestions) : 0)) / (S_COMMIT + 1);
   // カードを出すかは盤面が言う(`landing.blocked_by`)。merge 判断に入ったときの読み直しが

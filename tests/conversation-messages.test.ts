@@ -10,6 +10,7 @@ const fact = (id: number, more: More = {}): ConversationEntry => ({ ...row, id, 
 const decision = (id: number, based_on?: number[], more: More = {}): ConversationEntry => ({ ...row, ...notes, id, kind: "decision", decision: `decision ${id}`, why: "because", based_on, ...more });
 const finding = (id: number, handling: "repair" | "tracked" | "left", more: More = {}): ConversationEntry => ({ ...row, ...notes, id, kind: "finding", finding: `finding ${id}`, handling, ...more });
 const answer = (id: number): ConversationEntry => ({ ...row, id, kind: "answer", answers: ["yes"] });
+const cut = (id: number): ConversationEntry => ({ ...row, id, unread: false, kind: "session_ended", by: "usage_limit", worker_spawned_event_id: 1 });
 const shape = (entries: ConversationEntry[]) => conversationBlocks(entries).map(({ folded, messages }) => [folded.map(({ id }) => id), messages.map(messageIds)]);
 
 it("session ごとにまとまり、その session の指摘は扱いの順の1つの発言に、決定が基づかない判明は畳みになる", () => {
@@ -25,6 +26,10 @@ it("同じ task の次の session、別の task、読むだけの記録で、ま
     [[], [[13]]],
     [[], [[14]]],
   ]);
+});
+
+it("途中で終わった session の終わりは、その session のまとまりに入る", () => {
+  expect(shape([decision(1), cut(2), decision(3, undefined, { worker_spawned_event_id: 9 })])).toEqual([[[], [[1], [2]]], [[], [[3]]]]);
 });
 
 describe("表示済みと言える記録", () => {

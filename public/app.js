@@ -1034,11 +1034,8 @@ const toLogEntryShape = (e, openSessionId) => ({
   noWorkRepair: e.no_work_repair,
   allowlistRefusals: e.allowlist_refusals
 });
-function commitPendingObjectionKeys(log, localObjections) {
-  return /* @__PURE__ */ new Set([
-    ...Object.keys(localObjections),
-    ...log.filter((l) => l.pendingObjections?.length).map((l) => String(l.id))
-  ]);
+function commitPendingObjectionKeys(objectedEntries, localObjections) {
+  return /* @__PURE__ */ new Set([...Object.keys(localObjections), ...objectedEntries.map(({ entry_id }) => String(entry_id))]);
 }
 function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onScratchAdd, onDisplayed, loadPreview, loadLanding, onTranslate, onOpenMemoryEntry, onOpenConversation, onOpenSettings }) {
   const { Button, Input, LogEntry, Switch } = window.TidepoolDesignSystem_8a0ead;
@@ -1220,7 +1217,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
     runTranslate(onTranslate, { type: "tree_context", task_id: entry.taskId }, (result) => setTreeContextTranslations((prev) => ({ ...prev, [k]: result })));
   };
   const answered = generalQuestions.filter((q) => answers[q.id]).length;
-  const nObjections = commitPendingObjectionKeys(data.log, objections).size;
+  const nObjections = commitPendingObjectionKeys(data.objectedEntries, objections).size;
   const unread = data.log.filter((l) => l.unread);
   const progress = (section + (section === S_QUESTIONS ? answered / Math.max(1, nQuestions) : 0)) / (S_COMMIT + 1);
   const landingNote = { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", margin: "0 0 8px", overflowWrap: "anywhere" };
@@ -1370,6 +1367,21 @@ const SESSION_CUT_COPY = {
   provider_refusal: "Provider \u306E\u62D2\u5426",
   failure: "\u5931\u6557"
 };
+const OBJECTION_STATUS_COPY = { awaiting_commit: "\u30B3\u30DF\u30C3\u30C8\u5F85\u3061", handed_to_repair: "\u4FEE\u7406\u3078\u6E21\u3057\u6E08\u307F", no_repair: "\u4FEE\u7406\u306A\u3057" };
+const ENTRY_HAS_AUTHOR = {
+  fact: true,
+  decision: true,
+  finding: true,
+  completion: true,
+  question: true,
+  line: true,
+  premise_breach: true,
+  memory_write: true,
+  answer: false,
+  landing: false,
+  cancelled: false,
+  session_ended: false
+};
 const tpProse = { whiteSpace: "pre-wrap", overflowWrap: "anywhere" };
 const tpSmallHeading = { fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--text-secondary)", margin: "10px 0 2px", letterSpacing: 0 };
 const tpSecondary = { ...tpProse, fontSize: "var(--text-sm)", color: "var(--text-secondary)", marginTop: 4 };
@@ -1377,10 +1389,22 @@ const tpMessageCard = { borderRadius: "var(--radius-md)", boxShadow: "var(--shad
 const tpList = { margin: 0, paddingLeft: 18, overflowWrap: "anywhere" };
 const tpLinkButton = { background: "none", border: "none", padding: 0, color: "var(--tide-4)", fontFamily: "var(--font-ui)", fontSize: "var(--text-xs)", textAlign: "left", cursor: "pointer", overflowWrap: "anywhere" };
 const tpEntryTime = (iso) => new Date(iso).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
-function reportDisplayedUntilRecorded(ids) {
-  api("/api/triage/displayed", { entry_ids: ids }).catch((err) => {
-    if (!(err instanceof ApiError) || err.status >= 500) setTimeout(() => reportDisplayedUntilRecorded(ids), 3e3);
-  });
+const displayedUnrecorded = /* @__PURE__ */ new Set();
+let displayedSending = false;
+async function reportDisplayed(ids) {
+  for (const id of ids) displayedUnrecorded.add(id);
+  if (displayedSending) return;
+  displayedSending = true;
+  while (displayedUnrecorded.size > 0) {
+    const batch = [...displayedUnrecorded];
+    try {
+      await api("/api/triage/displayed", { entry_ids: batch });
+      for (const id of batch) displayedUnrecorded.delete(id);
+    } catch {
+      await new Promise((done) => setTimeout(done, 3e3));
+    }
+  }
+  displayedSending = false;
 }
 function useHeldFocus() {
   const ref = React.useRef(null);
@@ -1395,7 +1419,7 @@ function TpEntryRecord({ entry }) {
   const main = { ...tpProse, color: "var(--text-heading)" };
   switch (entry.kind) {
     case "fact":
-      return /* @__PURE__ */ React.createElement("div", { style: tpProse }, entry.fact);
+      return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: tpProse }, entry.fact), TidepoolRules.writtenByHuman(entry.actor_id) && entry.answers && entry.answers.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { ...tpMuted, overflowWrap: "anywhere" } }, entry.answers.join(", ")));
     case "decision":
       return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: { ...main, fontWeight: 500 } }, entry.decision), /* @__PURE__ */ React.createElement("div", { style: tpSecondary }, entry.why), entry.caution && /* @__PURE__ */ React.createElement("div", { style: { ...tpProse, marginTop: 8, padding: "6px 10px", borderRadius: "var(--radius-xs)", background: "var(--sun-1)", color: "var(--sun-4)", fontSize: "var(--text-sm)" } }, "\u6CE8\u610F: ", entry.caution));
     case "finding":
@@ -1430,9 +1454,12 @@ function TpEntryPanel({ entry, draft, onDraft, onObjected, onClose }) {
   const held = useHeldFocus();
   const [sending, setSending] = React.useState(false);
   const [refusal, setRefusal] = React.useState(null);
+  const close = () => {
+    if (!sending) onClose();
+  };
   React.useEffect(() => {
     const escape = (e) => {
-      if (e.key === "Escape" && !e.isComposing) onClose();
+      if (e.key === "Escape" && !e.isComposing) close();
     };
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
@@ -1450,42 +1477,42 @@ function TpEntryPanel({ entry, draft, onDraft, onObjected, onClose }) {
     onObjected();
   };
   const list = (heading, items) => items && items.length > 0 && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("h3", { style: tpSmallHeading }, heading), /* @__PURE__ */ React.createElement("ul", { style: tpList }, items.map((item, i) => /* @__PURE__ */ React.createElement("li", { key: i }, item))));
-  return /* @__PURE__ */ React.createElement(Dialog, { title: ENTRY_KIND_COPY[entry.kind], onClose }, /* @__PURE__ */ React.createElement("div", { ref: held, tabIndex: -1, "data-testid": "conversation-panel", style: { outline: "none", fontSize: "var(--text-sm)" } }, /* @__PURE__ */ React.createElement("h3", { style: { ...tpSmallHeading, marginTop: 0 } }, "\u5143\u306E\u8A18\u9332"), /* @__PURE__ */ React.createElement(TpEntryRecord, { entry }), entry.kind === "question" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: tpSecondary }, entry.context), entry.items.map((item, i) => item.detail && /* @__PURE__ */ React.createElement("div", { key: i, style: tpSecondary }, item.detail))), entry.kind === "decision" && list("\u9000\u3051\u305F\u6848", entry.rejected?.map(({ option, why }) => `${option} \u2014 ${why}`)), entry.kind === "completion" && "checked" in entry && list("\u78BA\u304B\u3081\u305F\u3053\u3068", entry.checked.map(({ check, confidence }) => confidence ? `${check}(\u78BA\u4FE1\u5EA6: ${confidence})` : check)), entry.kind === "completion" && list("commit", entry.commits === null ? ["\u8AAD\u307F\u53D6\u308C\u307E\u305B\u3093\u3067\u3057\u305F"] : entry.commits), entry.kind === "finding" && entry.repair_instruction && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("h3", { style: tpSmallHeading }, "\u4FEE\u7406\u3078\u306E\u6307\u793A"), /* @__PURE__ */ React.createElement("div", { style: tpProse }, entry.repair_instruction)), "objections" in entry && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 16, paddingTop: 12, borderTop: "1px solid var(--border-hairline)" } }, entry.no_work_repair && /* @__PURE__ */ React.createElement("div", { style: { ...tpSecondary, margin: "0 0 8px" } }, "\u7570\u8B70\u3092\u9001\u3063\u3066\u3082\u3001\u4FEE\u7406\u306F\u7ACB\u3061\u307E\u305B\u3093\u3002\u5E30\u8CAC\u3068 RCA \u3060\u3051\u304C\u884C\u308F\u308C\u307E\u3059\u3002"), /* @__PURE__ */ React.createElement(Input, { label: "\u7570\u8B70", multiline: true, rows: 3, placeholder: "\u3069\u3046\u3057\u3066\u307B\u3057\u3044\u304B", value: draft, onChange: (e) => onDraft(e.target.value) }), refusal && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 8 } }, /* @__PURE__ */ React.createElement(TpRefusal, { text: refusal })), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "flex-end", marginTop: 8 } }, /* @__PURE__ */ React.createElement(Button, { variant: "danger", size: "sm", disabled: sending || !!TidepoolRules.whyBlank(draft), onClick: send }, "\u7570\u8B70\u3092\u9001\u308B"))), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12 } }, /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", full: true, onClick: onClose }, "\u9589\u3058\u308B"))));
+  return /* @__PURE__ */ React.createElement(Dialog, { title: ENTRY_KIND_COPY[entry.kind], onClose: close }, /* @__PURE__ */ React.createElement("div", { ref: held, tabIndex: -1, "data-testid": "conversation-panel", style: { outline: "none", fontSize: "var(--text-sm)" } }, /* @__PURE__ */ React.createElement("h3", { style: { ...tpSmallHeading, marginTop: 0 } }, "\u5143\u306E\u8A18\u9332"), /* @__PURE__ */ React.createElement(TpEntryRecord, { entry }), entry.kind === "question" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: tpSecondary }, entry.context), entry.items.map((item, i) => item.detail && /* @__PURE__ */ React.createElement("div", { key: i, style: tpSecondary }, item.detail))), entry.kind === "decision" && list("\u9000\u3051\u305F\u6848", entry.rejected?.map(({ option, why }) => `${option} \u2014 ${why}`)), entry.kind === "completion" && "checked" in entry && list("\u78BA\u304B\u3081\u305F\u3053\u3068", entry.checked.map(({ check, confidence }) => confidence ? `${check}(\u78BA\u4FE1\u5EA6: ${confidence})` : check)), entry.kind === "completion" && list("commit", entry.commits === null ? ["\u8AAD\u307F\u53D6\u308C\u307E\u305B\u3093\u3067\u3057\u305F"] : entry.commits), entry.kind === "finding" && entry.repair_instruction && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("h3", { style: tpSmallHeading }, "\u4FEE\u7406\u3078\u306E\u6307\u793A"), /* @__PURE__ */ React.createElement("div", { style: tpProse }, entry.repair_instruction)), "objections" in entry && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 16, paddingTop: 12, borderTop: "1px solid var(--border-hairline)" } }, entry.no_work_repair && /* @__PURE__ */ React.createElement("div", { style: { ...tpSecondary, margin: "0 0 8px" } }, "\u7570\u8B70\u3092\u9001\u3063\u3066\u3082\u3001\u4FEE\u7406\u306F\u7ACB\u3061\u307E\u305B\u3093\u3002\u5E30\u8CAC\u3068 RCA \u3060\u3051\u304C\u884C\u308F\u308C\u307E\u3059\u3002"), /* @__PURE__ */ React.createElement(Input, { label: "\u7570\u8B70", multiline: true, rows: 3, disabled: sending, placeholder: "\u3069\u3046\u3057\u3066\u307B\u3057\u3044\u304B", value: draft, onChange: (e) => onDraft(e.target.value) }), refusal && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 8 } }, /* @__PURE__ */ React.createElement(TpRefusal, { text: refusal })), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "flex-end", marginTop: 8 } }, /* @__PURE__ */ React.createElement(Button, { variant: "danger", size: "sm", disabled: sending || !!TidepoolRules.whyBlank(draft), onClick: send }, "\u7570\u8B70\u3092\u9001\u308B"))), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12 } }, /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", full: true, disabled: sending, onClick: close }, "\u9589\u3058\u308B"))));
 }
 const TpUnreadLine = () => /* @__PURE__ */ React.createElement("div", { "data-unread-line": "", style: { display: "flex", alignItems: "center", gap: 10, color: "var(--coral-4)", fontSize: "var(--text-xs)", fontWeight: 500, margin: "16px 0 8px" } }, /* @__PURE__ */ React.createElement("span", { style: { flex: 1, height: 1, background: "var(--coral-2)" } }), "\u3053\u3053\u304B\u3089\u672A\u8AAD", /* @__PURE__ */ React.createElement("span", { style: { flex: 1, height: 1, background: "var(--coral-2)" } }));
-function ConversationScreen({ rootId, icons, onObjected, onOpenConversation, onOpenMemoryEntry, onClose }) {
+function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpenConversation, onOpenMemoryEntry, onClose }) {
   const { AgentChip, Button, LogEntry } = window.TidepoolDesignSystem_8a0ead;
   const held = useHeldFocus();
   const [shown, setShown] = React.useState(null);
-  const [opened, setOpened] = React.useState(null);
   const [error, setError] = React.useState(null);
   const [pressed, setPressed] = React.useState(null);
-  const [drafts, setDrafts] = React.useState({});
-  const load = () => Promise.all([api("GET /api/conversations/:id", { params: { id: rootId } }), api("GET /api/triage")]).then(([conversation2, { session }]) => {
-    setShown({ conversation: conversation2, openSessionId: session?.id ?? null });
-    setOpened((first) => first ?? conversation2);
+  const load = () => api("GET /api/conversations/:id", { params: { id: rootId } }).then((conversation2) => {
+    const blocks = TidepoolRules.conversationBlocks(conversation2.entries);
+    const unread = conversation2.entries.filter((entry) => entry.unread).map(({ id }) => id);
+    setShown((prev) => ({
+      conversation: conversation2,
+      blocks,
+      line: prev ? prev.line : blocks.flatMap((block) => block.messages.flatMap(TidepoolRules.messageIds)).find((id) => unread.includes(id)),
+      unread: /* @__PURE__ */ new Set([...prev?.unread ?? [], ...unread])
+    }));
     setError(null);
   }).catch((err) => setError(String(err.message || err)));
   React.useEffect(() => {
     load();
   }, []);
-  const unread = React.useMemo(() => {
-    const ids = new Set(opened?.entries.filter((entry) => entry.unread).map(({ id }) => id));
-    const messages = TidepoolRules.conversationBlocks(opened?.entries ?? []).flatMap((block) => block.messages.map((message) => TidepoolRules.messageIds(message).filter((id) => ids.has(id))));
-    return { ids, messages, first: messages.flat()[0] };
-  }, [opened]);
   const scroller = React.useRef(null);
   const seen = React.useRef(/* @__PURE__ */ new Set());
   const reported = React.useRef(/* @__PURE__ */ new Set());
   React.useLayoutEffect(() => {
     const view = scroller.current;
-    if (!view || !opened) return;
+    if (!view || !shown) return;
     const line = view.querySelector("[data-unread-line]");
     view.scrollTop = line ? view.scrollTop + line.getBoundingClientRect().top - view.getBoundingClientRect().top : view.scrollHeight;
-  }, [opened]);
+  }, [shown !== null]);
   React.useEffect(() => {
     const view = scroller.current;
-    if (!view || !opened || pressed !== null) return;
+    if (!view || !shown || pressed !== null) return;
+    const messages = shown.blocks.flatMap((block) => block.messages.map((message) => TidepoolRules.messageIds(message).filter((id) => shown.unread.has(id))));
     const look = () => {
       if (document.visibilityState !== "visible") return;
       const { top, bottom } = view.getBoundingClientRect();
@@ -1493,10 +1520,10 @@ function ConversationScreen({ rootId, icons, onObjected, onOpenConversation, onO
         const end = el.getBoundingClientRect().bottom;
         if (end > top && end <= bottom + 1) seen.current.add(Number(el.dataset.entryId));
       }
-      const ids = TidepoolRules.displayedToReport(unread.messages, seen.current).filter((id) => !reported.current.has(id));
+      const ids = TidepoolRules.displayedToReport(messages, seen.current).filter((id) => !reported.current.has(id));
       if (ids.length === 0) return;
       for (const id of ids) reported.current.add(id);
-      reportDisplayedUntilRecorded(ids);
+      void reportDisplayed(ids);
     };
     look();
     view.addEventListener("scroll", look, { passive: true });
@@ -1508,15 +1535,14 @@ function ConversationScreen({ rootId, icons, onObjected, onOpenConversation, onO
       document.removeEventListener("visibilitychange", look);
       resized.disconnect();
     };
-  }, [opened, pressed]);
+  }, [shown, pressed]);
   const conversation = shown?.conversation;
-  const blocks = React.useMemo(() => TidepoolRules.conversationBlocks(conversation?.entries ?? []), [conversation]);
   const pressedEntry = conversation?.entries.find(({ id }) => id === pressed);
   const taskTitle = (id) => conversation?.tasks.find((task) => task.id === id)?.title;
   const entryRow = (entry, kindLabel, style) => {
-    const objectionsOf = (pending) => "objections" in entry ? objectionBadge(entry.objections.filter((o) => o.session_id === shown.openSessionId === pending).map((o) => o.comment)) : void 0;
+    const objectionsOf = (pending) => "objections" in entry ? objectionBadge(entry.objections.filter(({ status }) => status === "awaiting_commit" === pending).map(({ status, comment }) => `${OBJECTION_STATUS_COPY[status]} \xB7 ${comment}`)) : void 0;
     const hint = tpEntryHint(entry);
-    return /* @__PURE__ */ React.createElement("div", { key: entry.id, "data-entry-id": unread.ids.has(entry.id) ? entry.id : void 0 }, /* @__PURE__ */ React.createElement(
+    return /* @__PURE__ */ React.createElement("div", { key: entry.id, "data-entry-id": shown.unread.has(entry.id) ? entry.id : void 0 }, /* @__PURE__ */ React.createElement(
       LogEntry,
       {
         entry: {
@@ -1526,7 +1552,7 @@ function ConversationScreen({ rootId, icons, onObjected, onOpenConversation, onO
           ..."objections" in entry && { cause: entry.cause ?? void 0, causeEntries: entry.wrong_memory_entries ?? void 0, causeEvidence: entry.evidence ?? void 0 },
           ...entry.kind === "memory_write" && { memoryEntries: [...entry.created, ...entry.invalidated] }
         },
-        objectionLabels: { pending: "\u7570\u8B70 \xB7 \u30B3\u30DF\u30C3\u30C8\u5F85\u3061", bundled: "\u7570\u8B70 \xB7 \u4FEE\u7406\u3078\u6E21\u3057\u6E08\u307F" },
+        objectionLabels: { pending: "\u7570\u8B70", bundled: "\u7570\u8B70" },
         onObject: () => setPressed(entry.id),
         onOpenMemoryEntry,
         style: { borderLeft: "none", borderBottom: "none", ...style }
@@ -1541,7 +1567,7 @@ function ConversationScreen({ rootId, icons, onObjected, onOpenConversation, onO
   const messageRow = (message) => {
     switch (message.kind) {
       case "findings":
-        return /* @__PURE__ */ React.createElement("div", { "data-testid": "findings", style: { ...tpMessageCard, background: "var(--surface-card)", padding: "10px 12px 4px" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--sun-4)" } }, ENTRY_KIND_COPY.finding), message.groups.map(({ handling, findings }) => /* @__PURE__ */ React.createElement("div", { key: handling }, /* @__PURE__ */ React.createElement("h3", { style: { ...tpSmallHeading, marginBottom: 0, ...handling === "repair" && { color: "var(--sun-4)" } } }, HANDLING_COPY[handling], " ", findings.length), findings.map((finding, i) => /* @__PURE__ */ React.createElement(React.Fragment, { key: finding.id }, finding.id === unread.first && finding.id !== TidepoolRules.messageIds(message)[0] && /* @__PURE__ */ React.createElement(TpUnreadLine, null), entryRow(finding, false, { padding: "7px 0", ...i > 0 && { borderTop: "1px solid var(--border-hairline)" } }))))));
+        return /* @__PURE__ */ React.createElement("div", { "data-testid": "findings", style: { ...tpMessageCard, background: "var(--surface-card)", padding: "10px 12px 4px" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--sun-4)" } }, ENTRY_KIND_COPY.finding), message.groups.map(({ handling, findings }) => /* @__PURE__ */ React.createElement("div", { key: handling }, /* @__PURE__ */ React.createElement("h3", { style: { ...tpSmallHeading, marginBottom: 0, ...handling === "repair" && { color: "var(--sun-4)" } } }, HANDLING_COPY[handling], " ", findings.length), findings.map((finding, i) => /* @__PURE__ */ React.createElement(React.Fragment, { key: finding.id }, finding.id === shown.line && finding.id !== TidepoolRules.messageIds(message)[0] && /* @__PURE__ */ React.createElement(TpUnreadLine, null), entryRow(finding, false, { padding: "7px 0", ...i > 0 && { borderTop: "1px solid var(--border-hairline)" } }))))));
       case "answer":
         return /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "flex-end", margin: "4px 0 12px" } }, /* @__PURE__ */ React.createElement("div", { style: { ...tpProse, maxWidth: "82%", background: "var(--tide-4)", color: "#fff", borderRadius: "var(--radius-md)", padding: "9px 13px" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)" } }, ENTRY_KIND_COPY.answer), message.answers.join("\n"), message.comment && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", marginTop: 4 } }, message.comment)));
       case "landing":
@@ -1555,9 +1581,9 @@ function ConversationScreen({ rootId, icons, onObjected, onOpenConversation, onO
     }
   };
   const blockRow = ({ first, folded, messages }) => {
-    const spoken = !["answer", "landing", "cancelled", "session_ended"].includes(first.kind);
+    const spoken = ENTRY_HAS_AUTHOR[first.kind];
     const human = TidepoolRules.writtenByHuman(first.actor_id);
-    const lineBefore = (message) => unread.first !== void 0 && TidepoolRules.messageIds(message)[0] === unread.first;
+    const lineBefore = (message) => shown?.line !== void 0 && TidepoolRules.messageIds(message)[0] === shown.line;
     return /* @__PURE__ */ React.createElement("div", { key: first.id }, messages[0] && lineBefore(messages[0]) && /* @__PURE__ */ React.createElement(TpUnreadLine, null), spoken && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8, margin: "20px 0 6px" } }, /* @__PURE__ */ React.createElement(AgentChip, { name: first.actor_id, icon: icons[first.actor_id], human, board: first.actor_id === "tidepool", style: { flexShrink: 0, maxWidth: "50%", overflow: "hidden" } }), /* @__PURE__ */ React.createElement("span", { style: { flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "var(--text-xs)", color: "var(--text-secondary)" } }, taskTitle(first.task_id)), /* @__PURE__ */ React.createElement("span", { style: { ...tpMuted, flexShrink: 0 } }, tpEntryTime(first.created_at))), /* @__PURE__ */ React.createElement("div", { style: spoken ? { [human ? "marginLeft" : "marginRight"]: 24 } : void 0 }, folded.length > 0 && /* @__PURE__ */ React.createElement("details", { style: { margin: "0 0 8px", fontSize: "var(--text-sm)", color: "var(--text-secondary)" } }, /* @__PURE__ */ React.createElement("summary", { style: { cursor: "pointer", padding: "6px 4px" } }, ENTRY_KIND_COPY.fact, " ", folded.length), folded.map(card)), messages.map((message, i) => /* @__PURE__ */ React.createElement(React.Fragment, { key: TidepoolRules.messageIds(message)[0] }, i > 0 && lineBefore(message) && /* @__PURE__ */ React.createElement(TpUnreadLine, null), messageRow(message)))));
   };
   return ReactDOM.createPortal(
@@ -1572,18 +1598,17 @@ function ConversationScreen({ rootId, icons, onObjected, onOpenConversation, onO
         "data-testid": "conversation",
         style: { position: "fixed", inset: 0, zIndex: 110, outline: "none", background: "var(--rock-2)", display: "flex", justifyContent: "center" }
       },
-      /* @__PURE__ */ React.createElement("div", { style: { width: "100%", maxWidth: 440, minWidth: 0, display: "flex", flexDirection: "column", background: "var(--surface-page)" } }, /* @__PURE__ */ React.createElement("header", { style: { display: "flex", alignItems: "flex-start", gap: 4, padding: "10px 12px 10px 4px", borderBottom: "1px solid var(--border-hairline)" } }, /* @__PURE__ */ React.createElement("button", { onClick: onClose, "aria-label": "\u4F1A\u8A71\u3092\u9589\u3058\u308B", style: { flexShrink: 0, width: 40, height: 40, background: "none", border: "none", color: "var(--tide-4)", fontSize: 24, lineHeight: 1, cursor: "pointer" } }, "\u2039"), /* @__PURE__ */ React.createElement("div", { style: { flex: 1, minWidth: 0 } }, /* @__PURE__ */ React.createElement("h1", { style: { margin: 0, fontSize: "var(--text-sm)", lineHeight: 1.4, overflowWrap: "anywhere", maxHeight: "2.8em", overflow: "hidden" } }, conversation?.title), conversation && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginTop: 2 } }, [CONVERSATION_STATE_COPY[conversation.state], conversation.waiting_for_answer && "\u56DE\u7B54\u5F85\u3061", conversation.cancelled && "\u53D6\u308A\u3084\u3081"].filter(Boolean).join(" \xB7 ")), conversation?.origin && /* @__PURE__ */ React.createElement("button", { style: tpLinkButton, onClick: () => onOpenConversation(conversation.origin.conversation_id) }, "\u5206\u89E3\u5143: ", conversation.origin.title), conversation?.placed_roots.map((root) => /* @__PURE__ */ React.createElement("div", { key: root.id }, /* @__PURE__ */ React.createElement("button", { style: tpLinkButton, onClick: () => onOpenConversation(root.id) }, "\u5225\u306E workspace: ", root.title))), error && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 6 } }, /* @__PURE__ */ React.createElement(TpRefusal, { text: error }), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: load }, "\u518D\u8AAD\u307F\u8FBC\u307F")))), /* @__PURE__ */ React.createElement("div", { ref: scroller, className: "tp-scroll", "data-testid": "conversation-entries", style: { flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" } }, /* @__PURE__ */ React.createElement("div", { style: { padding: "4px 12px 48px", fontSize: "var(--text-md)", lineHeight: 1.6 } }, conversation?.entries.length === 0 && boardRow("\u767A\u8A00\u306A\u3057"), blocks.map(blockRow)))),
+      /* @__PURE__ */ React.createElement("div", { ...pressedEntry && { inert: "" }, style: { width: "100%", maxWidth: 440, minWidth: 0, display: "flex", flexDirection: "column", background: "var(--surface-page)" } }, /* @__PURE__ */ React.createElement("header", { style: { display: "flex", alignItems: "flex-start", gap: 4, padding: "10px 12px 10px 4px", borderBottom: "1px solid var(--border-hairline)" } }, /* @__PURE__ */ React.createElement("button", { onClick: onClose, "aria-label": "\u4F1A\u8A71\u3092\u9589\u3058\u308B", style: { flexShrink: 0, width: 40, height: 40, background: "none", border: "none", color: "var(--tide-4)", fontSize: 24, lineHeight: 1, cursor: "pointer" } }, "\u2039"), /* @__PURE__ */ React.createElement("div", { style: { flex: 1, minWidth: 0 } }, /* @__PURE__ */ React.createElement("h1", { style: { margin: 0, fontSize: "var(--text-sm)", lineHeight: 1.4, overflowWrap: "anywhere", maxHeight: "2.8em", overflow: "hidden" } }, conversation?.title), conversation && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginTop: 2 } }, [CONVERSATION_STATE_COPY[conversation.state], conversation.waiting_for_answer && "\u56DE\u7B54\u5F85\u3061", conversation.cancelled && "\u53D6\u308A\u3084\u3081"].filter(Boolean).join(" \xB7 ")), conversation?.origin && /* @__PURE__ */ React.createElement("button", { style: tpLinkButton, onClick: () => onOpenConversation(conversation.origin.conversation_id) }, "\u5206\u89E3\u5143: ", conversation.origin.title), conversation?.placed_roots.map((root) => /* @__PURE__ */ React.createElement("div", { key: root.id }, /* @__PURE__ */ React.createElement("button", { style: tpLinkButton, onClick: () => onOpenConversation(root.id) }, "\u5225\u306E workspace: ", root.title))), error && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 6 } }, /* @__PURE__ */ React.createElement(TpRefusal, { text: error }), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: load }, "\u518D\u8AAD\u307F\u8FBC\u307F")))), /* @__PURE__ */ React.createElement("div", { ref: scroller, className: "tp-scroll", "data-testid": "conversation-entries", style: { flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" } }, /* @__PURE__ */ React.createElement("div", { style: { padding: "4px 12px 48px", fontSize: "var(--text-md)", lineHeight: 1.6 } }, conversation?.entries.length === 0 && boardRow("\u767A\u8A00\u306A\u3057"), shown?.blocks.map(blockRow)))),
       pressedEntry && /* @__PURE__ */ React.createElement(
         TpEntryPanel,
         {
           key: pressedEntry.id,
           entry: pressedEntry,
           draft: drafts[pressedEntry.id] ?? "",
-          onDraft: (text) => setDrafts((prev) => ({ ...prev, [pressedEntry.id]: text })),
+          onDraft: (text) => onDraft(pressedEntry.id, text),
           onClose: () => setPressed(null),
           onObjected: () => {
-            onObjected(pressedEntry.id, drafts[pressedEntry.id]);
-            setDrafts(({ [pressedEntry.id]: _, ...rest }) => rest);
+            onObjected(pressedEntry, drafts[pressedEntry.id]);
             setPressed(null);
             load();
           }
@@ -5451,6 +5476,7 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
     running: !!running,
     paused: !!paused,
     triageActive: halts.some((h) => h.kind === "triage"),
+    objectedEntries: triage.objected_entries,
     // Spend-down (ADR 0143 / 0260) — Provider × 窓ごとの盤面状態応答から素通し
     spendDown: pause.spendDown,
     humanShares: pause.humanShares,
@@ -5855,6 +5881,7 @@ function App() {
   const [tab, setTabRaw] = React.useState("triage");
   const [memoryFocus, setMemoryFocus] = React.useState(null);
   const [conversationId, setConversationId] = React.useState(null);
+  const [objectionDrafts, setObjectionDrafts] = React.useState({});
   const [tabDir, setTabDir] = React.useState("right");
   const [toast, setToast] = React.useState(null);
   const [wash, setWash] = React.useState(null);
@@ -6073,7 +6100,7 @@ function App() {
       cursorNote = " \xB7 read cursor NOT advanced (retry from the log)";
     }
     const answered = Object.values(answers).filter(Boolean).length;
-    const objectedTasks = new Set([...commitPendingObjectionKeys(data.log, objections)].map((k) => data.log.find((e) => String(e.id) === String(k))?.taskId).filter(Boolean)).size;
+    const objectedTasks = new Set([...commitPendingObjectionKeys(data.objectedEntries, objections)].map((k) => data.objectedEntries.find((e) => String(e.entry_id) === k)?.task_id ?? data.log.find((e) => String(e.id) === k)?.taskId).filter(Boolean)).size;
     const summary = [`${data.log.filter((entry) => entry.unread).length} read`];
     if (answered) summary.push(`${answered} answered`);
     if (objectedTasks) summary.push(`${objectedTasks} objected`);
@@ -6241,10 +6268,16 @@ function App() {
       key: conversationId,
       rootId: conversationId,
       icons: data?.icons ?? {},
-      onObjected: (entryId, comment) => setData((d) => d && {
-        ...d,
-        log: d.log.map((l) => l.id === entryId ? { ...l, pendingObjections: [...l.pendingObjections ?? [], comment] } : l)
-      }),
+      drafts: objectionDrafts,
+      onDraft: (entryId, text) => setObjectionDrafts((prev) => ({ ...prev, [entryId]: text })),
+      onObjected: (entry, comment) => {
+        setObjectionDrafts(({ [entry.id]: _, ...rest }) => rest);
+        setData((d) => d && {
+          ...d,
+          log: d.log.map((l) => l.id === entry.id ? { ...l, pendingObjections: [...l.pendingObjections ?? [], comment] } : l),
+          objectedEntries: [...d.objectedEntries, { entry_id: entry.id, task_id: entry.task_id }]
+        });
+      },
       onOpenConversation: setConversationId,
       onOpenMemoryEntry: openMemoryEntry,
       onClose: () => setConversationId(null)

@@ -254,7 +254,7 @@ it("an objection needs a direction comment and lands durably on the log entry", 
     comment: "plan B breaks the fixtures — go back to plan A",
   });
   expect(res.status).toBe(201);
-  expect((await api(t.baseUrl, "GET", "/api/triage")).json.session).not.toBe(null);
+  expect((await api(t.baseUrl, "GET", "/api/triage")).json).toMatchObject({ session: { id: expect.any(Number) }, objected_entries: [{ entry_id: entry.id, task_id: entry.task_id }] });
 
   // durable at once, as an annotation on the entry's task
   const events = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json;
@@ -385,6 +385,7 @@ it("scratchpad はセッションを開かず、持ち越し行とライブ queu
   expect(triage.json).toMatchObject({
     session: null,
     scratchpad: [{ id: added.json.id, line: "持ち越す苛立ち" }],
+    objected_entries: [],
   });
   expect(triage.json.queue.map((task: any) => [task.title, task.front_inserted])).toEqual([
     ["live queued work", false],

@@ -756,6 +756,7 @@ function mapData(
     humanTasks: yourTasks.map((t) => ({ id: t.id, title: liveTitle(t), blocking: t.blocking, waiting: waitingOnText(t.waiting_on) })),
     slot, pollFailureMeta, pickupHalt, running: !!running, paused: !!paused,
     triageActive: halts.some((h) => h.kind === 'triage'),
+    objectedEntries: triage.objected_entries,
     // Spend-down (ADR 0143 / 0260) — Provider × 窓ごとの盤面状態応答から素通し
     spendDown: pause.spendDown,
     humanShares: pause.humanShares,
@@ -1451,6 +1452,8 @@ function App() {
   const [memoryFocus, setMemoryFocus] = React.useState<number | null>(null);
   // ADR 0552 決定1: 開いている会話の根。開いた面の上に重ねる
   const [conversationId, setConversationId] = React.useState<string | null>(null);
+  // 送っていない異議の文(記録の id ごと)—— 会話を閉じても残す
+  const [objectionDrafts, setObjectionDrafts] = React.useState<Record<number, string>>({});
   const [tabDir, setTabDir] = React.useState('right');
   const [toast, setToast] = React.useState<AppToast | null>(null);
   const [wash, setWash] = React.useState<{ label: string; emoji?: string } | null>(null);
@@ -1730,8 +1733,8 @@ function App() {
       cursorNote = ' · read cursor NOT advanced (retry from the log)';
     }
     const answered = Object.values(answers).filter(Boolean).length;
-    const objectedTasks = new Set([...commitPendingObjectionKeys(data!.log, objections)]
-      .map((k) => data!.log.find((e) => String(e.id) === String(k))?.taskId)
+    const objectedTasks = new Set([...commitPendingObjectionKeys(data!.objectedEntries, objections)]
+      .map((k) => data!.objectedEntries.find((e) => String(e.entry_id) === k)?.task_id ?? data!.log.find((e) => String(e.id) === k)?.taskId)
       .filter(Boolean)).size;
     const summary = [`${data!.log.filter((entry) => entry.unread).length} read`];
     if (answered) summary.push(`${answered} answered`);
@@ -1939,10 +1942,17 @@ function App() {
       key={conversationId}
       rootId={conversationId}
       icons={data?.icons ?? {}}
-      // triage の流し読みは朝の snapshot を読む —— ここで打った異議も、行とコミットの件数に出す
-      onObjected={(entryId, comment) => setData((d) => d && {
-        ...d, log: d.log.map((l) => (l.id === entryId ? { ...l, pendingObjections: [...(l.pendingObjections ?? []), comment] } : l)),
-      })}
+      drafts={objectionDrafts}
+      onDraft={(entryId, text) => setObjectionDrafts((prev) => ({ ...prev, [entryId]: text }))}
+      // triage は朝の snapshot を読む —— ここで打った異議も、流し読みの行とコミットの件数に出す。件数は、流し読みに無い指摘や新しい記録も数える
+      onObjected={(entry, comment) => {
+        setObjectionDrafts(({ [entry.id]: _, ...rest }) => rest);
+        setData((d) => d && {
+          ...d,
+          log: d.log.map((l) => (l.id === entry.id ? { ...l, pendingObjections: [...(l.pendingObjections ?? []), comment] } : l)),
+          objectedEntries: [...d.objectedEntries, { entry_id: entry.id, task_id: entry.task_id }],
+        });
+      }}
       onOpenConversation={setConversationId}
       onOpenMemoryEntry={openMemoryEntry}
       onClose={() => setConversationId(null)}

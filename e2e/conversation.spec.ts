@@ -1,7 +1,8 @@
 import type { Page } from "@playwright/test";
 import { appendEvent, type TaskScopedPayload } from "../src/events.js";
 import { registerQuarantine } from "../src/quarantine.js";
-import { api, completedWork, memoryAttributedObjection, QUIET_EXIT, queueWork, registerQuestion, rememberedNote, type Tidepool } from "../tests/harness.js";
+import { placeInAnotherWorkspace, registerTask } from "../src/tasks.js";
+import { api, completedWork, HUMAN_WEBUI, memoryAttributedObjection, object, QUIET_EXIT, queueWork, registerQuestion, rememberedNote, type Tidepool } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
 // 会話の画面(#5677 / ADR 0552)。会話の中身は tests/conversations.test.ts、発言のまとめ方と、どこまで表示済みと言えるかの規則は
@@ -146,15 +147,39 @@ test("指摘は1件ずつ既読になり、扱いの順に先に出た指摘が�
   expect(new Set(sent.flat())).toEqual(new Set([tall, last]));
 });
 
-test("届かなかった表示済みの報告は送り直す", async ({ boot, page }) => {
+test("届かなかった表示済みの報告は、後の報告と一緒に送り直す。先の記録を抜いた報告は送らない", async ({ boot, page }) => {
+  const t = await boot();
+  const { id: root } = queueWork(t, "chart the shoals");
+  await gotoBoard(page, t);
+  const first = decides(t, root, "use low water");
+  const tall = decides(t, root, "skip the wreck", TALL);
+  const sent = reports(page);
+  // 先の記録だけの報告は、いつまでも届かない
+  await page.route("**/api/triage/displayed", (route) => (route.request().postDataJSON().entry_ids.includes(tall) ? route.continue() : route.abort()));
+
+  await openFromBoard(page, "chart the shoals");
+  await expect.poll(() => sent[0]).toEqual([first]);
+  await scrolled(page).evaluate((el) => el.scrollTo(0, el.scrollHeight));
+  await expect.poll(() => unread(t, root)).toEqual([]);
+  expect(sent.at(-1)).toEqual([first, tall]);
+});
+
+test("異議の後の読み直しで届いた記録も、画面に出れば既読になる。線は動かない", async ({ boot, page }) => {
   const t = await boot();
   const { id: root } = queueWork(t, "chart the shoals");
   await gotoBoard(page, t);
   decides(t, root, "use low water");
-  await page.route("**/api/triage/displayed", (route) => route.abort(), { times: 1 });
-
   await openFromBoard(page, "chart the shoals");
   await expect.poll(() => unread(t, root)).toEqual([]);
+  decides(t, root, "skip the wreck");
+
+  await conversation(page).getByRole("button", { name: "use low water" }).click();
+  await panel(page).getByRole("textbox", { name: "異議" }).fill("use mean water");
+  await panel(page).getByRole("button", { name: "異議を送る" }).click();
+  await expect(conversation(page).getByText("skip the wreck")).toBeInViewport();
+  await expect.poll(() => unread(t, root)).toEqual([]);
+  const text = await scrolled(page).evaluate((el) => el.textContent!);
+  expect(text.indexOf("ここから未読")).toBeLessThan(text.indexOf("use low water"));
 });
 
 test("発言を押すと元の記録と最初は出さない欄が開き、決定・指摘の1件・完了・1行の行に異議を打てる。打って読み直しても線は動かない", async ({ boot, page }) => {
@@ -193,7 +218,7 @@ test("発言を押すと元の記録と最初は出さない欄が開き、決�
     await panel(page).getByRole("textbox", { name: "異議" }).fill(`redo: ${text}`);
     await panel(page).getByRole("button", { name: "異議を送る" }).click();
     await expect(panel(page)).toHaveCount(0);
-    await expect(conversation(page).getByText(`異議 · コミット待ち: redo: ${text}`)).toBeVisible();
+    await expect(conversation(page).getByText(`異議: コミット待ち · redo: ${text}`)).toBeVisible();
   }
   await expect(conversation(page).getByText(/^異議/)).toHaveCount(4);
   await expect(line(page)).toBeVisible();
@@ -201,7 +226,7 @@ test("発言を押すと元の記録と最初は出さない欄が開き、決�
   expect(text.indexOf("ここから未読")).toBeLessThan(text.indexOf("use low water"));
 });
 
-test("異議が断られたら、打った文を残して断った理由を出す。閉じて開き直しても文は残る", async ({ boot, page }) => {
+test("異議が断られたら、打った文を残して断った理由を出す。1枚を閉じても、会話ごと閉じても、文は残る", async ({ boot, page }) => {
   const t = await boot();
   const { id: root } = queueWork(t, "chart the shoals");
   await gotoBoard(page, t);
@@ -220,8 +245,73 @@ test("異議が断られたら、打った文を残して断った理由を出�
   await page.keyboard.press("Escape");
   await expect(panel(page)).toHaveCount(0);
   await expect(pressed).toBeFocused();
+  await page.getByRole("button", { name: "会話を閉じる" }).click();
+  await page.getByRole("button", { name: "会話を開く" }).click();
   await pressed.click();
   await expect(input).toHaveValue("use mean water");
+});
+
+test("異議を送っている間は、1枚も会話も閉じられず、断られた理由が必ず見える", async ({ boot, page }) => {
+  const t = await boot();
+  const { id: root } = queueWork(t, "chart the shoals");
+  await gotoBoard(page, t);
+  decides(t, root, "use low water");
+  let refuse = () => {};
+  const held = new Promise<void>((done) => { refuse = done; });
+  await page.route("**/api/triage/objection", async (route) => {
+    await held;
+    await route.fulfill({ status: 409, json: { error: "object to the root's entries instead" } });
+  });
+
+  await openFromBoard(page, "chart the shoals");
+  await conversation(page).getByRole("button", { name: "use low water" }).click();
+  await panel(page).getByRole("textbox", { name: "異議" }).fill("use mean water");
+  await panel(page).getByRole("button", { name: "異議を送る" }).click();
+  await expect(panel(page).getByRole("button", { name: "異議を送る" })).toBeDisabled();
+  await expect(panel(page).getByRole("button", { name: "閉じる" })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await page.mouse.click(5, 5);
+  // 下の会話の「会話を閉じる」には focus も届かない
+  for (let i = 0; i < 4; i++) {
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+  }
+  await expect(panel(page)).toBeVisible();
+
+  refuse();
+  await expect(panel(page).getByRole("alert")).toHaveText("object to the root's entries instead");
+  await page.keyboard.press("Escape");
+  await expect(panel(page)).toHaveCount(0);
+});
+
+test("取りやめた task への異議は、コミットの後に修理なしと出る", async ({ boot, page }) => {
+  const t = await boot();
+  const { id: root } = queueWork(t, "chart the shoals");
+  const { id: child } = registerTask(t.db, { type: "work", title: "drop it", purpose: "p", completion_criteria: "c", parent_id: root }, t.clock.now(), ...HUMAN_WEBUI);
+  await gotoBoard(page, t);
+  const dropped = decides(t, child, "use red");
+  await api(t.baseUrl, "POST", `/api/tasks/${child}/cancel`, {});
+  await object(t, dropped, "use blue");
+  await api(t.baseUrl, "POST", "/api/triage/close", { close_only: true });
+
+  await openFromBoard(page, "chart the shoals");
+  await expect(conversation(page).getByText("修理なし · use blue")).toBeVisible();
+});
+
+test("別の workspace に置いた根の会話へ、置かれた側から元の会話へ移れる", async ({ boot, page }) => {
+  const t = await boot();
+  const root = queueWork(t, "chart the shoals", "reef");
+  const placed = placeInAnotherWorkspace(t.db, root, { reason: "the light is theirs", root: { title: "move the light", purpose: "p", completion_criteria: "c", workspace: "lagoon" } }, t.clock.now(), "webui");
+  await gotoBoard(page, t);
+  decides(t, root.id, "use low water");
+  decides(t, placed.id, "move it north");
+
+  await openFromBoard(page, "chart the shoals");
+  await conversation(page).getByRole("button", { name: "move the light" }).click();
+  await expect(conversation(page).getByText("move it north")).toBeVisible();
+  await expect(conversation(page).getByText("use low water")).toHaveCount(0);
+  await conversation(page).getByRole("button", { name: "chart the shoals" }).click();
+  await expect(conversation(page).getByText("use low water")).toBeVisible();
 });
 
 test("決定が基づく判明だけが最初から見え、ほかは人間が書いたものも畳まれる。判明・質問・回答・着地の結果に異議の入力は無い", async ({ boot, page }) => {
@@ -234,7 +324,7 @@ test("決定が基づく判明だけが最初から見え、ほかは人間が�
   registerQuestion(t, { title: "which colour?", purpose: "two inks are left", completion_criteria: "c", parent_id: root, question: [{ title: "which colour?", options: ["red", "blue"], recommendation: "red" }] });
   const asked = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((row: any) => row.type === "question").id;
   await api(t.baseUrl, "POST", `/api/tasks/${asked}/answer`, { answers: ["blue"], comment: "red fades" });
-  says(t, root, { kind: "fact_recorded", name: "f3", fact: "one chart is missing" }, "human");
+  says(t, root, { kind: "fact_recorded", name: "f3", fact: "one chart is missing", answers: ["known_issues"] }, "human");
   says(t, root, { kind: "nothing_to_land", base: "main", landed_tip: "t" }, "human");
 
   await openFromBoard(page, "chart the shoals");
@@ -247,8 +337,9 @@ test("決定が基づく判明だけが最初から見え、ほかは人間が�
     await folded.nth(i).click();
     await expect(opened.getByText(fact)).toBeVisible();
   }
+  await expect(opened.getByText("known_issues")).toBeVisible();
 
-  for (const [text, opens] of [["the pilots read low water", "the pilots read low water"], ["which colour?", "two inks are left"]]) {
+  for (const [text, opens] of [["the pilots read low water", "the pilots read low water"], ["which colour?", "two inks are left"], ["one chart is missing", "known_issues"]]) {
     await opened.getByRole("button", { name: text }).click();
     await expect(panel(page).getByText(opens!)).toBeVisible();
     await expect(panel(page).getByRole("textbox")).toHaveCount(0);
@@ -277,7 +368,7 @@ test("帰責の結果と根拠、記憶へのリンク、許可リストの拒�
 
   await openFromBoard(page, "chart the shoals");
   const opened = conversation(page);
-  await expect(opened.getByText("異議 · 修理へ渡し済み")).toBeVisible();
+  await expect(opened.getByText("修理へ渡し済み")).toBeVisible();
   await expect(opened.getByText("cause: memory")).toBeVisible();
   await expect(opened.getByText("the note named the wrong datum")).toBeVisible();
   await expect(opened.getByTestId("allowlist-refusals")).toContainText("gh issue view 5105");
@@ -310,6 +401,7 @@ test("根に属する質問のカードから会話が開き、閉じると答�
   const landing = landQuestion(t, root);
   registerQuarantine(t.db, "ghVersion", null, "gh is too old", t.clock.now());
   decides(t, root, "use low water");
+  finds(t, root, "one buoy is gone", "left");
   await page.setViewportSize(PHONE);
   await page.goto(t.baseUrl);
 
@@ -325,15 +417,22 @@ test("根に属する質問のカードから会話が開き、閉じると答�
   await page.getByRole("button", { name: /^Log skim/ }).click();
   await page.getByRole("button", { name: "Merge decisions" }).click();
   await page.getByTestId(`question-card-${landing.id}`).getByRole("button", { name: "会話を開く" }).click();
-  await conversation(page).getByRole("button", { name: "use low water" }).click();
-  await panel(page).getByRole("textbox", { name: "異議" }).fill("use mean water");
-  await panel(page).getByRole("button", { name: "異議を送る" }).click();
-  await expect(conversation(page).getByText("use mean water")).toBeVisible();
+  for (const text of ["use low water", "one buoy is gone"]) {
+    await conversation(page).getByRole("button", { name: text }).click();
+    await panel(page).getByRole("textbox", { name: "異議" }).fill(`not: ${text}`);
+    await panel(page).getByRole("button", { name: "異議を送る" }).click();
+    await expect(conversation(page).getByText(`コミット待ち · not: ${text}`)).toBeVisible();
+  }
   await page.getByRole("button", { name: "会話を閉じる" }).click();
   await expect(page.getByText("3 / 5 — merge decisions")).toBeVisible();
   await page.getByRole("button", { name: "Queue check" }).click();
   await page.getByRole("button", { name: "Wrap up" }).click();
-  await expect(page.getByText("1 objection bundle at commit")).toBeVisible();
+  await expect(page.getByText("2 objections bundle at commit")).toBeVisible();
+
+  // 開き直しても、流し読みに無い指摘への異議を数える
+  await page.reload();
+  for (const next of [/^Log skim/, "Merge decisions", "Queue check", "Wrap up"]) await page.getByRole("button", { name: next }).click();
+  await expect(page.getByText("2 objections bundle at commit")).toBeVisible();
 });
 
 test("1問だけの画面からも会話が開き、閉じると答えの下書きが残る。答えを受けない着地の質問と、答え終えた質問からも開く", async ({ boot, page }) => {

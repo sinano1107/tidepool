@@ -203,7 +203,7 @@ const QUESTION_ANNOTATION_DESCRIPTIONS: Record<keyof ReturnType<typeof questionA
 const describedAnnotations = Object.entries(QUESTION_ANNOTATION_DESCRIPTIONS).flatMap(([field, description]) =>
   typeof description === "string" ? [`\`${field}\` (${description})`] : [],
 );
-const QUESTION_ANNOTATIONS_DESCRIPTION =
+const TASK_ANNOTATIONS_DESCRIPTION =
   "`conversation_id` is the root_task_id with which read_decision_log returns the conversation the task or question is in, or null for a question that is in none. " +
   `A question also carries ${new Intl.ListFormat("en").format(describedAnnotations)}` +
   ". A non-question task carries `falling_roots` for direct cancellation and `discards`: the done work holding an artifact on its task branch that a direct cancel_task of it would discard, empty when it cannot be directly cancelled or nothing would be discarded. " +
@@ -305,7 +305,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
   server.registerTool(
     "list_board",
     {
-      description: withDefinitions(`List the current task board as \`tasks\`, in board order. ${nextDescription("list_board", "tasks")} ${QUESTION_ANNOTATIONS_DESCRIPTION}`, "settled", "objection", "premiseBreach", "interview", "boardCall", "attachedChild", "heldCheckout"),
+      description: withDefinitions(`List the current task board as \`tasks\`, in board order. ${nextDescription("list_board", "tasks")} ${TASK_ANNOTATIONS_DESCRIPTION}`, "settled", "objection", "premiseBreach", "interview", "boardCall", "attachedChild", "heldCheckout"),
       inputSchema: { next: z.string().optional() },
     },
     async (input) =>
@@ -352,7 +352,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
       description: withDefinitions(`Get a task and its event history, newest first (event id descending). ${nextDescription("get_task", "events", "The task itself comes", getTaskResumesByKey)} ` +
         "A completion_reported event is a completion the actor reported, with its completion report and tree context. The fact_recorded and finding_recorded events, and the decision_logged events that carry a decision field, are the facts, findings and decisions of a task log, written by the call that ended a worker's session, whether or not it completed the task, or by the human's completion. When a worker completes a review, completion_reported also carries review_outcome (nothing_to_repair, repaired or repair_not_completed), and repair_filed names the finding_recorded events the review passed to its repair task. task_completed only records " +
         `that the task became done — the board writes it alone when a human lets through a completion it stopped. \`items_to_answer\`, on an unsettled task assigned to the human that is not a question, lists the items that complete_task's answers can take, each with its question; it is null while the workspace's declaration in the registry is invalid or cannot be read. \`pr_body_form\`, on such a task when it is a root that lands through a pull request and its workspace declares one, is the form of complete_task's pr_body: \`text\`, or the \`skill\` in the workspace's repository to follow. ${WAITING_ON_DESCRIPTION} ` +
-        QUESTION_ANNOTATIONS_DESCRIPTION, "tier", "settled", "objection", "premiseBreach", "quarantine", "interview", "attachedChild", "heldCheckout"),
+        TASK_ANNOTATIONS_DESCRIPTION, "tier", "settled", "objection", "premiseBreach", "quarantine", "interview", "attachedChild", "heldCheckout"),
       inputSchema: { task_id: z.string().optional(), next: z.string().optional() },
     },
     async (input) =>
@@ -388,7 +388,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         "`tasks`, the tasks its entries name by `task_id`; and `entries`, oldest first. `kind` says what an entry is. `fact`, `decision`, `finding` and `completion` are the records of a task log. On a completion, `passed_completion` says that it is the one that completed the task, " +
         "`commits` lists the titles of the commits the task had put on its branch by then (null when the board could not read them), and `allowlist_refusals` holds the allowlist refusals of the task's sessions, under `command` for shell commands and under `domain` for network destinations; " +
         "`unobserved` means that some session was not observed. `line` is one line of text: a notice of the board, the reason a human gave for a split, a parent's choice to continue after a premise breach, or a decision of a task of a kind that writes no task log. " +
-        "`premise_breach` and `memory_write` are one line too, and the completion of a task of such a kind has `line` in place of its fields. All of these except facts carry `objections`, every objection ever raised against the entry, and once one is judged `cause` and `evidence`; " +
+        "`premise_breach` and `memory_write` are one line too, and the completion of a task of such a kind has `line` in place of its fields. All of these except facts carry `objections`, every objection ever raised against the entry, each with its `status` — `awaiting_commit` until the human commits it in the WebUI or the board does so after a while, then `handed_to_repair`, or `no_repair` when no repair was filed for it — and once one is judged `cause` and `evidence`; " +
         "`no_work_repair` means that an objection to it files no repair of the work. The other kinds are for reading only: `question` and `answer`; `landing`, whose `result` says how a landing went; `cancelled`; and `session_ended`, a session that ended before any call that ends it, with what ended it in `by`. " +
         nextDescription("read_decision_log", "conversations or entries", "The other fields of a conversation come"),
         "objection", "premiseBreach", "allowlistRefusal"),

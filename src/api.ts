@@ -126,6 +126,7 @@ import {
   closeTriageSessionOnly,
   commitTriage,
   consumePendingDump,
+  listObjectedEntries,
   listPendingDumps,
   listScratchpad,
   raiseObjection,
@@ -1753,6 +1754,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       session: session ?? null,
       queue: triagePreview(db, session?.id, defaultAgentName, auditorName, interviewerName),
       scratchpad: listScratchpad(db),
+      objected_entries: session ? listObjectedEntries(db, session.id).map(({ entry }) => ({ entry_id: entry.id, task_id: entry.task_id })) : [],
     } satisfies WireContract["GET /api/triage"]);
   });
 

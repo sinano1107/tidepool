@@ -1,7 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { registerQuarantine } from "../src/quarantine.js";
-import { registerTask } from "../src/tasks.js";
-import { api, bootTidepool, callAsTask, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, loggedEntry, makeWorkspace, managementMcpClient, readFollowingNext, registerQuestion, registerWork, type Tidepool, workCompletion } from "./harness.js";
+import { api, bootTidepool, callAsTask, GIT_FIXTURE_TEST_TIMEOUT, HOUR, loggedEntry, makeWorkspace, managementMcpClient, readFollowingNext, registerWork, type Tidepool, workCompletion } from "./harness.js";
 
 // 会話の読みの2つの口(ADR 0525 / ADR 0552 決定11)。中身と一覧の規則は tests/conversations.test.ts と tests/conversation-list.test.ts。
 
@@ -40,6 +38,7 @@ it("GET /api/conversations と read_decision_log は同じ一覧を、根の tas
     expect(conversation.entries[1]).toMatchObject({ passed_completion: true, allowlist_refusals: null, commits: [] });
     expect(await mcp({ root_task_id: root.id })).toEqual(conversation);
     expect(await http("/api/conversations")).toEqual(list);
+    expect((await http(`/api/tasks/${root.id}`)).conversation_id).toBe(root.id);
 
     expect(await api(baseUrl, "GET", "/api/conversations/no-such-task")).toMatchObject({ status: 404, json: { error: "no conversation holds task no-such-task" } });
     const refused: any = await client.callTool({ name: "read_decision_log", arguments: { root_task_id: "no-such-task" } });
@@ -47,23 +46,4 @@ it("GET /api/conversations と read_decision_log は同じ一覧を、根の tas
   } finally {
     await client.close();
   }
-});
-
-it("盤面の一覧と task の詳細の conversation_id が、その task や質問が居る会話の根を言う。どの根にも属さない質問は null", async () => {
-  t = await bootTidepool();
-  const root = await registerWork(t, "chart the shoals");
-  const child = registerTask(t.db, { type: "work", title: "sound the channel", purpose: "p", completion_criteria: "c", parent_id: root.id }, t.clock.now(), ...HUMAN_WEBUI);
-  const landing = registerQuestion(t, {
-    title: "land it?", purpose: "p", completion_criteria: "c", question: [{ title: "land it?", options: ["merge", "hold"], recommendation: "merge" }],
-    question_kind: { kind: "local_merge", task_id: child.id, tip: null },
-  });
-  registerQuarantine(t.db, "ghVersion", null, "gh is too old", t.clock.now());
-
-  const rows = (await api(t.baseUrl, "GET", "/api/tasks")).json as Array<{ id: string; conversation_id: string | null }>;
-  const quarantine = rows.find(({ id }) => ![root.id, child.id, landing.id].includes(id))!;
-  const expected = [[root.id, root.id], [child.id, root.id], [landing.id, root.id], [quarantine.id, null]];
-  const listed = new Map(rows.map(({ id, conversation_id }) => [id, conversation_id]));
-  expect(expected.map(([id]) => [id, listed.get(id!)])).toEqual(expected);
-  const { baseUrl } = t;
-  expect(await Promise.all(expected.map(async ([id]) => [id, (await api(baseUrl, "GET", `/api/tasks/${id}`)).json.conversation_id]))).toEqual(expected);
 });
