@@ -1,6 +1,6 @@
 # 無人 merge は盤面が最後に push した head だけを merge し、盤面が push していない head への人間の merge は1回拒む
 
-**Status 追記: 決定1・2・4: 印を解いた後も GitHub の PR の読みは盤面の push より遅れうる。最後に push した値と違い、その根で直近5分未満に記録した push のどれかの lease が名指した旧 head なら、外の変化と判じない。無人 merge はキューで待ち、回答は同じ question で答え直させ、解き手と作業台は残す。収束は最後に push した値を lease にして進むので、実際の巻き戻しは上書きしない。出元 repo を git で読んで一致する限り待つ案は、PR の読みが更新されなければ人間に知らせず止まり続けるので退けた。**
+**Status 追記: 決定1・2・4: 印を解いた後も GitHub の PR の読みは盤面の push より遅れうる。最後に push した値と違い、その根で直近5分未満に記録した push のどれかの lease が名指した旧 head なら、外の変化と判じない。無人 merge はキューで待ち、回答は同じ question で答え直させ、解き手と作業台は残す。収束は最後に push した値を lease にして進むので、実際の巻き戻しは上書きしない。出元 repo を git で読んで一致する限り待つ案は、PR の読みが更新されなければ人間に知らせず止まり続けるので退けた(2027-01-01、issue #3551)。**
 
 **Status 追記: 決定3 の「この手間は #3478 の形で置き換える方針」は [ADR 0482](0482-an-agent-resolver-is-the-default-for-everyday-conflicts-and-the-workbench-is-where-it-falls-back.md) で決まった —— GitHub が conflict と言う PR は盤面が追いつきと解き手で解いて自分で push するので、PR の head は盤面が最後に push した値になり、この1回の拒否に当たらない。人間が外から push して解く道を選べば、今どおり1回拒まれる(2026-12-10、issue #3189 / #3478)。**
 

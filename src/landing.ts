@@ -696,9 +696,9 @@ function outsidePushOf(
 
 const PR_HEAD_LAG_MS = 5 * 60_000;
 
-type PrHeadOrigin = { kind: "pushed" } | { kind: "lagging"; lastPushed: string } | { kind: "outside" };
+type PrHeadOrigin = { kind: "pushed" } | { kind: "lagging" } | { kind: "outside" };
 
-/** ADR 0387 Status 追記: 根の印が外れた後も、GitHub は直近の push の lease に載せた head を返しうる。 */
+/** ADR 0387 の Status 追記(#3551): 根の印が外れた後も、GitHub は直近の push の lease に載せた head を返しうる。 */
 export function prHeadOrigin(db: Db, taskId: string, head: string, lastPushed: string | undefined, now: Date): PrHeadOrigin {
   if (head === lastPushed) return { kind: "pushed" };
   if (lastPushed === undefined) return { kind: "outside" };
@@ -706,7 +706,7 @@ export function prHeadOrigin(db: Db, taskId: string, head: string, lastPushed: s
     `SELECT 1 FROM events WHERE task_id = ? AND kind IN ('pr_opened', 'pr_branch_pushed')
        AND created_at > ? AND json_extract(payload, '$.replaced_head') = ? LIMIT 1`,
   ).get(taskId, new Date(now.getTime() - PR_HEAD_LAG_MS).toISOString(), head);
-  return replaced ? { kind: "lagging", lastPushed } : { kind: "outside" };
+  return replaced ? { kind: "lagging" } : { kind: "outside" };
 }
 
 /** ADR 0387 決定1・2: 記録済みの PR の head の出所 —— 盤面が最後に push した値(`pushed`)、それを祖先に持たないと確かめられた
@@ -3101,7 +3101,8 @@ export function createLanding(deps: LandingDeps): Landing {
     return () => void answers.delete(answer);
   };
   const isBeingAnswered = (question: string) => [...answers].some(({ questionId }) => questionId === question);
-  /** ADR 0482 決定4: 根の PR の読み `read` が言う外の変化 —— 外の merge・close、盤面の最後に push した値から外で動いた head。盤面自身の merge は外でない。
+  /** ADR 0482 決定4: 根の PR の読み `read` が言う外の変化 —— 外の merge・close、盤面の最後に push した値から外で動いた head。盤面自身の merge と、
+   *  盤面の直近の push が置き換えた head(反映待ち、ADR 0387 の Status 追記(#3551))は外でない。
    *  ADR 0387 決定4 と Status 追記(2): 読みの await の後の同期区間で呼ぶ —— 印があるか、読む前の最後に push した値(`pushedBefore`)から変わって
    *  いれば盤面自身の push の途中か直後なので判じず、無ければ最後に push した値をその場で読む。 */
   const outsideChangeOf = (root: string, read: PrStateRead, pushedBefore: string | undefined): PrOutsideChange | undefined => {
@@ -3554,7 +3555,7 @@ export function createLanding(deps: LandingDeps): Landing {
         const lastPushed = lastPushedHead(deps.db, task.id);
         const origin = observed !== undefined && task.pr_number !== null
           ? prHeadOrigin(deps.db, task.id, observed, lastPushed, deps.clock.now()) : undefined;
-        const head = origin?.kind === "lagging" ? origin.lastPushed : observed;
+        const head = origin?.kind === "lagging" ? lastPushed : observed;
         const fetchingHead = head === undefined ? undefined : readable(tryRead("headBeforePush", () => prepareFetchCommitIfMissing(deps.db, workspace, head, deps.githubAuth, now)));
         const fetchingBase = pr && prepareQuestionProtectedBaseFetch(deps.db, workspace, pr, deps.githubAuth, now);
         const [fetch, fetchBase] = fetchingHead || fetchingBase
@@ -4713,7 +4714,7 @@ export function createLanding(deps: LandingDeps): Landing {
           }
           // 状態が読めなければ、面が変わっていてもキューに残す(ADR 0238 決定3)
           if (pr.state === "unreadable") return failedOn(pr.reason, "pr_unreadable", null);
-          // ADR 0387 決定4: tick は印を持って読む。push の記録後も GitHub が古い head を返す間は CI を判じない。
+          // ADR 0387 の Status 追記(#3551): tick は印を持って読むが、push の記録後も GitHub が古い head を返す間は CI を判じない。
           const lastPushed = lastPushedHead(deps.db, task_id);
           const readOrigin = prHeadOrigin(deps.db, task_id, pr.head, lastPushed, deps.clock.now());
           if (readOrigin.kind === "lagging") return waiting("ci");

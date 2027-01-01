@@ -16,7 +16,7 @@ import { openQuarantineQuestion, openQuarantineQuestions, registerResourceStop }
 import type { PrMergeReason } from "../src/question-kind.js";
 import type { AuthorityProfile, MergeDial } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
-import { cancelTaskDirectly, completeTask, getTask, listBoard, nextCatchUpReceiver, nextSlotTask, pickupTask, recordPrOpened, registerMergeQuestion, registerResolver, resolverMarkOf, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, completeTask, getTask, listBoard, listChildren, nextCatchUpReceiver, nextSlotTask, pickupTask, recordPrOpened, registerMergeQuestion, registerResolver, resolverMarkOf, type Task } from "../src/tasks.js";
 import type { StopSession } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import { DeclaredRepoMismatchError, quarantineWorkspace, refreshProtectedBranch, UnknownWorkspaceError, type WorkspaceConfig, WorkspaceRepoMismatchError } from "../src/workspace.js";
@@ -139,6 +139,8 @@ it("無人 merge は直接 commit で保護ブランチが進み、ログが読�
   await c.landing.tick("auto_merge");
   expect(c.github.merged).toEqual([]);
   expect(askedMergeQuestions(c.db)).toEqual([]);
+  expect(listChildren(c.db, c.work.id).filter(({ type }) => type === "work")).toEqual([]);
+  expect(turnRecords(c, c.work)).toEqual([1, 0]);
   c.github.scriptHead(1, head);
   c.github.scriptCiStatus("success");
   await c.landing.tick("auto_merge");
@@ -2321,6 +2323,13 @@ it("pickup の直前の読み直しは、読む間に盤面が push して記録
   expect(getTask(c.db, resolver!.id)?.status).toBe("todo");
 });
 
+/** 盤面が push して記録した直後に、GitHub がまだその push の置き換えた head を返す(ADR 0387 の Status 追記(#3551))。 */
+async function readReplacedHead(c: Conflicting) {
+  const sha = await pushOutsideBoard(c.workspace, c.work.id);
+  appendEvent(c.db, { taskId: c.work.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_branch_pushed", pr_number: 1, sha, replaced_head: c.pushed }, at: c.clock.now() });
+  c.github.scriptHead(1, c.pushed);
+}
+
 // ADR 0482 決定5 / ADR 0503 決定2: 外の merge・close か、head が外で動いて conflict が無くなったときに、作業台の question は観測で閉じて専有が解ける
 it.each([
   ["外で merge されたと読めば、作業台の question を観測で閉じる", (c: Conflicting) => c.github.scriptMergedOutside(1), "closed", "merged"],
@@ -2330,6 +2339,10 @@ it.each([
     c.github.scriptMergeable(1, "MERGEABLE");
   }, "closed", "moved-clean"],
   ["外で動いた head がまだ CONFLICTING なら、作業台の question を残す", (c: Conflicting) => pushOutsideBoard(c.workspace, c.work.id), "open", "moved-conflicting"],
+  ["盤面の push が置き換えた head を MERGEABLE と読めば、作業台の question を残す", async (c: Conflicting) => {
+    await readReplacedHead(c);
+    c.github.scriptMergeable(1, "MERGEABLE");
+  }, "open", "replaced-clean"],
 ] as const)("作業台へ倒れた external の PR が%s", async (_, change, expected, slug) => {
   const c = await prOnMovedProtected(`resolver-mark-${slug}`, "external", { assigneeDeps: { agentRegistered: () => false } });
   c.github.scriptMergeable(1, "CONFLICTING");
@@ -2683,9 +2696,7 @@ it("push が置き換えた head を pickup 前に読んでも根の解き手を
   conflictBeforeGreen(c);
   await c.landing.tick("outside_merge");
   const [resolver] = c.resolvers();
-  const sha = await pushOutsideBoard(c.workspace, c.work.id);
-  appendEvent(c.db, { taskId: c.work.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_branch_pushed", pr_number: 1, sha, replaced_head: c.pushed }, at: c.clock.now() });
-  c.github.scriptHead(1, c.pushed);
+  await readReplacedHead(c);
 
   expect(await c.landing.cancelResolverBeforePickup(resolver!)).toBe(false);
   expect(getTask(c.db, resolver!.id)?.status).toBe("todo");
