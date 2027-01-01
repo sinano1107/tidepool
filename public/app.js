@@ -265,14 +265,18 @@ var TidepoolRules = (() => {
 })();
 
 // webui/queue-screen.tsx
+const AUTO_SCROLL_EDGE = 60;
+const AUTO_SCROLL_SPEED = 900;
 function TpQueueList({ tasks, onReorder, onFront, headId }) {
   const gap = 6;
   const { QueueItem } = window.TidepoolDesignSystem_8a0ead;
   const itemEls = React.useRef(/* @__PURE__ */ new Map());
   const lastTops = React.useRef(/* @__PURE__ */ new Map());
   const skipFlip = React.useRef(false);
-  const drag = React.useRef(null);
-  const [draggingId, setDraggingId] = React.useState(null);
+  const listEl = React.useRef(null);
+  const latestTasks = React.useRef(tasks);
+  latestTasks.current = tasks;
+  const abortDrag = React.useRef(null);
   const orderKey = tasks.map((t) => t.id).join("|");
   const reduced = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const setRef = (id) => (el) => {
@@ -290,7 +294,7 @@ function TpQueueList({ tasks, onReorder, onFront, headId }) {
     const tops = /* @__PURE__ */ new Map();
     tasks.forEach((t) => {
       const el = itemEls.current.get(t.id);
-      if (el) tops.set(t.id, el.getBoundingClientRect().top);
+      if (el) tops.set(t.id, el.offsetTop);
     });
     if (skipFlip.current) {
       itemEls.current.forEach(clearStyles);
@@ -312,84 +316,111 @@ function TpQueueList({ tasks, onReorder, onFront, headId }) {
       });
     }
     lastTops.current = tops;
+    return () => abortDrag.current?.();
   }, [orderKey]);
-  const applyShifts = (d) => {
-    tasks.forEach((t, j) => {
-      if (j === d.index) return;
-      const el = itemEls.current.get(t.id);
-      if (!el) return;
-      const off = j > d.index && j <= d.projected ? -d.shift : j < d.index && j >= d.projected ? d.shift : 0;
-      el.style.transition = "transform 260ms var(--ease-tidal)";
-      el.style.transform = off ? `translateY(${off}px)` : "";
-    });
-  };
-  const onPointerDown = (e, index, id) => {
-    if (!onReorder || e.target.closest("button") || e.button > 0 || drag.current) return;
+  const onHandleDown = (e, index, id) => {
+    const list = listEl.current;
     const el = itemEls.current.get(id);
-    if (!el) return;
+    const scroller = list?.closest(".tp-scroll");
+    if (!onReorder || e.button > 0 || abortDrag.current || !list || !el || !scroller) return;
     e.preventDefault();
-    const rects = tasks.map((t) => {
-      const r = itemEls.current.get(t.id).getBoundingClientRect();
-      return { top: r.top, height: r.height };
-    });
-    const d = { id, index, projected: index, startY: e.clientY, shift: rects[index].height + gap, rects };
-    drag.current = d;
-    setDraggingId(id);
+    const { pointerId, clientY: startY } = e;
+    const rows = tasks.map((t) => itemEls.current.get(t.id));
+    const layoutTop = () => list.getBoundingClientRect().top + el.offsetTop;
+    const grabbedAt = startY - layoutTop();
+    const hiddenBelow = Number.parseFloat(getComputedStyle(scroller).paddingBottom);
+    let y = startY;
+    let projected = index;
+    let frame = 0;
+    let lastTick = performance.now();
+    let settling;
     el.style.zIndex = "5";
     el.style.transition = "none";
     el.style.filter = "drop-shadow(0 6px 14px rgba(23,33,30,0.22))";
-    itemEls.current.forEach((other, oid) => {
-      if (oid !== id) other.style.pointerEvents = "none";
+    rows.forEach((row) => {
+      if (row !== el) row.style.pointerEvents = "none";
     });
-    const onMove = (ev) => {
-      const dy = ev.clientY - d.startY;
+    const place = () => {
+      const dy = y - grabbedAt - layoutTop();
       el.style.transform = `translateY(${dy}px) scale(1.02)`;
-      const self = d.rects[d.index];
-      const mid = (r) => r.top + r.height / 2;
-      const p = dy >= 0 ? d.index + d.rects.filter((r, j) => j > d.index && mid(r) < self.top + self.height + dy).length : d.index - d.rects.filter((r, j) => j < d.index && mid(r) > self.top + dy).length;
-      if (p !== d.projected) {
-        d.projected = p;
-        applyShifts(d);
-      }
+      const edge = el.offsetTop + dy + (dy >= 0 ? el.offsetHeight : 0);
+      const mid = (row) => row.offsetTop + row.offsetHeight / 2;
+      projected = dy >= 0 ? index + rows.filter((row, j) => j > index && mid(row) < edge).length : index - rows.filter((row, j) => j < index && mid(row) > edge).length;
+      const shift = el.offsetHeight + gap;
+      rows.forEach((row, j) => {
+        if (j === index) return;
+        const off = j > index && j <= projected ? -shift : j < index && j >= projected ? shift : 0;
+        row.style.transition = "transform 260ms var(--ease-tidal)";
+        row.style.transform = off ? `translateY(${off}px)` : "";
+      });
     };
-    const onUp = () => {
+    const tick = (now) => {
+      const view = scroller.getBoundingClientRect();
+      const bottom = view.bottom - hiddenBelow;
+      const queue = list.getBoundingClientRect();
+      const down = y - Math.max(bottom - AUTO_SCROLL_EDGE, startY);
+      const up = Math.min(view.top + AUTO_SCROLL_EDGE, startY) - y;
+      const step = (depth) => Math.ceil(Math.min(depth / AUTO_SCROLL_EDGE, 1) * AUTO_SCROLL_SPEED * (now - lastTick) / 1e3);
+      if (down > 0 && queue.bottom > bottom) scroller.scrollTop += Math.min(step(down), Math.ceil(queue.bottom - bottom));
+      if (up > 0 && queue.top < view.top) scroller.scrollTop -= Math.min(step(up), Math.ceil(view.top - queue.top));
+      lastTick = now;
+      place();
+      frame = requestAnimationFrame(tick);
+    };
+    const stop = () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(settling);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-      const self = d.rects[d.index];
-      const target = d.rects[d.projected];
-      const settle = d.projected > d.index ? target.top + target.height - self.height - self.top : target.top - self.top;
+      window.removeEventListener("pointercancel", onCancel);
+    };
+    const abort = () => {
+      stop();
+      abortDrag.current = null;
+      rows.forEach(clearStyles);
+    };
+    const onMove = (ev) => {
+      if (ev.pointerId === pointerId) y = ev.clientY;
+    };
+    const onCancel = (ev) => {
+      if (ev.pointerId === pointerId) abort();
+    };
+    const onUp = (ev) => {
+      if (ev.pointerId !== pointerId) return;
+      stop();
+      y = ev.clientY;
+      place();
+      const target = rows[projected];
+      const settle = target.offsetTop - el.offsetTop + (projected > index ? target.offsetHeight - el.offsetHeight : 0);
       el.style.transition = "transform 300ms var(--ease-tidal), filter 300ms var(--ease-tidal)";
       el.style.transform = settle ? `translateY(${settle}px)` : "";
       el.style.filter = "";
-      setTimeout(() => {
-        drag.current = null;
-        setDraggingId(null);
-        if (d.projected === d.index) {
-          itemEls.current.forEach(clearStyles);
-        } else {
-          const next = tasks.slice();
-          const moved = next.splice(d.index, 1)[0];
-          next.splice(d.projected, 0, moved);
-          skipFlip.current = true;
-          onReorder(next, d.id);
+      settling = setTimeout(() => {
+        if (projected === index) {
+          abort();
+          return;
         }
+        abortDrag.current = null;
+        const next = latestTasks.current.slice();
+        const moved = next.splice(index, 1)[0];
+        next.splice(projected, 0, moved);
+        skipFlip.current = true;
+        onReorder(next, id);
       }, reduced() ? 0 : 310);
     };
+    abortDrag.current = abort;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    frame = requestAnimationFrame(tick);
   };
-  return /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap } }, tasks.map((t, i) => /* @__PURE__ */ React.createElement(
+  return /* @__PURE__ */ React.createElement("div", { ref: listEl, style: { display: "flex", flexDirection: "column", gap, position: "relative" } }, tasks.map((t, i) => /* @__PURE__ */ React.createElement(
     "div",
     {
       key: t.id,
       ref: setRef(t.id),
-      onPointerDown: (e) => onPointerDown(e, i, t.id),
       title: t.blocked ? "blocked \u2014 the slot skips this row until its children finish" : void 0,
       style: {
-        touchAction: onReorder ? "none" : void 0,
-        cursor: onReorder ? draggingId === t.id ? "grabbing" : "grab" : void 0,
         userSelect: "none",
         position: "relative",
         // derived-blocked rows hold their queue position (the slot skips
@@ -398,7 +429,7 @@ function TpQueueList({ tasks, onReorder, onFront, headId }) {
         opacity: t.blocked ? 0.55 : void 0
       }
     },
-    /* @__PURE__ */ React.createElement(QueueItem, { position: i + 1, task: t, skipped: t.skipped, skipReason: t.skipReason, heldReason: t.heldReason, frontInserted: t.frontInserted, flash: t.flash, isHead: t.id === headId, draggable: !!onReorder, onFront: onFront ? () => onFront(t.id) : void 0 })
+    /* @__PURE__ */ React.createElement(QueueItem, { position: i + 1, task: t, skipped: t.skipped, skipReason: t.skipReason, heldReason: t.heldReason, frontInserted: t.frontInserted, flash: t.flash, isHead: t.id === headId, draggable: !!onReorder, onHandlePointerDown: (e) => onHandleDown(e, i, t.id), onFront: onFront ? () => onFront(t.id) : void 0 })
   )));
 }
 function FailureRow({ label, line, meta }) {
@@ -5786,7 +5817,7 @@ function App() {
   }, []);
   const onTranslateProp = translationEnabled ? translateTarget : void 0;
   const tabOrder = tabs.map((x) => x.key);
-  const pointerDown = React.useRef(false);
+  const pointersDown = React.useRef(/* @__PURE__ */ new Set());
   const tabRef = React.useRef(tab);
   tabRef.current = tab;
   React.useEffect(() => {
@@ -5870,17 +5901,17 @@ function App() {
   };
   React.useEffect(() => {
     refreshFull();
-    const dn = () => {
-      pointerDown.current = true;
+    const dn = (e) => {
+      pointersDown.current.add(e.pointerId);
     };
-    const up = () => {
-      pointerDown.current = false;
+    const up = (e) => {
+      pointersDown.current.delete(e.pointerId);
     };
     window.addEventListener("pointerdown", dn);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
     const iv = setInterval(() => {
-      if (pointerDown.current || tabRef.current === "triage") return;
+      if (pointersDown.current.size > 0 || tabRef.current === "triage") return;
       refreshFull();
     }, 15e3);
     return () => {

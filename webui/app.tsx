@@ -1463,7 +1463,7 @@ function App() {
   const onTranslateProp = translationEnabled ? translateTarget : undefined;
 
   const tabOrder = tabs.map((x) => x.key);
-  const pointerDown = React.useRef(false);
+  const pointersDown = React.useRef(new Set<number>());
   const tabRef = React.useRef(tab);
   tabRef.current = tab;
 
@@ -1564,15 +1564,16 @@ function App() {
 
   React.useEffect(() => {
     refreshFull();
-    const dn = () => { pointerDown.current = true; };
-    const up = () => { pointerDown.current = false; };
+    // 1本ずつ数える —— ほかの指が離れても、ドラッグしている指はまだ触れている
+    const dn = (e: PointerEvent) => { pointersDown.current.add(e.pointerId); };
+    const up = (e: PointerEvent) => { pointersDown.current.delete(e.pointerId); };
     window.addEventListener('pointerdown', dn);
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', up);
     // background refresh — never mid-drag, and not over an in-flight triage:
     // the questions are a morning snapshot and must not shift under the flow
     const iv = setInterval(() => {
-      if (pointerDown.current || tabRef.current === 'triage') return;
+      if (pointersDown.current.size > 0 || tabRef.current === 'triage') return;
       refreshFull();
     }, 15000);
     return () => {

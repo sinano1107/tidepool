@@ -16,16 +16,6 @@ type QueueScreenTask = NonNullable<import('../design-system/components/board/Que
   frontInserted?: boolean;
   flash?: boolean;
 };
-interface QueueScreenDrag {
-  id: string;
-  index: number;
-  projected: number;
-  startY: number;
-  /** 引く行の高さ + gap —— 他の行が空けるずれ。 */
-  shift: number;
-  /** 押した時点の各行の上端と高さ(tasks の順)。skipped の行は2段以上で高さが違うので、行き先は行数でなく位置で決める。 */
-  rects: { top: number; height: number }[];
-}
 interface TpQueueListProps {
   tasks: QueueScreenTask[];
   /** 省略時は並べ替え不能(triage のプレビューがこの形で使う)。 */
@@ -33,6 +23,10 @@ interface TpQueueListProps {
   onFront?: (id: string) => void;
   headId?: string | null;
 }
+
+/** 自動スクロールの端の帯(px)と、帯の端での速さ(px/秒)。 */
+const AUTO_SCROLL_EDGE = 60;
+const AUTO_SCROLL_SPEED = 900;
 
 // Reorderable queue list — pointer-driven drag & drop with tidal FLIP animations.
 // Reused by QueueScreen and the triage queue-check step.
@@ -42,8 +36,11 @@ function TpQueueList({ tasks, onReorder, onFront, headId }: TpQueueListProps) {
   const itemEls = React.useRef(new Map<string, HTMLDivElement>());
   const lastTops = React.useRef(new Map<string, number>());
   const skipFlip = React.useRef(false);
-  const drag = React.useRef<QueueScreenDrag | null>(null);
-  const [draggingId, setDraggingId] = React.useState<string | null>(null);
+  const listEl = React.useRef<HTMLDivElement>(null);
+  const latestTasks = React.useRef(tasks);
+  latestTasks.current = tasks;
+  // 掴んでから確定するまでだけ在る。元の位置に戻し、リスナと自動スクロールを止め、何も送らない。
+  const abortDrag = React.useRef<(() => void) | null>(null);
   const orderKey = tasks.map((t) => t.id).join('|');
   const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -55,7 +52,7 @@ function TpQueueList({ tasks, onReorder, onFront, headId }: TpQueueListProps) {
     const tops = new Map<string, number>();
     tasks.forEach((t) => {
       const el = itemEls.current.get(t.id);
-      if (el) tops.set(t.id, el.getBoundingClientRect().top);
+      if (el) tops.set(t.id, el.offsetTop); // スクロールに依らない位置 —— 並びの変化だけを動かす
     });
     if (skipFlip.current) {
       // visuals already match final order (drag transforms) — clear silently
@@ -78,90 +75,120 @@ function TpQueueList({ tasks, onReorder, onFront, headId }: TpQueueListProps) {
       });
     }
     lastTops.current = tops;
+    // 並びか顔ぶれが変わる前と、画面から外れるときに走る
+    return () => abortDrag.current?.();
   }, [orderKey]);
 
-  const applyShifts = (d: QueueScreenDrag) => {
-    tasks.forEach((t, j) => {
-      if (j === d.index) return;
-      const el = itemEls.current.get(t.id);
-      if (!el) return;
-      const off = j > d.index && j <= d.projected ? -d.shift : j < d.index && j >= d.projected ? d.shift : 0;
-      el.style.transition = 'transform 260ms var(--ease-tidal)';
-      el.style.transform = off ? `translateY(${off}px)` : '';
-    });
-  };
-
-  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>, index: number, id: string) => {
-    if (!onReorder || (e.target as Element).closest('button') || e.button > 0 || drag.current) return;
+  const onHandleDown = (e: React.PointerEvent, index: number, id: string) => {
+    const list = listEl.current;
     const el = itemEls.current.get(id);
-    if (!el) return;
+    const scroller = list?.closest('.tp-scroll');
+    if (!onReorder || e.button > 0 || abortDrag.current || !list || !el || !scroller) return;
     e.preventDefault();
-    const rects = tasks.map((t) => {
-      const r = itemEls.current.get(t.id)!.getBoundingClientRect();
-      return { top: r.top, height: r.height };
-    });
-    const d = { id, index, projected: index, startY: e.clientY, shift: rects[index]!.height + gap, rects };
-    drag.current = d;
-    setDraggingId(id);
+    const { pointerId, clientY: startY } = e;
+    const rows = tasks.map((t) => itemEls.current.get(t.id)!);
+    // 引く行が transform 無しで在る画面上の位置。毎回読むので、ドラッグ中のスクロールも行の高さの変化も入る
+    const layoutTop = () => list.getBoundingClientRect().top + el.offsetTop;
+    const grabbedAt = startY - layoutTop();
+    // 下のタブバーに隠れる帯は <main> の下の余白が空けている —— 見えている下端はその上
+    const hiddenBelow = Number.parseFloat(getComputedStyle(scroller).paddingBottom);
+    let y = startY;
+    let projected = index;
+    let frame = 0;
+    let lastTick = performance.now();
+    let settling: ReturnType<typeof setTimeout> | undefined;
+
     el.style.zIndex = '5';
     el.style.transition = 'none';
     el.style.filter = 'drop-shadow(0 6px 14px rgba(23,33,30,0.22))';
     // rows sliding under the cursor mid-drag must not take hover
-    itemEls.current.forEach((other, oid) => { if (oid !== id) other.style.pointerEvents = 'none'; });
+    rows.forEach((row) => { if (row !== el) row.style.pointerEvents = 'none'; });
 
-    const onMove = (ev: PointerEvent) => {
-      const dy = ev.clientY - d.startY;
+    const place = () => {
+      const dy = y - grabbedAt - layoutTop();
       el.style.transform = `translateY(${dy}px) scale(1.02)`;
-      // 引く行の進む側の縁が越えた行の中点の数だけ動く(等しい高さなら、従来の半行で1つ動く閾値と同じ)
-      const self = d.rects[d.index]!;
-      const mid = (r: { top: number; height: number }) => r.top + r.height / 2;
-      const p = dy >= 0
-        ? d.index + d.rects.filter((r, j) => j > d.index && mid(r) < self.top + self.height + dy).length
-        : d.index - d.rects.filter((r, j) => j < d.index && mid(r) > self.top + dy).length;
-      if (p !== d.projected) { d.projected = p; applyShifts(d); }
+      // 引く行の進む側の縁が越えた行の中点の数だけ動く。skipped の行は2段以上で高さが違うので、行数でなく位置で決める
+      const edge = el.offsetTop + dy + (dy >= 0 ? el.offsetHeight : 0);
+      const mid = (row: HTMLElement) => row.offsetTop + row.offsetHeight / 2;
+      projected = dy >= 0
+        ? index + rows.filter((row, j) => j > index && mid(row) < edge).length
+        : index - rows.filter((row, j) => j < index && mid(row) > edge).length;
+      const shift = el.offsetHeight + gap;
+      rows.forEach((row, j) => {
+        if (j === index) return;
+        const off = j > index && j <= projected ? -shift : j < index && j >= projected ? shift : 0;
+        row.style.transition = 'transform 260ms var(--ease-tidal)';
+        row.style.transform = off ? `translateY(${off}px)` : '';
+      });
     };
-    const onUp = () => {
+
+    const tick = (now: number) => {
+      const view = scroller.getBoundingClientRect();
+      const bottom = view.bottom - hiddenBelow;
+      // 引く行の transform で伸びたページでなく、queue の箱の端まで。箱は transform では伸びない
+      const queue = list.getBoundingClientRect();
+      // 端の帯の中で掴んだだけでは動かさない —— 掴んだ位置より端へ寄ってから
+      const down = y - Math.max(bottom - AUTO_SCROLL_EDGE, startY);
+      const up = Math.min(view.top + AUTO_SCROLL_EDGE, startY) - y;
+      const step = (depth: number) => Math.ceil(Math.min(depth / AUTO_SCROLL_EDGE, 1) * AUTO_SCROLL_SPEED * (now - lastTick) / 1000);
+      if (down > 0 && queue.bottom > bottom) scroller.scrollTop += Math.min(step(down), Math.ceil(queue.bottom - bottom));
+      if (up > 0 && queue.top < view.top) scroller.scrollTop -= Math.min(step(up), Math.ceil(view.top - queue.top));
+      lastTick = now;
+      place();
+      frame = requestAnimationFrame(tick);
+    };
+
+    const stop = () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(settling);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+    };
+    const abort = () => {
+      stop();
+      abortDrag.current = null;
+      rows.forEach(clearStyles);
+    };
+    const onMove = (ev: PointerEvent) => { if (ev.pointerId === pointerId) y = ev.clientY; };
+    const onCancel = (ev: PointerEvent) => { if (ev.pointerId === pointerId) abort(); };
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      stop();
+      y = ev.clientY;
+      place();
       // 落ちる位置の行が空けた場所へ —— 下へは、その行の下端に引く行の下端を揃える
-      const self = d.rects[d.index]!;
-      const target = d.rects[d.projected]!;
-      const settle = d.projected > d.index ? target.top + target.height - self.height - self.top : target.top - self.top;
+      const target = rows[projected]!;
+      const settle = target.offsetTop - el.offsetTop + (projected > index ? target.offsetHeight - el.offsetHeight : 0);
       el.style.transition = 'transform 300ms var(--ease-tidal), filter 300ms var(--ease-tidal)';
       el.style.transform = settle ? `translateY(${settle}px)` : '';
       el.style.filter = '';
-      setTimeout(() => {
-        drag.current = null;
-        setDraggingId(null);
-        if (d.projected === d.index) {
-          itemEls.current.forEach(clearStyles);
-        } else {
-          const next = tasks.slice();
-          // d.index は tasks の実在位置なので splice は必ず1件返す
-          const moved = next.splice(d.index, 1)[0]!;
-          next.splice(d.projected, 0, moved);
-          skipFlip.current = true;
-          onReorder(next, d.id);
-        }
+      settling = setTimeout(() => {
+        if (projected === index) { abort(); return; }
+        abortDrag.current = null;
+        const next = latestTasks.current.slice();
+        // index は tasks の実在位置なので splice は必ず1件返す
+        const moved = next.splice(index, 1)[0]!;
+        next.splice(projected, 0, moved);
+        skipFlip.current = true;
+        onReorder(next, id);
       }, reduced() ? 0 : 310);
     };
+    abortDrag.current = abort;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    frame = requestAnimationFrame(tick);
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap }}>
+    <div ref={listEl} style={{ display: 'flex', flexDirection: 'column', gap, position: 'relative' }}>
       {tasks.map((t, i) => (
         <div
           key={t.id}
           ref={setRef(t.id)}
-          onPointerDown={(e) => onPointerDown(e, i, t.id)}
           title={t.blocked ? 'blocked — the slot skips this row until its children finish' : undefined}
           style={{
-            touchAction: onReorder ? 'none' : undefined,
-            cursor: onReorder ? (draggingId === t.id ? 'grabbing' : 'grab') : undefined,
             userSelect: 'none', position: 'relative',
             // derived-blocked rows hold their queue position (the slot skips
             // them until the children finish) — hiding them would let the
@@ -173,7 +200,7 @@ function TpQueueList({ tasks, onReorder, onFront, headId }: TpQueueListProps) {
              — every other row's button is pure reordering, color-coded distinctly so the two never look alike.
              isHead is an id match against the true queue head, not a position computation: the triage
              preview renders this same list without a headId, and a position match would crown its first row. */}
-          <QueueItem position={i + 1} task={t} skipped={t.skipped} skipReason={t.skipReason} heldReason={t.heldReason} frontInserted={t.frontInserted} flash={t.flash} isHead={t.id === headId} draggable={!!onReorder} onFront={onFront ? () => onFront(t.id) : undefined} />
+          <QueueItem position={i + 1} task={t} skipped={t.skipped} skipReason={t.skipReason} heldReason={t.heldReason} frontInserted={t.frontInserted} flash={t.flash} isHead={t.id === headId} draggable={!!onReorder} onHandlePointerDown={(e) => onHandleDown(e, i, t.id)} onFront={onFront ? () => onFront(t.id) : undefined} />
         </div>
       ))}
     </div>
