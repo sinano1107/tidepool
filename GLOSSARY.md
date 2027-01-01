@@ -275,7 +275,7 @@ workspace が宣言する、**review セッションが書き込み床を越え�
 
 ## Domain allowlist(ドメイン許可リスト)
 
-workspace が宣言する、**worker session のサンドボックスから外部へ到達してよいドメイン**の集合。許可リスト4本目で、データが床(egress の既定全閉)に触れる2つ目のフィールド(2026-08-13 の grilling、issue #309 / ADR 0072)。既定は全閉 — フィールド不在の workspace の worker は外部へ一切出られず、依存はホスト側の事前配置か、代理 MCP の tool(Proxied server 参照)で賄う。代理は盤面が繋ぐのでこのリストを通らず、運営者が第三者のサーバだけが同じ受容を workspace 側に要する(ADR 0327)。
+workspace が宣言する、**worker session のサンドボックスから外部へ到達してよいドメイン**の集合。許可リスト4本目で、データが床(egress の既定全閉)に触れる2つ目のフィールド(2026-08-13 の grilling、issue #309 / ADR 0072)。既定は全閉 — フィールド不在の workspace の worker は外部へ一切出られず、依存はホスト側の事前配置か、代理 MCP の tool(Proxied server 参照)で賄う。代理は盤面が繋ぐのでこのリストを通らず、運営者が第三者のサーバだけが同じ受容を workspace 側に要する(ADR 0327)。盤面の sandbox から出る通信も、このリストに従う(ADR 0556)。
 
 ドメインを開けることは、その workspace の内容と注入される盤面文脈を**そのドメインの運営者へ持ち出せる経路を開けること**でもある。この取引の受容の単位は workspace、判断の瞬間は registry 編集時 — private / 機微な workspace は閉じたままが既定側である。統治は Review command allowlist と同型: 門は人間面の credential + 危険な値の明示確認、文法ガードが綴りを人間の読んだ範囲に閉じる。床は既定全閉の側にあり、このリストに常勝する deny の定数は無い — tailnet 名もふつうの値で、同じ取引に乗る(2026-09-21 の grilling、issue #793 / ADR 0139。それ以前は tailnet 遮断の定数が常勝していた)。文法がドメイン**名**だけを通し IP リテラルを拒むのは装飾ではない — 受容するのは「その運営者へ持ち出す」ことであり、IP は運営者を名指さないので、綴りが人間の受容した相手を固定しない。裸の全開放(`*`)は確認でも買えない — 姿勢の放棄はデータ値ではなくコード変更で表明する。
 
@@ -293,6 +293,18 @@ _Avoid_: 承認待ち(解く値の無い拒否も含む)、行の拒否(Row refu
 付与は Skill allowlist と同じく agent の宣言(やりたいこと)で、効くのは authority profile の外向きの上限と役の上限との交わりだけ(外向きの上限 参照)。単位は server × tool 名、`*` は無い — 上流が tool を増やしても面に出ない(Tool allowlist の「閉じたまま入ってくる」と同じ向き)。サーバ定義(名前・運営者・tool とその分類・単一 tenant か)は registry、名前 → URL と資格情報は盤面設定。tool の分類は人間が書く4値 `read` / `external_append` / `external_write` / `workspace_or_host_write` で、既定は最も強い値 — review の面に出るのは既定で前2つ、盤面設定で開けても `external_write` まで(Review の書き込み床を母屋の保存 tool で迂回させない。この最大はコードの定数 —— ADR 0450 / 0495)。任意コード実行型の tool は危険な値で、付与に明示の確認が要る(Review command allowlist と同じ門)。サーバは既定で**単一 tenant**(同時に1 task にしか渡さない)。届かない上流は資源の故障で、未設定は pickup の除外(question 無し)、失効 —— 届かないか、付与した tool を上流が並べない —— はサーバごとに1枚の確認型 question で、検査が通れば盤面が自分で閉じる(資格情報 参照、ADR 0116 の線)。
 
 _Avoid_: バイパス、ブリッジ(worker が直接届く形を連想させる)、外部 MCP(上流を指す語で、盤面が面に出す代理と区別する)
+
+## 盤面の sandbox(Board sandbox)
+
+盤面が自分で作る隔離。session の間ずっと続けて動くもの —— ブラウザと、worker が起こすプログラム —— を置く。対は worker の sandbox で、そちらは Harness が作り、コマンドごとに分かれる。届く範囲は、その session の worker の床を越えない。例外は unix socket を使えることで、その代わり worker の一時領域は見えない。最初に使う時に作られ、session が終わると中身ごと消える(2027-01-02 の grilling、issue #4860 / ADR 0556)。
+
+_Avoid_: 実行の場・走る場所(task の走る場所と紛れる)、sandbox(単独では worker の sandbox と区別できない)
+
+## ブラウザの verb(Browser verb)
+
+worker が盤面の sandbox の中のブラウザを操作する、盤面の verb の組。ページを開く・読む・押す・入力する・撮る、など。使えるかどうかは agent 定義が宣言し、既定は使えない。行き先は workspace の Domain allowlist に限られる。ページから来た文は信頼できない文として印が付く。ログイン状態は持たない(2027-01-02 の grilling、issue #4860 / ADR 0556)。
+
+_Avoid_: computer use(画面を画像で見て座標で操作する、別の道具)
 
 ## GitHub verb(GitHub の verb)
 
