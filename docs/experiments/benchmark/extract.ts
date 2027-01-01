@@ -479,6 +479,7 @@ const SECTION_OF_USE = {
   completion_draft: "human_surface",
   issue_inspection: "human_surface",
   translation: "human_surface",
+  conversation_text: "human_surface",
   cli_auth_probe: "observation",
   model_probe: "observation",
   nested_discovery_probe: "observation",

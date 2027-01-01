@@ -98,6 +98,14 @@ function LeaveCiRedCheckbox({ checked, onChange }: { checked: boolean; onChange:
   return <Checkbox label="leave CI red — the board does not rerun or repair this task's PR when its CI is red" checked={checked} onChange={() => onChange(!checked)} />;
 }
 
+/** effort の欄。選択肢は述語が model ごとに絞る: 「無い」(null)は effort を捨てる id にだけ出て、そのとき5値は出ない(ADR 0218 決定5)。
+ *  拒まれる値でも、いま持っている値は残す: 外すと select が別の値を表示する。保存は扉が書くべき値を名指して拒む。 */
+function TpEffortSelect({ provider, model, value, onChange }: { provider: string; model: string; value: string | null; onChange: (effort: string | null) => void }) {
+  const { Select } = window.TidepoolDesignSystem_8a0ead;
+  const options = [null, ...TidepoolRules.EFFORT_LEVELS].filter((effort) => effort === value || !TidepoolRules.whyInvalidEffort(provider, model, effort));
+  return <Select label="Effort" options={options.map((effort) => effort ?? { value: '', label: 'no effort' })} value={value ?? ''} onChange={(e) => onChange(e.target.value || null)} />;
+}
+
 /** Interview の対象1つ(POST /api/tasks の `interview_targets` の要素)。effort の null は「無い」(ADR 0218 決定5)。段は Interview の tier(ADR 0273 決定6)。 */
 interface InterviewTargetDraft { provider: string; model: string; effort: string | null }
 
@@ -117,8 +125,7 @@ function InterviewTargetsField({ value, onChange, providers }: {
         <div key={i} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: 8, alignItems: 'end' }}>
           <Select label="Provider" options={providers} value={t.provider} onChange={(e) => update(i, { provider: e.target.value })} />
           <Input label="Model" mono value={t.model} onChange={(e) => update(i, { model: e.target.value })} placeholder="concrete model id — e.g. claude-opus-5-5" />
-          <Select label="Effort" options={[null, ...TidepoolRules.EFFORT_LEVELS].filter((effort) => effort === t.effort || !TidepoolRules.whyInvalidEffort(t.provider, t.model, effort)).map((effort) => effort ?? { value: '', label: 'no effort' })}
-            value={t.effort ?? ''} onChange={(e) => update(i, { effort: e.target.value || null })} />
+          <TpEffortSelect provider={t.provider} model={t.model} value={t.effort} onChange={(effort) => update(i, { effort })} />
           <Button variant="ghost" size="sm" onClick={() => onChange(value.filter((_, j) => j !== i))} aria-label={`remove target ${i + 1}`}>Remove</Button>
         </div>
       ))}

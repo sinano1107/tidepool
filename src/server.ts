@@ -26,6 +26,7 @@ import {
   HUMAN_SURFACE_PROBE_PATH,
   quarantineContainment,
 } from "./containment.js";
+import { type ConversationTextClient, createConversationTexts } from "./conversation-texts.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
@@ -325,6 +326,8 @@ export interface ServerOptions {
   /** The display-time translation seam (issue #47 / ADR 0015). Absent →
    *  POST /api/translate reports the LLM as unreachable. */
   translationClient?: TranslationClient;
+  /** The seam that words a session's records for a conversation (ADR 0552 決定4). Absent → conversations show the records as written. */
+  conversationTextClient?: ConversationTextClient;
   /** The allocation review's Board call seam (ADR 0111 決定4 / ADR 0172): only
    *  the poll's sweep fires it. Absent → no allocation annotation is written. */
   allocationClient?: AllocationClient;
@@ -373,6 +376,7 @@ export type BoardCallers = Pick<
   ServerOptions,
   | "draftClient"
   | "translationClient"
+  | "conversationTextClient"
   | "allocationClient"
   | "attributionClient"
   | "behaviorDraftClient"
@@ -544,6 +548,8 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   app.use(auth.require);
   // credential の**後**に置く: 無認証リクエストは 415 ではなく 401 で落ちる
   app.use(auth.requireJsonContentType);
+  const conversationTexts = options.conversationTextClient &&
+    createConversationTexts({ db, clock: options.clock, workspace: options.workspace, resolveWorkspace: options.resolveWorkspace, client: options.conversationTextClient });
   // exit の観測・分類は時限の設定によらず watchdog が受ける(ADR 0309)。
   let watchdog: Watchdog | undefined;
   const sessionTeardown: TeardownDeps = {
@@ -574,7 +580,12 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     onRecordContainerFailed,
     onPickupStopped: (taskId, sessionId, payload) => onPickupStopped(taskId, sessionId, payload),
     // ADR 0145: watchdog は worker の後に組まれるので、遅延で引く。exit は pickup の後でしか来ず pickup は組み上がった後に始まる —— 無ければ束の書く step を黙って落とさず投げる
-    onWorkerExited: (taskId, exit, facts) => watchdog!.onWorkerExited(taskId, exit, facts),
+    onWorkerExited: (taskId, exit, facts) =>
+      watchdog!.onWorkerExited(taskId, exit, {
+        ...facts,
+        // ADR 0552 決定4: session の記録が exit まで書き終わってから始め、待たない
+        writes: [...facts.writes, () => conversationTexts?.sessionEnded(facts.workerSpawnedEventId, taskId)],
+      }),
     onSessionCloseStep: (taskId, spawnId, step) => runTeardownSteps(sessionTeardown, taskId, ...sessionCloseSteps(spawnId, [step])),
     transcripts: options.transcripts,
   });
@@ -969,6 +980,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       hostSkills: options.hostSkills && (() => options.hostSkills!(boardCalls.call)),
       githubTokenFile: options.githubTokenFile,
       translationClient: options.translationClient,
+      conversationTexts,
       handOver,
     }),
   );

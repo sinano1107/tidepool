@@ -353,6 +353,7 @@ steps() {
     -e 's/^vm\([^)]*\) systemd-run .*/board-start/' \
     -e 's/^curl GET [^ ]* \/pause.*/board-ready/' \
     -e 's/^curl POST [^ ]* \/settings\/display-language.*/display-language/' \
+    -e 's/^curl POST [^ ]* \/settings\/conversation-text .*"setting":null.*/no-conversation-text/' \
     -e 's/^curl POST [^ ]* \/settings\/execution.*/table-row/' \
     -e 's/^curl POST [^ ]* \/settings\/meta-review .*/period-days/' \
     -e 's/^curl GET [^ ]* \/settings\/meta-review\/status.*/meta-review-status/' \
@@ -434,6 +435,7 @@ token
 board-start
 board-ready
 display-language
+no-conversation-text
 spend-down
 position
 register Interview the standard tier

@@ -15,6 +15,7 @@ const SETTINGS: Record<string, { body: object; kind: EventKind }> = {
   "POST /settings/human-shares": { body: { provider: "anthropic", window: "session", kept: "awake" }, kind: "human_share_changed" },
   "POST /settings/provider-pace-offsets": { body: { provider: "anthropic", window: "week", offset: 3 }, kind: "pace_offset_changed" },
   "POST /settings/display-language": { body: { language: "English" }, kind: "display_language_changed" },
+  "POST /settings/conversation-text": { body: { setting: null }, kind: "conversation_text_setting_changed" },
   "POST /settings/execution": { body: { setting: "review_priority", value: "cost" }, kind: "execution_settings_changed" },
   "POST /settings/memory": { body: { injection_token_cap: 500 }, kind: "memory_settings_changed" },
   "POST /settings/meta-review": { body: { period_days: 3 }, kind: "meta_review_settings_changed" },
@@ -64,7 +65,7 @@ const NOT_SETTINGS: Record<string, string[]> = {
     "POST /settings/execution/halted-refires/:refire/:target/retry",
     "POST /settings/execution/halted-refires/:refire/:target/dismiss",
   ],
-  "model の答えを返すだけ": ["POST /tasks/draft", "POST /tasks/:id/complete/draft", "POST /translate"],
+  "model の答えを返すだけ": ["POST /tasks/draft", "POST /tasks/:id/complete/draft", "POST /translate", "POST /conversations/:id/texts"],
   "GitHub に書く": ["POST /issue-comments"],
   "表示済みの記録・異議・Triage の進み —— Triage による停止の始まりと終わりは session の行に残る": [
     "POST /triage/start",
