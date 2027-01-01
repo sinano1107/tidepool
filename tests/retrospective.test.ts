@@ -2545,13 +2545,14 @@ const defineBranch = (b: ReturnType<typeof memoryBoard>, path: string, text: str
   defineMemoryBranch(b.db, declared, { scope: null, path, text, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
 
 it.each(["claude-code", "codex"] as const)("%s: 帰責の当時版とboard_textは持ち主付き部分から読み、記憶の節は混ぜない(ADR 0314 / 0326)", async (harness) => {
-  const b = await definitionBoard({ harness });
+  const instructionFiles = "\n\n## Instruction files\n\nOnly an instruction maintainer may change them.";
+  const b = await definitionBoard({ harness, system: [...DECKHAND_RECORD, { part: "instruction_files", text: instructionFiles }] });
   const client = new FakeAttributionClient();
 
   await attributeObjections(b.db, { ...b.deps, attributionClient: client }, b.sessionId, () => at);
 
   expect(client.calls.map((c) => [c.input.agent_definition, c.input.board_text])).toEqual([
-    [DECKHAND_THEN, ["\n\n## Board doctrine\n\nStay on the board.", "\n\n## Rules of the road\n\nLog every decision."]],
+    [DECKHAND_THEN, ["\n\n## Board doctrine\n\nStay on the board.", "\n\n## Rules of the road\n\nLog every decision.", instructionFiles]],
   ]);
   expect(client.calls[0]!.input).not.toHaveProperty("workspace_instructions");
 });

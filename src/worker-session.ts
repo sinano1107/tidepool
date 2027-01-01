@@ -530,6 +530,7 @@ export class WorkerSessions implements WorkerAdapter {
       githubVerbs: github.verbs,
       proxied,
       allowedDomains: workspace.allowed_domains,
+      instructionPaths: workspace.instruction_paths,
       reviewAllowedCommands: harness.reviewAllowedCommands,
       memory,
       material,

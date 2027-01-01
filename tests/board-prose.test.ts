@@ -7,6 +7,7 @@ import { BOARD_TERMS, definitionsOf } from "../src/board-terms.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, type EventPayload, listEvents, type TaskDiffRecord } from "../src/events.js";
 import { fenced } from "../src/fence.js";
+import { INSTRUCTION_ROOT_PATHS } from "../src/instruction-files.js";
 import { type AuthorityProfile, loadRegistry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE } from "../src/registry.js";
 import { boardVerbsOf } from "../src/task-verbs.js";
 import {
@@ -1178,12 +1179,12 @@ it("文面は持ち主つきの部分の列で、組んだ節だけを順に持�
     material: { section: "## Routing meta-review material\n\nThree routes." },
   });
 
-  expect(parts.map((part) => part.part)).toEqual(["definition", "authority", "roster", "doctrine", "protocol", "memory", "meta_review_material"]);
+  expect(parts.map((part) => part.part)).toEqual(["definition", "authority", "roster", "doctrine", "protocol", "instruction_files", "memory", "meta_review_material"]);
   expect(parts[0]).toEqual({ part: "definition", text: "You are Deckhand.", builtin: false, registry_commit: registry.commit, definition_version: "0.3.1" });
   expect(parts[1]).toEqual({ part: "authority", text: "\n\n## Authority\n\nPrefer reversible actions.", source: "profile", profile: "standard" });
   expect(parts[2]!.text).toMatch(/^\n\n## Roster\n\n/);
   expect(parts[3]).toEqual({ part: "doctrine", text: "\n\n## Board doctrine\n\nStay on the board." });
-  expect(parts.slice(5)).toEqual([
+  expect(parts.slice(6)).toEqual([
     { part: "memory", text: "\n\n## Memory\n\nThe tide is high." },
     { part: "meta_review_material", text: "\n\n## Routing meta-review material\n\nThree routes." },
   ]);
@@ -1233,7 +1234,7 @@ it("self RCA の当時版は historical_definition の部分 —— protocol の
 
   const parts = boardProse(reviewInput(db, dirs, rca, spawn(db, rca, at)));
 
-  expect(parts.map((part) => part.part).slice(-2)).toEqual(["protocol", "historical_definition"]);
+  expect(parts.map((part) => part.part).slice(-3)).toEqual(["protocol", "instruction_files", "historical_definition"]);
   expect(parts.at(-1)!.text).toMatch(/^\n\n## Definition under review/);
   // RCA は registry の hash を読む手段を持たない(issue #1741)—— 記録した commit は証拠に出さない
   expect(parts.at(-1)!.text).not.toContain(loadRegistry(dirs.registryDir, "purely-local").commit.slice(0, 7));
@@ -1293,6 +1294,78 @@ it("spawn の記録に書く先の側の版で代えた指示があれば、代�
     '\n\nThe board gave you the text of ".claude/skills/guide", "AGENTS.md" from your own task branch as it was before the merge in your checkout began, because that merge left conflicts there.',
   );
   expect(notice(WORKER_SPAWNED)).toBeUndefined();
+});
+
+/** spawn の文面の指示の file の節(無ければ undefined)。 */
+const instructionFilesSection = (db: Db, dirs: BoardDirs, task: Task, override: Partial<Parameters<typeof boardProse>[0]> = {}) =>
+  boardProse({ ...reviewInput(db, dirs, task, spawn(db, task, new Date("2027-01-01T00:00:00.000Z"))), ...override }).find(({ part }) => part === "instruction_files")?.text;
+const INSTRUCTION_RULE = "Only an instruction maintainer may change them; a change any other agent makes does not go through without a human's approval.";
+
+it("保守役でない work と、分解できる review の spawn の文面は、指示の file の path・変えてよい者・保守役がいないこと・書けないことがある事実を述べる(ADR 0448 決定2・3)", async () => {
+  const db = openDb(":memory:");
+  const dirs = await boardDirs();
+  const readers = new Map(boardReaders(db, new Date("2027-01-01T00:00:00.000Z")));
+  const section = (writer: string) =>
+    "\n\n## Instruction files\n\nAgents read these files of this workspace as instructions:\n" +
+    "- at any depth: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md`, `.claude/skills/**`, `.agents/skills/**`, `.codex/skills/**`, `.claude/rules/**`, `.claude/commands/**`\n" +
+    "- at the repository root: `.tidepool/worker-instructions.yaml`, `.tidepool/skills/**`\n" +
+    "- every file a `CLAUDE.md` brings in with `@import`\n\n" +
+    `${INSTRUCTION_RULE} No agent in the registry is an instruction maintainer.\n\n` +
+    `The checkout of ${writer} that is not an instruction maintainer may refuse writes to these files, and no answer from a human makes them writable there.`;
+
+  expect(instructionFilesSection(db, dirs, readers.get("work")!)).toBe(section("a worker"));
+  expect(instructionFilesSection(db, dirs, readers.get("integration review")!)).toBe(section("an assignee"));
+});
+
+it("指示の file の節は、checkout に書く work と分解できる読み手にだけ出て、面接室の木と、書くことも分解もできない読み手には出ない(ADR 0438 決定1 / ADR 0448 決定8)", async () => {
+  const db = openDb(":memory:");
+  const dirs = await boardDirs();
+
+  const told = boardReaders(db, new Date("2027-01-01T00:00:00.000Z")).filter(([, task]) => instructionFilesSection(db, dirs, task) !== undefined);
+
+  expect(told.map(([reader]) => reader)).toEqual(["work", "conflict resolver", "integration review", "auditor rca", "stop rca", "review child", "independent audit"]);
+});
+
+it("指示の file の節は、workspace が宣言した instruction_paths を名指す(ADR 0448 決定2)", async () => {
+  const db = openDb(":memory:");
+  const work = new Map(boardReaders(db, new Date("2027-01-01T00:00:00.000Z"))).get("work")!;
+
+  expect(instructionFilesSection(db, await boardDirs(), work, { instructionPaths: ["docs/agents/**", "STYLE.md"] })).toContain("- declared by this workspace: `docs/agents/**`, `STYLE.md`\n");
+});
+
+it("指示の file の節は、Edit の deny と判定が読む集合の path をすべて名指す(ADR 0448 決定2)", async () => {
+  const db = openDb(":memory:");
+  const work = new Map(boardReaders(db, new Date("2027-01-01T00:00:00.000Z"))).get("work")!;
+  const section = instructionFilesSection(db, await boardDirs(), work)!;
+
+  expect(INSTRUCTION_ROOT_PATHS.filter((path) => !section.includes(`\`${path}\``) && !section.includes(`\`${path}/**\``))).toEqual([]);
+});
+
+it("指示の保守役が登録されていれば Roster に載らない名前も言い、保守役が走らせる work には変えてよいと伝えて、書けないことがあるとは言わない(ADR 0448 決定3)", async () => {
+  const db = openDb(":memory:");
+  const readers = new Map(boardReaders(db, new Date("2027-01-01T00:00:00.000Z")));
+  const dirs = { ...(await boardDirs()), registryDir: await makeRegistry({ "agents/kelp.md": "---\nversion: 0.1.0\nauthority: standard\ndescription: Keeps the guides\nprovider: anthropic\nskills: []\ninstruction_maintainer: true\n---\nYou are Kelp.\n" }) };
+  const kelp = loadRegistry(dirs.registryDir, "purely-local").agents.kelp!;
+  const named = `${INSTRUCTION_RULE} Instruction maintainers in the registry: "kelp".\n\n`;
+  const mayRefuse = (writer: string) => `${named}The checkout of ${writer} that is not an instruction maintainer may refuse writes`;
+  const review = readers.get("integration review")!;
+
+  expect(boardProse(reviewInput(db, dirs, review, spawn(db, review, new Date("2027-01-01T00:00:00.000Z")))).find(({ part }) => part === "roster")?.text ?? "").not.toContain("kelp");
+  expect(instructionFilesSection(db, dirs, review)).toContain(mayRefuse("an assignee"));
+  expect(instructionFilesSection(db, dirs, readers.get("work")!)).toContain(mayRefuse("a worker"));
+  expect(instructionFilesSection(db, dirs, readers.get("work")!, { definition: kelp })?.endsWith(`${named}You are an instruction maintainer, so you may change them.`)).toBe(true);
+  // 保守役のレビュアーは checkout に書かず、修理の割り当て先の事実を読む
+  expect(instructionFilesSection(db, dirs, review, { definition: kelp })).toContain(mayRefuse("an assignee"));
+});
+
+it("conflict の解き手の指示の file の節は、持たない escalate を名指さない(ADR 0438 決定1)", async () => {
+  const db = openDb(":memory:");
+  const resolver = new Map(boardReaders(db, new Date("2027-01-01T00:00:00.000Z"))).get("conflict resolver")!;
+
+  const section = instructionFilesSection(db, await boardDirs(), resolver);
+
+  expect(section).toContain(INSTRUCTION_RULE);
+  expect(section).not.toMatch(/escalat|question/i);
 });
 
 it("spawn は checkout に運んだ取り置きの ref と項目を注入し、古い記録しか無ければ注入しない(ADR 0481 決定6)", async () => {

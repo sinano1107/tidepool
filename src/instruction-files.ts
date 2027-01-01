@@ -13,6 +13,10 @@ const escaped = (text: string) => text.toUpperCase().replace(/[.*+?^${}()|[\]\\]
 export const WORKER_INSTRUCTIONS_PATH = ".tidepool/worker-instructions.yaml";
 export const TIDEPOOL_SKILLS_DIR = ".tidepool/skills";
 
+/** 集合の glob —— 深さを問わないものと、root だけのもの。spawn の Edit の deny と文面の節が同じここを読む。 */
+const ANY_DEPTH_GLOBS = [...INSTRUCTION_BASENAMES, ...INSTRUCTION_DIRS.map((dir) => `${dir}/**`)];
+const ROOT_GLOBS = [WORKER_INSTRUCTIONS_PATH, `${TIDEPOOL_SKILLS_DIR}/**`];
+
 /** 深さを問わない basename と、dir の下(dir 自身と、その祖先の tree でない entry を含む —— `diff-tree -r` は tree を行に出さないので、
  *  その名前で終わる行は tree でない entry)。大文字に畳んでから照らす(ADR 0362 の Status 追記: `ſ` → `S`、`ﬁ` → `FI` も畳まれる)。 */
 const INSTRUCTION_PATH = new RegExp(
@@ -92,12 +96,20 @@ function importsOf(body: string, from: string): string[] {
  *  shortcut: `@import` の先は名指さない(spawn の時点で辿る読みが要る)—— 門が拾う。早めに知らせる面で漏れが観測されたら足す。 */
 export function instructionFileEditDeny(workspacePath: string, declared: readonly string[]): string[] {
   return [
-    ...INSTRUCTION_BASENAMES.flatMap((name) => [`Edit(/${workspacePath}/${name})`, `Edit(/${workspacePath}/**/${name})`]),
-    ...INSTRUCTION_DIRS.flatMap((dir) => [`Edit(/${workspacePath}/${dir}/**)`, `Edit(/${workspacePath}/**/${dir}/**)`]),
-    `Edit(/${workspacePath}/${WORKER_INSTRUCTIONS_PATH})`,
-    `Edit(/${workspacePath}/${TIDEPOOL_SKILLS_DIR}/**)`,
-    ...declared.map((glob) => `Edit(/${workspacePath}/${glob})`),
+    ...ANY_DEPTH_GLOBS.flatMap((glob) => [`Edit(/${workspacePath}/${glob})`, `Edit(/${workspacePath}/**/${glob})`]),
+    ...[...ROOT_GLOBS, ...declared].map((glob) => `Edit(/${workspacePath}/${glob})`),
   ];
+}
+
+/** worker に事前に伝える、指示の file に当たる path の列(ADR 0448 決定2)。`@import` の先は辿らず、含むことだけを言う。 */
+export function instructionFilesText(declared: readonly string[]): string {
+  const code = (globs: readonly string[]) => globs.map((glob) => `\`${glob}\``).join(", ");
+  return [
+    `- at any depth: ${code(ANY_DEPTH_GLOBS)}`,
+    `- at the repository root: ${code(ROOT_GLOBS)}`,
+    ...(declared.length > 0 ? [`- declared by this workspace: ${code(declared)}`] : []),
+    "- every file a `CLAUDE.md` brings in with `@import`",
+  ].join("\n");
 }
 
 /** `instructionFileEditDeny` が名指す root の path(workspace が宣言した glob を除く)。checkout に無いものには CLI が
