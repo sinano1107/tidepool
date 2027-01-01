@@ -237,7 +237,7 @@ it("PR の作成に落ちても出元 repo へ push した根は記録を持ち�
 });
 
 // ADR 0399 決定5・6: 出元 repo の食い違いで止まった PR のある根にも「打ち切る」を出す(#3604 のコメント)
-it("出元 repo の食い違いで止まった PR のある根は「drop this work」で着地を終え、その後の下の子は閉じた根の子と同じく塞がれる(ADR 0265 決定6)", async () => {
+it("出元 repo の食い違いで止まった PR のある根は「drop this work」で打ち切られ、その後の下の子は閉じた根の子と同じく塞がれる(ADR 0265 決定6)", async () => {
   const { db, clock, github, landing, resolve, root } = await prOnReplacedFork("escalate");
   const child = attachUnsettledChild(db, clock, root.id);
   await landing.tick("outside_merge");

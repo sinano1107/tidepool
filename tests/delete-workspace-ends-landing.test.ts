@@ -192,6 +192,21 @@ it("盤面の外で閉じた PR の根は終える集合に入り、行は閉じ
   await expectLandingDoesNothing(c, [c.root, c.child, second]);
 });
 
+// ADR 0555 決定5: 人間がもう手放した着地は確認に出さない。記録は終える —— 終えないと、登録し直した名前で根として読まれる(ADR 0421 決定1)
+it("打ち切った根の下の done の子は、自分の PR を持つものだけが確認に名指され、削除はどれの着地も終える", async () => {
+  const c = await reefWithPrRootAndChild();
+  const own = await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.root.id, "second.txt");
+  tearDownRepair(c.db, c.clock, c.workspace, own);
+  recordPrOpenedOutsideConvergence(c.db, own, 2, c.clock.now(), { authority: { merge: "external" }, workspace: c.workspace });
+  registerPrPromotionFailureQuestion(c.db, c.root, "push rejected", c.clock.now());
+  await answerPromotion(c.db, c.clock, c.landing, c.workspace, promotionFailures(c.db, c.root.id)[0]!, "drop this work");
+
+  await expect(c.door(false)).rejects.toMatchObject({ landingEnds: [{ id: own.id, pr_number: 2 }] });
+  await c.door();
+
+  expect([c.root, c.child, own].map((task) => landingState(c.db, getTask(c.db, task.id)!))).toEqual(["dropped", "workspace_deleted", "workspace_deleted"]);
+});
+
 // 終える集合の端(purely-local の表): local 着地を執行した根、盤面のタスクブランチを持たない人間担当の work、Interview の受験者は終えない
 it("purely-local の名前で、local 着地を執行した根・タスクブランチを持たない人間担当の work・Interview の受験者は終える集合に入らず、local hold の根だけが入る", async () => {
   const c = await localReefWithQuestion();

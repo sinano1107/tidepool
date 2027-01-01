@@ -418,7 +418,7 @@ async function expectNothingReasked({ db, root, github, landing }: Awaited<Retur
   expect(rootPrOutcome(db, root.id)).toBeNull();
 }
 
-it("無人 merge キューで止まった PR のある根は「drop this work」で着地を終え、キューから外れ、収束も tick も問い直さない", async () => {
+it("無人 merge キューで止まった PR のある根は「drop this work」で打ち切られ、キューから外れ、収束も tick も問い直さない", async () => {
   const fixture = await reefWithPr("auto_if_ci_green");
   const { db, root, landing, move, answerFailure } = fixture;
   await move();

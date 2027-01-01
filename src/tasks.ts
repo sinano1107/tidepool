@@ -1403,20 +1403,30 @@ export function landingUnendedSql(rowRef: string): string {
           AND NOT ${localLandingExecutedSql(`${rowRef}.id`)})`;
 }
 
+/** 着地を待っている完了 task の SQL 述語: `landingUnendedSql` のうち、打ち切った根の下のもの(ADR 0555 決定5)を除く。自分の PR を持つ task は、上の根の
+ *  打ち切りに依らず自分で着地するので、祖先は PR を持つ task から上へたどらない。収束と削除の記録は除かずに `landingUnendedSql` を読む。 */
+export function awaitsLandingSql(rowRef: string): string {
+  return `(${landingUnendedSql(rowRef)}
+          AND NOT EXISTS (WITH RECURSIVE carriers(id) AS (
+              SELECT c.parent_id FROM tasks c WHERE c.id = ${rowRef}.id AND c.pr_number IS NULL
+              UNION SELECT c.parent_id FROM tasks c JOIN carriers ON c.id = carriers.id WHERE c.pr_number IS NULL)
+            SELECT 1 FROM carriers WHERE ${landingDroppedSql("carriers.id")}))`;
+}
+
 /** ADR 0421 決定1: 削除の扉が着地を終える task —— その名前(導出した workspace)で着地がまだ終わっていない完了 task(`landingUnendedSql`)。
  *  根かどうかは問わない —— 根だけ終えると、子孫が次の登録で根として読まれる。収束の候補と違い、local 着地の question が開いた根も入れる
- *  (終える側がその question を閉じる)。登録順。 */
-export function tasksLandingEndsOnDeletion(db: Db, name: string): Array<Pick<Task, "id" | "title" | "pr_number">> {
+ *  (終える側がその question を閉じる)。`awaited` なら着地を待っているもの(`awaitsLandingSql`)だけ —— 確認が人間に名指す一覧。登録順。 */
+export function tasksLandingEndsOnDeletion(db: Db, name: string, { awaited = false } = {}): Array<Pick<Task, "id" | "title" | "pr_number">> {
   return db
-    .prepare(`SELECT t.id, t.title, t.pr_number FROM tasks t WHERE ${landingUnendedSql("t")} AND ${derivedWorkspaceSql("t")} = ? ORDER BY t.rowid`)
+    .prepare(`SELECT t.id, t.title, t.pr_number FROM tasks t WHERE ${(awaited ? awaitsLandingSql : landingUnendedSql)("t")} AND ${derivedWorkspaceSql("t")} = ? ORDER BY t.rowid`)
     .all(name) as Array<Pick<Task, "id" | "title" | "pr_number">>;
 }
 
-/** ADR 0535 決定2: 未決着か、着地がまだ終わっていない(`landingUnendedSql`)task のある workspace の名前(導出したもの、null は既定への参照)。question は
+/** ADR 0535 決定2: 未決着か、着地を待っている(`awaitsLandingSql`)task のある workspace の名前(導出したもの、null は既定への参照)。question は
  *  数えない —— 盤面自身の question は workspace を持たず既定と読まれ、task の question はその task が数えられている。 */
 export function workspacesWithLiveTasks(db: Db): Array<string | null> {
   return db
-    .prepare(`SELECT DISTINCT ${derivedWorkspaceSql("t")} FROM tasks t WHERE (t.type <> 'question' AND ${unsettledSql("t.status")}) OR ${landingUnendedSql("t")}`)
+    .prepare(`SELECT DISTINCT ${derivedWorkspaceSql("t")} FROM tasks t WHERE (t.type <> 'question' AND ${unsettledSql("t.status")}) OR ${awaitsLandingSql("t")}`)
     .pluck()
     .all() as Array<string | null>;
 }
@@ -5056,7 +5066,7 @@ function assertDirectlyCancellableScope(db: Db, task: Task, blockingRootOf: Bloc
     throw new DomainError(
       withDefinitions(
       "only a human-authored task, a board-registered root other than a question, a conflict resolver, or a task stranded under a root whose PR " +
-        "was closed outside the board or whose landing a human ended can be directly cancelled — an agent-authored child (including an approved child), " +
+        "was closed outside the board or that a human dropped can be directly cancelled — an agent-authored child (including an approved child), " +
         "an Interview examinee, a board-named attached child, and a board-named question are out of scope.",
         "conflictResolver",
       ),

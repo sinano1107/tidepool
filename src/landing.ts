@@ -38,6 +38,7 @@ import { isSettled, unsettledSql } from "./task-status.js";
 import {
   ancestorsFromTop,
   ancestorsSql,
+  awaitsLandingSql,
   type BlockingRoot,
   type BlockingRootOf,
   cancelCiRepairByBoard,
@@ -1095,12 +1096,7 @@ export function mergeLeftToHuman(db: Db, root: Task, idle: boolean): boolean {
 /** 完了した task の成果がまだ着地していないか —— `landingState` の null は、着地を待つ task と、運ぶものが無いか親と一緒に着地して終わった
  *  task の両方なので、これで分ける。PR の決着(閉じたものも含む)を記録した根と、打ち切った根の下の task(ADR 0555 決定5)は待たない。 */
 export function yetToLand(db: Db, taskId: string): boolean {
-  // 自分の PR を持つ task は、上の根の打ち切りに依らず自分で着地する
-  for (let up = getTask(db, taskId)!; up.pr_number === null && up.parent_id !== null; ) {
-    up = getTask(db, up.parent_id)!;
-    if (landingDropped(db, up.id)) return false;
-  }
-  return rootPrOutcome(db, taskId) === null && db.prepare(`SELECT 1 FROM tasks t WHERE t.id = ? AND ${landingUnendedSql("t")}`).get(taskId) !== undefined;
+  return rootPrOutcome(db, taskId) === null && db.prepare(`SELECT 1 FROM tasks t WHERE t.id = ? AND ${awaitsLandingSql("t")}`).get(taskId) !== undefined;
 }
 
 /** 収束の根の候補の id を rowid の順(祖先が子孫より先)に返す —— SQL だけで、git は読まない。候補を SQL で先に絞り、

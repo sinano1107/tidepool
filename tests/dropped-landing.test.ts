@@ -4,13 +4,13 @@ import { latestEventOfTask } from "../src/events.js";
 import { questionAnnotations } from "../src/human-reads.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import { landingState, promotionAbandoned, registerPrPromotionFailureQuestion, writePrOutcome, yetToLand } from "../src/landing.js";
-import { completeTask, getTask, listBoard, pickupTask } from "../src/tasks.js";
+import { completeTask, getTask, pickupTask, workspacesWithLiveTasks } from "../src/tasks.js";
 import { sessionInTeardown } from "../src/teardown.js";
 import type { StopSession } from "../src/watchdog.js";
 import { auditorRcaOn, completeOnTaskBranch, decomposeTaskViaWorker, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, recordTaskBranchCreated, WORK_COMPLETION } from "./harness.js";
-import { askedPr, attachUnsettledChild, boardEvents, MINUTE, mergeBackResolverUnderRoot, openPromotionQuestions } from "./landing-fixture.js";
+import { askedPr, attachUnsettledChild, boardEvents, MINUTE, mergeBackResolverUnderRoot, openPromotionQuestions, recordPrOpenedOutsideConvergence } from "./landing-fixture.js";
 
-// ADR 0555 決定5: 昇格失敗の question の「打ち切る」。domain 層の釘(ADR 0107)—— 扉ごとの写像は drop-work-boundary.test.ts が言う。
+// ADR 0555 決定5: 昇格失敗の question の「打ち切る」。domain 層の釘(ADR 0107)—— 扉ごとの写像は drop-work-boundary.test.ts、開いた merge question の引退は landing-pr-repo.test.ts が言う。
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -36,22 +36,20 @@ function failed<S extends Scene>(c: S) {
   return { ...c, question, answer, stopped, status };
 }
 
-it("「打ち切る」は、根の下の未決着の task を登録者によらず cancel し、着地の question を閉じ、断った記録を根に刻む", async () => {
+it("「打ち切る」は、根の下の未決着の task を登録者によらず cancel し、断った記録を根に刻む", async () => {
   const { db, clock, root, question, answer, status } = failed(await askedPr("drop-cancels"));
   const human = attachUnsettledChild(db, clock, root.id);
   const [agent] = decomposeTaskViaWorker(db, human, { reason: "split", children: [{ title: "agent's child", purpose: "p", completion_criteria: "c" }] }, "deckhand", clock.now());
   const rca = auditorRcaOn(db, root, clock.now());
-  const merge = listBoard(db).find((q) => q.question_pending_merge_task_id === root.id && q.status === "todo")!;
 
   await answer(DROP);
 
   expect([human, agent!, rca].map(status)).toEqual(["cancelled", "cancelled", "cancelled"]);
   expect(latestEventOfTask(db, agent!.id, "task_cancelled")).toMatchObject({ actor_id: HUMAN_ACTOR_ID, payload: { origin_question_id: question.id } });
   expect(status(root)).toBe("done");
-  expect([status(merge), getTask(db, merge.id)!.question_answer]).toEqual(["done", null]);
   expect(landingState(db, getTask(db, root.id)!)).toBe("dropped");
   expect(boardEvents(db, root.id, "landing_declined")).toEqual([
-    { actor_id: HUMAN_ACTOR_ID, origin: "webui", payload: expect.objectContaining({ question_id: question.id, dropped: true, closed_question_ids: [merge.id] }) },
+    { actor_id: HUMAN_ACTOR_ID, origin: "webui", payload: expect.objectContaining({ question_id: question.id, dropped: true }) },
   ]);
   // 子が走らないことを知らせる盤面の行は出ない
   expect(boardEvents(db, root.id, "decision_logged").filter(({ actor_id }) => actor_id === BOARD_ACTOR_ID)).toEqual([]);
@@ -159,14 +157,17 @@ it.each([
   expect(landingState(db, getTask(db, root.id)!)).toBe(state);
 });
 
-it("打ち切った根の下の完了済みの task は、着地を待っているとは読まれない", async () => {
+it("打ち切った根の下の完了済みの task は、自分の PR を持たなければ、着地を待っているとは読まれない", async () => {
   const { db, clock, root, answer } = failed(await askedPr("drop-done-child"));
   const child = attachUnsettledChild(db, clock, root.id);
   pickupTask(db, child, "deckhand", clock.now());
   completeTask(db, getTask(db, child.id)!, WORK_COMPLETION, "deckhand", clock.now(), "worker");
-  expect(yetToLand(db, child.id)).toBe(true);
+  const waiting = () => ({ child: yetToLand(db, child.id), workspaces: workspacesWithLiveTasks(db).length });
+  expect(waiting()).toEqual({ child: true, workspaces: 1 });
 
   await answer(DROP);
+  expect(waiting()).toEqual({ child: false, workspaces: 0 });
 
-  expect(yetToLand(db, child.id)).toBe(false);
+  recordPrOpenedOutsideConvergence(db, getTask(db, child.id)!, 2, clock.now(), { authority: { merge: "external" } });
+  expect(waiting()).toEqual({ child: true, workspaces: 1 });
 });

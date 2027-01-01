@@ -45,7 +45,7 @@ function failingOnceArmed(db: Db, workspace: WorkspaceConfig, failure: Error): {
   };
 }
 
-/** A child under a root that blocks it: the root's PR was closed outside the board, or a human ended its landing. */
+/** A child under a root that blocks it: the root's PR was closed outside the board, or a human dropped it. */
 async function strandedChild(name: string, ended: boolean) {
   const { db, workspace, root, repairs } = await blockingRootTree(name, { closed: !ended });
   onTestFinished(() => void db.close());

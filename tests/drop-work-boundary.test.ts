@@ -18,9 +18,9 @@ it("WebUI の API は走っている task を kind・id・題で名指して拒�
   expect(refused.json).toMatchObject({ kind: "running_task", task_id: running.id, title: "late repair", error: expect.stringContaining("is running") });
   expect((await answer({ stop_approval: " " })).status).toBe(400);
 
-  const answered = await answer({ stop_approval: running.id, comment: "no longer wanted" });
+  const answered = await answer({ stop_approval: running.id });
   expect(answered.status).toBe(200);
-  expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toMatchObject({ taskId: running.id, humanStop: { reason: "no longer wanted" } });
+  expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toMatchObject({ taskId: running.id });
 });
 
 it("管理 MCP は同じ道具で、走っている task の id を言って拒み、停止承認を付けた答えで session を畳む", async () => {

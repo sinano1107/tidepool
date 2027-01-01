@@ -400,7 +400,7 @@ it("`external` の PR の question は、dial を引けない間は閉じず、�
   expect(asked(pr)).toEqual([]);
 });
 
-it("走査が GitHub を待つ間に着地を終えた `external` の根には、その読みが落ちても、もう問わない", async () => {
+it("走査が GitHub を待つ間に打ち切った `external` の根には、その読みが落ちても、もう問わない", async () => {
   const pr = await externalPr("root-failure-external-ended");
   pr.github.scriptStateReadFailure(1, BUG);
   await failForTenMinutes(pr, "outside_merge");
