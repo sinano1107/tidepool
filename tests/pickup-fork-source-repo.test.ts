@@ -182,7 +182,7 @@ it("別の repo で登録し直した名前で、旧い repo を記録した面�
   const root = registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", workspace: "reef", interview_targets: [{ provider: "anthropic", model: "claude-opus-5-6", effort: "high" }] }, clock.now(), ...HUMAN_WEBUI);
   openInterviewRoom(db, root, reef.admin.workspacesBaseDir, clock.now());
   const { place } = await pickUpInterviewRoot(db, root, reef.resolve("reef"));
-  finishTask(db, root, { completion_report: "done", tree_context: null }, "worker", clock.now(), "worker");
+  finishTask(db, root, { completion_report: "done" }, "worker", clock.now(), "worker");
   releaseWorkspace(db, place, getTask(db, root.id)!, clock.now());
   await reRegister(db, reef, { name: "reef", path: old.path, repo: other.repo }, () => git(old.path, "remote", "set-url", "origin", other.repo!));
   expect(recordOf(db, root).declared_repo).toBe(old.repo);

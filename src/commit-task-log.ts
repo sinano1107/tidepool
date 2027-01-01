@@ -1,5 +1,4 @@
 /** commit の id から、それを書いた task の作業記録を引く(ADR 0551 決定10)。commit には何も書かず、盤面の ref の書き込みの記録(ADR 0478)から導く。 */
-import { passedCompletionView } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import { listEvents, passedCompletionId, type RefWriteReason } from "./events.js";
@@ -67,7 +66,7 @@ function writtenBy(db: Db, taskId: string, commit: string): CommitTaskLog {
  *  報告の後に盤面が戻した指示の file(ADR 0466 決定9)を付ける。 */
 function taskLogRecords(db: Db, task: Task): LogRecord[] {
   const passed = passedCompletionId(db, task);
-  const { instruction_files_reverted_by_board } = passedCompletionView(task);
+  const { instruction_files_reverted_by_board } = task;
   return listEvents(db, task.id).flatMap(({ id, payload }): LogRecord[] => {
     switch (payload.kind) {
       case "fact_recorded":

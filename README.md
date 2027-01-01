@@ -10,7 +10,7 @@ Delegating to an AI agent today means staying in the room: it asks a question, a
 
 **Overnight.** The board runs each task in a sandboxed worker session. A choice inside the agent's authority is made on the spot and logged in one line. A choice outside it becomes a question on the board: the worker gives up its slot, and the board starts the next task. Finished work is read by a reviewer that cannot write; what it finds becomes a repair task.
 
-**Morning.** One notification: "3 questions, 4 conversations with new messages." You answer the questions, skim the *decision log*, and *object* to the lines you disagree with, saying which way to go. Then you decide the merges. Each objection becomes a repair task — nothing is rolled back.
+**Morning.** One notification: "3 questions, 4 conversations with new messages." You answer the questions, skim the *decision log*, and *object* to the decisions you disagree with, saying which way to go. Then you decide the merges. Each objection becomes a repair task — nothing is rolled back.
 
 **Over weeks.** Where an objection shows something an agent should learn, it becomes a memory candidate. A periodic *meta-review* reads the candidates and proposes concrete changes — a behaviour to keep, a change to which model runs which kind of work — and each proposal reaches you as a question to approve or reject.
 
@@ -21,7 +21,7 @@ Not every step here has the same mileage yet: see [Status](#status).
 - **Everything is a task.** Work, questions and reviews share one model, so an escalation is just a small task assigned to you that blocks its parent.
 - **Authority is declared first.** An authority profile says what the agent may decide alone, whom it may delegate to, how far it may reach outside the repository, and whether its merges need you. Escalating upward is never restricted — it is the safety valve.
 - **Questions are asynchronous.** A worker that reaches the edge of its authority registers a question and releases its slot. You answer later, from a phone if you like.
-- **Decisions are on record.** Every in-scope decision is one line in the decision log. Silence is approval; an objection becomes a repair task for the same agent. No rollback — fix forward.
+- **Decisions are on record.** Every in-scope decision is recorded in the decision log. Silence is approval; an objection becomes a repair task for the same agent. No rollback — fix forward.
 - **Review is read-only.** Reviewers never fix. Findings become repair tasks; proposed improvements arrive as concrete changes you approve.
 - **Workers are contained.** Each session runs in a sandbox, with only the tools its authority profile allows. What a worker may not do is refused by the machinery, not left to the model's good sense.
 - **Two MCP doors, never confused.** A worker session gets the bounded surface above. Your own interactive agent (Claude Code, say) can work the board through a separate management MCP — as your hand, so every action it takes is attributed to you, not to an agent.

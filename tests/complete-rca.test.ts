@@ -131,7 +131,7 @@ it("所見ごとに型つきの decision_logged が1行: 行為のある所見�
     "worker",
   );
 
-  expect(done).toMatchObject({ status: "done", completion_report: "Grouped the objections by root cause.", tree_context: null });
+  expect(done).toMatchObject({ status: "done", completion_report: "Grouped the objections by root cause." });
   expect(judgmentRows(db, auditor.id)).toEqual([
     {
       kind: "decision_logged",
@@ -162,7 +162,7 @@ it("同じ異議群の self と auditor の RCA(同じ agent 名)で self だけ
 
   expect(() => completeRca(db, auditor, { findings: [{ material: [entry], root_cause: CAUSE }] }, "auditor", at, "worker")).toThrow("without an act or no_act");
   const done = completeRca(db, auditor, { findings: [{ material: [entry], root_cause: CAUSE, no_act: true }] }, "auditor", at, "worker");
-  expect(done).toMatchObject({ status: "done", completion_report: null, tree_context: null });
+  expect(done).toMatchObject({ status: "done", completion_report: null });
   completeRca(db, self, { findings: [{ material: [entry], root_cause: CAUSE }] }, "auditor", at, "worker");
 
   expect(judgmentRows(db, auditor.id).map((row) => row.line)).toEqual([`no_act: entries ${entry} — ${CAUSE}`]);

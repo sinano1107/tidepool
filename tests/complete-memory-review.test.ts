@@ -129,7 +129,7 @@ it("注入された項目をそのまま left_as_is で渡しても、この ses
     { branch: "drafts/x", scope: "tidepool" },
     { branch: "notes", scope: "tidepool" },
   ]);
-  expect(done).toMatchObject({ status: "done", completion_report: "Kept the entry after review.", tree_context: null });
+  expect(done).toMatchObject({ status: "done", completion_report: "Kept the entry after review." });
   expect(judgmentRows(db, review.id).map((row) => row.judgment)).toEqual([{ kind: "memory", memory_entry: kept, value: "left_as_is" }]);
 });
 

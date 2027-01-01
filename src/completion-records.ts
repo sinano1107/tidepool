@@ -4,13 +4,6 @@ import type { TaskLog, TaskLogInput } from "./task-log.js";
 /** PR 本文の形の宣言(ADR 0453 決定5): 着地する根に本文を注入する skill の名指しか、直書きの text の、どちらか1つ。 */
 export type PrBodyDeclaration = { skill: string } | { text: string };
 
-/** 木の文脈の1欄。BRIDGE(#5682): 盤面が作業記録から描く —— `name` と `title` は記録の種類の名前と見出しで、人間の答えでは答える項目の名前。 */
-export interface TreeContextField {
-  name: string;
-  title: string;
-  text: string;
-}
-
 /** 人間が書く作業記録の入力と PR 本文(ADR 0551 帰結): 「完了」の欄と、答える項目ごとの本文(`answers`)。worker の `TaskLogInput` に当たる。どれが要るかは
  *  `checkHumanCompletion`。2つの扉が受ける `HumanCompletionInput`(src/human-verbs.ts)は、これに review の指名を足したもの。 */
 export interface HumanTaskLogInput {
@@ -26,11 +19,12 @@ export interface CompletionInput extends HumanTaskLogInput, TaskLogInput {
   completion_report?: string;
 }
 
-export interface CompletionRecords {
-  completion_report: string | null;
-  tree_context: TreeContextField[] | null;
-  /** work とレビューを完了した worker と、人間の作業記録(ADR 0551 決定1・帰結)。event に1件ずつ書き、task の行と承認 question には写さない。 */
-  task_log?: TaskLog;
+/** 出した完了: work とレビューを完了した worker と人間は作業記録(ADR 0551 決定1・帰結)で、event に1件ずつ書き、task の行と承認 question には写さない。
+ *  ほかの worker は完了報告。 */
+export type ReportedCompletion = { task_log: TaskLog; completion_report?: undefined } | { completion_report: string | null; task_log?: undefined };
+
+/** 完了が task の行と `task_completed` に残す欄。 */
+export interface CompletedFields {
   /** 着地する根が宣言された形で書いた PR の説明(ADR 0453 決定6)。 */
   pr_body?: string;
   /** PR 本文の形を渡された根が、着地する中身が無いので書かずに完了した —— worker が書く欄ではない。 */
@@ -43,35 +37,16 @@ export interface CompletionRecords {
   resolution_review?: true;
 }
 
-export function completionReportRecords(report: string | undefined): CompletionRecords {
-  return { completion_report: normalizeText(report ?? "") || null, tree_context: null };
-}
+export type CompletionRecords = ReportedCompletion & CompletedFields;
 
-/** ADR 0453 決定4: 保存した欄名だけで描く。agent の読み手はすべてこれを通る —— Exemplar の quote はこの描画の逐語部分文字列。 */
-function renderTreeContext(fields: TreeContextField[] | null): string | null {
-  return fields?.map(({ title, text }) => `## ${title}\n\n${text}`).join("\n\n") || null;
+export function completionReportRecords(report: string | undefined): { completion_report: string | null } {
+  return { completion_report: normalizeText(report ?? "") || null };
 }
 
 /** 報告の後に盤面が戻した指示の file(ADR 0466 決定9)—— 正本は `instruction_reverted` で、task が完了した側で task の行へ写す。 */
 export interface InstructionFilesReverted {
   commit: string;
   paths: string[];
-}
-
-/** task の行が持つ通した完了の記録(ADR 0466 決定6・9): 通した完了報告と木の文脈と、報告の後に盤面が戻した指示の file。 */
-export type PassedCompletion = Omit<CompletionRecords, "task_log" | "pr_body" | "pr_body_omitted" | "fork_source" | "recorded_tip" | "resolution_review"> & { instruction_files_reverted_by_board: InstructionFilesReverted | null };
-
-/** 通した完了の agent に届く形: 木の文脈は保存した欄名で描き、戻した指示の file は戻したときだけ載せる。 */
-export interface PassedCompletionView {
-  completion_report: string | null;
-  tree_context: string | null;
-  instruction_files_reverted_by_board?: InstructionFilesReverted;
-}
-
-/** ADR 0466 帰結: task の行の通した完了を、agent に届く面に描く描画 —— 戻した事実を報告に付けて運ぶ(決定9)。PR の本文とコメントはここを通らず、作業記録から組んで決定9 の節を自分で持つ(`src/pr-text.ts`、ADR 0466 Status 追記)。 */
-export function passedCompletionView(task: PassedCompletion): PassedCompletionView {
-  const reverted = task.instruction_files_reverted_by_board;
-  return { completion_report: task.completion_report, tree_context: renderTreeContext(task.tree_context), ...(reverted && { instruction_files_reverted_by_board: reverted }) };
 }
 
 /** 報告の後に盤面が戻した指示の file の節(ADR 0466 決定9)。 */

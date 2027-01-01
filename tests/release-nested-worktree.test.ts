@@ -129,7 +129,7 @@ function expectNestedKept(s: Session, before: string, paths: string[]) {
 it.each([
   ["未決着の受験者", examineeSession, () => false],
   ["Interview の root の完了", interviewSession, (s: Session) => {
-    finishTask(s.db, s.task, { completion_report: WORK_COMPLETION.completion.conclusion, tree_context: null }, "worker", NOW, "worker");
+    finishTask(s.db, s.task, { task_log: WORK_COMPLETION }, "worker", NOW, "worker");
     return true;
   }],
 ] as const)("%sの解放も入れ子の repo があれば task/<id> を動かさず、入れ子の worktree を取り置く", async (_, make, complete) => {

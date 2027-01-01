@@ -31,7 +31,7 @@ export function copiedOriginalLanguage(
   return languages.size === 1 ? [...languages][0]! : current;
 }
 
-/** ADR 0015 精密化(同日の追記): 人間が書いたものはペイロードで訳さない —— 書き手は記録の event の actor(完了報告と木の文脈は
+/** ADR 0015 精密化(同日の追記): 人間が書いたものはペイロードで訳さない —— 書き手は記録の event の actor(完了は
  *  完了を出した記録の主体、ADR 0466 決定1)。サーバの翻訳の拒否と WebUI の訳のスイッチが同じこれを読む。 */
 export const writtenByHuman = (actorId: string): boolean => actorId === HUMAN_ACTOR_ID;
 

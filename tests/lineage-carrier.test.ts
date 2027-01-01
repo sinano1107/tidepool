@@ -73,9 +73,8 @@ it("盤面が完了を通した work の修理子は、完了を出した agent 
   const { db, seed, decompose } = board();
   const work = seed({ type: "work", title: "implement" });
   markPickedUp(db, work.id, NOW, "kani");
-  const records = { completion_report: "implemented", tree_context: null };
-  reportCompletion(db, work, records, "kani", NOW, "worker");
-  completeReportedTask(db, work, records, BOARD_ACTOR_ID, NOW, "board");
+  reportCompletion(db, work, { task_log: WORK_COMPLETION }, "kani", NOW, "worker");
+  completeReportedTask(db, work, {}, BOARD_ACTOR_ID, NOW, "board");
   const review = listChildren(db, work.id).find((child) => child.type === "review")!;
   markPickedUp(db, review.id, NOW, "same");
 

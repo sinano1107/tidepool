@@ -5,7 +5,7 @@ import { BOARD_TERMS, definitionsOf } from "../src/board-terms.js";
 import type { Cause } from "../src/cause.js";
 import { type Db, openDb } from "../src/db.js";
 import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
-import { appendEvent, latestEventOfTask, listEvents, taskDecisionLog } from "../src/events.js";
+import { appendEvent, listEvents, taskDecisionLog } from "../src/events.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import { landingBlock, registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { completeMemoryReview, moveMemoryByMetaReview, recordKnowledge, repairReplace } from "../src/memory.js";
@@ -511,25 +511,6 @@ it("同一ログエントリへの2件目の異議は1件目を上書きせず�
   expect(auditorReview.purpose).toBe(
     'objections raised against decisions of "二重の異議":\n\n' + rcaPair + `\n\n${BOARD_TERMS.objection.definition}.`,
   );
-});
-
-it("完了報告が null の完了エントリへの異議には no outcome recorded を差し込む", async () => {
-  t = await bootTidepool();
-  const task = await registerWork(t, "完了報告なし", undefined, "human");
-  // 完了報告を書かずに終われるのは RCA と meta-review の verb だけ —— その記録の形を直に作る
-  finishTask(t.db, getTask(t.db, task.id)!, { completion_report: null, tree_context: null }, "human", t.clock.now(), "webui");
-  const completed = latestEventOfTask(t.db, task.id, "completion_reported")!;
-
-  await api(t.baseUrl, "POST", "/api/triage/objection", {
-    entry_id: completed.id,
-    comment: "完了報告を補う",
-  });
-  await handOver(t);
-
-  const repair = (await api(t.baseUrl, "GET", "/api/tasks")).json.find(
-    (entry: any) => entry.title === "repair: 完了報告なし",
-  );
-  expect(repair.purpose).toContain("> completion report: (no outcome recorded)");
 });
 
 it("元タスクの workspace が null なら修理タスクも null のままにする", async () => {
@@ -1138,7 +1119,7 @@ it.each([
     spawnedAs(db, review, "fugu", at);
     if (rowKind === "判断の行") row = logDecision(db, review, "fugu's call", "fugu", at, "worker");
     else {
-      finishTask(db, pickupTask(db, review, "fugu", at)!, { completion_report: "done", tree_context: null }, "fugu", at, "worker");
+      finishTask(db, pickupTask(db, review, "fugu", at)!, { completion_report: "done" }, "fugu", at, "worker");
       row = listEvents(db, review.id).find((event) => event.kind === "completion_reported")!.id;
     }
   }
@@ -1197,7 +1178,7 @@ it.each([
   let row: number;
   if (rowKind === "自由文の行") row = logDecision(db, objected, "auditor's call", "auditor", at, "worker");
   else if (rowKind === "完了の行") {
-    finishTask(db, pickupTask(db, objected, "auditor", at)!, { completion_report: "done", tree_context: null }, "auditor", at, "worker");
+    finishTask(db, pickupTask(db, objected, "auditor", at)!, { completion_report: "done" }, "auditor", at, "worker");
     row = listEvents(db, objected.id).find((event) => event.kind === "completion_reported")!.id;
   } else {
     completeRca(db, objected, rcaFindings(db, objected.id), "auditor", at, "worker");

@@ -39,7 +39,7 @@ it("review タスクの get_current_task に、親(レビュー対象)の histor
   try {
     const result: any = await reviewClient.callTool({ name: "get_current_task", arguments: {} });
     const payload = JSON.parse(result.content[0].text);
-    for (const field of ["completion_report", "tree_context"]) expect(payload.parent).not.toHaveProperty(field);
+    expect(payload.parent).not.toHaveProperty("completion_report");
     expect(payload.parent.history[0]).toEqual({
       id: expect.any(Number),
       decision: "kept the API surface small",

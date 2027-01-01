@@ -59,7 +59,7 @@ it("1回目は、引数が付いていても記録せず、メモを時刻順に
 
   const done = payload(await callOnce(task.id, WORK_COMPLETION));
   expect(done).toMatchObject({ id: task.id, status: "done", session_over: expect.any(String) });
-  expect((await taskOf(task.id)).completion_report).toBe(WORK_COMPLETION.completion.conclusion);
+  expect(await eventsOf(task.id)).toContainEqual(expect.objectContaining({ payload: { kind: "completion_reported", ...WORK_COMPLETION } }));
 });
 
 it("応答予算を超えるメモは next で読み終えられ、next の呼び出しは2回目に数えず何も記録しない", async () => {

@@ -5,13 +5,12 @@ import type { AgentView } from "../src/agent-create.js";
 import { markNamedPlace, readBelongingMark } from "../src/belonging-mark.js";
 import { resolveBoardPlaces } from "../src/board-home.js";
 import { openDb } from "../src/db.js";
-import { appendEvent } from "../src/events.js";
+import { appendEvent, latestEventOfTask } from "../src/events.js";
 import { recordInstructionTrust } from "../src/instruction-stop.js";
-import { getTask } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
 import { announcePublishedRepo, boardRefWriter, openHumanContentWorkbench, quarantineWorkspace, type WorkspaceConfig } from "../src/workspace.js";
 import { awaitWindow } from "./fakes.js";
-import { api, type BootOptions, boardAdvancesTaskBranch, bootClaudeOn, bootTidepool, bridgedTreeContext, callAsTask, checkoutOf, checkoutTaskBranch, commitSkill, commitWork, completeIntegrationReviews, defaultingTo, expectCompletionReclaimed, fakeRegistry, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, HUMAN_WEBUI, HUMAN_WORK_COMPLETION, makeLandingWorkspace, makeWorkspace, questions, queueWork, registerWork, runNow, SETUP_REF_WRITE, servedQuarantineQuestion, sessionId, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
+import { api, type BootOptions, boardAdvancesTaskBranch, bootClaudeOn, bootTidepool, callAsTask, checkoutOf, checkoutTaskBranch, commitSkill, commitWork, completeIntegrationReviews, defaultingTo, expectCompletionReclaimed, fakeRegistry, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, HUMAN_WEBUI, HUMAN_WORK_COMPLETION, makeLandingWorkspace, makeWorkspace, questions, queueWork, registerWork, runNow, SETUP_REF_WRITE, servedQuarantineQuestion, sessionId, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -106,7 +105,6 @@ it("approval carries the writer through a non-fast-forward merge back (ADR 0454)
   const parentTip = git(ws.path, "commit-tree", `${parentBase}^{tree}`, "-p", parentBase, "-m", "Record parent progress");
   boardRefWriter(t.db, ws, SETUP_REF_WRITE)(parentRef, parentTip, () => git(ws.path, "update-ref", parentRef, parentTip, parentBase));
   const report = "The guide and instruction change are ready.";
-  const context = bridgedTreeContext("Checked the guide against the task criteria.");
   expect((await callAsTask(t, child.id, "complete_task", workCompletion(report, "Checked the guide against the task criteria."))).isError ?? false).toBe(false);
   await t.clock.advance(HOUR);
   // 承認待ちの間は子は決着せず、親のブランチに CLAUDE.md の変更は無い
@@ -115,8 +113,8 @@ it("approval carries the writer through a non-fast-forward merge back (ADR 0454)
 
   const question = await stopOf(child.id);
   expect(question.question_instruction_stop.entries).toMatchObject([{ path: "CLAUDE.md", commit: writer }]);
-  // ADR 0457 決定2: 門が判じた fork 元(子の走行中に進んだ親のブランチの値)も、approve がそのまま書く記録に載る
-  expect(question.question_instruction_stop.completion_records).toEqual({ completion_report: report, tree_context: context, fork_source: parentTip });
+  // ADR 0457 決定2: 門が判じた fork 元(子の走行中に進んだ親のブランチの値)も、approve がそのまま書く記録に載る。作業記録は止めた時に書いてあるので載らない
+  expect(question.question_instruction_stop.completion_records).toEqual({ fork_source: parentTip });
   expect((await answer(question.id, ["approve"])).status).toBe(200);
 
   expect((await taskOf(child.id)).status).toBe("done");
@@ -130,7 +128,7 @@ it("approval carries the writer through a non-fast-forward merge back (ADR 0454)
   await t.stopServer();
   const db = openDb(resolveBoardPlaces({ TIDEPOOL_HOME: t.dir }).dbPath);
   try {
-    expect(getTask(db, child.id)).toMatchObject({ completion_report: report, tree_context: context });
+    expect(latestEventOfTask(db, child.id, "completion_reported")!.payload.completion).toMatchObject({ conclusion: report });
   } finally {
     db.close();
   }

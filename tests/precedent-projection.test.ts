@@ -204,11 +204,8 @@ it("session 単位の outcome は完了・exit・消費の正本への参照で�
   const episode = project();
 
   expect(episode.taskId).toBe("6b4c0b23-289e-4f9f-ade1-995fb27f3c0e");
-  expect(episode.completed).toEqual({
-    completionReport:
-      "Created notes.md with 3 bullets on tide pools; logged 3 decisions (2 identical); used 1 subagent and 1 advisor consult.",
-    treeContextPresent: true,
-  });
+  // 完了の中身ではなく、正本(completion_reported)への参照を持つ
+  expect(episode.completedEventId).toBe(9);
   expect(episode.exitCode).toBe(0);
   expect(episode.signal).toBeNull();
   // 消費そのものではなく、正本(worker_exited.usage)への参照を持つ
@@ -216,17 +213,13 @@ it("session 単位の outcome は完了・exit・消費の正本への参照で�
   expect(episode).not.toHaveProperty("usage");
 });
 
-it("完了の門が止めた session の Episode は窓の中の completion_reported を完了報告に持ち、exit の後に盤面が書く task_completed は読まない(ADR 0466 決定1・7)", () => {
+it("完了の門が止めた session の Episode は窓の中の completion_reported を完了に持ち、exit の後に盤面が書く task_completed は読まない(ADR 0466 決定1・7)", () => {
   const events = fixtureEvents();
   const reported = events.find((e) => e.kind === "completion_reported")!;
   const passed: EventRow = { ...reported, id: 1000, actor_id: "tidepool", origin: "board", kind: "task_completed", payload: { kind: "task_completed" } };
 
-  expect(project({ events: [...events, passed] }).completed).toEqual({
-    completionReport:
-      "Created notes.md with 3 bullets on tide pools; logged 3 decisions (2 identical); used 1 subagent and 1 advisor consult.",
-    treeContextPresent: true,
-  });
-  expect(project({ events: [...events.filter((e) => e !== reported), passed] }).completed).toBeNull();
+  expect(project({ events: [...events, passed] }).completedEventId).toBe(reported.id);
+  expect(project({ events: [...events.filter((e) => e !== reported), passed] }).completedEventId).toBeNull();
 });
 
 it("欠測統計は3値 — 解釈した / 既知だが解釈しない / 未知(ADR 0083 追記 2 決定6)", () => {
@@ -768,7 +761,7 @@ it("作業記録の決定と指摘は、指すこの session のメモのうち�
   const event = (id: number, payload: EventRow["payload"], origin: EventRow["origin"] = "worker"): EventRow =>
     ({ id, task_id: "t", actor_id: "tako", origin, kind: payload.kind, payload, created_at: "2026-12-31T00:00:00.000Z" }) as EventRow;
   const pull = (id: number, entry: number) => event(id, { kind: "memory_pulled", verb: "read_memory", input: {}, returned_ids: [entry], watermark: 3 });
-  const decided = (id: number, notes?: number[]) => event(id, { kind: "decision_logged", line: "bridge", decision: { decision: "d", why: "w", ...(notes && { notes }) } });
+  const decided = (id: number, notes?: number[]) => event(id, { kind: "decision_logged", decision: { decision: "d", why: "w", ...(notes && { notes }) } });
   const note = (id: number) => event(id, { kind: "note_written", body: "open point" });
   const events = [
     note(3),

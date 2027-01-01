@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
 import { openDb } from "../src/db.js";
-import { appendEvent, listEvents } from "../src/events.js";
+import { appendEvent, latestEventOfTask, listEvents } from "../src/events.js";
 import { applyExecutionSettingsChange, readExecutionSettings } from "../src/execution-setting.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import { normalizeText, whyBlank } from "../src/required-text.js";
@@ -11,7 +11,7 @@ import { tierIdOf } from "../src/tier.js";
 import { raiseObjection } from "../src/triage.js";
 import { declared } from "./declared.js";
 import { unusedLanding } from "./fakes.js";
-import { bridgedTreeContext, HUMAN_WEBUI, markPickedUp, rowSession, WORKER_SPAWNED, workCompletion } from "./harness.js";
+import { HUMAN_WEBUI, markPickedUp, rowSession, WORKER_SPAWNED, workCompletion } from "./harness.js";
 
 it("required text trims surrounding whitespace and refuses text with no visible content", () => {
   expect(normalizeText(" \tfirst\nsecond\n ")).toBe("first\nsecond");
@@ -203,9 +203,6 @@ it("required work completion records are trimmed before they are stored", () => 
     const task = registerTask(db, { type: "work", title: "task", purpose: "purpose", completion_criteria: "criteria" }, new Date(0), ...HUMAN_WEBUI);
     const records = workCompletion(" outcome\n", " manual check ");
     completeTask(db, task, records, "worker", new Date(0), "worker");
-    expect(getTask(db, task.id)).toMatchObject({
-      completion_report: "outcome",
-      tree_context: bridgedTreeContext("manual check"),
-    });
+    expect(latestEventOfTask(db, task.id, "completion_reported")!.payload.completion).toMatchObject({ conclusion: "outcome", checked: [{ check: "manual check" }] });
   } finally { db.close(); }
 });

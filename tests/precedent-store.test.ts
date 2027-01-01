@@ -169,19 +169,35 @@ it("decision マーカーの outcome は読み出し時に entry_id で結ばれ
 
   const [episode] = listEpisodes(db, { workspace: "sandbox", agent: "tako" });
   const decisions = episode!.markers.filter((m) => m.kind === "decision");
-  expect(episode!.extractorVersion).toBe("12");
-  expect(decisions.map((m) => [m.eventId, m.line, m.displayed, m.objections, m.cause])).toEqual([
-    [6, "kept the note to three bullets", true, [], null],
-    [7, "kept the note to three bullets", true, ["2回目は要らない"], "preference"],
-    [8, "subagent reported notes.md word count as 62", true, [], null],
+  expect(episode!.extractorVersion).toBe("13");
+  expect(decisions.map((m) => [m.eventId, m.record, m.displayed, m.objections, m.cause])).toEqual([
+    [6, { id: 6, line: "kept the note to three bullets" }, true, [], null],
+    [7, { id: 7, line: "kept the note to three bullets" }, true, ["2回目は要らない"], "preference"],
+    [8, { id: 8, line: "subagent reported notes.md word count as 62" }, true, [], null],
   ]);
   expect(episode!.prMerged).toBe(42);
-  expect(episode!.completed).toEqual({
-    completionReport:
-      "Created notes.md with 3 bullets on tide pools; logged 3 decisions (2 identical); used 1 subagent and 1 advisor consult.",
-    treeContextPresent: true,
-  });
+  expect(episode!.completedEventId).toBe(9);
   expect(episode!.exitCode).toBe(0);
+});
+
+it("作業記録の決定と指摘のマーカーは型つきの記録を、完了は正本への参照を持ち、報告の無い完了と完了していない session は別である(ADR 0551 決定1)", async () => {
+  const db = seedFixtureBoard();
+  const transcriptPath = join(await logDir(), "session.stream.jsonl");
+  writeFileSync(transcriptPath, "");
+  const session = (...payloads: TaskScopedPayload[]) => {
+    const at = new Date("2026-08-21T00:00:00.000Z");
+    const [workerSpawnedEventId, ...ids] = [WORKER_SPAWNED, ...payloads].map((payload) => appendEvent(db, { taskId: FIXTURE_TASK, actorId: "tako", origin: "worker", payload, at }));
+    projectAndPersist(db, { workerSpawnedEventId: workerSpawnedEventId!, transcriptPath });
+    return { episode: listEpisodes(db, { workerSpawnedEventId })[0]!, ids };
+  };
+  const decision = { decision: "Use the low-water datum.", why: "The chart does." };
+  const finding = { finding: "The legend is old.", handling: "left" as const, reason: "Nobody reads it." };
+
+  const typed = session({ kind: "decision_logged", decision }, { kind: "finding_recorded", ...finding });
+  const unreported = session({ kind: "completion_reported", completion_report: null });
+
+  expect(typed.episode.markers.map(({ record }) => record)).toEqual([{ id: typed.ids[0], ...decision }, { id: typed.ids[1], ...finding }]);
+  expect([typed.episode.completedEventId, unreported.episode.completedEventId]).toEqual([null, unreported.ids[0]]);
 });
 
 it("backfill は process を持たなかった session を、transcript ファイルがあっても投影しない(ADR 0316 決定4 / #2633)", async () => {

@@ -74,7 +74,7 @@ it("an outgoing PR title that would overflow after wrapping uses a short board t
 });
 
 // ADR 0466 決定9 / ADR 0453 Status 追記: 報告の後に盤面が戻した指示の file は、報告の後の節として PR 本文に届く
-it("revert and continue で通った根の PR 本文は、完了報告の後に盤面が戻した指示の file の path と commit の節を持つ", async () => {
+it("revert and continue で通った根の PR 本文は、完了の後に盤面が戻した指示の file の path と commit の節を持つ", async () => {
   const { workspace: ws, publish } = await makeLandingWorkspace("pr-body-reverted");
   publish("CLAUDE.md", "Follow the house rules.\n", "add the house rules");
   git(ws.path, "pull", "--ff-only", "origin", "main");

@@ -145,7 +145,7 @@ it.each<[string, object, string[]]>([
 it("修理子の無いレビューが「直すものが無い」と答えて完了すれば、受理の値は nothing_to_repair", () => {
   const { db, review } = reviewed();
 
-  expect(complete(db, review)).toMatchObject({ status: "done", completion_report: REVIEW_COMPLETION.completion.conclusion });
+  expect(complete(db, review)).toMatchObject({ status: "done" });
   expect(outcomeOf(db, review)).toBe("nothing_to_repair");
 });
 
