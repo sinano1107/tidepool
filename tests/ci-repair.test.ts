@@ -27,6 +27,7 @@ import {
 } from "./harness.js";
 import {
   answerMergeQuestion,
+  attachUnsettledChild,
   boardEvents,
   CI_RED_PURPOSE,
   CI_RED_QUESTION,
@@ -1485,10 +1486,141 @@ it.each(["merged", "closed"] as const)("PR の決着(%s)を刻んだ後の根に
   else scene.github.scriptClosedOutside(1);
   await scene.landing.tick("outside_merge");
   expect(rootPrOutcome(scene.db, scene.root.id)?.prNumber).toBe(1);
+  const stops = pursuitStops(scene);
 
   expect(leaveCiRed(scene)).toMatchObject({ ok: true, value: { leave_ci_red: 1 } });
 
+  expect(pursuitStops(scene)).toEqual(stops);
+});
+
+// ADR 0555 決定9: PR が盤面の外で閉じられたと観測したら、盤面はその PR の CI の赤を追うのをやめる
+const closedPrStop = (head: string, cancelled?: string) => [
+  { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "ci_pursuit_stopped", pr_number: 1, head, reason: "pr_closed", ...(cancelled && { cancelled_task_id: cancelled }) } },
+];
+/** 閉じたことを最初に読む道。 */
+const CLOSE_READERS: Record<string, [MergeDial, (scene: Scene) => Promise<unknown>]> = {
+  "無人 merge の tick": ["auto_if_ci_green", (scene) => scene.landing.tick("auto_merge")],
+  "10分ごとの走査": ["escalate", (scene) => scene.landing.tick("outside_merge")],
+  "external の PR の走査": ["external", (scene) => scene.landing.tick("outside_merge")],
+  // 収束が PR を読むのは、根に push していない内容がある時
+  "収束": ["escalate", async (scene) => {
+    const child = attachUnsettledChild(scene.db, scene.clock, scene.root.id);
+    await completeThroughTaskCheckout(scene.db, scene.clock, scene.workspace, child, "late.txt", "late\n");
+    await scene.landing.converge();
+  }],
+  "回答の直前の検証": ["escalate", (scene) => hold(scene)],
+};
+
+it.each(Object.keys(CLOSE_READERS).flatMap((reader) => (Object.keys(WAITS) as Array<keyof typeof WAITS>).map((wait) => [reader, wait] as const)))("%sが PR の閉じたことを最初に読むと、%sの待ちを捨てたことを根に1回だけ刻む", async (reader, wait) => {
+  const [merge, read] = CLOSE_READERS[reader]!;
+  const scene = await prRoot("ci-closed-wait", merge);
+  WAITS[wait](scene);
+  await scene.landing.tick(tickFor(merge));
+  const head = lastPushedHead(scene.db, scene.root.id)!;
+  scene.github.scriptClosedOutside(1);
+
+  await read(scene);
+
+  expect(rootPrOutcome(scene.db, scene.root.id)?.state).toBe("CLOSED");
+  expect(pursuitStops(scene)).toEqual(closedPrStop(head));
+  await scene.landing.tick("outside_merge");
+  expect(pursuitStops(scene)).toHaveLength(1);
+});
+
+it.each([
+  ["escalate", "10分ごとの走査", (scene: Scene) => scene.landing.tick("outside_merge")],
+  ["auto_if_ci_green", "10分ごとの走査", (scene: Scene) => scene.landing.tick("outside_merge")],
+  ["external", "10分ごとの走査", (scene: Scene) => scene.landing.tick("outside_merge")],
+  ["escalate", "回答の直前の検証", (scene: Scene) => hold(scene)],
+] as const)("%s の PR が閉じたと%sが読むと、未着手の CI 修理子だけを盤面の名義で cancel し、ほかの子は残す", async (merge, _, read) => {
+  const scene = await prRoot("ci-closed-todo", merge);
+  scene.github.scriptCiStatus("failure");
+  await scene.landing.tick(tickFor(merge));
+  const [repair] = ciRepairs(scene);
+  const other = attachUnsettledChild(scene.db, scene.clock, scene.root.id);
+  const head = lastPushedHead(scene.db, scene.root.id)!;
+  scene.github.scriptClosedOutside(1);
+
+  await read(scene);
+
+  expect(getTask(scene.db, repair!.id)!.status).toBe("cancelled");
+  expect(boardEvents(scene.db, repair!.id, "task_cancelled")).toEqual([
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_cancelled", ci_pursuit_stopped: "pr_closed" } },
+  ]);
+  expect(pursuitStops(scene)).toEqual(closedPrStop(head, repair!.id));
+  expect(getTask(scene.db, other.id)!.status).toBe("todo");
+});
+
+/** CI 修理子が走っている PR。 */
+async function runningRepair(name: string) {
+  const scene = await prRoot(name, "escalate");
+  scene.github.scriptCiStatus("failure");
+  await scene.landing.tick("outside_merge");
+  const [repair] = ciRepairs(scene);
+  pickupTask(scene.db, repair!, "worker", scene.clock.now());
+  return { ...scene, repair: repair!, head: lastPushedHead(scene.db, scene.root.id)! };
+}
+
+it("PR が閉じたと読むと、走っている CI 修理子の session を止めて cancel する", async () => {
+  const scene = await runningRepair("ci-closed-running");
+  const { stopped, stopSession } = recordingStop();
+  scene.github.scriptClosedOutside(1);
+
+  await createLanding({ ...scene.landingDeps, stopSession }).tick("outside_merge");
+
+  expect(stopped).toEqual([scene.repair.id]);
+  expect(getTask(scene.db, scene.repair.id)!.status).toBe("cancelled");
+  expect(sessionInTeardown(scene.db)?.taskId).toBe(scene.repair.id);
+  expect(pursuitStops(scene)).toEqual(closedPrStop(scene.head, scene.repair.id));
+});
+
+it("閉じたことだけが刻まれて CI 修理子が残っていれば、GitHub を読めなくても次の走査が片づける", async () => {
+  const scene = await runningRepair("ci-closed-left");
+  scene.github.scriptClosedOutside(1);
+  // session を止められない回は、閉じたことだけが残る
+  await createLanding({ ...scene.landingDeps, stopSession: () => "already ending" }).tick("outside_merge");
+  expect(rootPrOutcome(scene.db, scene.root.id)?.state).toBe("CLOSED");
+  expect(getTask(scene.db, scene.repair.id)!.status).toBe("in_progress");
   expect(pursuitStops(scene)).toEqual([]);
+  vi.spyOn(scene.github, "getPullRequestState").mockRejectedValue(new Error("GitHub is down"));
+  const { stopSession } = recordingStop();
+
+  await createLanding({ ...scene.landingDeps, stopSession }).tick("outside_merge");
+
+  expect(getTask(scene.db, scene.repair.id)!.status).toBe("cancelled");
+  expect(pursuitStops(scene)).toEqual(closedPrStop(scene.head, scene.repair.id));
+});
+
+it("PR が merge されたと読んでも、CI 修理子は止めない", async () => {
+  const scene = await runningRepair("ci-merged-running");
+  const { stopped, stopSession } = recordingStop();
+  scene.github.scriptMergedOutside(1);
+
+  await createLanding({ ...scene.landingDeps, stopSession }).tick("outside_merge");
+
+  expect(rootPrOutcome(scene.db, scene.root.id)?.state).toBe("MERGED");
+  expect(stopped).toEqual([]);
+  expect(getTask(scene.db, scene.repair.id)!.status).toBe("in_progress");
+  expect(pursuitStops(scene)).toEqual([]);
+});
+
+it("external の PR のログを読む間に閉じたことが刻まれたら、読み終えても CI 修理子を立てない", async () => {
+  const scene = await prRoot("ci-closed-mid-read", "external");
+  scene.github.scriptChecks(FAILED_JOBS);
+  scene.github.scriptFailedJobLogs(LOGS);
+  await scene.landing.tick("outside_merge");
+  let release!: () => void;
+  scene.github.scriptFailedJobLogGate(new Promise((resolve) => (release = resolve)));
+
+  const ticking = scene.landing.tick("outside_merge");
+  await vi.waitFor(() => expect(scene.github.failedJobLogReads).toHaveLength(2));
+  scene.github.scriptClosedOutside(1);
+  await scene.landing.tick("outside_merge");
+  release();
+  await ticking;
+
+  expect(rootPrOutcome(scene.db, scene.root.id)?.state).toBe("CLOSED");
+  expect(ciRepairs(scene)).toEqual([]);
 });
 
 it("代わりの担当を問う CI 修理子の question も、CI の赤を追わない印で cancel される", async () => {
