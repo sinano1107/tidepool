@@ -149,7 +149,7 @@ it("走査が閉じた PR を読む間に人間が根を打ち切ったら、走
   expect(boardEvents(c.db, c.work.id, "pr_merge_observed")).toEqual([]);
 });
 
-it("閉じた PR の根の記録の repo が今の宣言と食い違えば、残った仕事を問う question が1つのまま食い違いを言い、走査は別の question を足さず、打ち切りは PR を読まずに受ける", async () => {
+it("閉じた PR の根の記録の repo が今の宣言と食い違えば、残った仕事を問う question が1つのまま食い違いと「打ち切る」だけを言い、走査は別の question を足さず、打ち切りは PR を読まずに受ける", async () => {
   const c = await askedClosedPr("reopened-repo-mismatch");
   // 出元 repo の無い checkout —— 覚えた値の確かめで workspace が止まらず、根の記録との比較に届く
   const { workspace: moved } = await makeRemoteBackedWorkspace("reopened-repo-mismatch-moved");
@@ -166,7 +166,7 @@ it("閉じた PR の根の記録の repo が今の宣言と食い違えば、残
   await landing.tick("outside_merge");
 
   const asked = openPromotionQuestions(c.db, c.work.id);
-  expect(asked).toMatchObject([{ question_pr_promotion_pr_closed: 1, purpose: expect.stringContaining(`now declares repo ${moved.repo}`) }]);
+  expect(asked).toMatchObject([{ question_pr_promotion_pr_closed: 1, question_items: [{ options: ["drop this work"] }], purpose: expect.stringContaining(`now declares repo ${moved.repo}`) }]);
   const before = reads(c);
   await answerPromotion(c.db, c.clock, landing, undefined, asked[0]!, "drop this work");
   expect(reads(c)).toBe(before);

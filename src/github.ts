@@ -15,6 +15,12 @@ export interface PushBranchInput extends RepoRef {
   branch: string;
 }
 
+/** `number` narrows the search to that PR. `exceptClosed` leaves out those PRs while they are closed (ADR 0555 決定3): reopened or merged, they are found. */
+export interface FindPrInput extends PushBranchInput {
+  number?: number;
+  exceptClosed?: readonly number[];
+}
+
 /** ADR 0376 Status 追記(#3605): the convergence push carries the head ADR 0376 決定2 judged as its lease —— `""` when the read
  *  found no branch. */
 export interface PreparePushInput extends PushBranchInput {
@@ -486,7 +492,7 @@ export interface GitHubClient {
   /** The PR whose head is `branch` in the declared head repo, or null. Read before opening one (ADR 0241 決定4) and,
    *  with a number, before updating that PR. The author is the human who opened it (ADR 0396 帰結).
    *  Throws when it cannot be read. */
-  findPullRequestByHead(input: PushBranchInput & { number?: number }): Promise<FoundPr | null>;
+  findPullRequestByHead(input: FindPrInput): Promise<FoundPr | null>;
   /** ADR 0528 決定1: the open dependency targets, including those visible only in the count. ADR 0528 決定3: also the closed ones, with their
    *  closing time, so that pickup can carry what they delivered. An issue that is itself closed or not found throws
    *  `IssueGoneError`, as `getIssue` does. */
@@ -1071,8 +1077,8 @@ export class GhCliClient implements GitHubClient {
 
   /** ADR 0396 帰結: the author is the human who opened it, so the board's PR is matched by its head repo, never its author.
    *  Read with the declared repo's installation token, which also sees a private head repo's PR here (#3558). */
-  async findPullRequestByHead(input: PushBranchInput & { number?: number }): Promise<FoundPr | null> {
-    const { workspace, branch, number } = input;
+  async findPullRequestByHead(input: FindPrInput): Promise<FoundPr | null> {
+    const { workspace, branch, number, exceptClosed } = input;
     const call = "gh api";
     const repo = await this.warmDeclaredRepo(workspace, call);
     // ADR 0330 決定1: the head repo is read after the await, from the rechecked declaration
@@ -1088,7 +1094,8 @@ export class GhCliClient implements GitHubClient {
         number: p.number, state: p.merged_at ? "MERGED" : p.state === "open" ? "OPEN" : "CLOSED", head: p.head.sha,
         headRef: { branch: p.head.ref, repo: p.head.repo!.full_name },
         ...(p.base && { base: { branch: p.base.ref, sha: p.base.sha } }),
-      })));
+      }))
+      .filter((p) => p.state !== "CLOSED" || !exceptClosed?.includes(p.number)));
     // an open PR wins, then a merged one, over closed ones on the same branch
     return prs.find((p) => p.state === "OPEN") ?? prs.find((p) => p.state === "MERGED") ?? prs[0] ?? null;
   }

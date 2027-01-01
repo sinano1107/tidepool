@@ -28,6 +28,7 @@ import {
 } from "./harness.js";
 import {
   answerMergeQuestion,
+  answerPromotion,
   attachUnsettledChild,
   boardEvents,
   CI_RED_PURPOSE,
@@ -1594,6 +1595,28 @@ it("閉じたことだけが刻まれて CI 修理子が残っていれば、Git
 
   expect(getTask(scene.db, scene.repair.id)!.status).toBe("cancelled");
   expect(pursuitStops(scene)).toEqual(closedPrStop(scene.head, scene.repair.id));
+});
+
+it("閉じた PR の CI 修理子が残ったまま人間が新しい PR で続けても、次の走査がその session を止めて cancel し、ほかの子は残す", async () => {
+  const scene = await runningRepair("ci-closed-continued");
+  const { db, clock, github, workspace, root } = scene;
+  const other = attachUnsettledChild(db, clock, root.id);
+  github.scriptClosedOutside(1);
+  // session を止められない回は、閉じたことだけが残る
+  const stuck = createLanding({ ...scene.landingDeps, stopSession: () => "already ending" });
+  await stuck.tick("outside_merge");
+  await stuck.converge();
+  const [question] = promotionFailures(db, root.id);
+  await answerPromotion(db, clock, stuck, workspace, question!, "continue in a new PR");
+  expect(getTask(db, scene.repair.id)!.status).toBe("in_progress");
+  const { stopped, stopSession } = recordingStop();
+
+  await createLanding({ ...scene.landingDeps, stopSession }).tick("outside_merge");
+
+  expect(stopped).toEqual([scene.repair.id]);
+  expect(getTask(db, scene.repair.id)!.status).toBe("cancelled");
+  expect(pursuitStops(scene)).toEqual(closedPrStop(scene.head, scene.repair.id));
+  expect(getTask(db, other.id)!.status).toBe("todo");
 });
 
 it("PR が merge されたと読んでも、CI 修理子は止めない", async () => {
