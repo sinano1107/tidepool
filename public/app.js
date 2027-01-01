@@ -73,9 +73,10 @@ var TidepoolRules = (() => {
     }
     return amended;
   }
+  var hasEvidence = ({ notes, operations }) => notes > 0 || ("count" in operations ? operations.count > 0 || operations.cut : operations.missing === "unreadable");
   function conversationBlocks({ id: rootId, sessions, entries }) {
     const colored = sessions.map((session, i) => ({ ...session, hue: sessionHue(rootId, i) }));
-    const sessionOf = (entry) => "worker_spawned_event_id" in entry ? colored.find(({ id, agent }) => id === entry.worker_spawned_event_id && agent === entry.actor_id) : void 0;
+    const writerOf = (entry) => "worker_spawned_event_id" in entry ? colored.find(({ id, agent }) => id === entry.worker_spawned_event_id && agent === entry.actor_id) : void 0;
     const basis = new Set(entries.flatMap((entry) => entry.kind === "decision" ? entry.based_on ?? [] : []));
     const runs = [];
     for (const entry of entries) {
@@ -83,16 +84,14 @@ var TidepoolRules = (() => {
       if (run && blockKey(run[0]) === blockKey(entry)) run.push(entry);
       else runs.push([entry]);
     }
-    const foldedOf = (run) => run.filter(isKind("fact")).filter(({ id }) => !basis.has(id));
-    const foldOf = (run, session) => {
-      const ofSession = session ? runs.filter(([first]) => sessionOf(first) === session) : [run];
+    const sessionFold = (run, session) => {
+      const ofSession = session ? runs.filter(([first]) => writerOf(first) === session) : [run];
       if (ofSession[0] !== run) return void 0;
-      const facts = ofSession.flatMap(foldedOf);
-      const empty = facts.length === 0 && (!session || session.notes === 0 && "count" in session.operations && session.operations.count === 0);
-      return empty ? void 0 : { session, facts };
+      const facts = ofSession.flat().filter(isKind("fact")).filter(({ id }) => !basis.has(id));
+      return facts.length > 0 || session && (hasEvidence(session) || "missing" in session.operations) ? { session, facts } : void 0;
     };
     const blocks = runs.map((run) => {
-      const session = sessionOf(run[0]);
+      const session = writerOf(run[0]);
       const findings = run.filter(isKind("finding"));
       const groups = HANDLINGS.flatMap((handling) => {
         const handled = findings.filter((finding) => finding.handling === handling);
@@ -101,14 +100,15 @@ var TidepoolRules = (() => {
       return {
         first: run[0],
         session,
-        fold: foldOf(run, session),
+        fold: sessionFold(run, session),
         messages: run.flatMap((entry) => {
           if (entry.kind === "finding") return entry === findings[0] ? [{ kind: "findings", groups }] : [];
           return entry.kind === "fact" && !basis.has(entry.id) ? [] : [entry];
         })
       };
     });
-    return blocks.filter(({ fold, messages }) => fold || messages.length > 0);
+    const silent = colored.filter((session) => hasEvidence(session) && !runs.some(([first]) => writerOf(first) === session)).map((session) => ({ first: { id: session.id, task_id: session.task_id, actor_id: session.agent, created_at: session.started_at }, session, fold: { session, facts: [] }, messages: [] }));
+    return [...blocks.filter(({ fold, messages }) => fold || messages.length > 0), ...silent].sort((a, b) => a.first.id - b.first.id);
   }
   var messageIds = (message) => message.kind === "findings" ? message.groups.flatMap(({ findings }) => findings.map(({ id }) => id)) : [message.id];
   function displayedToReport(messages, seen) {
@@ -1288,7 +1288,7 @@ function TpOperation({ tool, args, failed }) {
   const [opened, setOpened] = React.useState(false);
   const line = { display: "block", width: "100%", padding: "2px 0", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", lineHeight: 1.6, color: "var(--text-secondary)", textAlign: "left" };
   const text = /* @__PURE__ */ React.createElement(React.Fragment, null, failed && /* @__PURE__ */ React.createElement("span", { style: { color: "var(--coral-4)" } }, "\u5931\u6557 "), /* @__PURE__ */ React.createElement("span", { style: { fontWeight: 600 } }, tool), args !== null && ` ${args}`);
-  if (args === null) return /* @__PURE__ */ React.createElement("div", { style: { ...line, overflowWrap: "anywhere" } }, text);
+  if (args === null) return /* @__PURE__ */ React.createElement("div", { style: { ...line, overflowWrap: "anywhere" } }, text, "(\u5F15\u6570\u306E\u8A18\u9332\u306A\u3057)");
   return /* @__PURE__ */ React.createElement(
     "button",
     {
@@ -1302,26 +1302,36 @@ function TpOperation({ tool, args, failed }) {
 }
 function TpSessionFold({ rootId, fold, factRow }) {
   const { Button } = window.TidepoolDesignSystem_8a0ead;
-  const { session, facts } = fold;
-  const [steps, setSteps] = React.useState(null);
+  const { facts } = fold;
+  const id = fold.session?.id;
+  const version = JSON.stringify(fold.session);
+  const [opened, setOpened] = React.useState(false);
+  const [attempt, setAttempt] = React.useState(0);
+  const [read, setRead] = React.useState(null);
   const [error, setError] = React.useState(null);
+  React.useEffect(() => {
+    if (!opened || id === void 0) return;
+    let live = true;
+    setError(null);
+    api("GET /api/conversations/:id/sessions/:session", { params: { id: rootId, session: String(id) } }).then((session2) => {
+      if (live) setRead({ ...session2, version });
+    }).catch((err) => {
+      if (live) setError(String(err.message || err));
+    });
+    return () => {
+      live = false;
+    };
+  }, [opened, version, attempt]);
+  const session = read && (opened || read.version === version) ? read : fold.session;
   const operations = session?.operations;
   const counted = operations && "count" in operations ? operations : void 0;
-  const hasSteps = !!session && (session.notes > 0 || !!counted?.count);
-  const load = () => {
-    if (!session || !hasSteps) return;
-    setError(null);
-    api("GET /api/conversations/:id/sessions/:session", { params: { id: rootId, session: String(session.id) } }).then((read) => setSteps(read.steps)).catch((err) => setError(String(err.message || err)));
-  };
   const label = [
     facts.length > 0 && `${ENTRY_KIND_COPY.fact} ${facts.length}`,
     !!session?.notes && `\u30E1\u30E2 ${session.notes}`,
-    counted ? counted.count > 0 && `\u64CD\u4F5C ${counted.count}${counted.cut ? "\u4EE5\u4E0A" : ""}` : operations && "\u64CD\u4F5C \u4E0D\u660E"
+    counted ? (counted.count > 0 || counted.cut) && `\u64CD\u4F5C ${counted.count}${counted.cut ? "\u4EE5\u4E0A" : ""}` : operations && "\u64CD\u4F5C \u4E0D\u660E"
   ].filter(Boolean).join(" \xB7 ");
   const gap = operations && ("missing" in operations ? OPERATIONS_MISSING_COPY[operations.missing] : operations.cut && "\u64CD\u4F5C\u306E\u8A18\u9332\u306F\u4E0A\u9650\u3067\u5207\u308C\u3066\u3044\u307E\u3059");
-  return /* @__PURE__ */ React.createElement("details", { "data-testid": "session-fold", onToggle: (e) => {
-    if (e.currentTarget.open) load();
-  }, style: { margin: "0 0 8px", fontSize: "var(--text-sm)", color: "var(--text-secondary)" } }, /* @__PURE__ */ React.createElement("summary", { style: { cursor: "pointer", padding: "6px 4px" } }, label), facts.map(factRow), /* @__PURE__ */ React.createElement("div", { style: { padding: "0 4px" } }, gap && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", marginBottom: 4 } }, gap), error !== null ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(TpRefusal, { text: error }), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: load }, "\u518D\u8AAD\u307F\u8FBC\u307F")) : hasSteps && steps === null && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)" } }, "\u8AAD\u307F\u8FBC\u307F\u4E2D"), steps?.map((step) => step.kind === "note" ? /* @__PURE__ */ React.createElement(TpNote, { key: `note-${step.id}`, label: `\u30E1\u30E2 ${step.number}`, note: step.note }) : /* @__PURE__ */ React.createElement(TpOperation, { key: `operation-${step.index}`, tool: step.tool, args: step.args, failed: step.failed }))));
+  return /* @__PURE__ */ React.createElement("details", { "data-testid": "session-fold", onToggle: (e) => setOpened(e.currentTarget.open), style: { margin: "0 0 8px", fontSize: "var(--text-sm)", color: "var(--text-secondary)" } }, /* @__PURE__ */ React.createElement("summary", { style: { cursor: "pointer", padding: "6px 4px" } }, label), facts.map(factRow), /* @__PURE__ */ React.createElement("div", { style: { padding: "0 4px" } }, gap && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", marginBottom: 4 } }, gap), error !== null ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(TpRefusal, { text: error }), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: () => setAttempt(attempt + 1) }, "\u518D\u8AAD\u307F\u8FBC\u307F")) : fold.session && !read && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)" } }, "\u8AAD\u307F\u8FBC\u307F\u4E2D"), read?.steps.map((step) => step.kind === "note" ? /* @__PURE__ */ React.createElement(TpNote, { key: `note-${step.id}`, label: `\u30E1\u30E2 ${step.number}`, note: step.note }) : /* @__PURE__ */ React.createElement(TpOperation, { key: `operation-${step.index}`, tool: step.tool, args: step.args, failed: step.failed }))));
 }
 function TpEntryPanel({ entry, amended, draft, onDraft, onObjected, onClose }) {
   const { Dialog, Input, Button } = window.TidepoolDesignSystem_8a0ead;
@@ -1439,7 +1449,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
     }
   };
   const blockRow = ({ first, session, fold, messages }) => {
-    const spoken = ENTRY_HAS_AUTHOR[first.kind];
+    const spoken = !first.kind || ENTRY_HAS_AUTHOR[first.kind];
     const human = TidepoolRules.writtenByHuman(first.actor_id);
     const lineBefore = (message) => shown?.line !== void 0 && TidepoolRules.messageIds(message)[0] === shown.line;
     return /* @__PURE__ */ React.createElement("div", { key: first.id }, messages[0] && lineBefore(messages[0]) && /* @__PURE__ */ React.createElement(TpUnreadLine, null), spoken && /* @__PURE__ */ React.createElement(TpEntryAuthor, { entry: first, icon: icons[first.actor_id], taskTitle: taskTitle(first.task_id), session, style: { margin: "20px 0 6px" } }), /* @__PURE__ */ React.createElement("div", { style: spoken ? { [human ? "marginLeft" : "marginRight"]: 24 } : void 0 }, fold && /* @__PURE__ */ React.createElement(TpSessionFold, { rootId, fold, factRow: card }), messages.map((message, i) => /* @__PURE__ */ React.createElement(React.Fragment, { key: TidepoolRules.messageIds(message)[0] }, i > 0 && lineBefore(message) && /* @__PURE__ */ React.createElement(TpUnreadLine, null), messageRow(message)))));
@@ -1456,7 +1466,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
         "data-testid": "conversation",
         style: { position: "fixed", inset: 0, zIndex: 110, outline: "none", background: "var(--rock-2)", display: "flex", justifyContent: "center" }
       },
-      /* @__PURE__ */ React.createElement("div", { ...pressedEntry && { inert: "" }, style: { width: "100%", maxWidth: 440, minWidth: 0, display: "flex", flexDirection: "column", background: "var(--surface-page)" } }, /* @__PURE__ */ React.createElement("header", { style: { display: "flex", alignItems: "flex-start", gap: 4, padding: "10px 12px 10px 4px", borderBottom: "1px solid var(--border-hairline)" } }, /* @__PURE__ */ React.createElement("button", { onClick: onClose, "aria-label": "\u4F1A\u8A71\u3092\u9589\u3058\u308B", style: { flexShrink: 0, width: 40, height: 40, background: "none", border: "none", color: "var(--tide-4)", fontSize: 24, lineHeight: 1, cursor: "pointer" } }, "\u2039"), /* @__PURE__ */ React.createElement("div", { style: { flex: 1, minWidth: 0 } }, /* @__PURE__ */ React.createElement("h1", { style: { margin: 0, fontSize: "var(--text-sm)", lineHeight: 1.4, overflowWrap: "anywhere", maxHeight: "2.8em", overflow: "hidden" } }, conversation?.title), conversation && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginTop: 2 } }, tpConversationState(conversation)), conversation?.origin && /* @__PURE__ */ React.createElement("button", { style: tpLinkButton, onClick: () => onOpenConversation(conversation.origin.conversation_id) }, "\u5206\u89E3\u5143: ", conversation.origin.title), conversation?.placed_roots.map((root) => /* @__PURE__ */ React.createElement("div", { key: root.id }, /* @__PURE__ */ React.createElement("button", { style: tpLinkButton, onClick: () => onOpenConversation(root.id) }, "\u5225\u306E workspace: ", root.title))), error && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 6 } }, /* @__PURE__ */ React.createElement(TpRefusal, { text: error }), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: load }, "\u518D\u8AAD\u307F\u8FBC\u307F")))), /* @__PURE__ */ React.createElement("div", { ref: scroller, className: "tp-scroll", "data-testid": "conversation-entries", style: { flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" } }, /* @__PURE__ */ React.createElement("div", { style: { padding: "4px 12px 48px", fontSize: "var(--text-md)", lineHeight: 1.6 } }, conversation?.entries.length === 0 && boardRow("\u767A\u8A00\u306A\u3057"), shown?.blocks.map(blockRow)))),
+      /* @__PURE__ */ React.createElement("div", { ...pressedEntry && { inert: "" }, style: { width: "100%", maxWidth: 440, minWidth: 0, display: "flex", flexDirection: "column", background: "var(--surface-page)" } }, /* @__PURE__ */ React.createElement("header", { style: { display: "flex", alignItems: "flex-start", gap: 4, padding: "10px 12px 10px 4px", borderBottom: "1px solid var(--border-hairline)" } }, /* @__PURE__ */ React.createElement("button", { onClick: onClose, "aria-label": "\u4F1A\u8A71\u3092\u9589\u3058\u308B", style: { flexShrink: 0, width: 40, height: 40, background: "none", border: "none", color: "var(--tide-4)", fontSize: 24, lineHeight: 1, cursor: "pointer" } }, "\u2039"), /* @__PURE__ */ React.createElement("div", { style: { flex: 1, minWidth: 0 } }, /* @__PURE__ */ React.createElement("h1", { style: { margin: 0, fontSize: "var(--text-sm)", lineHeight: 1.4, overflowWrap: "anywhere", maxHeight: "2.8em", overflow: "hidden" } }, conversation?.title), conversation && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginTop: 2 } }, tpConversationState(conversation)), conversation?.origin && /* @__PURE__ */ React.createElement("button", { style: tpLinkButton, onClick: () => onOpenConversation(conversation.origin.conversation_id) }, "\u5206\u89E3\u5143: ", conversation.origin.title), conversation?.placed_roots.map((root) => /* @__PURE__ */ React.createElement("div", { key: root.id }, /* @__PURE__ */ React.createElement("button", { style: tpLinkButton, onClick: () => onOpenConversation(root.id) }, "\u5225\u306E workspace: ", root.title))), error && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 6 } }, /* @__PURE__ */ React.createElement(TpRefusal, { text: error }), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: load }, "\u518D\u8AAD\u307F\u8FBC\u307F")))), /* @__PURE__ */ React.createElement("div", { ref: scroller, className: "tp-scroll", "data-testid": "conversation-entries", style: { flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" } }, /* @__PURE__ */ React.createElement("div", { style: { padding: "4px 12px 48px", fontSize: "var(--text-md)", lineHeight: 1.6 } }, shown?.blocks.length === 0 && boardRow("\u767A\u8A00\u306A\u3057"), shown?.blocks.map(blockRow)))),
       pressedEntry && /* @__PURE__ */ React.createElement(
         TpEntryPanel,
         {

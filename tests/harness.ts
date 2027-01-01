@@ -2788,14 +2788,14 @@ export function recordedSession(
   at: Date,
   dir: string,
   steps: Array<{ note: string; unbound?: true } | { tool: string; input: Record<string, unknown>; failed?: true }>,
-  { during = () => {}, tail = [], agent = "deckhand" }: { during?: (notes: number[]) => void; tail?: string[]; agent?: string } = {},
+  { during = () => {}, tail = [] }: { during?: (notes: number[]) => void; tail?: string[] } = {},
 ): { spawned: number; notes: number[] } {
   markPickedUp(db, taskId, at);
-  const spawned = appendEvent(db, { taskId, actorId: agent, origin: "board", at, payload: WORKER_SPAWNED });
+  const spawned = appendEvent(db, { taskId, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
   const notes: number[] = [];
   const lines = steps.flatMap((step, n) => {
     if ("note" in step) {
-      const id = appendEvent(db, { taskId, actorId: agent, origin: "worker", at, payload: { kind: "note_written", body: step.note } });
+      const id = appendEvent(db, { taskId, actorId: "deckhand", origin: "worker", at, payload: { kind: "note_written", body: step.note } });
       notes.push(id);
       return step.unbound ? [] : toolCall(n, "mcp__tidepool__note", id);
     }
@@ -2805,7 +2805,7 @@ export function recordedSession(
     ];
   });
   during(notes);
-  appendEvent(db, { taskId, actorId: agent, origin: "board", at, payload: { kind: "worker_exited", ...QUIET_EXIT, model_swaps: [], refusals: [], usage: null, output_closed: true, worker_spawned_event_id: spawned } });
+  appendEvent(db, { taskId, actorId: "deckhand", origin: "board", at, payload: { kind: "worker_exited", ...QUIET_EXIT, model_swaps: [], refusals: [], usage: null, output_closed: true, worker_spawned_event_id: spawned } });
   const transcriptPath = join(dir, `${taskId}.${spawned}.stream.jsonl`);
   writeFileSync(transcriptPath, [...lines, ...tail].join("\n"));
   projectAndPersist(db, { workerSpawnedEventId: spawned, transcriptPath });

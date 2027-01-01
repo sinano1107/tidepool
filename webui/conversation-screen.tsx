@@ -253,7 +253,7 @@ function TpEntryRow({ entry, amended, kindLabel, onPress, onOpenMemoryEntry, sty
 }
 
 /** 誰が、どの task で、いつ書いたか。`session` があれば、背景色がその session を見分け、名前を押すと走らせた Provider・モデル・effort が出る。 */
-function TpEntryAuthor({ entry, icon, taskTitle, session, style }: { entry: TpConversationEntry; icon?: string; taskTitle?: string; session?: TpSession; style?: React.CSSProperties }) {
+function TpEntryAuthor({ entry, icon, taskTitle, session, style }: { entry: TpConversationBlock['first']; icon?: string; taskTitle?: string; session?: TpSession; style?: React.CSSProperties }) {
   const { AgentChip } = window.TidepoolDesignSystem_8a0ead;
   const [opened, setOpened] = React.useState(false);
   const chipBox = { flexShrink: 0, maxWidth: '50%', overflow: 'hidden' } as const;
@@ -281,43 +281,50 @@ function TpOperation({ tool, args, failed }: { tool: string; args: string | null
   const [opened, setOpened] = React.useState(false);
   const line = { display: 'block', width: '100%', padding: '2px 0', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', lineHeight: 1.6, color: 'var(--text-secondary)', textAlign: 'left' } as const;
   const text = <>{failed && <span style={{ color: 'var(--coral-4)' }}>失敗 </span>}<span style={{ fontWeight: 600 }}>{tool}</span>{args !== null && ` ${args}`}</>;
-  if (args === null) return <div style={{ ...line, overflowWrap: 'anywhere' }}>{text}</div>;
+  if (args === null) return <div style={{ ...line, overflowWrap: 'anywhere' }}>{text}(引数の記録なし)</div>;
   return (
     <button type="button" aria-expanded={opened} onClick={() => setOpened(!opened)}
       style={{ ...line, background: 'none', border: 'none', cursor: 'pointer', ...(opened ? tpProse : { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }) }}>{text}</button>
   );
 }
 
-/** session の畳み(ADR 0552 決定7): 決定が基づかない判明の後に、メモと操作を起きた順に。メモと操作は開いた時に読む —— 走っている session では増えるので、開くたびに読み直す。 */
+/** session の畳み(ADR 0552 決定7): 決定が基づかない判明の後に、メモと操作を起きた順に。メモと操作は開いている間だけ読み、開くたびと、会話の読み直しで session が変わったたびに読み直す。
+ *  裏で session が終われば会話の読みは古くなるので、見出しと断りも、読んだものがあればそこから取る —— 閉じている間に会話が読み直されていれば、そちらが新しい。 */
 function TpSessionFold({ rootId, fold, factRow }: { rootId: string; fold: NonNullable<TpConversationBlock['fold']>; factRow: (fact: TpEntryOf<'fact'>) => React.ReactNode }) {
   const { Button } = window.TidepoolDesignSystem_8a0ead;
-  const { session, facts } = fold;
-  const [steps, setSteps] = React.useState<WireContract['GET /api/conversations/:id/sessions/:session']['steps'] | null>(null);
+  const { facts } = fold;
+  const id = fold.session?.id;
+  const version = JSON.stringify(fold.session);
+  const [opened, setOpened] = React.useState(false);
+  const [attempt, setAttempt] = React.useState(0);
+  const [read, setRead] = React.useState<(WireContract['GET /api/conversations/:id/sessions/:session'] & { version: string }) | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    if (!opened || id === undefined) return;
+    let live = true;
+    setError(null);
+    api('GET /api/conversations/:id/sessions/:session', { params: { id: rootId, session: String(id) } })
+      .then((session) => { if (live) setRead({ ...session, version }); })
+      .catch((err) => { if (live) setError(String(err.message || err)); });
+    return () => { live = false; };
+  }, [opened, version, attempt]);
+  const session = read && (opened || read.version === version) ? read : fold.session;
   const operations = session?.operations;
   const counted = operations && 'count' in operations ? operations : undefined;
-  const hasSteps = !!session && (session.notes > 0 || !!counted?.count);
-  const load = () => {
-    if (!session || !hasSteps) return;
-    setError(null);
-    api('GET /api/conversations/:id/sessions/:session', { params: { id: rootId, session: String(session.id) } })
-      .then((read) => setSteps(read.steps))
-      .catch((err) => setError(String(err.message || err)));
-  };
   const label = [
     facts.length > 0 && `${ENTRY_KIND_COPY.fact} ${facts.length}`,
     !!session?.notes && `メモ ${session.notes}`,
-    counted ? counted.count > 0 && `操作 ${counted.count}${counted.cut ? '以上' : ''}` : operations && '操作 不明',
+    counted ? (counted.count > 0 || counted.cut) && `操作 ${counted.count}${counted.cut ? '以上' : ''}` : operations && '操作 不明',
   ].filter(Boolean).join(' · ');
   const gap = operations && ('missing' in operations ? OPERATIONS_MISSING_COPY[operations.missing] : operations.cut && '操作の記録は上限で切れています');
   return (
-    <details data-testid="session-fold" onToggle={(e) => { if (e.currentTarget.open) load(); }} style={{ margin: '0 0 8px', fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>
+    <details data-testid="session-fold" onToggle={(e) => setOpened(e.currentTarget.open)} style={{ margin: '0 0 8px', fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>
       <summary style={{ cursor: 'pointer', padding: '6px 4px' }}>{label}</summary>
       {facts.map(factRow)}
       <div style={{ padding: '0 4px' }}>
         {gap && <div style={{ fontSize: 'var(--text-xs)', marginBottom: 4 }}>{gap}</div>}
-        {error !== null ? <><TpRefusal text={error} /><Button variant="secondary" size="sm" onClick={load}>再読み込み</Button></> : hasSteps && steps === null && <div style={{ fontSize: 'var(--text-xs)' }}>読み込み中</div>}
-        {steps?.map((step) => (step.kind === 'note'
+        {error !== null ? <><TpRefusal text={error} /><Button variant="secondary" size="sm" onClick={() => setAttempt(attempt + 1)}>再読み込み</Button></> : fold.session && !read && <div style={{ fontSize: 'var(--text-xs)' }}>読み込み中</div>}
+        {read?.steps.map((step) => (step.kind === 'note'
           ? <TpNote key={`note-${step.id}`} label={`メモ ${step.number}`} note={step.note} />
           : <TpOperation key={`operation-${step.index}`} tool={step.tool} args={step.args} failed={step.failed} />))}
       </div>
@@ -544,7 +551,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
   };
 
   const blockRow = ({ first, session, fold, messages }: TpConversationBlock) => {
-    const spoken = ENTRY_HAS_AUTHOR[first.kind];
+    const spoken = !first.kind || ENTRY_HAS_AUTHOR[first.kind];
     const human = TidepoolRules.writtenByHuman(first.actor_id);
     const lineBefore = (message: TpConversationMessage) => shown?.line !== undefined && TidepoolRules.messageIds(message)[0] === shown.line;
     return (
@@ -594,7 +601,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
         </header>
         <div ref={scroller} className="tp-scroll" data-testid="conversation-entries" style={{ flex: 1, minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain' }}>
           <div style={{ padding: '4px 12px 48px', fontSize: 'var(--text-md)', lineHeight: 1.6 }}>
-            {conversation?.entries.length === 0 && boardRow('発言なし')}
+            {shown?.blocks.length === 0 && boardRow('発言なし')}
             {shown?.blocks.map(blockRow)}
           </div>
         </div>

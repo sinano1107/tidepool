@@ -5,14 +5,15 @@ import { amendments, type ConversationEntry, conversationBlocks, displayedToRepo
 
 const row = { created_at: "2026-12-31T00:00:00.000Z", task_id: "root", actor_id: "deckhand", unread: true };
 const notes = { objections: [], cause: null, wrong_memory_entries: null, evidence: null, worker_spawned_event_id: 1, no_work_repair: false };
+type Session = Parameters<typeof conversationBlocks>[0]["sessions"][number];
 type More = Partial<Pick<ConversationEntry, "task_id" | "actor_id">> & { worker_spawned_event_id?: number | null };
 const fact = (id: number, more: More = {}): ConversationEntry => ({ ...row, id, kind: "fact", fact: `fact ${id}`, worker_spawned_event_id: 1, ...more });
 const decision = (id: number, based_on?: number[], more: More = {}): ConversationEntry => ({ ...row, ...notes, id, kind: "decision", decision: `decision ${id}`, why: "because", based_on, ...more });
 const finding = (id: number, handling: "repair" | "tracked" | "left", more: More = {}): ConversationEntry => ({ ...row, ...notes, id, kind: "finding", finding: `finding ${id}`, handling, ...more });
 const answer = (id: number): ConversationEntry => ({ ...row, id, kind: "answer", answers: ["yes"] });
 const cut = (id: number): ConversationEntry => ({ ...row, id, unread: false, kind: "session_ended", by: "usage_limit", worker_spawned_event_id: 1 });
-const session = (id: number, notes = 0, count = 0) => ({ id, task_id: "root", agent: "deckhand", provider: "anthropic", model: "opus", effort: null, notes, operations: { count, cut: false } });
-const blocksOf = (entries: ConversationEntry[], sessions: Array<ReturnType<typeof session> | (Omit<ReturnType<typeof session>, "operations"> & { operations: { missing: "not_yet" } })> = []) => conversationBlocks({ id: "root", sessions, entries });
+const session = (id: number, notes = 0, count = 0): Session => ({ id, task_id: "root", agent: "deckhand", started_at: row.created_at, provider: "anthropic", model: "opus", effort: null, notes, operations: { count, cut: false } });
+const blocksOf = (entries: ConversationEntry[], sessions: Session[] = []) => conversationBlocks({ id: "root", sessions, entries });
 const shape = (entries: ConversationEntry[]) => blocksOf(entries).map(({ fold, messages }) => [fold?.facts.map(({ id }) => id) ?? [], messages.map(messageIds)]);
 /** まとまりごとの、畳みの session と判明、発言。 */
 const folds = (...args: Parameters<typeof blocksOf>) => blocksOf(...args).map(({ fold, messages }) => [fold && [fold.session?.id, fold.facts.map(({ id }) => id)], messages.map(messageIds)]);
@@ -59,6 +60,21 @@ it("途中で終わった session と、質問だけを残した session にも�
   ]);
 });
 
+it("記録の無い session も、読むものか知らせるものがあれば、走り始めた所に、発言の無いまとまりと畳みを持つ。上限で切れた記録は、読めた操作が0でも知らせる", () => {
+  const withOperations = (id: number, notes: number, operations: Session["operations"]): Session => ({ ...session(id, notes), operations });
+  const sessions = [
+    withOperations(2, 1, { missing: "not_yet" }), session(4, 0, 3), withOperations(6, 0, { count: 0, cut: true }), withOperations(8, 0, { missing: "unreadable" }),
+    // 走っていてメモが無い、1度も走らなかった、何もしなかった
+    withOperations(10, 0, { missing: "not_yet" }), withOperations(12, 0, { missing: "no_list" }), session(14),
+    withOperations(20, 0, { count: 0, cut: true }),
+  ];
+  const entries = [answer(1), answer(5), decision(21, undefined, { worker_spawned_event_id: 20 })];
+  expect(folds(entries, sessions)).toEqual([
+    [undefined, [[1]]], [[2, []], []], [[4, []], []], [undefined, [[5]]], [[6, []], []], [[8, []], []], [[20, []], [[21]]],
+  ]);
+  expect(blocksOf(entries, sessions)[1]!.first).toMatchObject({ id: 2, task_id: "root", actor_id: "deckhand", created_at: row.created_at });
+});
+
 it("人間の判明の畳みは session を持たず、盤面が session の間に書いた行も、その session のものにしない", () => {
   const notice = decision(1, undefined, { actor_id: "tidepool" });
   expect(folds([notice, decision(2), fact(3, { actor_id: "human", worker_spawned_event_id: null })], [session(1, 1)])).toEqual([
@@ -79,7 +95,7 @@ it("session の色相は、根ごとに決まり、走り始めた順に大き�
   expect(sessionHue("another root", 0)).not.toBe(hues[0]);
 
   const entries = [decision(1), decision(2, undefined, { worker_spawned_event_id: 9 })];
-  const huesOf = (sessions: Array<ReturnType<typeof session>>) => blocksOf(entries, sessions).map(({ session }) => session?.hue);
+  const huesOf = (sessions: Session[]) => blocksOf(entries, sessions).map(({ session }) => session?.hue);
   // 記録を残さなかった session も数える
   expect(huesOf([session(1), session(5), session(9)])).toEqual([hues[0], hues[2]]);
   expect(huesOf([session(1), session(5), session(9), session(20)])).toEqual([hues[0], hues[2]]);

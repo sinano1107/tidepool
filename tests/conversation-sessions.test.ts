@@ -1,9 +1,11 @@
+import { appendFileSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { type ConversationEntry, readConversation, readConversationSession } from "../src/conversations.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, type EventOrigin, type TaskScopedPayload } from "../src/events.js";
-import { markProjectionPending } from "../src/precedent.js";
+import { markProjectionPending, projectAndPersist } from "../src/precedent.js";
 import { escalateTask, interviewRootIdOf, registerFailureQuestion, registerTask, type Task } from "../src/tasks.js";
 import { HUMAN_WEBUI, interviewExaminee, markPickedUp, recordedSession, tempDirSync, WORKER_SPAWNED } from "./harness.js";
 
@@ -31,7 +33,7 @@ it("会話は、その task たちの session を走り始めた順に、選ば�
   const second = recordedSession(db, root.id, AT, dir, [bash("git log")]);
   recordedSession(db, work(db, "paint the hull").id, AT, dir, [{ note: "Which red?" }]);
 
-  const setting = { agent: "deckhand", provider: "anthropic", model: "opus", effort: "high" };
+  const setting = { agent: "deckhand", started_at: AT.toISOString(), provider: "anthropic", model: "opus", effort: "high" };
   expect(sessionsOf(db, root)).toEqual([
     { id: first.spawned, task_id: child.id, ...setting, notes: 1, operations: { count: 1, cut: false } },
     { id: second.spawned, task_id: root.id, ...setting, notes: 0, operations: { count: 1, cut: false } },
@@ -88,6 +90,22 @@ it("操作の一覧が無いことは、操作が無かったことと別に言�
   // 切れた記録で位置の分からない後ろのメモは、切れた先にある
   expect(stepsOf(db, root, cut)).toEqual(["1. Which datum?", "Bash ls", "2. after the cut"]);
   for (const session of [unreadable, unstored, projecting, running]) expect(stepsOf(db, root, session)).toEqual(["1. Which datum?"]);
+});
+
+it("投影器の版が上がっても、前の版で投影した session の操作は読める。読み直してあれば新しい方を読む", () => {
+  const db = openDb(":memory:");
+  const dir = tempDirSync("tidepool-transcripts-");
+  const root = work(db, "chart the shoals");
+  const { spawned } = recordedSession(db, root.id, AT, dir, [{ note: "Which datum?" }, bash("ls")]);
+  db.prepare("UPDATE episodes SET extractor_version = '9'").run();
+  expect(sessionsOf(db, root)[0]!.operations).toEqual({ count: 1, cut: false });
+  expect(stepsOf(db, root, spawned)).toEqual(["1. Which datum?", "Bash ls"]);
+
+  const transcriptPath = join(dir, `${root.id}.${spawned}.stream.jsonl`);
+  appendFileSync(transcriptPath, `\n${readFileSync(transcriptPath, "utf8").split("\n")[2]!.replace("t1", "t9")}`);
+  projectAndPersist(db, { workerSpawnedEventId: spawned, transcriptPath });
+  expect(sessionsOf(db, root)[0]!.operations).toEqual({ count: 2, cut: false });
+  expect(stepsOf(db, root, spawned)).toEqual(["1. Which datum?", "Bash ls", "Bash ls"]);
 });
 
 it("session の経緯は、その session が居る会話からだけ読める。受験者の session は会話に無い", () => {

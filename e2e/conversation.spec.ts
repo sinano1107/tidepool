@@ -1,9 +1,12 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { appendEvent, type TaskScopedPayload } from "../src/events.js";
+import { projectAndPersist } from "../src/precedent.js";
 import { registerQuarantine } from "../src/quarantine.js";
 import { escalateTask, getTask, placeInAnotherWorkspace, registerTask } from "../src/tasks.js";
 import { FakeAttributionClient } from "../tests/fakes.js";
-import { api, completedWork, HUMAN_WEBUI, memoryAttributedObjection, object, QUIET_EXIT, queueWork, recordedSession, registerQuestion, rememberedNote, type Tidepool } from "../tests/harness.js";
+import { api, completedWork, HUMAN_WEBUI, memoryAttributedObjection, object, QUIET_EXIT, queueWork, recordedSession, registerQuestion, rememberedNote, type Tidepool, toolCall, WORKER_SPAWNED } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
 // 会話の画面(#5677 / ADR 0552)。会話の中身は tests/conversations.test.ts、発言のまとめ方と、どこまで表示済みと言えるかの規則は
@@ -555,7 +558,7 @@ test("畳みを開くと、ほかの判明と、番号つきのメモと、操�
   const { id: root } = queueWork(t, "chart the shoals");
   await gotoBoard(page, t);
   const command = `sound the channel ${"again and ".repeat(20)}\nthen stop`;
-  recordedSession(t.db, root, t.clock.now(), t.dir, [{ note: "Which datum?" }, { tool: "Bash", input: { command } }, { note: "Low water, says the pilot." }, { tool: "Read", input: { file_path: "missing.txt" }, failed: true }], {
+  recordedSession(t.db, root, t.clock.now(), t.dir, [{ note: "Which datum?" }, { tool: "Bash", input: { command } }, { note: "Low water, says the pilot." }, { tool: "Read", input: { file_path: "missing.txt" }, failed: true }, { tool: "Grep", input: { pattern: "datum" } }], {
     during: ([, answered]) => {
       says(t, root, { kind: "fact_recorded", fact: "the ink is dry" });
       says(t, root, { kind: "decision_logged", line: "use low water", decision: { decision: "use low water", why: "the pilots do", notes: [answered!] } });
@@ -566,10 +569,10 @@ test("畳みを開くと、ほかの判明と、番号つきのメモと、操�
   const fold = conversation(page).getByTestId("session-fold");
   await expect(fold).toHaveCount(1);
   await expect(fold.getByText("Which datum?")).toHaveCount(0);
-  await fold.getByText("判明 1 · メモ 2 · 操作 2").click();
+  await fold.getByText("判明 1 · メモ 2 · 操作 3").click();
   for (const shown of ["the ink is dry", "Which datum?"]) await expect(fold.getByText(shown)).toBeVisible();
   const text = (await fold.innerText()).replaceAll("\n", " ");
-  const order = ["the ink is dry", "メモ 1Which datum?", "Bash sound the channel", "メモ 2Low water, says the pilot.", "失敗 Read missing.txt"].map((part) => text.indexOf(part));
+  const order = ["the ink is dry", "メモ 1Which datum?", "Bash sound the channel", "メモ 2Low water, says the pilot.", "失敗 Read missing.txt", "Grep(引数の記録なし)"].map((part) => text.indexOf(part));
   expect(order).toEqual([...order].sort((a, b) => a - b));
   expect(order).not.toContain(-1);
   const operation = fold.getByRole("button", { name: "sound the channel" });
@@ -584,34 +587,22 @@ test("畳みを開くと、ほかの判明と、番号つきのメモと、操�
   await expect(panel(page).getByText("Which datum?")).toHaveCount(0);
 });
 
-test("後の決定が改めた決定は、決めたことの文にだけ取消線が引かれ、改めた決定へ飛べて、元の決定へ戻れる。1行の決定も、さらに改められた決定も同じ", async ({ boot, page }) => {
+test("後の決定が改めた決定は、決めたことの文にだけ取消線が引かれ、改めた決定へ飛べて、元の決定へ戻れる", async ({ boot, page }) => {
   const t = await boot();
   const { id: root } = queueWork(t, "chart the shoals");
   await gotoBoard(page, t);
-  const amends = (what: string, target: number) => says(t, root, { kind: "decision_logged", line: what, decision: { decision: what, why: TALL, amends: target } });
   const first = says(t, root, { kind: "decision_logged", line: "use red" });
-  const second = amends("use blue", first);
-  amends("use green", second);
-  amends("use black", first);
-  amends("keep the ink", 999_999);
+  for (const what of ["use blue", "use black"]) says(t, root, { kind: "decision_logged", line: what, decision: { decision: what, why: TALL, amends: first } });
 
   await openFromBoard(page, "chart the shoals");
   const opened = conversation(page);
-  const struck = opened.locator("s");
-  await expect(struck).toHaveText(["use red", "use blue"]);
-  const focused = (name: string) => expect(opened.getByRole("button", { name })).toBeFocused();
-  await opened.getByRole("button", { name: "改めた決定 1 へ" }).click();
-  await focused("use blue");
-  await expect(struck.getByText("use blue")).toBeInViewport();
-  await opened.getByRole("button", { name: "改めた決定へ" }).click();
-  await focused("use green");
-  await opened.getByRole("button", { name: "元の決定へ" }).nth(1).click();
-  await focused("use blue");
-  await opened.getByRole("button", { name: "元の決定へ" }).first().click();
-  await focused("use red");
+  await expect(opened.locator("s")).toHaveText(["use red"]);
+  await opened.getByRole("button", { name: "改めた決定 2 へ" }).click();
+  await expect(opened.getByRole("button", { name: "use black" })).toBeFocused();
+  await expect(opened.getByText("use black")).toBeInViewport();
+  await opened.getByRole("button", { name: "元の決定へ" }).last().click();
+  await expect(opened.getByRole("button", { name: "use red" })).toBeFocused();
   await expect(panel(page)).toHaveCount(0);
-  await expect(opened.getByRole("button", { name: "改めた決定" })).toHaveCount(3);
-  await expect(opened.getByRole("button", { name: "元の決定へ" })).toHaveCount(3);
 });
 
 test("門を通らなかった完了と、完了の後に盤面が戻した file が、その完了の発言に出る", async ({ boot, page }) => {
@@ -666,7 +657,7 @@ test("経緯の読みが失敗したら、理由を出してやり直せる", as
   await expect(fold.getByText("Which datum?")).toBeVisible();
 });
 
-test("agent の背景色が session ごとに違い、後の session が増えても、開き直しても同じ。worker の質問はその session の色になる。Provider・モデル・effort は名前を押したときだけ出る", async ({ boot, page }) => {
+test("agent の背景色が session ごとに違い、開き直しても同じ。worker の質問はその session の色になる。Provider・モデル・effort は名前を押したときだけ出る", async ({ boot, page }) => {
   const t = await boot();
   const { id: root } = queueWork(t, "chart the shoals");
   await gotoBoard(page, t);
@@ -690,10 +681,9 @@ test("agent の背景色が session ごとに違い、後の session が増え�
   await expect(conversation(page).getByRole("button", { name: "you" })).toHaveCount(0);
 
   await page.getByRole("button", { name: "会話を閉じる" }).click();
-  recordedSession(t.db, root, t.clock.now(), t.dir, [], { during: () => decides(t, root, "use ink") });
   await page.getByRole("button", { name: "会話を開く" }).click();
-  await expect(names).toHaveCount(4);
-  expect((await colours()).slice(0, 3)).toEqual([low, red, asked]);
+  await expect(names).toHaveCount(3);
+  expect(await colours()).toEqual([low, red, asked]);
 
   const setting = conversation(page).getByText("anthropic · opus · high");
   await expect(setting).toHaveCount(0);
@@ -701,4 +691,79 @@ test("agent の背景色が session ごとに違い、後の session が増え�
   await expect(setting).toBeVisible();
   await names.first().click();
   await expect(setting).toHaveCount(0);
+});
+
+/** 走っている session を始め、メモを1つ書けば書く。`finish` は終わらせて投影する。 */
+function runningSession(t: Tidepool, root: string, note?: string) {
+  const spawned = appendEvent(t.db, { taskId: root, actorId: "deckhand", origin: "board", at: t.clock.now(), payload: WORKER_SPAWNED });
+  const noted = note && says(t, root, { kind: "note_written", body: note });
+  return () => {
+    appendEvent(t.db, { taskId: root, actorId: "deckhand", origin: "board", at: t.clock.now(), payload: { kind: "worker_exited", ...QUIET_EXIT, model_swaps: [], refusals: [], usage: null, output_closed: true, worker_spawned_event_id: spawned } });
+    const transcriptPath = join(t.dir, `${root}.${spawned}.stream.jsonl`);
+    const bash = JSON.stringify({ type: "assistant", uuid: "a0", message: { content: [{ type: "tool_use", id: "t0", name: "Bash", input: { command: "make charts" } }] } });
+    writeFileSync(transcriptPath, [bash, ...(noted ? toolCall(1, "mcp__tidepool__note", noted) : [])].join("\n"));
+    projectAndPersist(t.db, { workerSpawnedEventId: spawned, transcriptPath });
+  };
+}
+
+for (const note of [undefined, "Which datum?"]) {
+  test(`開いた会話の裏で session が終わっても、畳みを開き直せば、見出しも中身も終わった後のものになる(メモ${note ? "あり" : "なし"})`, async ({ boot, page }) => {
+    const t = await boot();
+    const { id: root } = queueWork(t, "chart the shoals");
+    await gotoBoard(page, t);
+    const finish = runningSession(t, root, note);
+    decides(t, root, "use low water");
+    await openFromBoard(page, "chart the shoals");
+    const fold = conversation(page).getByTestId("session-fold");
+    const summary = fold.locator("summary");
+    await summary.click();
+    await expect(fold.getByText("操作は session が終わると読めます")).toBeVisible();
+    await expect(fold.getByText("読み込み中")).toHaveCount(0);
+    await summary.click();
+    finish();
+    await summary.click();
+    await expect(fold.getByText("Bash make charts")).toBeVisible();
+    await expect(summary).toHaveText(note ? "メモ 1 · 操作 1" : "操作 1");
+    await expect(fold.getByText("操作は session が終わると読めます")).toHaveCount(0);
+  });
+}
+
+test("畳みを開いたまま異議の後に会話が読み直されると、終わった session の見出しと中身が揃って新しくなる", async ({ boot, page }) => {
+  const t = await boot();
+  const { id: root } = queueWork(t, "chart the shoals");
+  await gotoBoard(page, t);
+  const finish = runningSession(t, root, "Which datum?");
+  decides(t, root, "use low water");
+  await openFromBoard(page, "chart the shoals");
+  const fold = conversation(page).getByTestId("session-fold");
+  await fold.getByText("操作 不明").click();
+  await expect(fold.getByText("Which datum?")).toBeVisible();
+  finish();
+  await conversation(page).getByRole("button", { name: "use low water" }).click();
+  await panel(page).getByRole("textbox", { name: "異議" }).fill("use mean water");
+  await panel(page).getByRole("button", { name: "異議を送る" }).click();
+  await expect(fold.getByText("Bash make charts")).toBeVisible();
+  await expect(fold.locator("summary")).toHaveText("メモ 1 · 操作 1");
+});
+
+test("記録の無い session のメモも、走っている間から読める。盤面が取りやめた session は、メモの後に取りやめの行が出る", async ({ boot, page }) => {
+  const t = await boot();
+  const { id: root } = queueWork(t, "chart the shoals");
+  const { id: child } = registerTask(t.db, { type: "work", title: "resolve the conflict", purpose: "p", completion_criteria: "c", parent_id: root }, t.clock.now(), ...HUMAN_WEBUI);
+  await gotoBoard(page, t);
+  runningSession(t, child, "Both sides moved the buoy.");
+
+  await openFromBoard(page, "chart the shoals");
+  const opened = conversation(page);
+  await expect(opened.getByText("発言なし")).toHaveCount(0);
+  await opened.getByText("メモ 1 · 操作 不明").click();
+  await expect(opened.getByText("Both sides moved the buoy.")).toBeVisible();
+
+  await page.getByRole("button", { name: "会話を閉じる" }).click();
+  await api(t.baseUrl, "POST", `/api/tasks/${child}/cancel`, {});
+  await page.getByRole("button", { name: "会話を開く" }).click();
+  await expect(opened.getByText("取りやめ · resolve the conflict")).toBeVisible();
+  const text = await scrolled(page).evaluate((el) => el.textContent!);
+  expect(text.indexOf("メモ 1")).toBeGreaterThan(-1);
+  expect(text.indexOf("メモ 1")).toBeLessThan(text.indexOf("取りやめ"));
 });

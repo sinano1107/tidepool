@@ -444,6 +444,7 @@ export interface ConversationSession {
   id: number;
   task_id: string;
   agent: string;
+  started_at: string;
   provider: string;
   model: string;
   effort: string | null;
@@ -642,7 +643,7 @@ export interface WireContract {
     entries: Array<{ id: number; created_at: string; task_id: string; actor_id: string; unread: boolean } & ConversationContent>;
   };
   /** 会話の session 1つの経緯。`steps` は起きた順。 */
-  "GET /api/conversations/:id/sessions/:session": ConversationSession & { steps: ConversationStep[] };
+  "GET /api/conversations/:id/sessions/:session": Pick<ConversationSession, "notes" | "operations"> & { steps: ConversationStep[] };
   "GET /api/triage": {
     session: { id: number } | null;
     queue: Array<QueueTask & { front_inserted: boolean }>;
