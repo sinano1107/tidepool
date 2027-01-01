@@ -13,7 +13,7 @@ import { refireRetrospectiveCalls } from "../src/retrospective.js";
 import { Slot } from "../src/slot.js";
 import { cancelTaskDirectly, completeAudit, completeTask, getTask, interviewRoomPath, listChildren, logDecision, poseProbe, registerTask, retryInterviewRoot, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath, taskCheckoutWasReleased, unsettledOpenersOf } from "../src/tasks.js";
 import { acceptTeardownQuarantine, runTeardown, teardownStep } from "../src/teardown.js";
-import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import {
   acceptWorkerTip,
   CheckoutHostError,
@@ -38,7 +38,7 @@ import {
 import { garbage } from "./broken-ref.js";
 import { FakeAttributionClient, FakeClock, noRetrospectiveCalls, unusedLanding } from "./fakes.js";
 import { humanAskpass, startDenyingHttpRemote } from "./git-http-remote.js";
-import { commitWork, completeAtGate, failEventInsert, failGitCommits, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, interviewExaminee, leaveOldRepo, makeWorkspace, openTestInterviewRoom, pickedInterviewRoot, pickUpInterviewRoot, poseAccepted, prepareAtPickup, readOnlyResidues, restedInterviewRoom, seedZeroPaddedTree, sessionId, treeBytes, WORK_COMPLETION } from "./harness.js";
+import { commitWork, completeAtGate, failEventInsert, failGitCommits, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, handOverAll, interviewExaminee, leaveOldRepo, makeWorkspace, openTestInterviewRoom, pickedInterviewRoot, pickUpInterviewRoot, poseAccepted, prepareAtPickup, readOnlyResidues, restedInterviewRoom, seedZeroPaddedTree, sessionId, treeBytes, WORK_COMPLETION } from "./harness.js";
 import { failureQuestionOf, keptEvents, keptQuestions, loseTaskBranch, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -655,9 +655,8 @@ it("決着した受験者の下に repair の work を登録すると拒まれ�
 
 /** 監査の完了の行への異議で立つ RCA —— root 配下の review で、root の面接室を読む。 */
 function rcaUnderAudit(db: Db, audit: Task): Task {
-  startTriage(db, NOW);
   raiseObjection(db, taskDecisionLog(db, audit.id).at(-1)!.id, "the call is wrong", NOW);
-  commitTriage(db, NOW, [], new Map());
+  handOverAll(db, NOW);
   return listChildren(db, audit.id).find((child) => child.type === "review")!;
 }
 

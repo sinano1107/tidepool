@@ -2,8 +2,8 @@ import { afterEach, expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import { escalateTask, getTask, logDecision, registerTask, type Task } from "../src/tasks.js";
-import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
-import { answerQuestionViaWebui, api, bootTidepool, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, mcpClient, queueChild, queueWork, registerWork, type Tidepool } from "./harness.js";
+import { raiseObjection } from "../src/triage.js";
+import { answerQuestionViaWebui, api, bootTidepool, HOUR, HUMAN_WEBUI, handOverAll, humanDecomposeTaskViaWebui, mcpClient, queueChild, queueWork, registerWork, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -173,9 +173,8 @@ it.each([
     "異議が立てた RCA review",
     (db: Db, parent: Task): unknown => {
       const entry = logDecision(db, parent, "deckhand's call", "deckhand", at, "worker");
-      startTriage(db, at);
       raiseObjection(db, entry, "redo it", at);
-      return commitTriage(db, at);
+      return handOverAll(db, at);
     },
   ],
 ] as const)("盤面名義の子(%s)を持つ task にも人間は子を足せる —— agent の分解判断はまだ無い(ADR 0194 決定5)", (_, addBoardChild) => {

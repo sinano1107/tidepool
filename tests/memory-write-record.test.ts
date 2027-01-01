@@ -26,10 +26,10 @@ import { registerMetaReview } from "../src/meta-review.js";
 import { listEpisodes, projectAndPersist } from "../src/precedent.js";
 import { attributeObjections, proposeFromMaterial } from "../src/retrospective.js";
 import { getTask, listBoard, logDecision, registerTask, type Task } from "../src/tasks.js";
-import { raiseObjection, startTriage } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import { DECLARING_BOARD, declared, fixtureMemoryBoard, fixtureMemoryWrites } from "./declared.js";
 import { FakeAttributionClient, noRetrospectiveCalls } from "./fakes.js";
-import { attributedObjection, bundledObjection, HUMAN_WEBUI, markPickedUp, settleReview, toolCall, WORKER_SPAWNED } from "./harness.js";
+import { attributedObjection, bundledObjection, HUMAN_WEBUI, markPickedUp, settleReview, toolCall, unhandedPairs, WORKER_SPAWNED } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 /** AI の直接適用の書き込みの記録(issue #632 / ADR 0252 決定1〜3)のドメイン層。tool 結果と決定ログ API への写像はサーバ境界
@@ -152,12 +152,11 @@ it("書き込みの行に異議でき、帰責の入力は行の文・書いた�
   const wrote = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: worker }, "worker", at, writer.id);
   appendEvent(db, { taskId: reviewed.id, actorId: "auditor", origin: "board", at, payload: WORKER_SPAWNED });
   const drop = invalidateMemoryByMetaReview(db, { entry_id: dropped, reason: "capability" }, "auditor", "worker", at, reviewed.id);
-  const session = startTriage(db, at);
   raiseObjection(db, wrote.event_id, "the note is wrong", at);
   raiseObjection(db, drop, "that note was right", at);
   const client = new FakeAttributionClient();
 
-  await attributeObjections(db, { ...noRetrospectiveCalls, attributionClient: client }, session.id, () => at);
+  await attributeObjections(db, { ...noRetrospectiveCalls, attributionClient: client }, unhandedPairs(db), () => at);
 
   expect(client.calls.map(({ input }) => input)).toEqual([
     {

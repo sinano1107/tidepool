@@ -9,6 +9,7 @@ import {
   defaultingTo,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
+  handOver,
   makeLandingWorkspace,
   makeWorkspace,
   mcpClient,
@@ -142,7 +143,7 @@ it("PR open 後の未束ね異議は CI を読まず行を残し、commit され
   expect(t.github.merged).toEqual([]);
 
   await api(t.baseUrl, "POST", "/api/pause", { paused: true });
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
   const attached = (await api(t.baseUrl, "GET", "/api/tasks")).json.filter(
     (candidate: any) => candidate.parent_id === task.id && candidate.status !== "done",
   );

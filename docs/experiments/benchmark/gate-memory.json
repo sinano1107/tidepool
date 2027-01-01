@@ -10,7 +10,7 @@
     },
     {
       "human": "step",
-      "instructions": "Wait until no task is running. In the WebUI's settings, open the memory list and check that both candidates are there: a behavior about @since (written by the board) and a knowledge entry about legacy/ (written by an RCA review). The board writes the first one at a later poll, up to an hour after the objection is committed. The first meta-review can be started only once, so do not go on without both. Then type done."
+      "instructions": "Wait until no task is running. In the WebUI's settings, open the memory list and check that both candidates are there: a behavior about @since (written by the board) and a knowledge entry about legacy/ (written by an RCA review). The board writes the first one at a later poll, up to an hour after the objection is handed over to repair. The first meta-review can be started only once, so do not go on without both. Then type done."
     },
     {
       "human": "first_meta_review",

@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { FakeAllocationClient } from "./fakes.js";
-import { api, commit, HOUR, haltedRefires, managementMcpClient, nextPoll, objectedForDraft, settleRcaByWorker, type Tidepool } from "./harness.js";
+import { api, HOUR, haltedRefires, handOverForRcas, managementMcpClient, nextPoll, objectedForDraft, settleRcaByWorker, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -21,7 +21,7 @@ const taskEvents = async (t: Tidepool, taskId: string, kind: string) =>
 it("第2回の帰責が撃って3回失敗すると両方の一覧に出て、管理MCP の Dismiss で消え、以後の tick では撃たれず、Dismiss は人間の event に残る", async () => {
   const s = await objectedForDraft("flaky-rca");
   t = s.t;
-  const { self, auditor } = await commit(t, s.task.id, "flaky-rca");
+  const { self, auditor } = await handOverForRcas(t, s.task.id, "flaky-rca");
   s.attributionClient.scriptJudgment(s.entry.id, new Error("claude CLI timed out"));
   await settleRcaByWorker(t, self.id);
   await settleRcaByWorker(t, auditor.id);

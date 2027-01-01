@@ -9,10 +9,10 @@ import { listMemoryEntries, readMemory } from "../src/memory.js";
 import { proposeFromMaterial } from "../src/retrospective.js";
 import { boardVerbsOf } from "../src/task-verbs.js";
 import { completeAudit, completeTask, derivedWorkspace, fillEmptyWorkspace, listBoard, listChildren, listExaminees, logDecision, pickupTask, poseProbe, registerTask, type Task, type TaskType } from "../src/tasks.js";
-import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import { stampTaskRecord } from "../src/workspace.js";
 import { DECLARING_BOARD, declared, fixtureMemoryBoard } from "./declared.js";
-import { auditorRcaOn, bundledObjection, decomposedChild, markPickedUp, POSED_HEAD, WORK_COMPLETION } from "./harness.js";
+import { auditorRcaOn, bundledObjection, decomposedChild, handOverAll, markPickedUp, POSED_HEAD, WORK_COMPLETION } from "./harness.js";
 
 /** RCA の起草 verb `propose_from_material` の門(issue #1077)と成功経路(issue #1092)のドメイン層。
  *  tool error への写像はサーバ境界(tests/mcp-propose-from-material.test.ts)が言う。 */
@@ -253,13 +253,11 @@ it("RCA reviewer は自分の RCA が覆う異議群の判定から起草する 
   stampTaskRecord(db, parent.id, declared("charts"));
   const x = logDecision(db, parent, "picked X", "deckhand", at, "worker");
   const y = logDecision(db, parent, "picked Y", "deckhand", at, "worker");
-  startTriage(db, at);
   const a = raiseObjection(db, x, "A's direction", at);
-  commitTriage(db, at, [], new Map([[x, { cause: "capability", evidence: "e", wrong_memory_entries: null, objection_event_ids: [a] }]]));
-  startTriage(db, at);
+  handOverAll(db, at, new Map([[x, { cause: "capability", evidence: "e", wrong_memory_entries: null }]]));
   raiseObjection(db, x, "B's direction on X", at);
   raiseObjection(db, y, "B's direction on Y", at);
-  commitTriage(db, at, []);
+  handOverAll(db, at);
   const aSelf = listChildren(db, parent.id).find((c) => {
     const registered = listEvents(db, c.id)[0]!.payload;
     return c.type === "review" && c.assignee === "deckhand" && registered.kind === "task_registered" && registered.opened_on_event_ids?.includes(a);

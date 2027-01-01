@@ -1534,9 +1534,12 @@ function humanCancelDefaults(
   };
 }
 
+const unhandedObjections = (count: number) =>
+  `${count} objection(s) in its conversation are not handed over to repair yet; hand them over there, or the board does it 30 minutes after the last one`;
+
 /** ADR 0092 決定5: 着地 question への `merge` 回答を受理する直前の検証。門(決定1)は
- *  question が立つ瞬間の盤面しか見ていないので、立った後に付いた付帯子や、この triage で
- *  出た未束ねの異議はここでしか捕まらない。異議は Commit で修理子へ束ねられ(ADR 0046)、
+ *  question が立つ瞬間の盤面しか見ていないので、立った後に付いた付帯子や、まだ修理へ
+ *  渡していない異議はここでしか捕まらない。異議は渡せば修理子になり(ADR 0552 決定13)、
  *  以後は (a) 側で捕まるので、2つの検査は同じ待ちを別の時刻から見た姿である。
  *  PR 回答の始めの読みは早期退出、印の後の読みが merge を縛る(ADR 0330 決定1)。
  *  `hold` はこれを通さない — 着地しない決定はいつでもできる。ローカル着地の `hold` が拒まれるのは、履歴で保護ブランチに載ったと
@@ -1548,7 +1551,7 @@ function assertLandingAllowed(db: Db, landingTaskId: string): void {
     {
       attached_children: `cannot merge yet: ${block.count} attached child task(s) unsettled`,
       live_receivers: `cannot merge yet: ${liveReceiversWait(db, landingTaskId, block.count)}`,
-      objections: `cannot merge yet: ${block.count} objection(s) raised in this triage await commit`,
+      objections: `cannot merge yet: ${unhandedObjections(block.count)}`,
     }[block.kind],
   );
 }
@@ -1606,7 +1609,7 @@ function convergenceRefusal(db: Db, taskId: string, verdict: LandingVerdict | un
       return {
         attached_children: `review still running: ${verdict.count} attached child task(s) unsettled`,
         live_receivers: `cannot land yet: ${liveReceiversWait(db, taskId, verdict.count, true)}`,
-        objections: `cannot land yet: ${verdict.count} objection(s) raised in this triage await commit`,
+        objections: `cannot land yet: ${unhandedObjections(verdict.count)}`,
       }[verdict.reason];
   }
 }

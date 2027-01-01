@@ -334,7 +334,7 @@ export type EventPayload =
   // ADR 0503 決定3: 追いつきは question と保護 ref、解き手の託しは question だけを刻む。両方を欠くのは旧記録だけ。
   // `agreed_head` は、倒れた追いつきを撃った `merge` 回答が上に書くと答えていた、書き換えられた PR の head(ADR 0376 決定7)
   | { kind: "conflict_fell_to_workbench"; question_id?: string; protected_ref?: string; agreed_head?: string }
-  // ADR 0092 / ADR 0106 / ADR 0492 決定3: 着地を1つの門(付帯子 / 書く先の生きている受け手 / 未束ねの異議)で見送った事実。
+  // ADR 0092 / ADR 0106 / ADR 0492 決定3: 着地を1つの門(付帯子 / 書く先の生きている受け手 / 渡していない異議)で見送った事実。
   | {
       kind: "landing_deferred";
       reason: "attached_children" | "live_receivers" | "objections";
@@ -519,11 +519,13 @@ export type EventPayload =
       // 提案の approve に添えた修正値(ADR 0150 決定2 / issue #918・ADR 0152 決定2 / issue #944)。comment と同じく無ければ欄ごと無い
       amendment?: ProposalAmendment;
     }
-  // a triage objection annotates one log entry (entry_id = event id); the
+  // an objection annotates one log entry (entry_id = event id); the
   // direction comment is mandatory — silence is approval, so the only explicit
-  // action carries where to go instead. session_id scopes commit-time bundling
-  // to the session the objection was raised in.
-  | { kind: "objection_raised"; entry_id: number; comment: string; session_id: number }
+  // action carries where to go instead. It waits until it is handed over to repair (ADR 0552 決定13)
+  | { kind: "objection_raised"; entry_id: number; comment: string }
+  // ADR 0552 決定13: these objections to the event's task were handed over to repair, in the transaction that registers
+  // what stands for them. A hand-over covers a whole conversation and writes one per objected task. An objection no such event names is still to be handed over
+  | { kind: "objections_handed_over"; objection_event_ids: number[] }
   // "this entry was put in front of the human" — the denominator of the
   // objection rate; an entry never displayed is unobserved, not approved
   | { kind: "log_entry_displayed"; entry_id: number; session_id?: number }
@@ -783,12 +785,12 @@ export type EventPayload =
   // ADR 0172 決定2: 配分評価の Board call が撃って失敗した(被レビュー task に帰属)。`review_completed_event_id` は
   // review の `task_completed` —— 撃ち直しの回数と間隔はこれで数える(ADR 0164 決定4・5)。
   | { kind: "allocation_review_failed"; review_completed_event_id: number; review_task_id: string; reviewed_task_id: string; reason: string }
-  // ADR 0115 / issue #574: 帰責 —— 異議が束ねられる commit 時、盤面が Board call に
+  // ADR 0115 / issue #574: 帰責 —— 異議を修理へ渡す時、盤面が Board call に
   // 問うた「この異議は誰の落ち度か」。配分評価と同じく**判断種別**の注釈で、観測
   // (objection_raised)とはこの kind で区別され、決定 log には現れない。task_id は
   // 異議されたタスク、`entry_id` は異議されたエントリ、`objection_event_ids` は出所の
   // 異議 event(すべての注釈が記録に遡れる)で、先頭がその異議群の名前(ADR 0170)。同じ異議群への2回目は新しい
-  // event を追記し後が有効 —— `round` がそれを言う(`initial` = commit 時、`after_rca` = その
+  // event を追記し後が有効 —— `round` がそれを言う(`initial` = 渡す時、`after_rca` = その
   // 異議群を覆う RCA 子が決着した後に findings を証拠に `uncertain` を問い直した回、#575 / ADR 0171)。entry を1つの値で読む読み手は
   // 最後の異議群の判定を読む(`currentAttributions`)。
   // どちらの回も判断が返ったときだけ書く —— 撃てなかった entry には何も書かず、撃って失敗したら
@@ -804,7 +806,7 @@ export type EventPayload =
       wrong_memory_entries: number[] | null;
       rejected_judgment?: RejectedJudgment;
       round: "initial" | "after_rca";
-      /** 初回だけ: 判定が読んだ作業記録の最後の行の id(#1572)。判定の入力を組んだ後、commit までに異議された
+      /** 初回だけ: 判定が読んだ作業記録の最後の行の id(#1572)。判定の入力を組んだ後、渡すまでに異議された
        *  task へ entry が書かれたときだけ持つ —— 無ければこの event の id より前が当時の作業記録(#1572 より前の記録も同じ)。 */
       decision_log_through?: number;
     }
@@ -1282,8 +1284,8 @@ export interface RejectedJudgment {
 /** 帰責 event を id つきで。 */
 export type Attribution = { id: number } & Extract<EventPayload, { kind: "objection_attributed" }>;
 
-/** 異議群(ADR 0170 決定1): 1つの entry に対し、束ねられた(session が閉じた)同じ session で打たれた異議の集合。名前は
- *  最初の異議 event の id(`objection_event_ids` の先頭)で、異議群の順は名前の順(session の順と一致する)。open session の
+/** 異議群(ADR 0170 決定1 / ADR 0552 決定13): 1つの entry に対し、同じ1回で修理へ渡された異議の集合。名前は
+ *  最初の異議 event の id(`objection_event_ids` の先頭)で、異議群の順は名前の順(打った順)。渡していない
  *  異議はまだ異議群ではない。帰責は `objection_event_ids` の先頭で自分の異議群を名指し、同じ異議群では後の event(after_rca)が
  *  有効。`attribution` が無い異議群は未帰責か帰責の対象外(ADR 0437 決定2)。 */
 export interface ObjectionBundle {
@@ -1301,26 +1303,26 @@ export const bundleName = (b: { objection_event_ids: number[] }) => b.objection_
 export const stopJudgments = (events: readonly EventRow[]) =>
   new Map(events.filter((e): e is EventRowOf<"stop_attributed"> => e.payload.kind === "stop_attributed").map((e) => [e.payload.stop_event_id, e]));
 
-/** entry ごとの異議群を古い順に(`entryIds` を省けば全 entry)。帰責は束ねた異議群にしか書かれず、`objection_event_ids` の
+/** entry ごとの異議群を古い順に(`entryIds` を省けば全 entry)。帰責は異議群にしか書かれず、`objection_event_ids` の
  *  先頭で自分の異議群を名指す。`upTo` は event id の上限 —— その時点の異議群と帰責(材料の窓の上限、ADR 0312 決定6)。 */
 export function objectionBundles(db: Db, entryIds?: number[], upTo = Number.MAX_SAFE_INTEGER): Map<number, ObjectionBundle[]> {
   const only = (column: string) => (entryIds ? `AND json_extract(${column}, '$.entry_id') IN (${entryIds.map(() => "?").join(", ")})` : "");
   const params = [upTo, ...(entryIds ?? [])];
-  const bySession = new Map<string, ObjectionBundle>();
+  const byHandOver = new Map<string, ObjectionBundle>();
   for (const o of db
     .prepare(
-      `SELECT o.id, o.task_id, entry.id AS entry_id, entry.origin AS entry_origin, s.id AS session_id
-         FROM events o JOIN triage_sessions s ON s.id = json_extract(o.payload, '$.session_id')
+      `SELECT o.id, o.task_id, entry.id AS entry_id, entry.origin AS entry_origin, handed.id AS hand_over_id
+         FROM events handed JOIN json_each(handed.payload, '$.objection_event_ids') material JOIN events o ON o.id = material.value
          JOIN events entry ON entry.id = json_extract(o.payload, '$.entry_id')
-        WHERE o.kind = 'objection_raised' AND s.committed_at IS NOT NULL AND o.id <= ? ${only("o.payload")} ORDER BY o.id`,
+        WHERE handed.kind = 'objections_handed_over' AND handed.id <= ? ${only("o.payload")} ORDER BY o.id`,
     )
-    .all(...params) as Array<{ id: number; task_id: string; entry_id: number; entry_origin: EventOrigin; session_id: number }>) {
-    const key = `${o.entry_id}:${o.session_id}`;
-    const bundle = bySession.get(key);
+    .all(...params) as Array<{ id: number; task_id: string; entry_id: number; entry_origin: EventOrigin; hand_over_id: number }>) {
+    const key = `${o.entry_id}:${o.hand_over_id}`;
+    const bundle = byHandOver.get(key);
     if (bundle) bundle.objection_event_ids.push(o.id);
-    else bySession.set(key, { entry_id: o.entry_id, entry: { origin: o.entry_origin }, task_id: o.task_id, objection_event_ids: [o.id] });
+    else byHandOver.set(key, { entry_id: o.entry_id, entry: { origin: o.entry_origin }, task_id: o.task_id, objection_event_ids: [o.id] });
   }
-  const byName = new Map([...bySession.values()].map((b) => [`${b.entry_id}:${bundleName(b)}`, b]));
+  const byName = new Map([...byHandOver.values()].map((b) => [`${b.entry_id}:${bundleName(b)}`, b]));
   for (const e of db
     .prepare(`SELECT * FROM events WHERE kind = 'objection_attributed' AND id <= ? ${only("payload")} ORDER BY id`)
     .all(...params)
@@ -1337,8 +1339,7 @@ export function objectionBundles(db: Db, entryIds?: number[], upTo = Number.MAX_
 
 /** entry の今の判定(ADR 0170 決定2): 最後の異議群の帰責。最後の異議群が未帰責なら entry は未帰責で、Map に載らない。
  *  entry を1つの値で読む読み手(一覧・Precedent・打ち切りの行)はすべてこれを読む —— 起草 verb は review 子が材料にした
- *  異議群の判定を読む(ADR 0171 決定3)。`upTo` で切るときは帰責のある最後の異議群 —— 束ねは event を書かない(committed_at)ので、
- *  未帰責の異議群を上限で切れず、読む時点で注入時と完了時の判定が割れる(ADR 0312 決定6)。 */
+ *  異議群の判定を読む(ADR 0171 決定3)。`upTo` で切るときは帰責のある最後の異議群 —— 行に載せるのは窓の上限までの最新の判定である(ADR 0312 決定6)。 */
 export function currentAttributions(db: Db, entryIds?: number[], upTo?: number): Map<number, Attribution> {
   return new Map([...objectionBundles(db, entryIds, upTo)].flatMap(([entryId, bundles]) => {
     const attribution = upTo === undefined ? bundles.at(-1)!.attribution : [...bundles].reverse().find((b) => b.attribution)?.attribution;

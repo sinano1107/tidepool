@@ -51,6 +51,7 @@ import { createRemoteFailures } from "./lasting-failures.js";
 import { createManagementMcpRouter } from "./management-mcp.js";
 import { createMcpRouter, createProxiedMcpRouter, type McpDeps, surfacedGitHubOperations } from "./mcp.js";
 import { ensureMemoryIndex } from "./memory.js";
+import { type HandOverDeps, handOverOverdue } from "./objection-hand-over.js";
 import { type ContainerRuntime, ProcessContainers } from "./process-container.js";
 import type { ProfileAdmin } from "./profile-create.js";
 import { createProtectedBranchCiWatch } from "./protected-branch-ci.js";
@@ -328,7 +329,7 @@ export interface ServerOptions {
    *  the poll's sweep fires it. Absent → no allocation annotation is written. */
   allocationClient?: AllocationClient;
   /** The attribution's Board call seam (ADR 0115 / issue #574). Absent → a
-   *  commit bundles every objection as `uncertain` (RCA stands as before). */
+   *  hand-over to repair leaves every objection unattributed (RCA stands as before). */
   attributionClient?: AttributionClient;
   /** The Behavior candidate drafting Board call seam (ADR 0120 / issue #617).
    *  Absent → no candidate is drafted from an attributed objection. */
@@ -705,7 +706,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     if (!preflight.available) throw new DomainError(preflight.reason);
     return acceptUnclosedSession(teardownDeps, spawnId, () => closeSessionFromRecord(db, spawnId, recordCloseOptions()));
   };
-  // 振り返り Board call の束: scheduler(poll の sweep)と WebUI(triage close)へ同じ1つを渡す
+  // 振り返り Board call の束: scheduler(poll の sweep)と 異議を修理へ渡す口へ同じ1つを渡す
   const retrospectiveCalls: RetrospectiveCallDeps = {
     allocationClient: options.allocationClient,
     attributionClient: options.attributionClient,
@@ -792,13 +793,19 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   });
   // ADR 0477 決定6: 区画が尽きたことは session が走っている間に観測する —— kernel は知らせないので空きを読む
   const stopAreaWatch = options.clock.setInterval(() => containers.checkArea(), AREA_WATCH_INTERVAL_MS);
+  const handOver: HandOverDeps = {
+    db,
+    calls: retrospectiveCalls,
+    now: () => options.clock.now(),
+    assigneeDeps: { agentRegistered: options.agentRegistered, resolvesToBuiltIn: options.resolvesToBuiltIn },
+    pollNow,
+  };
   // an abandoned triage session may not pause pickup forever: the watchdog
-  // closes it past the timeout, and reopening pickup is a "run now" trigger
+  // closes it past the timeout, and reopening pickup is a "run now" trigger.
+  // The same tick hands over the objections nobody did (ADR 0552 決定13)
   const stopTriageWatchdog = options.clock.setInterval(() => {
-    if (closeStaleTriage(db, options.clock.now(), {
-      agentRegistered: options.agentRegistered,
-      resolvesToBuiltIn: options.resolvesToBuiltIn,
-    })) pollNow();
+    if (closeStaleTriage(db, options.clock.now())) pollNow();
+    void handOverOverdue(handOver);
   }, 60 * 1000);
   watchdog = startWatchdog({
     db,
@@ -962,7 +969,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       hostSkills: options.hostSkills && (() => options.hostSkills!(boardCalls.call)),
       githubTokenFile: options.githubTokenFile,
       translationClient: options.translationClient,
-      retrospectiveCalls,
+      handOver,
     }),
   );
   app.use("/admin-mcp", createManagementMcpRouter(humanSurface));

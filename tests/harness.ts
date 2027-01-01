@@ -15,6 +15,7 @@ import {
 import type { AgentAdmin, AgentView } from "../src/agent-create.js";
 import type { AllocationClient } from "../src/allocation-review.js";
 import { createApiRouter } from "../src/api.js";
+import type { AssigneeDeps } from "../src/assignee.js";
 import {
   bootstrapUrl as authBootstrapUrl,
   generateToken,
@@ -33,6 +34,7 @@ import { CodexWorker, type CodexWorkerOptions } from "../src/codex-worker.js";
 import { AGENT_EMAIL_DOMAIN } from "../src/commit-references.js";
 import { gateWorkerCompletion } from "../src/completion-gate.js";
 import type { CompletionInput, TreeContextField } from "../src/completion-records.js";
+import { conversationRoots } from "../src/conversation-roots.js";
 import { readConversation } from "../src/conversations.js";
 import { type Db, openDb } from "../src/db.js";
 import type { Declarations } from "../src/declarations.js";
@@ -65,7 +67,7 @@ import {
   type RosterAgent,
 } from "../src/registry.js";
 import { removeTree } from "../src/remove-tree.js";
-import { type AttributionClient, type BehaviorDraftClient, completeRca } from "../src/retrospective.js";
+import { type AttributionClient, type BehaviorDraftClient, completeRca, type InitialJudgment } from "../src/retrospective.js";
 import { completeRoutingReview, judgmentKey, type RegistryAgent, type RoutingObject } from "../src/routing-review.js";
 import { HOURLY, type TaskExecutionCandidates } from "../src/scheduler.js";
 import { type BoardCallers, type ServerOptions, startServer, type WorkerFactory } from "../src/server.js";
@@ -83,7 +85,7 @@ import {
   fillEmptyWorkspace,
   finishTask,
   getTask,
-  givenFindingItems,
+  givenItems,
   humanDecomposeTask,
   interviewRoomPath,
   interviewRootIdOf,
@@ -111,7 +113,7 @@ import {
 import { tierIdOf } from "../src/tier.js";
 import { TranscriptStore } from "../src/transcript-store.js";
 import type { TranslationClient } from "../src/translate.js";
-import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import { handOverObjections, objectedEntries, raiseObjection, unhandedObjections } from "../src/triage.js";
 import { startWatchdog, type WatchdogConfig } from "../src/watchdog.js";
 import type { WorkerAdapter, WorkerExit, WorkerExitClassification } from "../src/worker.js";
 import { homeWorkerArea } from "../src/worker-area.js";
@@ -360,7 +362,7 @@ export interface BootOptions {
    *  default) — no candidate is drafted from an attributed objection. */
   behaviorDraftClient?: BehaviorDraftClient;
   /** The board's Auditor pointer (issue #15 layer 2). Absent → falls back to
-   *  `DEFAULT_AUDITOR_NAME` inside `commitTriage` itself. */
+   *  `DEFAULT_AUDITOR_NAME` where an objection is handed over. */
   auditorName?: string;
   interviewerName?: string;
   /** Whether an explicitly named workspace is protected (issue #15 layer 2 /
@@ -625,7 +627,7 @@ function apiRouterForRoutes(db: Db): ReturnType<typeof createApiRouter> {
       landing: unusedLanding,
       taskExecutionCandidates: () => [],
     },
-    { retrospectiveCalls: noRetrospectiveCalls },
+    { handOver: { db, calls: noRetrospectiveCalls, now: () => new Date(0), assigneeDeps: {}, pollNow: () => {} } },
   );
 }
 
@@ -1897,9 +1899,8 @@ export async function blockingRootTree(
   const entry = logDecision(db, objected, "ship it", "deckhand", now, "worker");
   completeOnTaskBranch(db, getTask(db, root.id)!, "deckhand", now);
   settleReviews(db, now);
-  startTriage(db, now);
   raiseObjection(db, entry, "redo it", now);
-  commitTriage(db, now);
+  handOverAll(db, now);
   if (closed) {
     appendEvent(db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_close_observed", pr_number: 1 }, at: now });
   }
@@ -2122,11 +2123,11 @@ export function poseAccepted(...args: Parameters<typeof poseProbe>): Task[] {
   return listExaminees(db, root.id);
 }
 
-/** `entryId` に異議を打ってセッションを閉じ(束ね済みにし)、その異議群に `entries` を名指す memory の帰責を足す。
+/** `entryId` に異議を打って修理へ渡し、その異議群に `entries` を名指す memory の帰責を足す。
  *  setup のみ —— 門を通った帰責を直に置き、Board call は撃たない。 */
 export async function memoryAttributedObjection(t: Tidepool, taskId: string, entryId: number, entries: number[], evidence = "followed the note"): Promise<void> {
   const objection = await object(t, entryId, "そのメモが間違っています");
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
   appendEvent(t.db, {
     taskId,
     actorId: BOARD_ACTOR_ID,
@@ -2136,21 +2137,29 @@ export async function memoryAttributedObjection(t: Tidepool, taskId: string, ent
   });
 }
 
-/** setup のみ: `entryId` に束ね済みの異議を1つ置き、その異議 event の id(異議群の名前)を返す —— commit 済みの triage session を
- *  1行足し、その session の `objection_raised` を書く(Board call も修理子・RCA 子も立たない)。呼ぶたびに別の session なので、
- *  2回呼べば同じ entry の2つの異議群になる。帰責の fixture はこの id を `objection_event_ids` に名指す。 */
+/** 渡していない異議の全部を、記録ごとの対で。 */
+export const unhandedPairs = (db: Db) => objectedEntries(db, unhandedObjections(db).map(({ id }) => id));
+
+/** 渡していない異議の全部を、判事に訊かずに `judgments`(既定は未帰責)で修理へ渡す。 */
+export function handOverAll(db: Db, at: Date, judgments: Map<number, InitialJudgment> = new Map(), assigneeDeps: AssigneeDeps = {}, origin: "webui" | "board" = "webui"): void {
+  handOverObjections(db, unhandedPairs(db), judgments, at, origin, assigneeDeps);
+}
+
+/** 渡していない異議のある会話の全部で「修理へ渡す」を押し、答えを返す。 */
+export async function handOver(t: Tidepool) {
+  const roots = conversationRoots(t.db);
+  const waiting = [...new Set(unhandedObjections(t.db).map(({ task_id }) => roots.get(task_id)!))];
+  const pressed = await Promise.all(waiting.map((root) => api(t.baseUrl, "POST", `/api/conversations/${root}/hand-over`)));
+  for (const { status, json } of pressed) if (status !== 200) throw new Error(`hand-over failed: ${JSON.stringify(json)}`);
+}
+
+/** setup のみ: `entryId` に修理へ渡した異議を1つ置き、その異議 event の id(異議群の名前)を返す(Board call も修理子・RCA 子も立たない)。
+ *  呼ぶたびに別に渡すので、2回呼べば同じ entry の2つの異議群になる。帰責の fixture はこの id を `objection_event_ids` に名指す。 */
 export function bundledObjection(db: Db, taskId: string, entryId: number, at: Date, comment = "redo it"): number {
-  const iso = at.toISOString();
-  const session = db
-    .prepare("INSERT INTO triage_sessions (started_at, last_activity_at, committed_at, closed_by) VALUES (?, ?, ?, 'commit')")
-    .run(iso, iso, iso);
-  return appendEvent(db, {
-    taskId,
-    actorId: "human",
-    origin: "webui",
-    payload: { kind: "objection_raised", entry_id: entryId, comment, session_id: Number(session.lastInsertRowid) },
-    at,
-  });
+  const by = { taskId, actorId: "human", origin: "webui" as const, at };
+  const objection = appendEvent(db, { ...by, payload: { kind: "objection_raised", entry_id: entryId, comment } });
+  appendEvent(db, { ...by, payload: { kind: "objections_handed_over", objection_event_ids: [objection] } });
+  return objection;
 }
 
 /** setup のみ: bundledObjection の異議群に cause capability の初回の帰責を直に置き(Board call は撃たない)、異議 event の id を返す ——
@@ -2315,15 +2324,15 @@ export const writeObservations = (db: Db, taskId: string) =>
 export const readOnlyResidues = (db: Db, taskId: string) =>
   listEvents(db, taskId).map(({ payload }) => payload).filter(({ kind }) => kind === "task_checkout_read_only_residue");
 
-/** 渡された指摘の項目(ADR 0551 決定4)の全部に、1つの指摘の記録で答える。項目が無ければ空。 */
-const answeringFindings = (items: readonly ItemToAnswer[]) => {
-  const answers = items.flatMap(({ item, finding }) => (finding === undefined ? [] : [item]));
-  return answers.length > 0 ? { findings: [{ finding: "the given findings", handling: "fixed" as const, reason: "they are repaired", answers }] } : {};
+/** 渡された指摘と異議の項目(ADR 0551 決定4 / ADR 0552 決定8)の全部に、1つの指摘の記録で答える。項目が無ければ空。 */
+const answeringGiven = (items: readonly ItemToAnswer[]) => {
+  const answers = items.flatMap(({ item, finding, objection }) => (finding === undefined && objection === undefined ? [] : [item]));
+  return answers.length > 0 ? { findings: [{ finding: "what was given to repair", handling: "fixed" as const, reason: "they are repaired", answers }] } : {};
 };
 
-/** work は木の文脈も書く(ADR 0453 決定2)。レビューの修理は、渡された指摘にも答える。 */
+/** work は木の文脈も書く(ADR 0453 決定2)。修理は、渡された指摘と異議にも答える。 */
 export async function completeViaMcp(t: Tidepool, taskId: string, work = true): Promise<any> {
-  return callAsTask(t, taskId, "complete_task", work ? { ...WORK_COMPLETION, ...answeringFindings(givenFindingItems(t.db, getTask(t.db, taskId)!)) } : REPORT_ONLY_COMPLETION);
+  return callAsTask(t, taskId, "complete_task", work ? { ...WORK_COMPLETION, ...answeringGiven(givenItems(t.db, getTask(t.db, taskId)!)) } : REPORT_ONLY_COMPLETION);
 }
 
 /** 直すものが無いレビューの初回の完了(ADR 0551 決定6)。 */
@@ -2335,7 +2344,7 @@ export const REVIEW_COMPLETION = {
 /** 言うことの無いレビューの完了 —— 今の段階が問う項目に答える: 初回は「直すものがあるか」、見届けは渡した指摘の1件ずつ。 */
 export const reviewCompletion = (db: Db, review: Task) => {
   const items = itemsToAnswerOf(db, review, []);
-  return items.some(({ values }) => values) ? REVIEW_COMPLETION : { completion: REVIEW_COMPLETION.completion, ...answeringFindings(items) };
+  return items.some(({ values }) => values) ? REVIEW_COMPLETION : { completion: REVIEW_COMPLETION.completion, ...answeringGiven(items) };
 };
 
 /** レビューが、直す指摘1つから修理の task を立てる decompose の引数(ADR 0551 決定11)。 */
@@ -2413,16 +2422,15 @@ export function judgmentRepairTask(db: Db, at: Date, { rows = "judgment", execut
   );
   if (rows !== "write") raiseObjection(db, row(judged), "fold it into the build notes", at);
   if (moved !== undefined) raiseObjection(db, moved, "move it back", at);
-  commitTriage(db, at);
+  handOverAll(db, at);
   return listChildren(db, review.id).find((child) => child.type === "memory_repair")!;
 }
 
-/** `task` に `worker` の判断の行を書き、capability と帰責した異議を commit して、立った auditor RCA(open)を返す。 */
+/** `task` に `worker` の判断の行を書き、capability と帰責した異議を修理へ渡して、立った auditor RCA(open)を返す。 */
 export function auditorRcaOn(db: Db, task: Task, at: Date, worker = "auditor"): Task {
-  startTriage(db, at);
   const row = logDecision(db, task, `${worker}'s call`, worker, at, "worker");
-  const objection = raiseObjection(db, row, "redo it", at);
-  commitTriage(db, at, [], new Map([[row, { cause: "capability", evidence: "e", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
+  raiseObjection(db, row, "redo it", at);
+  handOverAll(db, at, new Map([[row, { cause: "capability", evidence: "e", wrong_memory_entries: null }]]));
   return listChildren(db, task.id).find((child) => child.title.startsWith("rca (auditor)"))!;
 }
 
@@ -2549,7 +2557,7 @@ export function judgedRoutingReview(db: Db, at: Date, stock: () => void = () => 
 export function routingJudgmentRepairTask(db: Db, at: Date, { executor = "auditor" } = {}): Task {
   const { review, row } = judgedRoutingReview(db, at, undefined, executor);
   raiseObjection(db, row({ learner: true }), "promote the learner", at);
-  commitTriage(db, at);
+  handOverAll(db, at);
   return listChildren(db, review.id).find((child) => child.type === "routing_repair")!;
 }
 
@@ -2739,7 +2747,7 @@ export function queuedForAutoMerge(db: Db, now: Date, assignee: string): Task {
 
 // 帰責・起草の撃ち直しの setup(tests/retrospective.test.ts と tests/memory-settings-endpoints.test.ts が共有する)
 
-/** triage session の中で entry に異議を打ち、異議 event の id を返す。 */
+/** entry に異議を打ち、異議 event の id を返す。 */
 export async function object(t: Tidepool, entryId: number, comment: string) {
   return (await api(t.baseUrl, "POST", "/api/triage/objection", { entry_id: entryId, comment }))
     .json.id as number;
@@ -2914,7 +2922,6 @@ export async function objectedForDraft(
   await completeViaMcp(t, task.id);
   await completeIntegrationReviews(t, task.id);
   if (opts.initial) attributionClient.scriptJudgment(entry.id, opts.initial);
-  await api(t.baseUrl, "POST", "/api/triage/start");
   const objection = await object(t, entry.id, "always keep the fixtures");
   return { t, attributionClient, behaviorDraftClient, task, entry, objection };
 }
@@ -2932,12 +2939,11 @@ export function decomposedChild(db: Db, parent: Task, title: string, decomposer:
   return listChildren(db, parent.id).find((x) => x.type === "work" && x.title === title)!;
 }
 
-/** commit して RCA 子を返す。 */
-export async function commit(t: Tidepool, taskId: string, title: string) {
-  const res = await api(t.baseUrl, "POST", "/api/triage/close");
+/** 修理へ渡して RCA 子を返す。 */
+export async function handOverForRcas(t: Tidepool, taskId: string, title: string) {
+  await handOver(t);
   const kids = await children(t, taskId);
   return {
-    res,
     self: kids.find((x: any) => x.title === `rca (self): ${title}`),
     auditor: kids.find((x: any) => x.title === `rca (auditor): ${title}`),
   };

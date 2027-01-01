@@ -1435,7 +1435,7 @@ async function mergeAnswerBeforeMark() {
 }
 
 it.each([
-  ["異議", "1 objection(s) raised in this triage await commit"],
+  ["異議", "1 objection(s) in its conversation are not handed over to repair yet; hand them over there, or the board does it 30 minutes after the last one"],
   ["付帯子", "1 attached child task(s) unsettled"],
 ])("merge 回答の PR の読み取りの await 中に%sが出たら、merge せず question は開いたままで印を放す", async (block, reason) => {
   const { work, question, github, answer, first, open } = await mergeAnswerBeforeMark();
@@ -1460,7 +1460,7 @@ it.each([
 
 // ADR 0330 決定1・4: 印は待ちの前に取り、着地の門は prepare の待ちの後の、gh を撃つ同期区間で読み直す
 it.each([
-  ["異議", "1 objection(s) raised in this triage await commit"],
+  ["異議", "1 objection(s) in its conversation are not handed over to repair yet; hand them over there, or the board does it 30 minutes after the last one"],
   ["付帯子", "1 attached child task(s) unsettled"],
 ])("merge 回答の merge の準備(token と gh の版)の await 中に%sが出たら、merge せず question は開いたままで印を放す", async (block, reason) => {
   const { work, question, github, landing, answer } = escalatedMergeQuestion();

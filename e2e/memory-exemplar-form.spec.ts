@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { appendEvent, type TaskScopedPayload } from "../src/events.js";
 import { FakeAttributionClient } from "../tests/fakes.js";
-import { api, HOUR, loggedEntry, memoryAttributedObjection, memoryEntries, object, queueWork, registerWork, rememberedNote, WORKER_SPAWNED } from "../tests/harness.js";
+import { api, HOUR, handOver, loggedEntry, memoryAttributedObjection, memoryEntries, object, queueWork, registerWork, rememberedNote, WORKER_SPAWNED } from "../tests/harness.js";
 import { expect, test, workspaceList } from "./fixtures.js";
 
 /** settings の Memory card で exemplar の下書きフォームを開く */
@@ -105,23 +105,23 @@ test("記憶ケース選択の会話は workspace で絞られ、別の会話へ
   await expect(picker.getByRole("button", { name: "chart the shoals" })).toBeVisible();
 });
 
-test("記憶ケース選択で、渡した異議とコミット待ちの異議が、記録ごとに状態つきで出る(issue #1102)", async ({
+test("記憶ケース選択で、渡した異議と修理へ渡す前の異議が、記録ごとに状態つきで出る(issue #1102)", async ({
   boot,
   page,
 }) => {
   const t = await boot();
   const work = queueWork(t, "ケース選択の異議 e2e");
   const handed = await loggedEntry(t, work.id, "渡した異議を持つ判断");
-  const pending = await loggedEntry(t, work.id, "コミット待ちの異議を持つ判断");
-  await object(t, handed.id, "閉じたセッションの方向コメント");
-  await api(t.baseUrl, "POST", "/api/triage/close");
-  await object(t, pending.id, "開いているセッションの方向コメント");
+  const pending = await loggedEntry(t, work.id, "修理へ渡す前の異議を持つ判断");
+  await object(t, handed.id, "渡した方向コメント");
+  await handOver(t);
+  await object(t, pending.id, "後から打った方向コメント");
 
   await openExemplarForm(page, t.baseUrl);
   await openCaseConversation(page, "ケース選択の異議 e2e");
 
-  await expect(page.getByTestId(`memory-case-row-${handed.id}`).getByText("修理へ渡し済み · 閉じたセッションの方向コメント")).toBeVisible();
-  await expect(page.getByTestId(`memory-case-row-${pending.id}`).getByText("コミット待ち · 開いているセッションの方向コメント")).toBeVisible();
+  await expect(page.getByTestId(`memory-case-row-${handed.id}`).getByText("修理へ渡し済み · 渡した方向コメント")).toBeVisible();
+  await expect(page.getByTestId(`memory-case-row-${pending.id}`).getByText("修理へ渡す前 · 後から打った方向コメント")).toBeVisible();
 });
 
 test("記憶ケース選択の memory の帰責のリンクは記憶一覧のその entry へ何度でもスクロールし、下書きもケース未選択も保つ(issue #1102)", async ({

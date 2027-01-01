@@ -26,11 +26,11 @@ import {
 import { projectAndPersist } from "../src/precedent.js";
 import { attributeObjections, refireRetrospectiveCalls } from "../src/retrospective.js";
 import { getTask, logDecision, registerTask } from "../src/tasks.js";
-import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import { stampTaskRecord } from "../src/workspace.js";
 import { declared, FIXTURE_COMMIT_OID, fixtureMemoryWrites } from "./declared.js";
 import { FakeAttributionClient, FakeBehaviorDraftClient, noRetrospectiveCalls } from "./fakes.js";
-import { approveCandidateForTest, examineeRootId, FIXTURE_SPAWNED_EVENT_ID, FIXTURE_TASK, HUMAN_WEBUI, POSED_HEAD, poseAccepted, QUIET_EXIT, seedFixtureBoard, WORKER_SPAWNED, writeFixtureTranscript } from "./harness.js";
+import { approveCandidateForTest, examineeRootId, FIXTURE_SPAWNED_EVENT_ID, FIXTURE_TASK, HUMAN_WEBUI, handOverAll, POSED_HEAD, poseAccepted, QUIET_EXIT, seedFixtureBoard, unhandedPairs, WORKER_SPAWNED, writeFixtureTranscript } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 const at = new Date("2026-09-14T00:00:00.000Z");
@@ -766,7 +766,7 @@ const FIXTURE_TREE_CONTEXT = [{ name: "verification", title: "Outcome", text: "C
 it("RCA が起草した Behavior の read は、帰責 event から辿った異議の decision 本文・その entry への異議の steering(event 順)・その session の記録を case に持つ", async () => {
   const { db, reader } = await projectedBoard();
   const objection = (entry_id: number, comment: string) =>
-    appendEvent(db, { taskId: FIXTURE_TASK, actorId: "human", origin: "webui", payload: { kind: "objection_raised", entry_id, comment, session_id: 1 }, at });
+    appendEvent(db, { taskId: FIXTURE_TASK, actorId: "human", origin: "webui", payload: { kind: "objection_raised", entry_id, comment }, at });
   const first = objection(6, "three bullets is too few");
   objection(8, "not about this entry");
   const second = objection(6, "cover the tide cycle too");
@@ -791,33 +791,32 @@ it("RCA が起草した Behavior の read は、帰責 event から辿った異�
   ]);
 });
 
-/** 同じ entry 6 に session 1 と session 2 から異議を積んだ盤面(#958)。 */
-async function objectedInTwoSessions() {
+/** 同じ entry 6 に異議を2つ積んだ盤面(#958)。 */
+async function objectedTwice() {
   const { db, reader } = await projectedBoard();
-  const objection = (comment: string, session_id: number) =>
-    appendEvent(db, { taskId: FIXTURE_TASK, actorId: "human", origin: "webui", payload: { kind: "objection_raised", entry_id: 6, comment, session_id }, at });
-  objection("three bullets is too few", 1);
-  objection("cover the tide cycle too", 2);
+  const objection = (comment: string) =>
+    appendEvent(db, { taskId: FIXTURE_TASK, actorId: "human", origin: "webui", payload: { kind: "objection_raised", entry_id: 6, comment }, at });
+  objection("three bullets is too few");
+  objection("cover the tide cycle too");
   return { db, reader };
 }
 
-/** 同じ entry 6 に、commit 済みの triage session 1(requirement_change = 起草しない)と session 2(preference)から異議を通した盤面(#1132)。 */
-async function objectedInTwoCommittedSessions() {
+/** 同じ entry 6 への異議を2回に分けて渡した盤面(#1132): 1回目は requirement_change(起草しない)、2回目は preference。 */
+async function objectedInTwoHandOvers() {
   const { db, reader } = await projectedBoard();
   const attributionClient = new FakeAttributionClient();
   const settle = async (comment: string, cause: "requirement_change" | "preference") => {
-    const session = startTriage(db, at);
     raiseObjection(db, 6, comment, at);
     attributionClient.scriptJudgment(6, { cause, evidence: "e" });
-    commitTriage(db, at, [], await attributeObjections(db, { ...noRetrospectiveCalls, attributionClient }, session.id, () => at));
+    handOverAll(db, at, await attributeObjections(db, { ...noRetrospectiveCalls, attributionClient }, unhandedPairs(db), () => at));
   };
   await settle("three bullets is too few", "requirement_change");
   await settle("cover the tide cycle too", "preference");
   return { db, reader };
 }
 
-it("2つ目の session の帰責を出所に持つ Behavior の case の steering は、その session の異議だけで、同じ帰責の AttributionInput.steering と一致する", async () => {
-  const { db, reader } = await objectedInTwoCommittedSessions();
+it("2回目に渡した異議の帰責を出所に持つ Behavior の case の steering は、その回の異議だけで、同じ帰責の AttributionInput.steering と一致する", async () => {
+  const { db, reader } = await objectedInTwoHandOvers();
   const behaviorDraftClient = new FakeBehaviorDraftClient();
   // pickup が書く記録(ADR 0399 決定1)—— 起草は記録が今の宣言と一致する task からだけ(ADR 0435 決定1)
   stampTaskRecord(db, FIXTURE_TASK, declared("sandbox"));
@@ -833,7 +832,7 @@ it("2つ目の session の帰責を出所に持つ Behavior の case の steerin
 });
 
 it("decision entry を直接出所に持つ Behavior の case の steering は、全 session の異議を event 順に並べたもの", async () => {
-  const { db, reader } = await objectedInTwoSessions();
+  const { db, reader } = await objectedTwice();
   const id = citedBehavior(db, "Cover the topic", 6);
 
   expect(readMemory(db, declared, reader, { ids: [id] }, at).entries[0]?.case).toMatchObject({

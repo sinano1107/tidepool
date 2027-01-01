@@ -425,12 +425,13 @@ interface MovedPin {
   scope: string | null;
 }
 
-/** 異議の状態(ADR 0552 決定8)。`no_repair` は、コミットされたが修理が立たなかったか、立てるのを人間が断った。 */
-export type ObjectionStatus = "awaiting_commit" | "handed_to_repair" | "no_repair";
+/** 異議の状態(ADR 0552 決定8・13): 修理へ渡す前、渡し済み、修理なし。`no_repair` は、渡したが修理が立たなかったか、立てるのを人間が断った。 */
+export type ObjectionStatus = "awaiting_hand_over" | "handed_to_repair" | "no_repair";
 
 /** 異議を打てる発言に添える欄(src/triage.ts の EntryAnnotations)。 */
 type ConversationAnnotations = {
-  objections: Array<{ comment: string; status: ObjectionStatus }>;
+  /** `id` は異議の event の id、`answers` はそれに答えた記録の id(書かれた順)。 */
+  objections: Array<{ id: number; comment: string; status: ObjectionStatus; answers: number[] }>;
   cause: Cause | null;
   /** 今の判定が memory のとき名指された entry の id 列。他は null。 */
   wrong_memory_entries: number[] | null;
@@ -500,7 +501,7 @@ export interface WireContract {
   };
   "GET /api/tasks": Array<
     BoardTask & {
-      /** この task・質問が居る会話の根(src/conversations.ts の conversationRoots)。どの根にも属さない question は null。 */
+      /** この task・質問が居る会話の根(src/conversation-roots.ts)。どの根にも属さない question は null。 */
       conversation_id: string | null;
       landing?: LandingAnnotation | null;
       approval?: ApprovalAnnotation | null;
@@ -534,7 +535,7 @@ export interface WireContract {
     }
   >;
   "GET /api/tasks/:id": BoardTask & {
-    /** この task・質問が居る会話の根(src/conversations.ts の conversationRoots)。どの根にも属さない question は null。 */
+    /** この task・質問が居る会話の根(src/conversation-roots.ts)。どの根にも属さない question は null。 */
     conversation_id: string | null;
     /** issue を読めた issue つきの task だけ: スレッドの文ごとの判定(ADR 0451 決定8)—— delivered が false の文は worker に届いていない。 */
     issue_texts?: IssueTextVerdict[];
@@ -646,12 +647,12 @@ export interface WireContract {
   };
   /** 会話の session 1つの経緯。`steps` は起きた順。 */
   "GET /api/conversations/:id/sessions/:session": Pick<ConversationSession, "notes" | "operations"> & { steps: ConversationStep[] };
+  /** `handed` は、この1回が修理へ渡した異議の数。 */
+  "POST /api/conversations/:id/hand-over": { handed: number };
   "GET /api/triage": {
     session: { id: number } | null;
     queue: Array<QueueTask & { front_inserted: boolean }>;
     scratchpad: ScratchpadLine[];
-    /** 開いている session で異議を打たれた記録 —— コミットが束ねるもの。 */
-    objected_entries: Array<{ entry_id: number; task_id: string }>;
   };
   "POST /api/triage/scratchpad": ScratchpadLine;
   "POST /api/triage/close": {

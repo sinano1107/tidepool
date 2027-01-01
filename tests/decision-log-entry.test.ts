@@ -17,7 +17,7 @@ it("human-facing の3 kind の event は decision-log entry で、それ以外�
       row({ kind: "decision_logged", line: "l" }),
       row({ kind: "completion_reported", completion_report: null, tree_context: null }),
       row({ kind: "premise_breached", line: "l", based_on_decision: 1 }),
-      row({ kind: "objection_raised", entry_id: 1, comment: "c", session_id: 1 }),
+      row({ kind: "objection_raised", entry_id: 1, comment: "c" }),
       undefined,
     ].map(isDecisionLogEntry),
   ).toEqual([true, true, true, false, false]);

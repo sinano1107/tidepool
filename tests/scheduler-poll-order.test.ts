@@ -70,7 +70,7 @@ it.each(["claude-code", "codex"] as const)("%s: RCA pickupは親のtaskだけを
   const parentText = "parent task only\nPurpose: original\nCompletion criteria: complete\n\n";
   recordPrompt(recordDir, parent.id, spawned, [definitionPart("board definition"), { part: "memory", text: "injected memory" }], parentText, harness);
   const entry = logDecision(db, parent, "decision", worker.id, clock.now(), "worker");
-  const objection = appendEvent(db, { taskId: parent.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: clock.now(), payload: { kind: "objection_raised", entry_id: entry, comment: "why?", session_id: 1 } });
+  const objection = appendEvent(db, { taskId: parent.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: clock.now(), payload: { kind: "objection_raised", entry_id: entry, comment: "why?" } });
   const child = registerTask(db, { type: "review", title: "RCA", purpose: "review why", completion_criteria: "cause", parent_id: parent.id, assignee: worker.id, opened_on_event_ids: [objection] }, clock.now(), ...HUMAN_WEBUI);
   const scheduler = startScheduler({
     db, clock, slot, worker, containers: fakeContainers(),

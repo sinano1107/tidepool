@@ -4,9 +4,9 @@ import type { Locator, Page } from "@playwright/test";
 import { appendEvent, type TaskScopedPayload } from "../src/events.js";
 import { projectAndPersist } from "../src/precedent.js";
 import { registerQuarantine } from "../src/quarantine.js";
-import { escalateTask, getTask, placeInAnotherWorkspace, registerTask } from "../src/tasks.js";
+import { escalateTask, getTask, listChildren, placeInAnotherWorkspace, registerTask } from "../src/tasks.js";
 import { FakeAttributionClient } from "../tests/fakes.js";
-import { api, completedWork, HUMAN_WEBUI, memoryAttributedObjection, object, QUIET_EXIT, queueWork, recordedSession, registerQuestion, rememberedNote, type Tidepool, toolCall, WORKER_SPAWNED } from "../tests/harness.js";
+import { api, completedWork, conversationEntry, HUMAN_WEBUI, handOver, markPickedUp, memoryAttributedObjection, object, QUIET_EXIT, queueWork, recordedSession, registerQuestion, rememberedNote, type Tidepool, toolCall, WORKER_SPAWNED } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
 // 会話の画面(#5677 / ADR 0552)。会話の中身は tests/conversations.test.ts、発言のまとめ方と、どこまで表示済みと言えるかの規則は
@@ -222,7 +222,7 @@ test("発言を押すと元の記録と最初は出さない欄が開き、決�
     await panel(page).getByRole("textbox", { name: "異議" }).fill(`redo: ${text}`);
     await panel(page).getByRole("button", { name: "異議を送る" }).click();
     await expect(panel(page)).toHaveCount(0);
-    await expect(conversation(page).getByText(`異議: コミット待ち · redo: ${text}`)).toBeVisible();
+    await expect(conversation(page).getByText(`異議: 修理へ渡す前 · redo: ${text}`)).toBeVisible();
   }
   await expect(conversation(page).getByText(/^異議/)).toHaveCount(4);
   await expect(line(page)).toBeVisible();
@@ -294,7 +294,7 @@ test("同じ記録への異議は全部が箇条書きで残り、uncertain の�
   await gotoBoard(page, t);
   const decided = decides(t, root, "use low water");
   for (const comment of ["use mean water", "and say why"]) await object(t, decided, comment);
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
 
   await openFromBoard(page, "chart the shoals");
   const comments = conversation(page).getByText("- 修理へ渡し済み · use mean water");
@@ -306,18 +306,18 @@ test("同じ記録への異議は全部が箇条書きで残り、uncertain の�
 
 // 幅と行の位置は CSS の効き目なので、ここでしか測れない。実運用に近い4桁の id を10件名指し、約200字の evidence を付ける(#1113 / #1683)
 for (const again of [false, true]) {
-  test(`スマホの幅で、memory の帰責は異議の下の行に置かれ、#id は途中で割れず、帯は本文と同じ幅になる(コミット待ちの異議${again ? "あり" : "なし"})`, async ({ boot, page }) => {
+  test(`スマホの幅で、memory の帰責は異議の下の行に置かれ、#id は途中で割れず、帯は本文と同じ幅になる(修理へ渡す前の異議${again ? "あり" : "なし"})`, async ({ boot, page }) => {
     const t = await boot();
     const { id: root } = queueWork(t, "chart the shoals");
     await gotoBoard(page, t);
     const decided = decides(t, root, "use low water");
     const named = Array.from({ length: 10 }, (_, i) => 1004 + i);
     await memoryAttributedObjection(t, root, decided, named, "followed the stale note about squashing ".repeat(5).trim());
-    // 渡した異議の後にもう1つ打つと、帰責はコミット待ちの帯に付く
+    // 渡した異議の後にもう1つ打つと、帰責は渡す前の帯に付く
     if (again) await object(t, decided, "use mean water");
 
     await openFromBoard(page, "chart the shoals");
-    const comment = conversation(page).getByText(again ? "コミット待ち · use mean water" : "そのメモが間違っています");
+    const comment = conversation(page).getByText(again ? "修理へ渡す前 · use mean water" : "そのメモが間違っています");
     const links = conversation(page).getByRole("link");
     await expect(links).toHaveCount(named.length);
     expect(await links.evaluateAll((els) => els.map((el) => el.getClientRects().length))).toEqual(named.map(() => 1));
@@ -329,7 +329,7 @@ for (const again of [false, true]) {
   });
 }
 
-test("取りやめた task への異議は、コミットの後に修理なしと出る", async ({ boot, page }) => {
+test("取りやめた task への異議は、渡した後に修理なしと出る", async ({ boot, page }) => {
   const t = await boot();
   const { id: root } = queueWork(t, "chart the shoals");
   const { id: child } = registerTask(t.db, { type: "work", title: "drop it", purpose: "p", completion_criteria: "c", parent_id: root }, t.clock.now(), ...HUMAN_WEBUI);
@@ -337,7 +337,7 @@ test("取りやめた task への異議は、コミットの後に修理なし�
   const dropped = decides(t, child, "use red");
   await api(t.baseUrl, "POST", `/api/tasks/${child}/cancel`, {});
   await object(t, dropped, "use blue");
-  await api(t.baseUrl, "POST", "/api/triage/close", { close_only: true });
+  await handOver(t);
 
   await openFromBoard(page, "chart the shoals");
   await expect(conversation(page).getByText("修理なし · use blue")).toBeVisible();
@@ -439,7 +439,7 @@ const landQuestion = (t: Tidepool, taskId: string) =>
     question_kind: { kind: "local_merge", task_id: taskId, tip: null },
   });
 
-test("根に属する質問のカードから会話が開き、閉じると答えの下書きと triage の段が元のまま残り、打った異議がコミットの件数に出る。どの根にも属さない質問には出ない", async ({ boot, page }) => {
+test("根に属する質問のカードから会話が開き、閉じると答えの下書きと triage の段が元のまま残る。打った異議は triage のコミットでは渡らず、止まりのバナーも出ない。どの根にも属さない質問には出ない", async ({ boot, page }) => {
   const t = await boot();
   const { id: root } = queueWork(t, "chart the shoals");
   const asked = registerQuestion(t, { title: "which colour?", purpose: "two inks are left", completion_criteria: "c", parent_id: root, question: [{ title: "which colour?", options: ["red", "blue"], recommendation: "red" }] });
@@ -466,18 +466,63 @@ test("根に属する質問のカードから会話が開き、閉じると答�
     await conversation(page).getByRole("button", { name: text }).click();
     await panel(page).getByRole("textbox", { name: "異議" }).fill(`not: ${text}`);
     await panel(page).getByRole("button", { name: "異議を送る" }).click();
-    await expect(conversation(page).getByText(`コミット待ち · not: ${text}`)).toBeVisible();
+    await expect(conversation(page).getByText(`修理へ渡す前 · not: ${text}`)).toBeVisible();
   }
   await page.getByRole("button", { name: "会話を閉じる" }).click();
   await expect(page.getByText("3 / 5 — merge decisions")).toBeVisible();
   await page.getByRole("button", { name: "Queue check" }).click();
   await page.getByRole("button", { name: "Wrap up" }).click();
-  await expect(page.getByText("2 objections bundle at commit")).toBeVisible();
+  await page.getByRole("button", { name: "Commit" }).click();
+  await expect(page.getByText("triage committed", { exact: true })).toBeVisible();
+  await expect(page.getByText("triage in progress")).toHaveCount(0);
+  await page.getByRole("button", { name: "Board" }).click();
+  await openFromBoard(page, "chart the shoals");
+  await expect(page.getByRole("button", { name: "修理へ渡す(2件)" })).toBeVisible();
+});
 
-  // 開き直しても、打った異議を数える
-  await page.reload();
-  for (const next of [/^Conversations/, "Merge decisions", "Queue check", "Wrap up"]) await page.getByRole("button", { name: next }).click();
-  await expect(page.getByText("2 objections bundle at commit")).toBeVisible();
+test("何件か打った異議を「修理へ渡す」でまとめて渡すと、状態が変わり、答えの全部へ飛べる。畳まれた判明の答えは、畳みが開く。断られたら理由を出してやり直せる", async ({ boot, page }) => {
+  const t = await boot({ attributionClient: new FakeAttributionClient() });
+  const { id: root } = queueWork(t, "chart the shoals");
+  markPickedUp(t.db, root, t.clock.now()); // 担い手の居ない修理は宛先の質問になる
+  await gotoBoard(page, t);
+  const decided = decides(t, root, "use low water");
+  finds(t, root, "one buoy is gone", "left");
+  await openFromBoard(page, "chart the shoals");
+  const opened = conversation(page);
+  const press = opened.getByRole("button", { name: /^修理へ渡す/ });
+  await expect(press).toHaveCount(0);
+  for (const [text, comment] of [["use low water", "use mean water, and say which datum"], ["one buoy is gone", "chart it anyway"]] as const) {
+    await opened.getByRole("button", { name: text }).click();
+    await panel(page).getByRole("textbox", { name: "異議" }).fill(comment);
+    await panel(page).getByRole("button", { name: "異議を送る" }).click();
+    await expect(opened.getByText(`修理へ渡す前 · ${comment}`)).toBeVisible();
+  }
+
+  await page.route("**/hand-over", (route) => route.fulfill({ status: 503, json: { error: "the registry cannot be read" } }));
+  await expect(press).toHaveText("修理へ渡す(2件)");
+  await press.click();
+  await expect(opened.getByRole("alert")).toHaveText("the registry cannot be read");
+  await page.unroute("**/hand-over");
+  await press.click();
+
+  for (const comment of ["use mean water", "chart it anyway"]) await expect(opened.getByText(`修理へ渡し済み · ${comment}`)).toBeVisible();
+  await expect(press).toHaveCount(0);
+  await expect(opened.getByRole("alert")).toHaveCount(0);
+
+  const { objections } = conversationEntry(t.db, decided);
+  const repair = listChildren(t.db, root).find(({ type }) => type === "work")!;
+  const answers = [`objection_${objections[0]!.id}`];
+  says(t, repair.id, { kind: "fact_recorded", fact: "the legend names no datum", answers });
+  says(t, repair.id, { kind: "decision_logged", line: "use mean water", decision: { decision: "switch to mean water", why: TALL, amends: decided, answers } });
+  await page.getByRole("button", { name: "会話を閉じる" }).click();
+  await page.getByRole("button", { name: "会話を開く" }).click();
+
+  await expect(opened.locator("s")).toHaveText(["use low water"]);
+  await opened.getByRole("button", { name: "異議への答え 1 へ" }).click();
+  await expect(opened.getByText("the legend names no datum")).toBeInViewport();
+  await opened.getByRole("button", { name: "異議への答え 2 へ" }).click();
+  await expect(opened.getByRole("button", { name: "switch to mean water" })).toBeFocused();
+  await expect(opened.getByText("switch to mean water")).toBeInViewport();
 });
 
 test("1問だけの画面からも会話が開き、閉じると答えの下書きが残る。答えを受けない着地の質問と、答え終えた質問からも開く", async ({ boot, page }) => {
@@ -533,7 +578,7 @@ test("スマホの幅で、空白の無い長い文が入っても、会話も�
   const note = rememberedNote(t, "Squash before merge");
   says(t, root, { kind: "decision_logged", line: long, decision: { decision: `decide ${long}`, why: long, caution: long, rejected: [{ option: long, why: long }] } });
   const objected = decides(t, root, "objected", long);
-  // 渡した異議とコミット待ちの異議の、両方の帯に長い文を入れる
+  // 渡した異議と渡す前の異議の、両方の帯に長い文を入れる
   await object(t, objected, long);
   await memoryAttributedObjection(t, root, objected, [note], long);
   await object(t, objected, long);

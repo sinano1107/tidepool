@@ -151,7 +151,7 @@ is still running, stop it with the command it prints and run the harness again.
   "items": [
     { "exercise": "slugify" },
     { "human": "first_meta_review", "subject": "memory" },
-    { "human": "step", "instructions": "Object to the meta-review's write row: ..." }
+    { "human": "step", "instructions": "Object to the meta-review's write row and hand the objection over to repair: ..." }
   ]
 }
 ```

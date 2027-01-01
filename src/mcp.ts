@@ -858,7 +858,11 @@ function howToAnswer(deps: McpDeps, task: Task, verb: TaskLogVerb, items: readon
   const givenFindings = items.some(({ finding }) => finding !== undefined);
   if (!review) {
     return "A record answers an item by naming it in its answers field; put the names of items you have nothing to report for in nothing_to_report." +
-      (givenFindings ? " An item about a finding you were given takes a record, not nothing_to_report." : "");
+      (givenFindings ? " An item about a finding you were given takes a record, not nothing_to_report." : "") +
+      (items.some(({ objection }) => objection !== undefined)
+        ? " An item about an objection takes a record, not nothing_to_report; when it asks for more than one thing, write one record for each and name the item in all of them. " +
+          "When you change the decision it is about, write the new one as a decision with amends set to the id of the entry the item names, so that the old one reads as replaced."
+        : "");
   }
   if (givenFindings) {
     const repair = review.repairVerb ? `If any of them is to repair, end the session with ${review.repairVerb}, not complete_task: it files the findings to repair as one repair task.`

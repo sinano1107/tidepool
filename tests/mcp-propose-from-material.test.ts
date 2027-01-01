@@ -18,6 +18,7 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
+  handOver,
   initWorkspaceCheckout,
   loggedEntry,
   managementMcpClient,
@@ -70,9 +71,8 @@ async function objectedTasks(attributionClient: FakeAttributionClient, specs: Ob
     attributionClient.scriptJudgment(entry.id, { cause: spec.cause, evidence: `scripted ${spec.cause}` });
     made.push({ task, entry });
   }
-  await api(t.baseUrl, "POST", "/api/triage/start");
   for (const { entry } of made) await api(t.baseUrl, "POST", "/api/triage/objection", { entry_id: entry.id, comment: "redo it" });
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
   const tasks = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   return made.map((m) => ({ ...m, kids: tasks.filter((x: any) => x.parent_id === m.task.id) }));
 }

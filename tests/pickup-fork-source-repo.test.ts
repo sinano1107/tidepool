@@ -11,11 +11,11 @@ import { startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
 import { finishTask, getTask, hasTaskBranch, listChildren, logDecision, registerTask, type Task } from "../src/tasks.js";
-import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { declaredRepoDisagreement, openInterviewRoom, refreshProtectedBranch, releaseWorkspace } from "../src/workspace.js";
 import { fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, pickUpInterviewRoot, shimGit } from "./harness.js";
+import { GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, handOverAll, makeRemoteBackedWorkspace, pickUpInterviewRoot, shimGit } from "./harness.js";
 import { giveHeadRepo, mergeOnGitHub, openBoard, reefWithPrRootAndChild, registeredReef, reRegister } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -70,9 +70,8 @@ const childOf = ({ db, clock, root }: Board, type: "work" | "review" | "memory_r
 /** 根の判断の行への異議から立つ RCA。 */
 function rcaOf({ db, clock, root }: Board): Task {
   const entry = logDecision(db, root, "ship this implementation", "worker", clock.now(), "worker");
-  startTriage(db, clock.now());
   raiseObjection(db, entry, "redo it", clock.now());
-  commitTriage(db, clock.now());
+  handOverAll(db, clock.now());
   return listChildren(db, root.id).find(({ title }) => title.startsWith("rca"))!;
 }
 

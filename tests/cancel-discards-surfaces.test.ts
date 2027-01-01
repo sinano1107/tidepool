@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { cancelTaskDirectly, getTask, listChildren, logDecision, placeInAnotherWorkspace, registerTask } from "../src/tasks.js";
-import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import {
   answerQuestionViaWebui,
   api,
@@ -11,6 +11,7 @@ import {
   failureQuestion,
   GIT_FIXTURE_TEST_TIMEOUT,
   HUMAN_WEBUI,
+  handOverAll,
   managementMcpClient,
   mcpClient,
   nextPoll,
@@ -87,9 +88,8 @@ it("祖先の cancel の下の RCA の worker MCP は tools/list に分解の ve
   const [a] = decomposeTaskViaWorker(t.db, root, { reason: "split", children: [{ title: "a", purpose: "p", completion_criteria: "c" }] }, "deckhand", now);
   const entry = logDecision(t.db, a!, "deckhand's call", "deckhand", now, "worker");
   completeOnTaskBranch(t.db, a!, "deckhand", now);
-  startTriage(t.db, now);
   raiseObjection(t.db, entry, "redo it", now);
-  commitTriage(t.db, now, [], new Map());
+  handOverAll(t.db, now);
   const rca = listChildren(t.db, a!.id).find((child) => child.title.startsWith("rca (self)"))!;
   const tools = async () => {
     const client = await mcpClient(t.mcpBaseUrl, rca.id);

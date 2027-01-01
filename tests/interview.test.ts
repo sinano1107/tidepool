@@ -13,10 +13,10 @@ import { executionWaits } from "../src/scheduler.js";
 import { boardVerbsOf } from "../src/task-verbs.js";
 import { abandonConsequence, cancelTaskDirectly, completeAudit, completeInterview, completeTask, countUnsettledTasksReferencing, declarePremiseBreach, escalateTask, getRegistrant, getTask, type InterviewFields, interviewFields, interviewTargets, listBoard, listChildren, listExaminees, logDecision, nextSlotTask, openedPlaceNames, pickupTask, poseProbe, presentTask, recordTaskLog, redecompose, registerFailureQuestion, registerTask, reportBrokenProbe, reportCompletion, resolveTaskAgent, retryInterviewRoot, type Task, taskHistoryRows, unrowedTarget, whyNoReturnDestination } from "../src/tasks.js";
 import { tierIdOf, tierNameOf, tierNames } from "../src/tier.js";
-import { commitTriage, entryObjections, raiseObjection, startTriage } from "../src/triage.js";
+import { entryObjections, raiseObjection } from "../src/triage.js";
 import { whyAssigneeCannotTake, whyReviewDesignationIsInert, whyReviewFlagIsInert } from "../src/webui-rules.js";
 import { baseVerbs } from "./base-verbs.js";
-import { answerQuestionViaWebui, decomposeTaskViaWorker, failureQuestion, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, POSED_HEAD, poseAccepted, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { answerQuestionViaWebui, decomposeTaskViaWorker, failureQuestion, HUMAN_WEBUI, handOverAll, humanDecomposeTaskViaWebui, markPickedUp, POSED_HEAD, poseAccepted, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 // Interview(GLOSSARY.md「Interview」/ ADR 0199)の domain 層の振る舞い。盤面境界の写像は interview-boundary.test.ts。
 
@@ -952,10 +952,9 @@ it("監査の判断行への異議を commit すると監査の下に RCA(self /
   const audit = poseProbe(db, root, POSE, POSER, new Date(0), "worker", POSED_HEAD);
   audited(db, audit, "accepted");
   const entry = taskDecisionLog(db, audit.id).at(-1)!.id;
-  startTriage(db, new Date(2));
-  const objection = raiseObjection(db, entry, "the tier below solves it", new Date(2));
+  raiseObjection(db, entry, "the tier below solves it", new Date(2));
 
-  commitTriage(db, new Date(2), [], new Map([[entry, { cause: "capability", evidence: "e", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
+  handOverAll(db, new Date(2), new Map([[entry, { cause: "capability", evidence: "e", wrong_memory_entries: null }]]));
 
   expect(listChildren(db, audit.id).map((child) => [child.type, child.title])).toEqual([
     ["review", `rca (self): audit: ${POSE.title}`],
@@ -1042,9 +1041,8 @@ it("受験者を親にした work と review の登録は扉を問わず拒ま�
 /** その task の最後の行への異議を commit して立つ auditor の RCA。 */
 function rcaOf(db: Db, taskId: string, at = new Date(1)): Task {
   const entry = taskDecisionLog(db, taskId).at(-1)!.id;
-  startTriage(db, at);
   raiseObjection(db, entry, "the call is wrong", at);
-  commitTriage(db, at, [], new Map());
+  handOverAll(db, at);
   return listChildren(db, taskId).find((child) => child.title.startsWith("rca (auditor)"))!;
 }
 
@@ -1096,10 +1094,9 @@ it.each(["root の下の RCA", "監査の下の RCA", "retry で cancelled に�
   }
   const rca = where === "監査の下の RCA" ? auditRca : rootRca;
   const entry = logDecision(db, rca, "the cause is the rubric", "fugu", new Date(2), "worker");
-  startTriage(db, new Date(2));
-  const objection = raiseObjection(db, entry, "the cause is the tier", new Date(2));
+  raiseObjection(db, entry, "the cause is the tier", new Date(2));
 
-  commitTriage(db, new Date(2), [], new Map([[entry, { cause: "capability", evidence: "e", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
+  handOverAll(db, new Date(2), new Map([[entry, { cause: "capability", evidence: "e", wrong_memory_entries: null }]]));
 
   expect(listChildren(db, rca.id).map((child) => [child.type, child.title])).toEqual([
     ["review", `rca (self): ${rca.title}`],
@@ -1173,10 +1170,9 @@ it.each(["出題", "採点"] as const)("root の%sの行への異議を commit �
     completeInterview(db, root, { scores, completion_report: FINDINGS }, "auditor", new Date(1), "worker");
   }
   const entry = (line === "出題" ? taskDecisionLog(db, root.id)[0] : taskDecisionLog(db, root.id).at(-1))!.id;
-  startTriage(db, new Date(2));
-  const objection = raiseObjection(db, entry, "the rubric is too loose", new Date(2));
+  raiseObjection(db, entry, "the rubric is too loose", new Date(2));
 
-  commitTriage(db, new Date(2), [], new Map([[entry, { cause: "capability", evidence: "e", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
+  handOverAll(db, new Date(2), new Map([[entry, { cause: "capability", evidence: "e", wrong_memory_entries: null }]]));
 
   expect(listChildren(db, root.id).map((child) => [child.type, child.title])).toEqual([
     ["review", `audit: ${POSE.title}`],
@@ -1192,9 +1188,8 @@ it("出題の行への異議から立った RCA は root の retry で倒れず�
   const { db, root } = registerInterview();
   const [examinee] = poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD) as [Task];
   const [posed] = taskDecisionLog(db, root.id);
-  startTriage(db, new Date(1));
   raiseObjection(db, posed!.id, "the probe names the answer", new Date(1));
-  commitTriage(db, new Date(1), [], new Map());
+  handOverAll(db, new Date(1));
   const rcas = listChildren(db, root.id).filter((child) => child.title.startsWith("rca"));
   expect(rcas.map((rca) => rca.title)).toEqual(["rca (self): interview", "rca (auditor): interview"]);
 

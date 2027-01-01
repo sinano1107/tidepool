@@ -8,6 +8,7 @@ import { withDefinitions } from "./board-terms.js";
 import { type CiFailureLogs, checkoutMergeBase, ciFailureExcerpts } from "./ci-log.js";
 import type { Clock } from "./clock.js";
 import { commitsWithUnwrappedReferences, type MergeReferenceWarning } from "./commit-references.js";
+import { conversationRoots } from "./conversation-roots.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import {
@@ -110,7 +111,7 @@ import {
   whyNoReturnDestination,
 } from "./tasks.js";
 import { stopRunningTaskByBoard } from "./teardown.js";
-import { activeTriageSession } from "./triage.js";
+import { unhandedObjections } from "./triage.js";
 import { type Failure, type ReadResult, settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import type { StopSession } from "./watchdog.js";
 import type { LandingState, LandingWait, QueueFailure, QueueReason, QueueWait, RootLandingWait, RootSettledByObservation, SettledByObservation, WaitedFor } from "./wire-contract.js";
@@ -217,19 +218,12 @@ export async function actIfGateOpen<T, Refusal>(
   return refusal === null ? act() : refusal;
 }
 
-function countUnbundledObjections(db: Db, taskId: string): number {
-  const open = activeTriageSession(db);
-  if (!open) return 0;
-  const { n } = db
-    .prepare(
-      `${subtreeSql("?")}
-       SELECT COUNT(*) AS n FROM events
-        WHERE kind = 'objection_raised'
-          AND json_extract(payload, '$.session_id') = ?
-          AND task_id IN (SELECT id FROM subtree)`,
-    )
-    .get(taskId, open.id) as { n: number };
-  return n;
+/** ADR 0552 決定13: 根の会話の中の、まだ修理へ渡していない異議の数。 */
+function countUnhandedObjections(db: Db, rootId: string): number {
+  const unhanded = unhandedObjections(db);
+  if (unhanded.length === 0) return 0;
+  const roots = conversationRoots(db);
+  return unhanded.filter(({ task_id }) => roots.get(task_id) === roots.get(rootId)).length;
 }
 
 /** 着地を待つ完了タスクの id を agent 名の参照で返す(ADR 0217 決定4)—— agent 名の quarantine の解除と agent 削除の扉。
@@ -453,7 +447,7 @@ export function landingBlock(db: Db, taskId: string, duringPromotion = false): L
   // ADR 0492 決定3: 書く先に生きている受け手がいる間は、その内容を運ぶ根の着地を待たせる
   const receivers = countLiveReceivers(db, taskId, duringPromotion);
   if (receivers > 0) return { kind: "live_receivers", count: receivers };
-  const objections = countUnbundledObjections(db, taskId);
+  const objections = countUnhandedObjections(db, taskId);
   return objections > 0 ? { kind: "objections", count: objections } : null;
 }
 

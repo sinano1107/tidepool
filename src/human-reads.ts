@@ -2,7 +2,7 @@ import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import { allowlistRefusalSummary } from "./allowlist-refusals.js";
 import { boardHalts } from "./board-halt.js";
 import { completionDeclarationOf } from "./completion-declaration.js";
-import { conversationRoots } from "./conversations.js";
+import { conversationRoots } from "./conversation-roots.js";
 import type { Db } from "./db.js";
 import { githubWrites } from "./github-verbs.js";
 import type { HumanSurfaceDeps } from "./human-surface-deps.js";

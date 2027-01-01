@@ -17,13 +17,13 @@ import {
   callAsTask,
   checkoutOf,
   claudeSpawnOf,
-  commit,
   commitWork,
   completeIntegrationReviewViaMcp,
   defaultingTo,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
+  handOverForRcas,
   loggedEntry,
   makeRemoteBackedWorkspace,
   makeWorkspace,
@@ -778,10 +778,8 @@ it("RCA は置き換えた指示の file の1文を受け取り、削除済み�
   booted.proc.emitExit(0, null);
   await vi.waitFor(() => expect(existsSync(checkout)).toBe(false));
   expect((await answer((await stopOf(parent.id)).id, ["short"])).status).toBe(200);
-  await api(t.baseUrl, "POST", "/api/triage/start");
   await object(t, entry.id, "keep the examples short");
-  const { res, auditor } = await commit(t, parent.id, parent.title);
-  expect(res.status).toBe(200);
+  const { auditor } = await handOverForRcas(t, parent.id, parent.title);
   expect(auditor).toBeDefined();
   await runNow(t, auditor.id);
   await api(t.baseUrl, "POST", "/api/pause", { paused: false });

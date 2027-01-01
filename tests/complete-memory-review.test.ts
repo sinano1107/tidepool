@@ -22,10 +22,10 @@ import {
 import { MEMORY_META_REVIEW_VERBS, type MetaReviewSubject, registerMetaReview, WORKER_MEMORY_VERBS } from "../src/meta-review.js";
 import { boardVerbsOf } from "../src/task-verbs.js";
 import { completeTask, escalateTask, getTask, listChildren, logDecision, registerTask, type Task } from "../src/tasks.js";
-import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import { baseVerbs } from "./base-verbs.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
-import { decomposeTaskViaWorker, humanDecomposeTaskViaWebui, injectMemoryMaterial, judgmentRows, objectedJudgment, WORK_COMPLETION } from "./harness.js";
+import { decomposeTaskViaWorker, handOverAll, humanDecomposeTaskViaWebui, injectMemoryMaterial, judgmentRows, objectedJudgment, WORK_COMPLETION } from "./harness.js";
 
 /** memory meta-review は complete_memory_review で終わる(ADR 0278 決定1〜5 の memory、issue #2283)。 */
 
@@ -69,9 +69,8 @@ it("memory meta-review の verb の差し替えは complete_task と分解の ve
 it("memory meta-review も、その判断の行への異議から立った RCA も分解できない —— verb を伏せ、worker の decompose も人間の decompose も直接の work の登録も系譜のルートを名指して拒み、何も登録しない(#2505 測定 G / ADR 0301 決定3)", () => {
   const { db, review } = cycle();
   const entry = appendEvent(db, { taskId: review.id, actorId: "auditor", origin: "worker", at, payload: { kind: "decision_logged", line: "keep entry 3" } });
-  startTriage(db, at);
   raiseObjection(db, entry, "drop entry 3", at);
-  commitTriage(db, at, [], new Map());
+  handOverAll(db, at);
   const rca = listChildren(db, review.id).find((child) => child.title.startsWith("rca (auditor)"))!;
   const split = { reason: "fix it", children: [{ title: "child", purpose: "p", completion_criteria: "c" }] };
 

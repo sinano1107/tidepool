@@ -3,7 +3,7 @@ import { recordKnowledge } from "../src/memory.js";
 import { MEMORY_REPAIR_VERBS } from "../src/meta-review.js";
 import { boardVerbsOf } from "../src/task-verbs.js";
 import { cancelTaskDirectly, listChildren, MEMORY_REPAIR_NOTICE, ROUTING_REPAIR_NOTICE, registerTask } from "../src/tasks.js";
-import { commitTriage, raiseObjection } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import { fixtureMemoryWrites } from "./declared.js";
 import {
   api,
@@ -16,6 +16,8 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
+  handOver,
+  handOverAll,
   judgmentRepairTask,
   loggedEntry,
   makeRemoteBackedWorkspace,
@@ -107,9 +109,8 @@ it("記憶の修理 verb は memory_repair の修理 task にだけ登録され�
   await completeIntegrationReviews(t, objected.id);
   /** 異議を打って triage を閉じ、束ねが立てた `type` の修理子と異議の id を返す。 */
   const repairOf = async (entryId: number, type: "work" | "memory_repair") => {
-    await api(t.baseUrl, "POST", "/api/triage/start");
     const objection = await object(t, entryId, "undo it");
-    await api(t.baseUrl, "POST", "/api/triage/close");
+    await handOver(t);
     return { objection, repair: (await children(t, objected.id)).filter((c: any) => c.type === type).at(-1) };
   };
   const write = await repairOf(wrote.event_id, "memory_repair");
@@ -172,7 +173,7 @@ it("memory_repair の tools/list の verb は boardVerbsOf の集合 —— work
   markPickedUp(t.db, objected.id, at, "deckhand");
   const wrote = recordKnowledge(t.db, fixtureMemoryWrites(t.declarations), { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, objected.id);
   raiseObjection(t.db, wrote.event_id, "undo it", at);
-  commitTriage(t.db, at);
+  handOverAll(t.db, at);
   const repairs = [
     listChildren(t.db, objected.id).find((c) => c.type === "memory_repair")!,
     ...(["write", "judgment", "both"] as const).map((rows) => judgmentRepairTask(t.db, at, { rows })),

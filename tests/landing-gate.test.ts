@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { latestEventOfTask } from "../src/events.js";
+import { HAND_OVER_AFTER } from "../src/objection-hand-over.js";
 import { getTask } from "../src/tasks.js";
-import { TRIAGE_TIMEOUT } from "../src/triage.js";
 import {
   api,
   attachChild,
@@ -16,6 +16,7 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
+  handOver,
   logLine,
   makeLandingWorkspace,
   makeWorkspace,
@@ -388,7 +389,7 @@ async function settleAttachedChildren(pool: Tidepool, taskId: string): Promise<v
 }
 
 /** Complete an external-dial work task while an objection against its running
- *  session is still waiting for triage to bundle it. */
+ *  session is still waiting to be handed over to repair. */
 async function completeObjectedExternalWorkAndExpectNoPr(): Promise<any> {
   const { workspace } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
@@ -408,13 +409,10 @@ async function completeObjectedExternalWorkAndExpectNoPr(): Promise<any> {
   return task;
 }
 
-it("remote-backed(external): 異議中の完了は PR を開かず、Commit と付帯子の決着後に開く", async () => {
+it("remote-backed(external): 異議中の完了は PR を開かず、修理へ渡して付帯子が決着した後に開く", async () => {
   const task = await completeObjectedExternalWorkAndExpectNoPr();
 
-  expect(await api(t.baseUrl, "POST", "/api/triage/close")).toMatchObject({
-    status: 200,
-    json: { outcome: "closed_now" },
-  });
+  await handOver(t);
   expect(t.github.requests).toEqual([]);
 
   await settleAttachedChildren(t, task.id);
@@ -422,11 +420,10 @@ it("remote-backed(external): 異議中の完了は PR を開かず、Commit と�
   expect(t.github.requests).toHaveLength(1);
 });
 
-it("remote-backed(external): timeout が異議を束ねても付帯子の決着後に PR が開く", async () => {
+it("remote-backed(external): 期限で渡った異議でも付帯子の決着後に PR が開く", async () => {
   const task = await completeObjectedExternalWorkAndExpectNoPr();
 
-  await t.clock.advance(TRIAGE_TIMEOUT);
-  expect((await api(t.baseUrl, "GET", "/api/triage")).json.session).toBeNull();
+  await t.clock.advance(HAND_OVER_AFTER);
   expect(t.github.requests).toEqual([]);
 
   await settleAttachedChildren(t, task.id);
@@ -506,7 +503,7 @@ it("hold は付帯子が未決着でも受理される — 着地しない決定
   expect(git(workspace.path, "rev-list", "--count", `main..task/${task.id}`)).toBe("1");
 });
 
-it("open な triage session の未束ねの異議は、着地 question への merge 回答を 409 にする", async () => {
+it("まだ修理へ渡していない異議は、着地 question への merge 回答を 409 にする", async () => {
   const workspace = await makeWorkspace("sandbox");
   t = await bootTidepool({ workspace });
   const task = await registerWork(t, "ship the objected feature");
@@ -527,7 +524,7 @@ it("open な triage session の未束ねの異議は、着地 question への me
 
   expect(answered).toMatchObject({
     status: 409,
-    json: { error: "cannot merge yet: 1 objection(s) raised in this triage await commit" },
+    json: { error: "cannot merge yet: 1 objection(s) in its conversation are not handed over to repair yet; hand them over there, or the board does it 30 minutes after the last one" },
   });
   expect((await api(t.baseUrl, "GET", `/api/tasks/${landing.id}`)).json).toMatchObject({
     status: "todo",
@@ -535,7 +532,7 @@ it("open な triage session の未束ねの異議は、着地 question への me
   });
 });
 
-it("分解子の判断への異議も親の着地 question を 409 にし、commit 後は付帯子として捕まり、決着で受理される", async () => {
+it("分解子の判断への異議も親の着地 question を 409 にし、渡した後は付帯子として捕まり、決着で受理される", async () => {
   const workspace = await makeWorkspace("sandbox");
   t = await bootTidepool({ workspace });
   const parent = await registerWork(t, "integrate the feature");
@@ -577,11 +574,11 @@ it("分解子の判断への異議も親の着地 question を 409 にし、comm
 
   expect(objected).toMatchObject({
     status: 409,
-    json: { error: "cannot merge yet: 1 objection(s) raised in this triage await commit" },
+    json: { error: "cannot merge yet: 1 objection(s) in its conversation are not handed over to repair yet; hand them over there, or the board does it 30 minutes after the last one" },
   });
 
-  // commit が異議を修理子へ束ねる — 以後は (b) ではなく (a) の付帯子側で捕まる
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  // 渡せば修理子になる — 以後は (b) ではなく (a) の付帯子側で捕まる
+  await handOver(t);
   const bundled = await api(t.baseUrl, "POST", `/api/tasks/${landing.id}/answer`, {
     answers: ["merge"],
   });

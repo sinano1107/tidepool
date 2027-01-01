@@ -45,7 +45,7 @@ import { isSettled } from "./task-status.js";
 import { finishTask, getTask, getTextAuthor, humanStopReason, isRca, lineageSubjectOf, listChildren, repairChildren, resolvedStopReason, type Task } from "./tasks.js";
 import { boardCallRow } from "./throttle.js";
 import { TranscriptStore } from "./transcript-store.js";
-import { entryObjections, listObjectedEntries, objectionsById, RCA_CAUSES, recordInitialAttributionFailure, registerRcaReview, requireLogEntry } from "./triage.js";
+import { entryObjections, type ObjectionPair, objectionsById, RCA_CAUSES, recordInitialAttributionFailure, registerRcaReview, requireLogEntry } from "./triage.js";
 import { type WorkspaceConfig, type WorkspaceResolver } from "./workspace.js";
 
 /** Board call に渡す入力(ADR 0115 決定2): 異議されたエントリ本文・その steering 列・
@@ -397,8 +397,8 @@ export type GatedJudgment = Pick<Extract<EventPayload, { kind: "objection_attrib
 /** 帰責の入力を組む盤面: session の記録の器と、commit を読む場所を引く registry。 */
 export type SessionRecordDeps = { [K in "recordDir" | "workspace" | "resolveWorkspace"]?: RetrospectiveCallDeps[K] };
 
-/** 初回の判定と、その入力が読んだ異議列(#4101)と作業記録の切れ目(#1572)。 */
-export type InitialJudgment = GatedJudgment & { objection_event_ids: number[]; decision_log_through?: number };
+/** 初回の判定と、その入力が読んだ作業記録の切れ目(#1572)。 */
+export type InitialJudgment = GatedJudgment & { decision_log_through?: number };
 
 /** The Board call seam for attribution (draft / translation / allocation client と
  *  同型): `setting` は盤面が表から解決した Board call 自身の model / effort。 */
@@ -459,7 +459,7 @@ export interface BehaviorDraftClient {
 export interface RetrospectiveCallDeps {
   /** 配分評価の Board call(ADR 0111 決定4 / ADR 0172)。sweep だけが撃つ。undefined → 撃てなかった扱いで何も書かない。 */
   allocationClient: AllocationClient | undefined;
-  /** 帰責の Board call(ADR 0115 / issue #574・#575)。undefined → commit は異議を未帰責のまま RCA に倒し(ADR 0168)、第2回も撃たない。 */
+  /** 帰責の Board call(ADR 0115 / issue #574・#575)。undefined → 渡された異議を未帰責のまま RCA に倒し(ADR 0168)、第2回も撃たない。 */
   attributionClient: AttributionClient | undefined;
   /** Behavior candidate 起草の Board call(ADR 0120 / issue #617)。sweep が帰責の後に撃つ。undefined → 何も起草しない。 */
   behaviorDraftClient: BehaviorDraftClient | undefined;
@@ -599,20 +599,20 @@ async function fireSpan<C, I, A, R>(
   }
 }
 
-/** commit の前半(spec #563「commit の流れ」): open session の異議されたエントリを
- *  1度だけ集め、Board call を並列に問う。transaction の外で待ち、結果の map を持って
- *  従来の transaction に入る。撃てなかった・撃って失敗した entry は map に載らず(判断ではない)、
+/** 修理へ渡す前半(spec #563「commit の流れ」/ ADR 0552 決定13): 渡す異議 `pairs` の帰責を
+ *  Board call に並列に問う。transaction の外で待ち、呼び手が結果の map を持って、同じ `pairs` を渡す
+ *  transaction に入る。撃てなかった・撃って失敗した entry は map に載らず(判断ではない)、
  *  判定には入力を組んだときに読んだ作業記録の切れ目を添える(#1572)。
  *  失敗だけが `objection_attribution_failed`(round = initial)に残る(行の拒否と認証失敗は Quarantine に回し失敗に数えない、ADR 0202・0205)。初回は撃ち直さない ——
  *  その entry は未帰責のまま RCA に倒れ、第2回が拾う(ADR 0168 決定1・2)。ここからは投げない ——
- *  帰責の障害は commit を止めない。 */
+ *  帰責の障害は渡すことを止めない。 */
 export async function attributeObjections(
   db: Db,
   deps: RetrospectiveCallDeps,
-  sessionId: number,
+  pairs: readonly ObjectionPair[],
   now: () => Date,
 ): Promise<Map<number, InitialJudgment>> {
-  const objected = listObjectedEntries(db, sessionId).filter((pair): pair is typeof pair & { entry: WorkerLogEntry } => isWorkerEvent(pair.entry));
+  const objected = pairs.filter((pair): pair is typeof pair & { entry: WorkerLogEntry } => isWorkerEvent(pair.entry));
   const judgments = new Map<number, InitialJudgment>();
   if (objected.length === 0) return judgments;
   const call = boardCallSetting(db, deps.attributionClient, now(), deps.containers);
@@ -635,7 +635,6 @@ export async function attributeObjections(
         judge: (client, { input }, setting) => client.judge(input, setting),
         record: (judgment, { input, through }) => void judgments.set(o.entry.id, {
           ...gate(judgment, input),
-          objection_event_ids: o.objection_event_ids,
           decision_log_through: through,
         }),
         failed: (reason) => recordInitialAttributionFailure(db, o.entry, o, reason, now()),
@@ -669,7 +668,7 @@ const settledAll = (tasks: Task[]) => tasks.every((r) => isSettled(r.status));
  *  未帰責なら覆う子の最初の登録(`secondRoundInput`、#1572)。 */
 type SecondRoundSource = Pick<Attribution, "entry_id" | "objection_event_ids">;
 
-/** 異議群を束ねた commit が立てた最初の子(修理子、無ければ RCA)の `task_registered`(ADR 0171 決定2)。未帰責の異議群の当時の
+/** 異議群を渡した時に立った最初の子(修理子、無ければ RCA)の `task_registered`(ADR 0171 決定2)。未帰責の異議群の当時の
  *  作業記録の切れ目 —— 初回の帰責 event が書かれるはずだった同じ transaction の中にある。修理子が行の種類で2本(work /
  *  memory_repair)立っても、どちらも同じ transaction の登録なので切れ目は変わらない(ADR 0272 決定2)。未帰責の異議群には必ず RCA
  *  が立つ(work の修理子は Interview の root と成果が捨てられた task の判断の行には立たない、ADR 0268 決定3 / ADR 0271 決定1)。 */
@@ -1085,7 +1084,7 @@ function writtenBodies(db: Db, entry: ObjectableEntry): Pick<AttributionInput, "
 }
 
 function memoryBodies(db: Db, ids: number[]): AttributionInput["memory_read"] {
-  // shortcut: 数件の id を引くのに記憶の全件を読む。記憶が数万に育って commit が重くなったら id で引く読み口を足す
+  // shortcut: 数件の id を引くのに記憶の全件を読む。記憶が数万に育って修理へ渡すのが重くなったら id で引く読み口を足す
   const byId = new Map(listMemoryEntries(db, {}).map((m) => [m.id, m]));
   return ids.map((id) => {
     const { kind, title, text } = byId.get(id)!;
@@ -1262,7 +1261,7 @@ function learningTarget(
 
 /** RCA の起草 verb `propose_from_material`(spec #615 B / issue #1077): 異議エントリへの所見を記憶にする。
  *  門は列を足さず構造で引き(ADR 0120 決定1(a))、kind と宛先はその review が材料にした異議群の判定(ADR 0171 決定3)の
- *  cause から導く(ADR 0115 決定4)。材料に無い entry(同じ task で別 session に異議されたもの)は拒む。材料が停止の RCA は
+ *  cause から導く(ADR 0115 決定4)。材料に無い entry(同じ task で別に渡された異議のもの)は拒む。材料が停止の RCA は
  *  その停止の id を material_id に指し、停止の帰責から導く(ADR 0310 決定4、`learnedFrom`)。
  *  書いた記憶とエントリを結ぶ記録を呼んだ RCA に、店の書き込みと同じ transaction で残す(ADR 0280 決定1)。 */
 export function proposeFromMaterial(

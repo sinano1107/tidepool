@@ -177,7 +177,7 @@ it("authority の部分は出所の印を持つ —— 修理子は repair、Ros
 /** `objected` の `worker` の判断の行への異議の RCA(`assignee` を渡せば self RCA)—— 帰り先の無い系譜(Interview の root)にも立つ(ADR 0301 決定2)。 */
 function rcaOf(db: Db, objected: Task, at: Date, worker = "deckhand", assignee?: string) {
   const entryId = logDecision(db, objected, "kept the old index", worker, at, "worker");
-  const objection = appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at, payload: { kind: "objection_raised", entry_id: entryId, comment: "why?", session_id: 0 } });
+  const objection = appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at, payload: { kind: "objection_raised", entry_id: entryId, comment: "why?" } });
   return registerTask(db, { type: "review", title: "rca", purpose: "p", completion_criteria: "c", parent_id: objected.id, assignee, opened_on_event_ids: [objection] }, at, ...HUMAN_WEBUI);
 }
 
@@ -515,7 +515,7 @@ it("当時版はこの RCA の材料だけを覆い、同じ worker の別 sessi
     recordPrompt(dirs.recordDir, task.id, spawned, [definitionPart(body)]);
     const entry = logDecision(db, task, "a decision", "deckhand", at, "worker");
     entries.push(entry);
-    return appendEvent(db, { taskId: task.id, actorId: HUMAN_WEBUI[0], origin: "webui", at, payload: { kind: "objection_raised", entry_id: entry, comment: "why?", session_id: entry } });
+    return appendEvent(db, { taskId: task.id, actorId: HUMAN_WEBUI[0], origin: "webui", at, payload: { kind: "objection_raised", entry_id: entry, comment: "why?" } });
   });
   const rca = registerTask(db, { type: "review", title: "rca", purpose: "p", completion_criteria: "c", parent_id: task.id, assignee: "deckhand", opened_on_event_ids: [objections[2]!, objections[0]!] }, at, ...HUMAN_WEBUI);
 
@@ -576,7 +576,7 @@ it("異議された entry が同じ定義の2つの spawn にまたがり、spaw
   const parent = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   const objected = pickupTask(db, registerTask(db, { type: "review", title: "rv", purpose: "p", completion_criteria: "c", parent_id: parent.id }, at, BOARD_ACTOR_ID, "board"), "deckhand", at)!;
   const object = (entryId: number) =>
-    appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at, payload: { kind: "objection_raised", entry_id: entryId, comment: "why?", session_id: 0 } });
+    appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at, payload: { kind: "objection_raised", entry_id: entryId, comment: "why?" } });
   recordedSpawn(db, dirs, objected, at);
   const beforePickup = logDecision(db, objected, "found nothing to repair", "deckhand", at, "worker");
   pickupTask(db, parent, "deckhand", at, { assignee: "deckhand" });
@@ -600,7 +600,7 @@ it("2つの spawn で Executor が違っても記録した Roster の text が�
   const parent = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   const objected = pickupTask(db, registerTask(db, { type: "review", title: "rv", purpose: "p", completion_criteria: "c", parent_id: parent.id }, at, BOARD_ACTOR_ID, "board"), "deckhand", at)!;
   const object = (entryId: number) =>
-    appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at, payload: { kind: "objection_raised", entry_id: entryId, comment: "why?", session_id: 0 } });
+    appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at, payload: { kind: "objection_raised", entry_id: entryId, comment: "why?" } });
   recordedSpawn(db, dirs, objected, at);
   const first = object(logDecision(db, objected, "found nothing to repair", "deckhand", at, "worker"));
   pickupTask(db, parent, "retired-agent", at, { assignee: "retired-agent" });
@@ -624,7 +624,7 @@ it("異議された entry の spawn の記録が無ければ、記録の読め�
   const first = logDecision(db, objected, "kept the old index", "deckhand", at, "worker");
   recordedSpawn(db, dirs, objected, at);
   const second = logDecision(db, objected, "kept the old index", "deckhand", at, "worker");
-  const objections = [first, second].map((entryId) => appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at, payload: { kind: "objection_raised", entry_id: entryId, comment: "why?", session_id: 0 } }));
+  const objections = [first, second].map((entryId) => appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at, payload: { kind: "objection_raised", entry_id: entryId, comment: "why?" } }));
   const rca = registerTask(db, { type: "review", title: "rca", purpose: "p", completion_criteria: "c", parent_id: objected.id, assignee: "deckhand", opened_on_event_ids: objections }, at, ...HUMAN_WEBUI);
   rmSync(join(dirs.recordDir, `${objected.id}.${lost}.prompt.json`));
 
@@ -663,7 +663,7 @@ it("証拠節は複数の entry を名詞と裸の番号で名指し、# を付�
   const lost = recordedSpawn(db, dirs, objected, at);
   const first = logDecision(db, objected, "kept the old index", "deckhand", at, "worker");
   const second = logDecision(db, objected, "kept the old schema", "deckhand", at, "worker");
-  const objections = [first, second].map((entryId) => appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at, payload: { kind: "objection_raised", entry_id: entryId, comment: "why?", session_id: 0 } }));
+  const objections = [first, second].map((entryId) => appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at, payload: { kind: "objection_raised", entry_id: entryId, comment: "why?" } }));
   const rca = registerTask(db, { type: "review", title: "rca", purpose: "p", completion_criteria: "c", parent_id: objected.id, assignee: "deckhand", opened_on_event_ids: objections }, at, ...HUMAN_WEBUI);
   rmSync(join(dirs.recordDir, `${objected.id}.${lost}.prompt.json`));
 
@@ -698,7 +698,7 @@ async function skillRca(lines: (entryId: number, second: number) => string[], ob
   const stream = join(dirs.recordDir, `${objected.id}.${spawned}.stream.jsonl`);
   writeFileSync(stream, lines(entryId, second).join("\n"));
   const objections = (objectSecond ? [entryId, second] : [entryId]).map((id) =>
-    appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at, payload: { kind: "objection_raised", entry_id: id, comment: "why?", session_id: 0 } }),
+    appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at, payload: { kind: "objection_raised", entry_id: id, comment: "why?" } }),
   );
   const rca = registerTask(db, { type: "review", title: "rca", purpose: "p", completion_criteria: "c", parent_id: objected.id, assignee: "deckhand", opened_on_event_ids: objections }, at, ...HUMAN_WEBUI);
   const history = () => historical(reviewInput(db, dirs, rca, spawn(db, rca, at)));

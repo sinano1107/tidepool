@@ -943,7 +943,7 @@ const decomposedRepair = (review: Task): Task =>
 /** `objected` の判断ログ1行への異議と、異議から triage が立てる work の子(分解の判断に乗らない)。 */
 function objectionRepair(objected: Task): Task {
   const entryId = logDecision(db, getTask(db, objected.id)!, "kept the old index", "deckhand", NOW, "worker");
-  const objection = appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: NOW, payload: { kind: "objection_raised", entry_id: entryId, comment: "why?", session_id: 0 } });
+  const objection = appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: NOW, payload: { kind: "objection_raised", entry_id: entryId, comment: "why?" } });
   return registerTask(db, { type: "work", title: "repair: objected", purpose: "why", completion_criteria: "done", parent_id: objected.id, opened_on_event_ids: [objection] }, NOW, ...HUMAN_WEBUI);
 }
 
@@ -1288,7 +1288,7 @@ it("読む task を持たない役と、読む task がブランチを持たな�
   const objected = register();
   releaseWorkspace(db, await prepareAtPickup(db, named, objected), objected, NOW);
   const entryId = logDecision(db, getTask(db, objected.id)!, "kept the old index", "deckhand", NOW, "worker");
-  const objection = appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: NOW, payload: { kind: "objection_raised", entry_id: entryId, comment: "why?", session_id: 0 } });
+  const objection = appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: NOW, payload: { kind: "objection_raised", entry_id: entryId, comment: "why?" } });
   const rca = registerTask(db, { type: "review", title: "rca", purpose: "why", completion_criteria: "done", parent_id: objected.id, opened_on_event_ids: [objection] }, NOW, ...HUMAN_WEBUI);
   const audit = registerTask(db, { type: "review", title: "audit", purpose: "why", completion_criteria: "done" }, NOW, ...HUMAN_WEBUI);
   const metaReview = registerTask(db, { type: "review", title: "meta", purpose: "why", completion_criteria: "done", meta_review_subject: "memory" }, NOW, ...HUMAN_WEBUI);

@@ -30,7 +30,7 @@ import {
   whyNoReturnDestination,
 } from "../src/tasks.js";
 import { redecomposeStoppingResolver, sessionInTeardown } from "../src/teardown.js";
-import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import type { StopSession } from "../src/watchdog.js";
 import { baseVerbs } from "./base-verbs.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
@@ -45,6 +45,7 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
+  handOverAll,
   humanDecomposeTaskViaWebui,
   judgmentRepairTask,
   markPickedUp,
@@ -207,9 +208,8 @@ it("盤面名義の RCA review(異議の付帯子)は直接 cancel を拒否さ�
   db = openDb(":memory:");
   const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
   const entry = logDecision(db, task, "deckhand's call", "deckhand", NOW, "worker");
-  startTriage(db, NOW);
   raiseObjection(db, entry, "redo it", NOW);
-  commitTriage(db, NOW);
+  handOverAll(db, NOW);
   const rcas = listChildren(db, task.id).filter((child) => child.title.startsWith("rca"));
 
   expect(rcas).toHaveLength(2);
@@ -314,9 +314,8 @@ function objectedAndCommitted(db: Db) {
   const parent = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
   markPickedUp(db, parent.id, NOW, "deckhand");
   const entry = logDecision(db, parent, "deckhand's call", "deckhand", NOW, "worker");
-  startTriage(db, NOW);
   raiseObjection(db, entry, "redo it", NOW);
-  commitTriage(db, NOW, [], new Map());
+  handOverAll(db, NOW);
   const kids = listChildren(db, parent.id);
   return { parent: getTask(db, parent.id)!, repair: kids.find((c) => c.type === "work")!, rcas: kids.filter((c) => c.type === "review") };
 }
@@ -395,9 +394,8 @@ function doneChildrenWithAttachments(db: Db) {
   completeOnTaskBranch(db, child!, "deckhand", NOW);
   completeOnTaskBranch(db, sibling!, "deckhand", NOW);
   const humanReview = registerTask(db, { type: "review", title: "human review", purpose: "p", completion_criteria: "c", parent_id: child!.id }, NOW, ...HUMAN_WEBUI);
-  startTriage(db, NOW);
   raiseObjection(db, entry, "redo it", NOW);
-  commitTriage(db, NOW, [], new Map());
+  handOverAll(db, NOW);
   const kids = listChildren(db, child!.id);
   const siblingReview = listChildren(db, sibling!.id)[0]!;
   return {
@@ -726,9 +724,8 @@ it("task ごとの verb の差し替えは、cancelled の work の祖先を挟�
   const cancelled = registerTask(db, { type: "work", title: "X", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
   const entry = logDecision(db, cancelled, "deckhand's call", "deckhand", NOW, "worker");
   cancelTaskDirectly(db, cancelled, null, NOW, {}, "webui");
-  startTriage(db, NOW);
   raiseObjection(db, entry, "redo it", NOW);
-  commitTriage(db, NOW, [], new Map());
+  handOverAll(db, NOW);
 
   const underCancel = [...rcas, ...listChildren(db, cancelled.id)];
   expect(underCancel.map((task) => task.title)).toEqual(["rca (self): B", "rca (auditor): B", "rca (self): X", "rca (auditor): X"]);
