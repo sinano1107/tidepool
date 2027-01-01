@@ -1,6 +1,6 @@
 # PR の決着は PR を開いた根に刻み、読み手は1本の述語を通る —— `external` の根は内容で終わり、読めなければ止まる
 
-**Status 追記: 決定6 の告知と出口は question に置き換わる —— 閉じた PR の根の下に未決着の task か PR に入っていない内容があれば、「新しい PR を開く」か「打ち切る」かを問う。未着手の task は held で止まる。Considered options の「閉じた根の付帯子を question で問う」を退けた理由は、完了した内容では成り立たなかった。閉じたと記録した PR を走査が読むのは、その question が開いている間だけになる。決定7 の着地の状態は、閉じた観測より打ち切りを先に言う([ADR 0555](0555-work-left-under-a-root-whose-pr-was-closed-is-asked-about-and-goes-on-in-a-new-pr-or-is-dropped.md) 決定1・2・5・8、2027-01-01、issue #5694)。**
+**Status 追記: 決定6 の告知と出口は、昇格失敗の question に置き換わる —— 閉じた PR の根の下に未決着の task か PR に入っていない内容があれば、「新しい PR を開く」か「打ち切る」かを問う。未着手の task は、今どおり閉じた根に塞がれて走らない。Considered options の「閉じた根の付帯子を question で問う」を退けた理由は、完了した内容では成り立たなかった。閉じたと記録した PR を走査が読むのは、その question が開いている間だけになる。決定7 の着地の状態は、閉じた観測より打ち切りを先に言う([ADR 0555](0555-work-left-under-a-root-whose-pr-was-closed-is-asked-about-and-goes-on-in-a-new-pr-or-is-dropped.md) 決定1・2・5・8、2027-01-01、issue #5694)。**
 
 **Status 追記: 決定6 の塞ぎは、閉じたことを盤面が観測して初めて効く。下の追記の走査は、閉じたと記録した PR だけでなく、着地が終わっておらず、下に未決着の task(question を除く)が残る根の PR を、ダイヤルと着地の面に依らず読む。それまでは2つの根で観測が抜けていた —— 着地の門が閉じている間の無人 merge のキューの PR と、merge question に `hold` と答えた PR で、GitHub で閉じても merge しても根に刻まれず、閉じた根の修理が拾われた(実測)。この条件で新しく読む PR について刻むのは決着(`MERGED` / `CLOSED`)だけで、CI も conflict も追わず、`OPEN` は何も刻まない。閉じてから走査が読むまでの最大10分は、修理が拾われうる。pickup の直前に読む形は、pickup ごとに網の読みが増えるので採らない(2026-12-31、issue #2163 / #2121)。**
 

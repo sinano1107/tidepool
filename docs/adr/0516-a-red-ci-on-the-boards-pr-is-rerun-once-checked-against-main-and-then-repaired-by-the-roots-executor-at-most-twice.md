@@ -1,5 +1,7 @@
 # 盤面の PR の CI が赤いときは、main を確かめ、失敗したジョブを1回再実行し、それでも赤なら root の Executor に修理を2回まで立てる
 
+**Status 追記: 決定9 の止める契機に、PR が盤面の外で閉じられたことを足す —— CI 修理子はその PR を緑にするためだけの task で、閉じた PR の根に残った仕事にも数えない([ADR 0555](0555-work-left-under-a-root-whose-pr-was-closed-is-asked-about-and-goes-on-in-a-new-pr-or-is-dropped.md) 決定9、2027-01-01、issue #5694)。**
+
 **Status 追記: 決定2 の「猶予の後の `unreported` は今の question のまま」は、保護ブランチと conflict している PR には当たらない —— question を立てずに追いつきへ渡す。立った question も、check が報告されれば盤面が閉じてキューに戻し、赤ならこの ADR の道に入る([ADR 0227](0227-an-empty-check-rollup-is-not-green-and-waits-a-grace-from-the-boards-own-push.md) の Status 追記、2026-12-29、issue #5523)。**
 
 **Status 追記: この repo の main の CI は、merge した内容が PR の CI を通った内容と同じなら、残りの job を飛ばす。盤面は飛ばした job を通ったと読むので、決定3 が読む main の緑は「この内容は CI を通った」のまま変わらず、通った場所が main の run か PR の run かだけが違う。同じかは merge の commit の tree・merge 前の main を head が含むこと・PR の run の成功で判じ、1つでも確かめられなければ全部走らせる。直接 push は PR の CI を通っていないので、いつも全部走る。PR の run は飛ばさない —— 直近の PR の run 107 本に、既に通った内容を試したものは無かった。main は 93 本のうち 42 本がそうで、macOS の枠を次の PR の CI と取り合っていた。この条件で飛ぶのはその一部である(同じ期間の merge 66 件のうち 29 件)。head に main を取り込まずに merge した PR は、main と組み合わせた内容で試されていても全部走る(2026-12-27)。**
