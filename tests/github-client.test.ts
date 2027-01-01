@@ -179,6 +179,26 @@ it("自分の PR の探索は、開いている自分の PR を merged と close
     .toEqual({ number: 2, state: "OPEN", head: "o2", headRef: { branch: "task/abc", repo: "reef-org/widget" }, base: { branch: "main", sha: "b2" } });
 });
 
+// ADR 0555 決定3: 続けた根の次の PR の探索は、閉じたと知っている PR を、閉じている間だけ飛ばす
+it.each([
+  ["閉じたまま", { state: "closed", merged_at: null }, null],
+  ["閉じたままで、知らない閉じた PR がほかに在る", { state: "closed", merged_at: null, other: true }, { number: 2, state: "CLOSED" }],
+  ["開き直された", { state: "open", merged_at: null }, { number: 1, state: "OPEN" }],
+  ["merge された", { state: "closed", merged_at: "2027-01-01T00:00:00Z" }, { number: 1, state: "MERGED" }],
+])("自分の PR の探索に除く PR を渡せば、その PR が%sなら期待する1つを返す", async (_, { other, ...known }: { state: string; merged_at: string | null; other?: boolean }, expected) => {
+  const dir = await tempDir("tidepool-fakebin-");
+  const head = { ref: "task/abc", sha: "a1", repo: { full_name: "reef-org/widget" } };
+  const prs = [{ number: 1, head, ...known }, ...(other ? [{ number: 2, head, state: "closed", merged_at: null }] : [])];
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s' '${JSON.stringify(prs)}'\n`, { mode: 0o755 });
+  originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+
+  const found = await ghClient(await makeAuth()).findPullRequestByHead({ workspace: await githubCheckout(), branch: "task/abc", exceptClosed: [1] });
+
+  if (expected === null) expect(found).toBeNull();
+  else expect(found).toMatchObject(expected);
+});
+
 // ADR 0396 決定2・3 / ADR 0093 決定4: user token は盤面の中の作成の要求だけに使い、gh と git の子の env に入れない。
 // 作成の後の読み・merge は宣言の repo の installation token のまま —— merge の名義が bot でなくなると盤面の merge を見分けられない
 it("user token は PR の作成の要求にだけ載り、gh と git の子の env に現れず、作成の後の読みと merge は installation token で撃つ", async () => {

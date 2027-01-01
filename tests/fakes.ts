@@ -37,6 +37,7 @@ import type {
   CreatedIssue,
   CreatePrInput,
   EditedIssue,
+  FindPrInput,
   ForkPrCredentialSetting,
   FoundPr,
   GitHubClient,
@@ -123,7 +124,7 @@ export const unusedLanding: Landing = {
   settleReadOutcome() {
     throw new Error("unexpected landing call");
   },
-  async observeMergeBeforeDrop() {
+  async observeMergeBeforeAnswer() {
     return false;
   },
   async observeAutoMergeOutcomes() {},
@@ -934,8 +935,8 @@ export class FakeGitHubClient implements GitHubClient {
   }
 
   /** head で探す読み(ADR 0241 決定4)。盤面が開いた PR も、scriptPullRequestOnBranch で置いた PR も見つかる。 */
-  async findPullRequestByHead(input: PushBranchInput & { number?: number }): Promise<FoundPr | null> {
-    const { workspace, branch, number } = input;
+  async findPullRequestByHead(input: FindPrInput): Promise<FoundPr | null> {
+    const { workspace, branch, number, exceptClosed } = input;
     this.lastWorkspace = workspace;
     workspaceNetworkDestination(workspace);
     await this.ghGate();
@@ -946,6 +947,7 @@ export class FakeGitHubClient implements GitHubClient {
       const headRepo = this.field(workspace, candidate, "headRepo") ?? workspace.head_repo;
       if (sameRepository(headRepo, workspace.head_repo)) {
         const { state, head, headRef, base } = this.stateRead({ workspace, number: candidate });
+        if (state === "CLOSED" && exceptClosed?.includes(candidate)) continue;
         return { number: candidate, state, head, headRef, base };
       }
     }

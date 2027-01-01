@@ -59,8 +59,8 @@ const droppedRefusal = (root: Task) =>
   "Cancel this task; register the work again if it is still wanted.";
 const closedRefusal = (root: Task) =>
   `cannot start work: this task's work returns to the branch of task ${root.id}, whose PR #1 was closed outside the board, so it would not land. ` +
-  "To go on, reopen the PR on GitHub and merge it. The board checks the PR about every ten minutes, so this task can stay blocked for that long after the merge; " +
-  "start work again once the board has seen the merge. To stop, cancel this task.";
+  "Answer the board's question about the work left under that PR: after `continue in a new PR` you can start this task, and `drop this work` cancels it with the rest. " +
+  "To stop only this task, cancel it.";
 
 it("人間が打ち切った根の下の人間担当の work の start_work は、根と PR と cancel の出口を言って拒まれ、何も書かない", async () => {
   const c = await reefWithHumanDoors();
