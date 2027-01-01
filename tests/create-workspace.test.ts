@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -1368,7 +1368,7 @@ describe("createWorkspace: 孤児流用の門(ADR 0087 決定5 / issue #205)", (
         place(join(dir, ".."));
         await mkdir(dir);
       },
-      (dir) => notReusable(`${dir} has no .git of its own — it is a subdirectory of the repository at ${join(dir, "..")} and cannot be a workspace`)(dir),
+      (dir) => notReusable(`${dir} has no .git of its own — it is a subdirectory of the repository at ${realpathSync(join(dir, ".."))} and cannot be a workspace`)(dir),
     ],
     [
       "`.git` がディレクトリでない checkout",

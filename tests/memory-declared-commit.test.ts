@@ -1,4 +1,4 @@
-import { realpathSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
@@ -402,7 +402,7 @@ it.each(FORMS)("保護ブランチが%sなら、人間の扉の記録と移動�
 it("保護ブランチの読みが host の失敗で落ちれば、人間の扉は壊れた ref と言わずに拒む", async () => {
   const { db } = board();
   const charts = await localCharts();
-  await shimGit({ fails: ["rev-parse", "fatal: write error: No space left on device", realpathSync(charts.path)] });
+  await shimGit({ fails: ["rev-parse", "fatal: write error: No space left on device", charts.path] });
 
   const refusal = thrownBy(() => humanWrite(db, charts));
   expect(refusal).toBeInstanceOf(DomainError);
@@ -432,7 +432,7 @@ it("fork 元と保護ブランチの比較が git の失敗で落ちれば、wor
   const charts = await localCharts();
   const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   recordTaskBranchCreated(db, task.id, git(charts.path, "rev-parse", "main"), "charts");
-  await shimGit({ fails: ["merge-base", "fatal: the object store cannot be read", realpathSync(charts.path)] });
+  await shimGit({ fails: ["merge-base", "fatal: the object store cannot be read", charts.path] });
 
   expect(() => workerNote(db, charts, task.id)).toThrow("the object store cannot be read");
   expect(listMemoryEntries(db, {})).toEqual([]);

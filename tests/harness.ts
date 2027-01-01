@@ -1662,7 +1662,8 @@ export async function shimGit(
   writeFileSync(log, "");
   const [from, to] = options.route ?? [];
   const failCwd = options.fails?.[2];
-  const inFailCwd = failCwd === undefined ? "true" : `[ "$PWD" = '${failCwd.replaceAll("'", "'\"'\"'")}' ]`;
+  // `$PWD` は symlink を解いた path で、macOS の tmpdir は symlink の下にある。渡された場所は後で作られることもあるので、呼び出しのたびに解く
+  const inFailCwd = failCwd === undefined ? "true" : `[ "$PWD" = "$(cd '${failCwd.replaceAll("'", "'\"'\"'")}' 2>/dev/null && pwd -P)" ]`;
   const fake = (options.fake ?? []).map((verb) => `*" ${verb} "*`).join("|");
   writeFileSync(
     join(dir, "git"),

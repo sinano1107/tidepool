@@ -1,4 +1,3 @@
-import { realpathSync } from "node:fs";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
@@ -82,7 +81,7 @@ it("入口で解き手の相手側の fetch が落ちれば、その workspace �
   const next = registerTask(db, { type: "work", title: "elsewhere", purpose: "p", completion_criteria: "c", workspace: other.name }, NOW, ...HUMAN_WEBUI);
   // origin の保護ブランチは進み、名前の場所でのその fetch だけが落ちる —— 入口の項(ls-remote)は通り、相手側の引き直しが落ちる
   publish("later.txt", "later\n", "advance origin's main");
-  await shimGit({ fails: ["fetch", "fatal: unable to access the origin", realpathSync(broken.path)] });
+  await shimGit({ fails: ["fetch", "fatal: unable to access the origin", broken.path] });
   const worker = await schedule(db, other, { resolve: (name) => workspaces[name ?? other.name]! });
 
   await vi.waitFor(() => expect(worker.started.map((s) => s.id)).toContain(next.id));

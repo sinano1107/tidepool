@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { BelongingMarkMismatchError, claimBelongingMark } from "../src/belonging-mark.js";
@@ -51,7 +51,7 @@ async function rested(db: Db, name: string): Promise<WorkspaceConfig> {
 /** From now on, the git calls that carry `argument` in `dir` fail with `stderr`; the result ends that. */
 async function failGit(argument: string, stderr: string, dir: string): Promise<() => void> {
   const path = process.env.PATH;
-  await shimGit({ fails: [argument, stderr, realpathSync(dir)] });
+  await shimGit({ fails: [argument, stderr, dir] });
   return () => {
     process.env.PATH = path;
   };
