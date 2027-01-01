@@ -96,12 +96,15 @@ Same colon-namespaced shape as `model:*` (e.g. `model:opus`, which pins the mode
 | ----------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `env:cloud` | The task completes end-to-end — implementation **and** verification — inside a cloud Claude Code session (isolated container, repo clone, `claude` CLI available). |
 | `env:browser` | An acceptance criterion needs a browser in the implementing session: a check that CI's committed e2e specs do not give (a throwaway check, or how the screen looks), or behaviour that has to be tuned by running it, such as dragging, scrolling or animation. A committed e2e spec alone does not count. The board's workers have no browser (#4860), and they end before CI runs, so it is implemented in a local session with `/implement`. |
+| `env:vm` | An acceptance criterion has the implementing session check something in the Lima VM ([machine-setup.md](./machine-setup.md)): a real worker run, the real sandbox, the contract suite. The board's workers cannot drive a VM, so it is done in a local session. An issue whose VM check is split into its own confirmation issue does not count. |
 
 `env:cloud` absent means completion needs something outside the cloud container: hardware the container cannot reach (ssh to the Pi over Tailscale, #83), human-performed acceptance (browser E2E per ADR 0027, e.g. #55/#78), real external accounts or ops (machine-user setup, #50), or verification that can only be observed in a browser UI (#47). An issue whose agent portion is cloud-workable but whose acceptance is human-performed does **not** qualify — the label promises the whole loop closes in the cloud.
 
-Put `env:browser` on when the issue takes `ready-for-agent`; when a spec has tickets, on the tickets that carry the criterion.
-The board does not read the label, so whoever delegates picks from
-`gh issue list --label ready-for-agent --search '-label:env:browser' --limit 200` (`gh` stops at 30 without `--limit`).
+Put `env:browser` and `env:vm` on when the issue takes `ready-for-agent`; when a spec has tickets, on the tickets that carry the criterion.
+An issue can carry both. Split a VM check into its own issue only when CI's tests already show most of what makes the change correct.
+When only the VM can show it, as with containment, keep the check in the issue and label it.
+The board does not read these labels, so whoever delegates picks from
+`gh issue list --label ready-for-agent --search '-label:env:browser -label:env:vm' --limit 200` (`gh` stops at 30 without `--limit`).
 
 ## Verification labels
 
