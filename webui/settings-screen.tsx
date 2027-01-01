@@ -1305,6 +1305,66 @@ function DisplayLanguageCard({ language, options, say, onSaved, edit }: {
   );
 }
 
+// What words the records a worker wrote for a conversation (ADR 0552 決定5), apart from display-time translation: it also runs on an English board.
+// No provider is "do not write them".
+function ConversationTextCard({ setting, say, onSaved, edit }: {
+  setting: WireContract['GET /api/settings/conversation-text']['setting'];
+  say: AppSay;
+  onSaved: () => Promise<void> | void;
+  edit: SettingsEditSlot;
+}) {
+  const { Card, FieldRow, Input, Select } = window.TidepoolDesignSystem_8a0ead;
+  const id = 'board:conversation-text';
+  const open = edit.isOpen(id);
+  const asDraft = () => ({ on: setting !== null, model: setting?.model ?? 'sonnet', effort: setting ? setting.effort : 'low' });
+  const [draft, setDraft] = React.useState(asDraft);
+  const [busy, setBusy] = React.useState(false);
+  const summary = (s: typeof setting) => (s ? [s.provider, s.model, s.effort ?? 'no effort'].join(' · ') : 'not written');
+  const chosen = draft.on ? { provider: 'anthropic' as const, model: draft.model.trim(), effort: draft.effort } : null;
+  const dirty = summary(chosen) !== summary(setting);
+  const blank = TidepoolRules.whyBlank(draft.model);
+  const effortReason = TidepoolRules.whyInvalidEffort('anthropic', draft.model.trim(), draft.effort);
+  useDirtySignal(edit, open, dirty);
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const { setting: saved } = await api('POST /api/settings/conversation-text', { body: { setting: chosen } });
+      say('success', 'conversation text saved', summary(saved));
+      edit.close();
+      await onSaved();
+    } catch (err) {
+      say('danger', 'conversation text save failed', String((err as Error).message || err));
+    }
+    setBusy(false);
+  };
+
+  return (
+    <div data-testid="conversation-text">
+      <Card style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <RecordCardHead editing={open} onEdit={() => edit.open(id, () => setDraft(asDraft()))}>
+          <span style={settingsCardLabel}>conversation text</span>
+        </RecordCardHead>
+        {!open && <FieldRow label="written by" kind={setting ? 'mono' : 'unset'} value={summary(setting)} unsetLabel={summary(null)} />}
+        {open && (
+          <React.Fragment>
+            <Select label="Provider" options={['anthropic', { value: '', label: 'none — leave the records as written' }]} value={draft.on ? 'anthropic' : ''} onChange={(e) => setDraft({ ...draft, on: e.target.value !== '' })} />
+            {draft.on && <>
+              <Input label="Model" error={blank} mono value={draft.model} onChange={(e) => setDraft({ ...draft, model: e.target.value })} placeholder="e.g. sonnet" />
+              <TpEffortSelect provider="anthropic" model={draft.model.trim()} value={draft.effort} onChange={(effort) => setDraft({ ...draft, effort })} />
+            </>}
+            <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
+              rewrites what a worker recorded as chat in the display language, once its session ends. a session that ends while this is none keeps its records, even after you turn it back on.
+            </p>
+            <EditActions dirty={dirty} ok={!draft.on || (!blank && !effortReason)} busy={busy} saveLabel="Save conversation text"
+              onSave={save} onCancel={() => edit.close()} />
+          </React.Fragment>
+        )}
+      </Card>
+    </div>
+  );
+}
+
 // Quiet hours (issue #64) as a record card: start/end only — tz is shown but is
 // only ever changed via POST /api/settings/timezone (ADR 0022), which this card
 // never calls.
@@ -1560,6 +1620,7 @@ const haltedRefiresUnavailable = 'halted refires unavailable';
 const cutReadsUnavailable = 'cut reads unavailable';
 // issue #1686: the editable settings cards' reads, in card order
 const displayLanguageUnavailable = 'display language unavailable';
+const conversationTextUnavailable = 'conversation text unavailable';
 const quietHoursUnavailable = 'quiet hours unavailable';
 const providerPaceUnavailable = 'provider pace unavailable';
 const executionSettingsUnavailable = 'execution settings unavailable';
@@ -2898,10 +2959,7 @@ function ExecutionTableCard({ settings, say, onSaved, edit }: {
                 <Select label="Provider" options={settings.providers.map((p) => p.value)} value={d.provider} onChange={(e) => updateModel(i, { provider: e.target.value })} />
                 <Select label="Tier" options={settings.tiers.map((tier) => tier.name)} value={d.tier} onChange={(e) => update(i, { tier: e.target.value })} />
                 <Input label="Model" mono value={d.model} onChange={(e) => updateModel(i, { model: e.target.value })} placeholder="concrete model id — e.g. claude-opus-5-5" />
-                {/* 選択肢は述語が model ごとに絞る: 「無い」(null)は effort を捨てる id にだけ出て、そのとき5値は出ない(ADR 0218 決定5)。
-                    拒まれる値でも、いま持っている値は残す: 外すと select が別の値を表示する。保存は扉が書くべき値を名指して拒む */}
-                <Select label="Effort" options={[null, ...TidepoolRules.EFFORT_LEVELS].filter((effort) => effort === d.effort || !TidepoolRules.whyInvalidEffort(d.provider, d.model, effort)).map((effort) => effort ?? { value: '', label: 'no effort' })}
-                  value={d.effort ?? ''} onChange={(e) => update(i, { effort: e.target.value || null })} />
+                <TpEffortSelect provider={d.provider} model={d.model} value={d.effort} onChange={(effort) => update(i, { effort })} />
                 <Input label="Price in" error={TidepoolRules.whyInvalidPrice(readNumericDraft(d.price_in))} mono value={d.price_in} onChange={(e) => update(i, { price_in: e.target.value })} placeholder="USD / MTok" />
                 <Input label="Price out" error={TidepoolRules.whyInvalidPrice(readNumericDraft(d.price_out))} mono value={d.price_out} onChange={(e) => update(i, { price_out: e.target.value })} placeholder="USD / MTok" />
                 <Button variant="ghost" size="sm" onClick={() => setDraft(draft.filter((_, j) => j !== i))} aria-label={`remove ${d.provider} ${d.tier} ${d.model}`.trim()}>Remove</Button>
@@ -3175,6 +3233,18 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }: {
   };
   React.useEffect(() => { loadDisplayLanguage(); }, []);
 
+  const [conversationText, setConversationText] = React.useState<WireContract['GET /api/settings/conversation-text'] | null>(null);
+  const [conversationTextFailed, setConversationTextFailed] = React.useState(false);
+  const loadConversationText = async () => {
+    try {
+      setConversationText(await api('GET /api/settings/conversation-text'));
+      setConversationTextFailed(false);
+    } catch (_err) {
+      setConversationTextFailed(true);
+    }
+  };
+  React.useEffect(() => { loadConversationText(); }, []);
+
   // quiet hours: start/end are editable; tz is shown but only ever changed via
   // POST /api/settings/timezone (ADR 0022), which this screen never calls.
   const [quietHoursStart, setQuietHoursStart] = React.useState('');
@@ -3415,7 +3485,7 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }: {
   };
   const go = (next: string[]) => guard(() => { setStack(next); closeEdit(); });
   // a failed read counts as loaded: it shows its unavailable face rather than holding loading… (issues #1663, #1686)
-  const boardLoaded = (displayLanguageLoaded || displayLanguageFailed) && (quietHoursLoaded || quietHoursFailed) && (!!providerPace || providerPaceFailed)
+  const boardLoaded = (displayLanguageLoaded || displayLanguageFailed) && (!!conversationText || conversationTextFailed) && (quietHoursLoaded || quietHoursFailed) && (!!providerPace || providerPaceFailed)
     && (!!executionSettings || executionSettingsFailed) && (!!memorySettings || memorySettingsFailed) && (!!metaReviewSettings || metaReviewFailed)
     && (!!haltedRefires || haltedRefiresFailed) && (!!responseFloors || responseFloorsFailed);
 
@@ -3544,6 +3614,7 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }: {
     // the editable cards' failed reads flag it too, in card order; the summary is then the flags alone (issue #1686)
     const boardFlags = [
       displayLanguageFailed ? displayLanguageUnavailable : null,
+      conversationTextFailed ? conversationTextUnavailable : null,
       quietHoursFailed ? quietHoursUnavailable : null,
       providerPaceFailed ? providerPaceUnavailable : null,
       executionSettingsFailed ? executionSettingsUnavailable : null,
@@ -3600,6 +3671,9 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }: {
         {displayLanguageFailed ? <UnavailableSettingsCard title="display language" says={displayLanguageUnavailable} /> : displayLanguageLoaded && (
           <DisplayLanguageCard language={displayLanguage} options={displayLanguageOptions}
             say={say} onSaved={loadDisplayLanguage} edit={edit} />
+        )}
+        {conversationTextFailed ? <UnavailableSettingsCard title="conversation text" says={conversationTextUnavailable} /> : conversationText && (
+          <ConversationTextCard setting={conversationText.setting} say={say} onSaved={loadConversationText} edit={edit} />
         )}
         {quietHoursFailed ? <UnavailableSettingsCard title="quiet hours" says={quietHoursUnavailable} /> : quietHoursLoaded && (
           <QuietHoursCard start={quietHoursStart} end={quietHoursEnd} tz={quietHoursTz}

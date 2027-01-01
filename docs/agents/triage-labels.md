@@ -95,7 +95,7 @@ Same colon-namespaced shape as `model:*` (e.g. `model:opus`, which pins the mode
 | Label       | Meaning                                                                                                                     |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `env:cloud` | The task completes end-to-end — implementation **and** verification — inside a cloud Claude Code session (isolated container, repo clone, `claude` CLI available). |
-| `env:browser` | An acceptance criterion needs a browser check that CI's committed e2e specs do not give: a throwaway check, or how the screen looks. The board's workers have no browser (#4860), so it is implemented in a local session with `/implement`. |
+| `env:browser` | An acceptance criterion needs a browser in the implementing session: a check that CI's committed e2e specs do not give (a throwaway check, or how the screen looks), or behaviour that has to be tuned by running it, such as dragging, scrolling or animation. A committed e2e spec alone does not count. The board's workers have no browser (#4860), and they end before CI runs, so it is implemented in a local session with `/implement`. |
 
 `env:cloud` absent means completion needs something outside the cloud container: hardware the container cannot reach (ssh to the Pi over Tailscale, #83), human-performed acceptance (browser E2E per ADR 0027, e.g. #55/#78), real external accounts or ops (machine-user setup, #50), or verification that can only be observed in a browser UI (#47). An issue whose agent portion is cloud-workable but whose acceptance is human-performed does **not** qualify — the label promises the whole loop closes in the cloud.
 

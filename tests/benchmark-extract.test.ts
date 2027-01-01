@@ -982,6 +982,7 @@ it("走行の3つの節が Board call の行を用途・Provider ごとに、記
   boardCall(db, "task_draft", "anthropic", 0.125);
   boardCall(db, "child_draft", "openai", null);
   boardCall(db, "translation", "anthropic", 0.0625);
+  boardCall(db, "conversation_text", "anthropic", 0.25);
   boardCall(db, "cli_auth_probe", "moonshot", 0.5);
   boardCall(db, "model_probe", "anthropic", null);
   // 仕事の課題の木に立った RCA と、meta-review とその修理子(課題の木の外)
@@ -1024,8 +1025,9 @@ it("走行の3つの節が Board call の行を用途・Provider ごとに、記
       task_draft: { cost_usd: { anthropic: 0.125 }, unpriced: {} },
       child_draft: { cost_usd: {}, unpriced: { openai: 1 } },
       translation: { cost_usd: { anthropic: 0.0625 }, unpriced: {} },
+      conversation_text: { cost_usd: { anthropic: 0.25 }, unpriced: {} },
     },
-    total: { cost_usd: { anthropic: 0.1875 }, unpriced: { openai: 1 } },
+    total: { cost_usd: { anthropic: 0.4375 }, unpriced: { openai: 1 } },
   });
   expect(observation).toEqual({
     board_calls: {

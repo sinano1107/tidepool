@@ -1,6 +1,5 @@
 import { z } from "zod";
-import { BoardCallUsageError } from "./board-call-usage.js";
-import { runClaudeBoardCallJson } from "./claude-board-call-runner.js";
+import { runClaudeBoardCallTexts } from "./claude-board-call-runner.js";
 import type { ExecFn } from "./claude-worker.js";
 import type { GlossaryEntry } from "./glossary.js";
 import type { TranslationClient, TranslationResult, TranslationSetting } from "./translate.js";
@@ -35,9 +34,6 @@ const TRANSLATION_SYSTEM_PROMPT = [
     "first. Do not carry the source's word order or sentence shape across.",
   "- Translate everything and nothing more: omit no content, add no content, reorder nothing.",
 ].join("\n");
-
-/** The answer's shape (ADR 0296 決定4): the model's reply is untrusted input. */
-const answerSchema = z.object({ items: z.array(z.object({ id: z.number(), text: z.string() })) });
 
 const codeSpan = /(?<![\\`])(?:\\\\)*(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g;
 
@@ -202,7 +198,7 @@ export class ClaudeTranslationClient implements TranslationClient {
   }
 
   private async runTranslation(fragments: string[], language: string): Promise<TranslationResult> {
-    const { output, usage, model_swaps, refusals } = await runClaudeBoardCallJson(
+    const { output: texts, usage, model_swaps, refusals } = await runClaudeBoardCallTexts(
       {
         exec: this.exec,
         label: "translation",
@@ -211,14 +207,9 @@ export class ClaudeTranslationClient implements TranslationClient {
         setting: TRANSLATION_SETTING,
         reasoning: false,
       },
-      answerSchema,
+      fragments.length,
+      z.string(),
     );
-    // ids are the fragments' indexes: a missing, duplicate or extra id fails the whole call,
-    // so a wrong pairing never reaches the cache (ADR 0296 決定4) — the turn still ran, so the usage rides along (ADR 0299 決定3)
-    const byId = new Map(output.items.map(({ id, text }) => [id, text]));
-    if (output.items.length !== fragments.length || fragments.some((_, id) => !byId.has(id))) {
-      throw new BoardCallUsageError("translation answer ids do not match the fragments sent", TRANSLATION_SETTING, usage, model_swaps, refusals);
-    }
-    return { texts: fragments.map((_, id) => byId.get(id)!), usage, setting: TRANSLATION_SETTING, model_swaps, refusals };
+    return { texts, usage, setting: TRANSLATION_SETTING, model_swaps, refusals };
   }
 }

@@ -1,5 +1,5 @@
 // 会話の一覧と画面(ADR 0552)。画面は、根の task 1つの記録を、未読の線から読む。開いた面の上に重ねるので、閉じれば質問の下書きも triage の進みも元のまま残る。
-// 文は元の記録のまま出す(表示のための文は #5681)。
+// 文は、盤面が作った会話の文で出し、無い間は元の記録で出す(ADR 0552 決定4)。押せば、いつでも元の記録が読める。
 
 type TpConversationSummary = WireContract['GET /api/conversations']['conversations'][number];
 type TpConversation = WireContract['GET /api/conversations/:id'];
@@ -7,6 +7,7 @@ type TpConversationEntry = TpConversation['entries'][number];
 type TpConversationBlock = ReturnType<typeof TidepoolRules.conversationBlocks>[number];
 type TpConversationMessage = TpConversationBlock['messages'][number];
 type TpSession = NonNullable<TpConversationBlock['session']>;
+type TpTexts = TpConversation['texts'];
 type TpEntryOf<K extends TpConversationEntry['kind']> = Extract<TpConversationEntry, { kind: K }>;
 
 const CONVERSATION_STATE_COPY = { landing_decision: '着地の判断待ち', ended: '終了', in_progress: '進行中' } satisfies Record<TpConversation['state'], string>;
@@ -139,7 +140,7 @@ function useHeldFocus() {
   return ref;
 }
 
-/** 異議を打つかを決めるのに要るもの(ADR 0552 決定6)—— 最初から出し、押して開く1枚では「元の記録」に出す。`amended` は後の記録が改めた決定で、決めたことの文にだけ取消線を引く。 */
+/** 異議を打つかを決めるのに要るもの(ADR 0552 決定6)—— 最初から出し、押して開く1枚では「元の記録」に元の文で出す。`amended` は後の記録が改めた決定で、決めたことの文にだけ取消線を引く。 */
 function TpEntryRecord({ entry, amended }: { entry: TpConversationEntry; amended?: boolean }) {
   const decided = (text: string) => (amended ? <s>{text}</s> : text);
   const main = { ...tpProse, color: 'var(--text-heading)' } as const;
@@ -270,11 +271,19 @@ function TpEntryAuthor({ entry, icon, taskTitle, session, style }: { entry: TpCo
   );
 }
 
-const TpNote = ({ label, note }: { label: string; note: string }) => (
-  <div style={{ ...tpProse, margin: '5px 0', padding: '6px 10px', borderRadius: 'var(--radius-xs)', background: 'var(--surface-recessed)', color: 'var(--text-body)' }}>
-    <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--text-secondary)', marginRight: 6 }}>{label}</span>{note}
-  </div>
-);
+/** メモ1つ。作った文で出しているときは、押すと元の文が下に出る。 */
+function TpNote({ label, note, texts }: { label: string; note: { id: number; note: string }; texts: TpTexts }) {
+  const [opened, setOpened] = React.useState(false);
+  const box = { ...tpProse, display: 'block', width: '100%', margin: '5px 0', padding: '6px 10px', borderRadius: 'var(--radius-xs)', background: 'var(--surface-recessed)', color: 'var(--text-body)' } as const;
+  const body = <><span style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--text-secondary)', marginRight: 6 }}>{label}</span>{texts[note.id]?.note ?? note.note}</>;
+  if (!texts[note.id]) return <div style={box}>{body}</div>;
+  return (
+    <button type="button" aria-expanded={opened} onClick={() => setOpened(!opened)} style={{ ...box, border: 'none', font: 'inherit', textAlign: 'left', cursor: 'pointer' }}>
+      {body}
+      {opened && <div style={tpSecondary}>{note.note}</div>}
+    </button>
+  );
+}
 
 /** 道具と引数の1行。引数が幅に収まらなければ切って出し、押すと全部出る。 */
 function TpOperation({ tool, args, failed }: { tool: string; args: string | null; failed: boolean }) {
@@ -290,7 +299,7 @@ function TpOperation({ tool, args, failed }: { tool: string; args: string | null
 
 /** session の畳み(ADR 0552 決定7): 決定が基づかない判明の後に、メモと操作を起きた順に。メモと操作は開いている間だけ読み、開くたびと、会話の読み直しで session が変わったたびに読み直す。
  *  裏で session が終われば会話の読みは古くなるので、見出しと断りも、読んだものがあればそこから取る —— 閉じている間に会話が読み直されていれば、そちらが新しい。 */
-function TpSessionFold({ rootId, fold, factRow }: { rootId: string; fold: NonNullable<TpConversationBlock['fold']>; factRow: (fact: TpEntryOf<'fact'>) => React.ReactNode }) {
+function TpSessionFold({ rootId, fold, texts, factRow }: { rootId: string; fold: NonNullable<TpConversationBlock['fold']>; texts: TpTexts; factRow: (fact: TpEntryOf<'fact'>) => React.ReactNode }) {
   const { Button } = window.TidepoolDesignSystem_8a0ead;
   const { facts } = fold;
   const id = fold.session?.id;
@@ -325,16 +334,35 @@ function TpSessionFold({ rootId, fold, factRow }: { rootId: string; fold: NonNul
         {gap && <div style={{ fontSize: 'var(--text-xs)', marginBottom: 4 }}>{gap}</div>}
         {error !== null ? <><TpRefusal text={error} /><Button variant="secondary" size="sm" onClick={() => setAttempt(attempt + 1)}>再読み込み</Button></> : fold.session && !read && <div style={{ fontSize: 'var(--text-xs)' }}>読み込み中</div>}
         {read?.steps.map((step) => (step.kind === 'note'
-          ? <TpNote key={`note-${step.id}`} label={`メモ ${step.number}`} note={step.note} />
+          ? <TpNote key={`note-${step.id}`} label={`メモ ${step.number}`} note={step} texts={texts} />
           : <TpOperation key={`operation-${step.index}`} tool={step.tool} args={step.args} failed={step.failed} />))}
       </div>
     </details>
   );
 }
 
-/** 押すと開く1枚(ADR 0552 決定8): 元の記録、最初は出さない欄、異議の入力。異議を打てない記録には入力が無い。 */
-function TpEntryPanel({ entry, amended, draft, onDraft, onObjected, onClose }: {
+const tpPanelList = (heading: string, items: string[] | undefined) => items && items.length > 0 && <>
+  <h3 style={tpSmallHeading}>{heading}</h3>
+  <ul style={tpList}>{items.map((item, i) => <li key={i}>{item}</li>)}</ul>
+</>;
+
+/** 発言には最初から出さない、worker の文の欄。 */
+function TpEntryFolded({ entry }: { entry: TpConversationEntry }) {
+  return <>
+    {entry.kind === 'decision' && tpPanelList('退けた案', entry.rejected?.map(({ option, why }) => `${option} — ${why}`))}
+    {/* 人間の確かめたことに確信度は無い(#5675) */}
+    {entry.kind === 'completion' && 'checked' in entry && tpPanelList('確かめたこと', entry.checked.map(({ check, confidence }) => (confidence ? `${check}(確信度: ${confidence})` : check)))}
+    {entry.kind === 'finding' && entry.repair_instruction && <>
+      <h3 style={tpSmallHeading}>修理への指示</h3>
+      <div style={tpProse}>{entry.repair_instruction}</div>
+    </>}
+  </>;
+}
+
+/** 押すと開く1枚(ADR 0552 決定8): 最初は出さない欄、元の記録、異議の入力。異議を打てない記録には入力が無い。 */
+function TpEntryPanel({ entry, texts, amended, draft, onDraft, onObjected, onClose }: {
   entry: TpConversationEntry;
+  texts: TpTexts;
   amended: boolean;
   draft: string;
   onDraft: (text: string) => void;
@@ -366,32 +394,24 @@ function TpEntryPanel({ entry, amended, draft, onDraft, onObjected, onClose }: {
     }
     onObjected();
   };
-  const list = (heading: string, items: string[] | undefined) => items && items.length > 0 && <>
-    <h3 style={tpSmallHeading}>{heading}</h3>
-    <ul style={tpList}>{items.map((item, i) => <li key={i}>{item}</li>)}</ul>
-  </>;
   return (
     <Dialog title={ENTRY_KIND_COPY[entry.kind]} onClose={close}>
       <div ref={held} tabIndex={-1} data-testid="conversation-panel" style={{ outline: 'none', fontSize: 'var(--text-sm)' }}>
-        <h3 style={{ ...tpSmallHeading, marginTop: 0 }}>元の記録</h3>
+        <TpEntryFolded entry={TidepoolRules.spoken(entry, texts)} />
+        {entry.kind === 'completion' && tpPanelList('commit', entry.commits === null ? ['読み取れませんでした'] : entry.commits)}
+        {'notes' in entry && entry.notes && entry.notes.length > 0 && <>
+          <h3 style={tpSmallHeading}>メモ</h3>
+          {/* 番号は session ごとなので、前の session のメモはそう言う */}
+          {entry.notes.map((note) => <TpNote key={note.id} label={note.worker_spawned_event_id === entry.worker_spawned_event_id ? `メモ ${note.number}` : `前の session のメモ ${note.number}`} note={note} texts={texts} />)}
+        </>}
+        <h3 style={tpSmallHeading}>元の記録</h3>
         <TpEntryRecord entry={entry} amended={amended} />
         {entry.kind === 'question' && <>
           <div style={tpSecondary}>{entry.context}</div>
           {entry.items.map((item, i) => item.detail && <div key={i} style={tpSecondary}>{item.detail}</div>)}
         </>}
-        {entry.kind === 'decision' && list('退けた案', entry.rejected?.map(({ option, why }) => `${option} — ${why}`))}
-        {/* 人間の確かめたことに確信度は無い(#5675) */}
-        {entry.kind === 'completion' && 'checked' in entry && list('確かめたこと', entry.checked.map(({ check, confidence }) => (confidence ? `${check}(確信度: ${confidence})` : check)))}
-        {entry.kind === 'completion' && list('commit', entry.commits === null ? ['読み取れませんでした'] : entry.commits)}
-        {entry.kind === 'finding' && entry.repair_instruction && <>
-          <h3 style={tpSmallHeading}>修理への指示</h3>
-          <div style={tpProse}>{entry.repair_instruction}</div>
-        </>}
-        {'notes' in entry && entry.notes && entry.notes.length > 0 && <>
-          <h3 style={tpSmallHeading}>メモ</h3>
-          {/* 番号は session ごとなので、前の session のメモはそう言う */}
-          {entry.notes.map(({ id, number, note, worker_spawned_event_id }) => <TpNote key={id} label={worker_spawned_event_id === entry.worker_spawned_event_id ? `メモ ${number}` : `前の session のメモ ${number}`} note={note} />)}
-        </>}
+        {/* 文の無い記録は、上の欄がもう元の文 */}
+        {texts[entry.id] && <TpEntryFolded entry={entry} />}
         {'objections' in entry && (
           <div style={{ marginTop: 16, paddingTop: 12, borderTop: '1px solid var(--border-hairline)' }}>
             {entry.no_work_repair && <div style={{ ...tpSecondary, margin: '0 0 8px' }}>異議を送っても、修理は立ちません。帰責と RCA だけが行われます。</div>}
@@ -446,9 +466,13 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
         unread: new Set([...(prev?.unread ?? []), ...unread]),
       }));
       setError(null);
+      return conversation;
     })
     .catch((err) => setError(String(err.message || err)));
-  React.useEffect(() => { load(); }, []);
+  React.useEffect(() => {
+    // ADR 0552 決定4: 作れなかった文は、開いた時に1回だけ頼む。できるまでも、できなくても、元の記録で読める
+    load().then((opened) => { if (opened?.missing_texts) api('POST /api/conversations/:id/texts', { params: { id: rootId } }).then(load, () => {}); });
+  }, []);
 
   const scroller = React.useRef<HTMLDivElement>(null);
   const seen = React.useRef(new Set<number>());
@@ -522,7 +546,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
   const entryRow = (entry: TpConversationEntry, kindLabel: boolean, style: React.CSSProperties) => (
     <React.Fragment key={entry.id}>
       <div data-record={entry.id} data-entry-id={shown!.unread.has(entry.id) ? entry.id : undefined}>
-        <TpEntryRow entry={entry} amended={shown!.amended.has(entry.id)} kindLabel={kindLabel} onPress={() => setPressed(entry.id)} onOpenMemoryEntry={onOpenMemoryEntry} style={style} />
+        <TpEntryRow entry={TidepoolRules.spoken(entry, shown!.conversation.texts)} amended={shown!.amended.has(entry.id)} kindLabel={kindLabel} onPress={() => setPressed(entry.id)} onOpenMemoryEntry={onOpenMemoryEntry} style={style} />
       </div>
       {shown!.amended.get(entry.id)?.map((id, i, { length }) => recordLink(id, `改めた決定${length > 1 ? ` ${i + 1} ` : ''}へ ↓`))}
       {entry.kind === 'decision' && entry.amends !== undefined && shown!.amended.has(entry.amends) && recordLink(entry.amends, '元の決定へ ↑')}
@@ -586,7 +610,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
         )}
         {/* 人間が書いたものは人間の側に寄せる(ADR 0552 帰結) */}
         <div style={spoken ? { [human ? 'marginLeft' : 'marginRight']: 24 } : undefined}>
-          {fold && <TpSessionFold rootId={rootId} fold={fold} factRow={card} />}
+          {fold && <TpSessionFold rootId={rootId} fold={fold} texts={shown!.conversation.texts} factRow={card} />}
           {messages.map((message, i) => (
             <React.Fragment key={TidepoolRules.messageIds(message)[0]}>
               {i > 0 && lineBefore(message) && <TpUnreadLine />}
@@ -638,7 +662,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
         )}
       </div>
       {pressedEntry && (
-        <TpEntryPanel key={pressedEntry.id} entry={pressedEntry} amended={shown!.amended.has(pressedEntry.id)} draft={drafts[pressedEntry.id] ?? ''}
+        <TpEntryPanel key={pressedEntry.id} entry={pressedEntry} texts={shown!.conversation.texts} amended={shown!.amended.has(pressedEntry.id)} draft={drafts[pressedEntry.id] ?? ''}
           onDraft={(text) => onDraft(pressedEntry.id, text)}
           onClose={() => setPressed(null)}
           onObjected={() => {

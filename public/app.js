@@ -35,6 +35,7 @@ var TidepoolRules = (() => {
     raisesCompletionReview: () => raisesCompletionReview,
     reviewDesignationCarriesMeaning: () => reviewDesignationCarriesMeaning,
     reviewFlagCarriesMeaning: () => reviewFlagCarriesMeaning,
+    spoken: () => spoken,
     whyAssigneeCannotTake: () => whyAssigneeCannotTake,
     whyBlank: () => whyBlank,
     whyExecutionRequestIsInert: () => whyExecutionRequestIsInert,
@@ -110,11 +111,52 @@ var TidepoolRules = (() => {
     const silent = colored.filter((session) => hasEvidence(session) && !runs.some(([first]) => writerOf(first) === session)).map((session) => ({ first: { id: session.id, task_id: session.task_id, actor_id: session.agent, created_at: session.started_at }, session, fold: { session, facts: [] }, messages: [] }));
     return [...blocks.filter(({ fold, messages }) => fold || messages.length > 0), ...silent].sort((a, b) => a.first.id - b.first.id);
   }
-  var messageIds = (message) => message.kind === "findings" ? message.groups.flatMap(({ findings }) => findings.map(({ id }) => id)) : [message.id];
+  var messageEntries = (message) => message.kind === "findings" ? message.groups.flatMap(({ findings }) => findings) : [message];
+  var messageIds = (message) => messageEntries(message).map(({ id }) => id);
   function displayedToReport(messages, seen) {
     const furthest = messages.reduce((last, ids, at) => ids.some((id) => seen.has(id)) ? at : last, -1);
     return messages.flatMap((ids, at) => ids.filter((id) => seen.has(id) && (at < furthest || ids.every((other) => other > id || seen.has(other)))));
   }
+  function withProse(entry, say) {
+    const has = (field, kind, text) => text === void 0 ? {} : { [field]: say(field, kind, text) };
+    switch (entry.kind) {
+      case "fact":
+        return { ...entry, ...has("fact", "fact", entry.fact) };
+      case "decision":
+        return {
+          ...entry,
+          ...has("decision", "decision", entry.decision),
+          ...has("why", "why", entry.why),
+          ...entry.rejected && { rejected: entry.rejected.map(({ option, why }, i) => ({ option: say(`rejected.${i}.option`, "option", option), why: say(`rejected.${i}.why`, "option_why", why) })) },
+          ...has("caution", "caution", entry.caution)
+        };
+      case "finding":
+        return {
+          ...entry,
+          ...has("finding", "finding", entry.finding),
+          ...has("reason", "handled", entry.reason),
+          ...has("where", "where", entry.where),
+          ...has("repair_instruction", "repair_instruction", entry.repair_instruction)
+        };
+      case "completion":
+        if ("line" in entry) return { ...entry, ...has("line", "line", entry.line) };
+        return {
+          ...entry,
+          ...has("conclusion", "conclusion", entry.conclusion),
+          checked: entry.checked.map((checked, i) => ({ ...checked, check: say(`checked.${i}`, "checked", checked.check) })),
+          not_done: entry.not_done.map((item, i) => say(`not_done.${i}`, "not_done", item))
+        };
+      case "line":
+        return { ...entry, ...has("line", "line", entry.line) };
+      case "premise_breach":
+        return { ...entry, ...has("line", "broken_premise", entry.line) };
+      case "memory_write":
+        return { ...entry, ...has("line", "memory_write", entry.line) };
+      default:
+        return entry;
+    }
+  }
+  var spoken = (entry, texts) => withProse(entry, (field, _, text) => texts[entry.id]?.[field] ?? text);
 
   // src/claude-model-alias.ts
   function undatedClaudeId(model) {
@@ -1281,7 +1323,13 @@ function TpEntryAuthor({ entry, icon, taskTitle, session, style }) {
   const chip = (box) => /* @__PURE__ */ React.createElement(AgentChip, { name: entry.actor_id, icon, human: TidepoolRules.writtenByHuman(entry.actor_id), board: entry.actor_id === "tidepool", hue: session?.hue, style: box });
   return /* @__PURE__ */ React.createElement("div", { style }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8 } }, session ? /* @__PURE__ */ React.createElement("button", { type: "button", "aria-expanded": opened, onClick: () => setOpened(!opened), style: { ...chipBox, background: "none", border: "none", padding: 0, cursor: "pointer" } }, chip()) : chip(chipBox), /* @__PURE__ */ React.createElement("span", { style: { flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "var(--text-xs)", color: "var(--text-secondary)" } }, taskTitle), /* @__PURE__ */ React.createElement("span", { style: { ...tpMuted, flexShrink: 0 } }, tpEntryTime(entry.created_at))), session && opened && /* @__PURE__ */ React.createElement("div", { style: { ...tpMuted, overflowWrap: "anywhere", marginTop: 4 } }, [session.provider, session.model, session.effort].filter(Boolean).join(" \xB7 ")));
 }
-const TpNote = ({ label, note }) => /* @__PURE__ */ React.createElement("div", { style: { ...tpProse, margin: "5px 0", padding: "6px 10px", borderRadius: "var(--radius-xs)", background: "var(--surface-recessed)", color: "var(--text-body)" } }, /* @__PURE__ */ React.createElement("span", { style: { fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--text-secondary)", marginRight: 6 } }, label), note);
+function TpNote({ label, note, texts }) {
+  const [opened, setOpened] = React.useState(false);
+  const box = { ...tpProse, display: "block", width: "100%", margin: "5px 0", padding: "6px 10px", borderRadius: "var(--radius-xs)", background: "var(--surface-recessed)", color: "var(--text-body)" };
+  const body = /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { style: { fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--text-secondary)", marginRight: 6 } }, label), texts[note.id]?.note ?? note.note);
+  if (!texts[note.id]) return /* @__PURE__ */ React.createElement("div", { style: box }, body);
+  return /* @__PURE__ */ React.createElement("button", { type: "button", "aria-expanded": opened, onClick: () => setOpened(!opened), style: { ...box, border: "none", font: "inherit", textAlign: "left", cursor: "pointer" } }, body, opened && /* @__PURE__ */ React.createElement("div", { style: tpSecondary }, note.note));
+}
 function TpOperation({ tool, args, failed }) {
   const [opened, setOpened] = React.useState(false);
   const line = { display: "block", width: "100%", padding: "2px 0", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", lineHeight: 1.6, color: "var(--text-secondary)", textAlign: "left" };
@@ -1298,7 +1346,7 @@ function TpOperation({ tool, args, failed }) {
     text
   );
 }
-function TpSessionFold({ rootId, fold, factRow }) {
+function TpSessionFold({ rootId, fold, texts, factRow }) {
   const { Button } = window.TidepoolDesignSystem_8a0ead;
   const { facts } = fold;
   const id = fold.session?.id;
@@ -1329,9 +1377,13 @@ function TpSessionFold({ rootId, fold, factRow }) {
     counted ? (counted.count > 0 || counted.cut) && `\u64CD\u4F5C ${counted.count}${counted.cut ? "\u4EE5\u4E0A" : ""}` : operations && "\u64CD\u4F5C \u4E0D\u660E"
   ].filter(Boolean).join(" \xB7 ");
   const gap = operations && ("missing" in operations ? OPERATIONS_MISSING_COPY[operations.missing] : operations.cut && "\u64CD\u4F5C\u306E\u8A18\u9332\u306F\u4E0A\u9650\u3067\u5207\u308C\u3066\u3044\u307E\u3059");
-  return /* @__PURE__ */ React.createElement("details", { "data-testid": "session-fold", onToggle: (e) => setOpened(e.currentTarget.open), style: { margin: "0 0 8px", fontSize: "var(--text-sm)", color: "var(--text-secondary)" } }, /* @__PURE__ */ React.createElement("summary", { style: { cursor: "pointer", padding: "6px 4px" } }, label), facts.map(factRow), /* @__PURE__ */ React.createElement("div", { style: { padding: "0 4px" } }, gap && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", marginBottom: 4 } }, gap), error !== null ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(TpRefusal, { text: error }), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: () => setAttempt(attempt + 1) }, "\u518D\u8AAD\u307F\u8FBC\u307F")) : fold.session && !read && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)" } }, "\u8AAD\u307F\u8FBC\u307F\u4E2D"), read?.steps.map((step) => step.kind === "note" ? /* @__PURE__ */ React.createElement(TpNote, { key: `note-${step.id}`, label: `\u30E1\u30E2 ${step.number}`, note: step.note }) : /* @__PURE__ */ React.createElement(TpOperation, { key: `operation-${step.index}`, tool: step.tool, args: step.args, failed: step.failed }))));
+  return /* @__PURE__ */ React.createElement("details", { "data-testid": "session-fold", onToggle: (e) => setOpened(e.currentTarget.open), style: { margin: "0 0 8px", fontSize: "var(--text-sm)", color: "var(--text-secondary)" } }, /* @__PURE__ */ React.createElement("summary", { style: { cursor: "pointer", padding: "6px 4px" } }, label), facts.map(factRow), /* @__PURE__ */ React.createElement("div", { style: { padding: "0 4px" } }, gap && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", marginBottom: 4 } }, gap), error !== null ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(TpRefusal, { text: error }), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: () => setAttempt(attempt + 1) }, "\u518D\u8AAD\u307F\u8FBC\u307F")) : fold.session && !read && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)" } }, "\u8AAD\u307F\u8FBC\u307F\u4E2D"), read?.steps.map((step) => step.kind === "note" ? /* @__PURE__ */ React.createElement(TpNote, { key: `note-${step.id}`, label: `\u30E1\u30E2 ${step.number}`, note: step, texts }) : /* @__PURE__ */ React.createElement(TpOperation, { key: `operation-${step.index}`, tool: step.tool, args: step.args, failed: step.failed }))));
 }
-function TpEntryPanel({ entry, amended, draft, onDraft, onObjected, onClose }) {
+const tpPanelList = (heading, items) => items && items.length > 0 && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("h3", { style: tpSmallHeading }, heading), /* @__PURE__ */ React.createElement("ul", { style: tpList }, items.map((item, i) => /* @__PURE__ */ React.createElement("li", { key: i }, item))));
+function TpEntryFolded({ entry }) {
+  return /* @__PURE__ */ React.createElement(React.Fragment, null, entry.kind === "decision" && tpPanelList("\u9000\u3051\u305F\u6848", entry.rejected?.map(({ option, why }) => `${option} \u2014 ${why}`)), entry.kind === "completion" && "checked" in entry && tpPanelList("\u78BA\u304B\u3081\u305F\u3053\u3068", entry.checked.map(({ check, confidence }) => confidence ? `${check}(\u78BA\u4FE1\u5EA6: ${confidence})` : check)), entry.kind === "finding" && entry.repair_instruction && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("h3", { style: tpSmallHeading }, "\u4FEE\u7406\u3078\u306E\u6307\u793A"), /* @__PURE__ */ React.createElement("div", { style: tpProse }, entry.repair_instruction)));
+}
+function TpEntryPanel({ entry, texts, amended, draft, onDraft, onObjected, onClose }) {
   const { Dialog, Input, Button } = window.TidepoolDesignSystem_8a0ead;
   const held = useHeldFocus();
   const [sending, setSending] = React.useState(false);
@@ -1358,8 +1410,7 @@ function TpEntryPanel({ entry, amended, draft, onDraft, onObjected, onClose }) {
     }
     onObjected();
   };
-  const list = (heading, items) => items && items.length > 0 && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("h3", { style: tpSmallHeading }, heading), /* @__PURE__ */ React.createElement("ul", { style: tpList }, items.map((item, i) => /* @__PURE__ */ React.createElement("li", { key: i }, item))));
-  return /* @__PURE__ */ React.createElement(Dialog, { title: ENTRY_KIND_COPY[entry.kind], onClose: close }, /* @__PURE__ */ React.createElement("div", { ref: held, tabIndex: -1, "data-testid": "conversation-panel", style: { outline: "none", fontSize: "var(--text-sm)" } }, /* @__PURE__ */ React.createElement("h3", { style: { ...tpSmallHeading, marginTop: 0 } }, "\u5143\u306E\u8A18\u9332"), /* @__PURE__ */ React.createElement(TpEntryRecord, { entry, amended }), entry.kind === "question" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: tpSecondary }, entry.context), entry.items.map((item, i) => item.detail && /* @__PURE__ */ React.createElement("div", { key: i, style: tpSecondary }, item.detail))), entry.kind === "decision" && list("\u9000\u3051\u305F\u6848", entry.rejected?.map(({ option, why }) => `${option} \u2014 ${why}`)), entry.kind === "completion" && "checked" in entry && list("\u78BA\u304B\u3081\u305F\u3053\u3068", entry.checked.map(({ check, confidence }) => confidence ? `${check}(\u78BA\u4FE1\u5EA6: ${confidence})` : check)), entry.kind === "completion" && list("commit", entry.commits === null ? ["\u8AAD\u307F\u53D6\u308C\u307E\u305B\u3093\u3067\u3057\u305F"] : entry.commits), entry.kind === "finding" && entry.repair_instruction && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("h3", { style: tpSmallHeading }, "\u4FEE\u7406\u3078\u306E\u6307\u793A"), /* @__PURE__ */ React.createElement("div", { style: tpProse }, entry.repair_instruction)), "notes" in entry && entry.notes && entry.notes.length > 0 && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("h3", { style: tpSmallHeading }, "\u30E1\u30E2"), entry.notes.map(({ id, number, note, worker_spawned_event_id }) => /* @__PURE__ */ React.createElement(TpNote, { key: id, label: worker_spawned_event_id === entry.worker_spawned_event_id ? `\u30E1\u30E2 ${number}` : `\u524D\u306E session \u306E\u30E1\u30E2 ${number}`, note }))), "objections" in entry && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 16, paddingTop: 12, borderTop: "1px solid var(--border-hairline)" } }, entry.no_work_repair && /* @__PURE__ */ React.createElement("div", { style: { ...tpSecondary, margin: "0 0 8px" } }, "\u7570\u8B70\u3092\u9001\u3063\u3066\u3082\u3001\u4FEE\u7406\u306F\u7ACB\u3061\u307E\u305B\u3093\u3002\u5E30\u8CAC\u3068 RCA \u3060\u3051\u304C\u884C\u308F\u308C\u307E\u3059\u3002"), /* @__PURE__ */ React.createElement(Input, { label: "\u7570\u8B70", multiline: true, rows: 3, disabled: sending, placeholder: "\u3069\u3046\u3057\u3066\u307B\u3057\u3044\u304B", value: draft, onChange: (e) => onDraft(e.target.value) }), refusal && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 8 } }, /* @__PURE__ */ React.createElement(TpRefusal, { text: refusal })), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "flex-end", marginTop: 8 } }, /* @__PURE__ */ React.createElement(Button, { variant: "danger", size: "sm", disabled: sending || !!TidepoolRules.whyBlank(draft), onClick: send }, "\u7570\u8B70\u3092\u9001\u308B"))), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12 } }, /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", full: true, disabled: sending, onClick: close }, "\u9589\u3058\u308B"))));
+  return /* @__PURE__ */ React.createElement(Dialog, { title: ENTRY_KIND_COPY[entry.kind], onClose: close }, /* @__PURE__ */ React.createElement("div", { ref: held, tabIndex: -1, "data-testid": "conversation-panel", style: { outline: "none", fontSize: "var(--text-sm)" } }, /* @__PURE__ */ React.createElement(TpEntryFolded, { entry: TidepoolRules.spoken(entry, texts) }), entry.kind === "completion" && tpPanelList("commit", entry.commits === null ? ["\u8AAD\u307F\u53D6\u308C\u307E\u305B\u3093\u3067\u3057\u305F"] : entry.commits), "notes" in entry && entry.notes && entry.notes.length > 0 && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("h3", { style: tpSmallHeading }, "\u30E1\u30E2"), entry.notes.map((note) => /* @__PURE__ */ React.createElement(TpNote, { key: note.id, label: note.worker_spawned_event_id === entry.worker_spawned_event_id ? `\u30E1\u30E2 ${note.number}` : `\u524D\u306E session \u306E\u30E1\u30E2 ${note.number}`, note, texts }))), /* @__PURE__ */ React.createElement("h3", { style: tpSmallHeading }, "\u5143\u306E\u8A18\u9332"), /* @__PURE__ */ React.createElement(TpEntryRecord, { entry, amended }), entry.kind === "question" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: tpSecondary }, entry.context), entry.items.map((item, i) => item.detail && /* @__PURE__ */ React.createElement("div", { key: i, style: tpSecondary }, item.detail))), texts[entry.id] && /* @__PURE__ */ React.createElement(TpEntryFolded, { entry }), "objections" in entry && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 16, paddingTop: 12, borderTop: "1px solid var(--border-hairline)" } }, entry.no_work_repair && /* @__PURE__ */ React.createElement("div", { style: { ...tpSecondary, margin: "0 0 8px" } }, "\u7570\u8B70\u3092\u9001\u3063\u3066\u3082\u3001\u4FEE\u7406\u306F\u7ACB\u3061\u307E\u305B\u3093\u3002\u5E30\u8CAC\u3068 RCA \u3060\u3051\u304C\u884C\u308F\u308C\u307E\u3059\u3002"), /* @__PURE__ */ React.createElement(Input, { label: "\u7570\u8B70", multiline: true, rows: 3, disabled: sending, placeholder: "\u3069\u3046\u3057\u3066\u307B\u3057\u3044\u304B", value: draft, onChange: (e) => onDraft(e.target.value) }), refusal && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 8 } }, /* @__PURE__ */ React.createElement(TpRefusal, { text: refusal })), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "flex-end", marginTop: 8 } }, /* @__PURE__ */ React.createElement(Button, { variant: "danger", size: "sm", disabled: sending || !!TidepoolRules.whyBlank(draft), onClick: send }, "\u7570\u8B70\u3092\u9001\u308B"))), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12 } }, /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", full: true, disabled: sending, onClick: close }, "\u9589\u3058\u308B"))));
 }
 const TpUnreadLine = () => /* @__PURE__ */ React.createElement("div", { "data-unread-line": "", style: { display: "flex", alignItems: "center", gap: 10, color: "var(--coral-4)", fontSize: "var(--text-xs)", fontWeight: 500, margin: "16px 0 8px" } }, /* @__PURE__ */ React.createElement("span", { style: { flex: 1, height: 1, background: "var(--coral-2)" } }), "\u3053\u3053\u304B\u3089\u672A\u8AAD", /* @__PURE__ */ React.createElement("span", { style: { flex: 1, height: 1, background: "var(--coral-2)" } }));
 function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpenConversation, onOpenMemoryEntry, onClose }) {
@@ -1382,9 +1433,13 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
       unread: /* @__PURE__ */ new Set([...prev?.unread ?? [], ...unread])
     }));
     setError(null);
+    return conversation2;
   }).catch((err) => setError(String(err.message || err)));
   React.useEffect(() => {
-    load();
+    load().then((opened) => {
+      if (opened?.missing_texts) api("POST /api/conversations/:id/texts", { params: { id: rootId } }).then(load, () => {
+      });
+    });
   }, []);
   const scroller = React.useRef(null);
   const seen = React.useRef(/* @__PURE__ */ new Set());
@@ -1446,7 +1501,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
     record?.scrollIntoView({ block: "start" });
     record?.querySelector('[role="button"]')?.focus({ preventScroll: true });
   } }, text);
-  const entryRow = (entry, kindLabel, style) => /* @__PURE__ */ React.createElement(React.Fragment, { key: entry.id }, /* @__PURE__ */ React.createElement("div", { "data-record": entry.id, "data-entry-id": shown.unread.has(entry.id) ? entry.id : void 0 }, /* @__PURE__ */ React.createElement(TpEntryRow, { entry, amended: shown.amended.has(entry.id), kindLabel, onPress: () => setPressed(entry.id), onOpenMemoryEntry, style })), shown.amended.get(entry.id)?.map((id, i, { length }) => recordLink(id, `\u6539\u3081\u305F\u6C7A\u5B9A${length > 1 ? ` ${i + 1} ` : ""}\u3078 \u2193`)), entry.kind === "decision" && entry.amends !== void 0 && shown.amended.has(entry.amends) && recordLink(entry.amends, "\u5143\u306E\u6C7A\u5B9A\u3078 \u2191"), "objections" in entry && entry.objections.flatMap(({ id, comment, answers }) => answers.map((answer, i) => recordLink(
+  const entryRow = (entry, kindLabel, style) => /* @__PURE__ */ React.createElement(React.Fragment, { key: entry.id }, /* @__PURE__ */ React.createElement("div", { "data-record": entry.id, "data-entry-id": shown.unread.has(entry.id) ? entry.id : void 0 }, /* @__PURE__ */ React.createElement(TpEntryRow, { entry: TidepoolRules.spoken(entry, shown.conversation.texts), amended: shown.amended.has(entry.id), kindLabel, onPress: () => setPressed(entry.id), onOpenMemoryEntry, style })), shown.amended.get(entry.id)?.map((id, i, { length }) => recordLink(id, `\u6539\u3081\u305F\u6C7A\u5B9A${length > 1 ? ` ${i + 1} ` : ""}\u3078 \u2193`)), entry.kind === "decision" && entry.amends !== void 0 && shown.amended.has(entry.amends) && recordLink(entry.amends, "\u5143\u306E\u6C7A\u5B9A\u3078 \u2191"), "objections" in entry && entry.objections.flatMap(({ id, comment, answers }) => answers.map((answer, i) => recordLink(
     answer,
     `${entry.objections.length > 1 ? `\u300C${comment.length > 16 ? `${comment.slice(0, 16)}\u2026` : comment}\u300D` : "\u7570\u8B70"}\u3078\u306E\u7B54\u3048${answers.length > 1 ? ` ${i + 1} ` : ""}\u3078 \u2193`,
     `${id}-${answer}`
@@ -1473,7 +1528,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
     const spoken = !first.kind || ENTRY_HAS_AUTHOR[first.kind];
     const human = TidepoolRules.writtenByHuman(first.actor_id);
     const lineBefore = (message) => shown?.line !== void 0 && TidepoolRules.messageIds(message)[0] === shown.line;
-    return /* @__PURE__ */ React.createElement("div", { key: first.id }, messages[0] && lineBefore(messages[0]) && /* @__PURE__ */ React.createElement(TpUnreadLine, null), spoken && /* @__PURE__ */ React.createElement(TpEntryAuthor, { entry: first, icon: icons[first.actor_id], taskTitle: taskTitle(first.task_id), session, style: { margin: "20px 0 6px" } }), /* @__PURE__ */ React.createElement("div", { style: spoken ? { [human ? "marginLeft" : "marginRight"]: 24 } : void 0 }, fold && /* @__PURE__ */ React.createElement(TpSessionFold, { rootId, fold, factRow: card }), messages.map((message, i) => /* @__PURE__ */ React.createElement(React.Fragment, { key: TidepoolRules.messageIds(message)[0] }, i > 0 && lineBefore(message) && /* @__PURE__ */ React.createElement(TpUnreadLine, null), messageRow(message)))));
+    return /* @__PURE__ */ React.createElement("div", { key: first.id }, messages[0] && lineBefore(messages[0]) && /* @__PURE__ */ React.createElement(TpUnreadLine, null), spoken && /* @__PURE__ */ React.createElement(TpEntryAuthor, { entry: first, icon: icons[first.actor_id], taskTitle: taskTitle(first.task_id), session, style: { margin: "20px 0 6px" } }), /* @__PURE__ */ React.createElement("div", { style: spoken ? { [human ? "marginLeft" : "marginRight"]: 24 } : void 0 }, fold && /* @__PURE__ */ React.createElement(TpSessionFold, { rootId, fold, texts: shown.conversation.texts, factRow: card }), messages.map((message, i) => /* @__PURE__ */ React.createElement(React.Fragment, { key: TidepoolRules.messageIds(message)[0] }, i > 0 && lineBefore(message) && /* @__PURE__ */ React.createElement(TpUnreadLine, null), messageRow(message)))));
   };
   return ReactDOM.createPortal(
     /* @__PURE__ */ React.createElement(
@@ -1493,6 +1548,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
         {
           key: pressedEntry.id,
           entry: pressedEntry,
+          texts: shown.conversation.texts,
           amended: shown.amended.has(pressedEntry.id),
           draft: drafts[pressedEntry.id] ?? "",
           onDraft: (text) => onDraft(pressedEntry.id, text),
@@ -1542,18 +1598,15 @@ function LeaveCiRedCheckbox({ checked, onChange }) {
   const { Checkbox } = window.TidepoolDesignSystem_8a0ead;
   return /* @__PURE__ */ React.createElement(Checkbox, { label: "leave CI red \u2014 the board does not rerun or repair this task's PR when its CI is red", checked, onChange: () => onChange(!checked) });
 }
+function TpEffortSelect({ provider, model, value, onChange }) {
+  const { Select } = window.TidepoolDesignSystem_8a0ead;
+  const options = [null, ...TidepoolRules.EFFORT_LEVELS].filter((effort) => effort === value || !TidepoolRules.whyInvalidEffort(provider, model, effort));
+  return /* @__PURE__ */ React.createElement(Select, { label: "Effort", options: options.map((effort) => effort ?? { value: "", label: "no effort" }), value: value ?? "", onChange: (e) => onChange(e.target.value || null) });
+}
 function InterviewTargetsField({ value, onChange, providers }) {
   const { Button, Input, Select } = window.TidepoolDesignSystem_8a0ead;
   const update = (i, patch) => onChange(value.map((t, j) => j === i ? { ...t, ...patch } : t));
-  return /* @__PURE__ */ React.createElement("div", { "data-testid": "interview-targets", style: { display: "flex", flexDirection: "column", gap: 8 } }, /* @__PURE__ */ React.createElement("span", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)" } }, "Interview targets \u2014 measure each (provider, model, effort) at the Interview's tier without putting it in the table"), value.map((t, i) => /* @__PURE__ */ React.createElement("div", { key: i, style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: 8, alignItems: "end" } }, /* @__PURE__ */ React.createElement(Select, { label: "Provider", options: providers, value: t.provider, onChange: (e) => update(i, { provider: e.target.value }) }), /* @__PURE__ */ React.createElement(Input, { label: "Model", mono: true, value: t.model, onChange: (e) => update(i, { model: e.target.value }), placeholder: "concrete model id \u2014 e.g. claude-opus-5-5" }), /* @__PURE__ */ React.createElement(
-    Select,
-    {
-      label: "Effort",
-      options: [null, ...TidepoolRules.EFFORT_LEVELS].filter((effort) => effort === t.effort || !TidepoolRules.whyInvalidEffort(t.provider, t.model, effort)).map((effort) => effort ?? { value: "", label: "no effort" }),
-      value: t.effort ?? "",
-      onChange: (e) => update(i, { effort: e.target.value || null })
-    }
-  ), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => onChange(value.filter((_, j) => j !== i)), "aria-label": `remove target ${i + 1}` }, "Remove"))), /* @__PURE__ */ React.createElement(
+  return /* @__PURE__ */ React.createElement("div", { "data-testid": "interview-targets", style: { display: "flex", flexDirection: "column", gap: 8 } }, /* @__PURE__ */ React.createElement("span", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)" } }, "Interview targets \u2014 measure each (provider, model, effort) at the Interview's tier without putting it in the table"), value.map((t, i) => /* @__PURE__ */ React.createElement("div", { key: i, style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: 8, alignItems: "end" } }, /* @__PURE__ */ React.createElement(Select, { label: "Provider", options: providers, value: t.provider, onChange: (e) => update(i, { provider: e.target.value }) }), /* @__PURE__ */ React.createElement(Input, { label: "Model", mono: true, value: t.model, onChange: (e) => update(i, { model: e.target.value }), placeholder: "concrete model id \u2014 e.g. claude-opus-5-5" }), /* @__PURE__ */ React.createElement(TpEffortSelect, { provider: t.provider, model: t.model, value: t.effort, onChange: (effort) => update(i, { effort }) }), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => onChange(value.filter((_, j) => j !== i)), "aria-label": `remove target ${i + 1}` }, "Remove"))), /* @__PURE__ */ React.createElement(
     Button,
     {
       variant: "secondary",
@@ -2809,6 +2862,43 @@ function DisplayLanguageCard({ language, options, say, onSaved, edit }) {
     }
   )));
 }
+function ConversationTextCard({ setting, say, onSaved, edit }) {
+  const { Card, FieldRow, Input, Select } = window.TidepoolDesignSystem_8a0ead;
+  const id = "board:conversation-text";
+  const open = edit.isOpen(id);
+  const asDraft = () => ({ on: setting !== null, model: setting?.model ?? "sonnet", effort: setting ? setting.effort : "low" });
+  const [draft, setDraft] = React.useState(asDraft);
+  const [busy, setBusy] = React.useState(false);
+  const summary = (s) => s ? [s.provider, s.model, s.effort ?? "no effort"].join(" \xB7 ") : "not written";
+  const chosen = draft.on ? { provider: "anthropic", model: draft.model.trim(), effort: draft.effort } : null;
+  const dirty = summary(chosen) !== summary(setting);
+  const blank = TidepoolRules.whyBlank(draft.model);
+  const effortReason = TidepoolRules.whyInvalidEffort("anthropic", draft.model.trim(), draft.effort);
+  useDirtySignal(edit, open, dirty);
+  const save = async () => {
+    setBusy(true);
+    try {
+      const { setting: saved } = await api("POST /api/settings/conversation-text", { body: { setting: chosen } });
+      say("success", "conversation text saved", summary(saved));
+      edit.close();
+      await onSaved();
+    } catch (err) {
+      say("danger", "conversation text save failed", String(err.message || err));
+    }
+    setBusy(false);
+  };
+  return /* @__PURE__ */ React.createElement("div", { "data-testid": "conversation-text" }, /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, /* @__PURE__ */ React.createElement(RecordCardHead, { editing: open, onEdit: () => edit.open(id, () => setDraft(asDraft())) }, /* @__PURE__ */ React.createElement("span", { style: settingsCardLabel }, "conversation text")), !open && /* @__PURE__ */ React.createElement(FieldRow, { label: "written by", kind: setting ? "mono" : "unset", value: summary(setting), unsetLabel: summary(null) }), open && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Select, { label: "Provider", options: ["anthropic", { value: "", label: "none \u2014 leave the records as written" }], value: draft.on ? "anthropic" : "", onChange: (e) => setDraft({ ...draft, on: e.target.value !== "" }) }), draft.on && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Input, { label: "Model", error: blank, mono: true, value: draft.model, onChange: (e) => setDraft({ ...draft, model: e.target.value }), placeholder: "e.g. sonnet" }), /* @__PURE__ */ React.createElement(TpEffortSelect, { provider: "anthropic", model: draft.model.trim(), value: draft.effort, onChange: (effort) => setDraft({ ...draft, effort }) })), /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, "rewrites what a worker recorded as chat in the display language, once its session ends. a session that ends while this is none keeps its records, even after you turn it back on."), /* @__PURE__ */ React.createElement(
+    EditActions,
+    {
+      dirty,
+      ok: !draft.on || !blank && !effortReason,
+      busy,
+      saveLabel: "Save conversation text",
+      onSave: save,
+      onCancel: () => edit.close()
+    }
+  ))));
+}
 function QuietHoursCard({ start, end, tz, say, onSaved, edit }) {
   const { Card, FieldRow, Input } = window.TidepoolDesignSystem_8a0ead;
   const id = "board:quiet-hours";
@@ -2990,6 +3080,7 @@ function MemorySettingsCard({ settings, say, onSaved, edit }) {
 const haltedRefiresUnavailable = "halted refires unavailable";
 const cutReadsUnavailable = "cut reads unavailable";
 const displayLanguageUnavailable = "display language unavailable";
+const conversationTextUnavailable = "conversation text unavailable";
 const quietHoursUnavailable = "quiet hours unavailable";
 const providerPaceUnavailable = "provider pace unavailable";
 const executionSettingsUnavailable = "execution settings unavailable";
@@ -3967,15 +4058,7 @@ function ExecutionTableCard({ settings, say, onSaved, edit }) {
     /* @__PURE__ */ React.createElement(Select, { label: "Provider", options: settings.providers.map((p) => p.value), value: d.provider, onChange: (e) => updateModel(i, { provider: e.target.value }) }),
     /* @__PURE__ */ React.createElement(Select, { label: "Tier", options: settings.tiers.map((tier) => tier.name), value: d.tier, onChange: (e) => update(i, { tier: e.target.value }) }),
     /* @__PURE__ */ React.createElement(Input, { label: "Model", mono: true, value: d.model, onChange: (e) => updateModel(i, { model: e.target.value }), placeholder: "concrete model id \u2014 e.g. claude-opus-5-5" }),
-    /* @__PURE__ */ React.createElement(
-      Select,
-      {
-        label: "Effort",
-        options: [null, ...TidepoolRules.EFFORT_LEVELS].filter((effort) => effort === d.effort || !TidepoolRules.whyInvalidEffort(d.provider, d.model, effort)).map((effort) => effort ?? { value: "", label: "no effort" }),
-        value: d.effort ?? "",
-        onChange: (e) => update(i, { effort: e.target.value || null })
-      }
-    ),
+    /* @__PURE__ */ React.createElement(TpEffortSelect, { provider: d.provider, model: d.model, value: d.effort, onChange: (effort) => update(i, { effort }) }),
     /* @__PURE__ */ React.createElement(Input, { label: "Price in", error: TidepoolRules.whyInvalidPrice(readNumericDraft(d.price_in)), mono: true, value: d.price_in, onChange: (e) => update(i, { price_in: e.target.value }), placeholder: "USD / MTok" }),
     /* @__PURE__ */ React.createElement(Input, { label: "Price out", error: TidepoolRules.whyInvalidPrice(readNumericDraft(d.price_out)), mono: true, value: d.price_out, onChange: (e) => update(i, { price_out: e.target.value }), placeholder: "USD / MTok" }),
     /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "sm", onClick: () => setDraft(draft.filter((_, j) => j !== i)), "aria-label": `remove ${d.provider} ${d.tier} ${d.model}`.trim() }, "Remove"),
@@ -4232,6 +4315,19 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }) {
   React.useEffect(() => {
     loadDisplayLanguage();
   }, []);
+  const [conversationText, setConversationText] = React.useState(null);
+  const [conversationTextFailed, setConversationTextFailed] = React.useState(false);
+  const loadConversationText = async () => {
+    try {
+      setConversationText(await api("GET /api/settings/conversation-text"));
+      setConversationTextFailed(false);
+    } catch (_err) {
+      setConversationTextFailed(true);
+    }
+  };
+  React.useEffect(() => {
+    loadConversationText();
+  }, []);
   const [quietHoursStart, setQuietHoursStart] = React.useState("");
   const [quietHoursEnd, setQuietHoursEnd] = React.useState("");
   const [quietHoursTz, setQuietHoursTz] = React.useState("");
@@ -4447,7 +4543,7 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }) {
     setStack(next);
     closeEdit();
   });
-  const boardLoaded = (displayLanguageLoaded || displayLanguageFailed) && (quietHoursLoaded || quietHoursFailed) && (!!providerPace || providerPaceFailed) && (!!executionSettings || executionSettingsFailed) && (!!memorySettings || memorySettingsFailed) && (!!metaReviewSettings || metaReviewFailed) && (!!haltedRefires || haltedRefiresFailed) && (!!responseFloors || responseFloorsFailed);
+  const boardLoaded = (displayLanguageLoaded || displayLanguageFailed) && (!!conversationText || conversationTextFailed) && (quietHoursLoaded || quietHoursFailed) && (!!providerPace || providerPaceFailed) && (!!executionSettings || executionSettingsFailed) && (!!memorySettings || memorySettingsFailed) && (!!metaReviewSettings || metaReviewFailed) && (!!haltedRefires || haltedRefiresFailed) && (!!responseFloors || responseFloorsFailed);
   React.useEffect(() => {
     registerLeaveGuard((move) => guard(move));
     return () => registerLeaveGuard(null);
@@ -4569,6 +4665,7 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }) {
     const halted = haltedRefires?.length ?? 0;
     const boardFlags = [
       displayLanguageFailed ? displayLanguageUnavailable : null,
+      conversationTextFailed ? conversationTextUnavailable : null,
       quietHoursFailed ? quietHoursUnavailable : null,
       providerPaceFailed ? providerPaceUnavailable : null,
       executionSettingsFailed ? executionSettingsUnavailable : null,
@@ -4615,7 +4712,7 @@ function SettingsScreen({ say, memoryFocus, registerLeaveGuard }) {
         onSaved: loadDisplayLanguage,
         edit
       }
-    ), quietHoursFailed ? /* @__PURE__ */ React.createElement(UnavailableSettingsCard, { title: "quiet hours", says: quietHoursUnavailable }) : quietHoursLoaded && /* @__PURE__ */ React.createElement(
+    ), conversationTextFailed ? /* @__PURE__ */ React.createElement(UnavailableSettingsCard, { title: "conversation text", says: conversationTextUnavailable }) : conversationText && /* @__PURE__ */ React.createElement(ConversationTextCard, { setting: conversationText.setting, say, onSaved: loadConversationText, edit }), quietHoursFailed ? /* @__PURE__ */ React.createElement(UnavailableSettingsCard, { title: "quiet hours", says: quietHoursUnavailable }) : quietHoursLoaded && /* @__PURE__ */ React.createElement(
       QuietHoursCard,
       {
         start: quietHoursStart,

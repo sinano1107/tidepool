@@ -35,6 +35,7 @@ import { AGENT_EMAIL_DOMAIN } from "../src/commit-references.js";
 import { gateWorkerCompletion } from "../src/completion-gate.js";
 import type { CompletionInput } from "../src/completion-records.js";
 import { conversationRoots } from "../src/conversation-roots.js";
+import type { ConversationTextClient } from "../src/conversation-texts.js";
 import { readConversation } from "../src/conversations.js";
 import { type Db, openDb } from "../src/db.js";
 import type { Declarations } from "../src/declarations.js";
@@ -352,6 +353,8 @@ export interface BootOptions {
   /** The display-time translation seam (issue #47). Absent (the default) —
    *  same "unreachable" posture as no draftClient configured. */
   translationClient?: TranslationClient;
+  /** The seam that words a conversation's records (ADR 0552 決定4). Absent → conversations show the records. */
+  conversationTextClient?: ConversationTextClient;
   /** The allocation review's Board call seam (issue #547). Absent (the
    *  default) — integration reviews complete without an annotation. */
   allocationClient?: AllocationClient;
@@ -523,6 +526,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     draftClient: options.draftClient,
     boardCallers: options.boardCallers && (() => options.boardCallers!({ db, clock })),
     translationClient: options.translationClient,
+    conversationTextClient: options.conversationTextClient,
     allocationClient: options.allocationClient,
     attributionClient: options.attributionClient,
     behaviorDraftClient: options.behaviorDraftClient,
