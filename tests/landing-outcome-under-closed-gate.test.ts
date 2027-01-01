@@ -28,12 +28,9 @@ const blocked = ({ db, workspace }: Pr, id: string) => blockingRootOf(db, () => 
 const outcomes = ({ db, work }: Pr) => autoMergeOutcomeEvents(db, work.id).map(({ payload }) => payload.kind);
 const reads = ({ github }: Pr) => github.stateChecks.length;
 
-/** 閉じたことが根に1回だけ刻まれて告知され、下の修理 `repair` が塞がれている。 */
-function expectCloseAnnounced(pr: Pr, repair: Task) {
+/** 閉じたことが根に1回だけ刻まれ、下の修理 `repair` が塞がれている。 */
+function expectClosed(pr: Pr, repair: Task) {
   expect(outcomes(pr)).toEqual(["pr_close_observed"]);
-  expect(boardEvents(pr.db, pr.work.id, "decision_logged")).toMatchObject([
-    { payload: { line: expect.stringContaining("PR #1 was closed outside the board") } },
-  ]);
   expect(blocked(pr, repair.id)).toBe("pr_closed");
 }
 
@@ -54,7 +51,7 @@ async function expectMergeLanded(pr: Awaited<ReturnType<typeof heldPr | typeof q
 it.each([
   ["無人 merge のキューで門を待つ PR", queuedPr, "queued-closed"],
   ["hold と答えた PR", heldPr, "held-closed"],
-])("%s が GitHub で閉じられれば、走査が閉じたことを1回だけ刻んで根に告知し、下の修理は塞がれる", async (_, open, name) => {
+])("%s が GitHub で閉じられれば、走査が閉じたことを根に1回だけ刻み、下の修理は塞がれる", async (_, open, name) => {
   const pr = await open(name);
   const repair = attachUnsettledChild(pr.db, pr.clock, pr.work.id);
   pr.github.scriptClosedOutside(1);
@@ -62,7 +59,7 @@ it.each([
   await pr.landing.tick("outside_merge");
   await pr.landing.tick("outside_merge");
 
-  expectCloseAnnounced(pr, repair);
+  expectClosed(pr, repair);
   // 門が開いても、キューの行はもう無い
   cancelTaskDirectly(pr.db, repair, null, pr.clock.now(), {}, "webui");
   expect(await readOnNextTick(pr.landing, pr.github)).toEqual([]);
@@ -93,10 +90,10 @@ async function repairedLate(name: string, settle: (pr: Pr) => unknown) {
   return { pr, repair };
 }
 
-it("hold と答えた PR が閉じられた後に修理が立っても、走査が閉じたことを刻んで根に告知し、修理は塞がれる", async () => {
+it("hold と答えた PR が閉じられた後に修理が立っても、走査が閉じたことを刻み、修理は塞がれる", async () => {
   const { pr, repair } = await repairedLate("held-late-closed", ({ github }) => github.scriptClosedOutside(1));
 
-  expectCloseAnnounced(pr, repair);
+  expectClosed(pr, repair);
 });
 
 it("hold と答えた PR が merge された後に修理が立っても、走査が merge された head つきで刻み、根の着地が終わり、修理は自分の PR で着地する", async () => {

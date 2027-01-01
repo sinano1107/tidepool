@@ -2046,12 +2046,12 @@ it("走査が PR を読む間に人間が hold と答えれば、PR はキュー
   expect(settledByObservation(c.db, getTask(c.db, c.question)!)).toBeNull();
 });
 
-// ADR 0502 決定2・3: 遅い走査は決着を根へ刻み、次に走査を作り直しても刻み直さない。閉じた PR は、根の下に未決着の子が残る間だけ
-// 次の回から読む(ADR 0265 決定6 の Status 追記)
+// ADR 0502 決定2・3: 遅い走査は決着を根へ刻み、次に走査を作り直しても刻み直さない。閉じた PR は、残った仕事を問う question が
+// 開いている間だけ次の回から読む(ADR 0555 決定8)
 it.each([
   ["MERGED", "未決着の子があっても読み直さない", true, 1],
   ["CLOSED", "未決着の子が無ければ読み直さない", false, 1],
-  ["CLOSED", "未決着の子があれば次の回から読み直すが、merge のほかは何も刻まない", true, 3],
+  ["CLOSED", "未決着の子を問う question が立てば次の回から読み直すが、merge のほかは何も刻まない", true, 3],
 ] as const)("遅い走査が %s と読んだ external の PR は、着地を作り直した後も、%s", async (state, _, withChild, reads) => {
   const c = await prOnMovedProtected(`external-settled-${state}-${withChild}`, "external");
   const child = withChild ? attachUnsettledChild(c.db, c.clock, c.work.id) : undefined;
@@ -2059,6 +2059,7 @@ it.each([
   else c.github.scriptClosedOutside(1);
 
   await c.landing.tick("outside_merge");
+  await c.landing.converge();
   await c.landing.tick("outside_merge");
   const restarted = createLanding({ defaultAgentName: "tako", db: c.db, clock: c.clock, workspace: c.workspace, github: c.github, resolveAuthority: () => profile("external") });
   await restarted.tick("outside_merge");
@@ -2075,9 +2076,6 @@ it.each([
     const blockingRoot = blockingRootOf(c.db, () => c.workspace);
     expect(blockingRoot(child)).toEqual({ task_id: c.work.id, pr_number: 1, kind: "pr_closed" });
     expect(nextSlotTask(c.db, undefined, undefined, undefined, undefined, undefined, blockingRoot)).toBeUndefined();
-    expect(boardEvents(c.db, c.work.id, "decision_logged")).toMatchObject([
-      { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { line: expect.stringContaining("PR #1 was closed outside the board") } },
-    ]);
   }
 });
 
@@ -2158,7 +2156,7 @@ it("収束が external の PR の開いた head を読む間に遅い走査が c
   expect(c.github.pushes).toEqual([]);
   expect(forkHead(c.workspace, c.work.id)).toBe(c.pushed);
   expect(c.github.stateChecks.map(({ number }) => number)).toEqual([1, 1]);
-  expect(promotionFailures(c.db, c.work.id)).toEqual([]);
+  expect(promotionFailures(c.db, c.work.id)).toMatchObject([{ question_pr_promotion_pr_closed: 1 }]);
   expect(mergeQuestions(c.db)).toEqual([]);
 });
 

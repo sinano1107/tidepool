@@ -4,7 +4,7 @@ import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import type { Db } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
 import { submitAnswer } from "../src/human-verbs.js";
-import { createLanding, type Landing, landingState, registerPrPromotionFailureQuestion, settledByObservation } from "../src/landing.js";
+import { createLanding, type Landing, landingState, registerPrPromotionFailureQuestion, settledByObservation, writePrOutcome } from "../src/landing.js";
 import { openQuarantineQuestion } from "../src/quarantine.js";
 import { loadRegistry } from "../src/registry.js";
 import { startScheduler } from "../src/scheduler.js";
@@ -176,20 +176,28 @@ it("盤面の外の merge を観測して収束がまだ着地を終えていな
   expect([c.root, c.child].map((task) => landingState(c.db, getTask(c.db, task.id)!))).not.toContain("workspace_deleted");
 });
 
-it("盤面の外で閉じた PR の根は終える集合に入り、行は閉じた観測のまま", async () => {
+it("盤面の外で閉じた PR の根は、仕事が残っていなければ終える集合に入り、行は閉じた観測のまま", async () => {
+  const c = await reefWithPrRootAndChild();
+  writePrOutcome(c.db, c.root.id, { kind: "pr_close_observed", pr_number: 1 }, c.clock.now());
+  await c.landing.converge();
+  expect(landingState(c.db, getTask(c.db, c.root.id)!)).toBe("close_observed");
+
+  await expect(c.door(false)).rejects.toMatchObject({ landingEnds: [{ id: c.root.id }, { id: c.child.id }] });
+  await c.door();
+
+  expect([c.root, c.child].map((task) => landingState(c.db, getTask(c.db, task.id)!))).toEqual(["close_observed", "workspace_deleted"]);
+  await expectLandingDoesNothing(c, [c.root, c.child]);
+});
+
+// ADR 0555: 閉じた PR に残った仕事を問う question も、ほかの昇格失敗の question と同じに数える
+it("閉じた PR の根に PR に入っていない内容が残れば、それを問う question が開いている間、扉は拒む", async () => {
   const c = await reefWithPrRootAndChild();
   const second = await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.root.id, "second.txt");
   tearDownRepair(c.db, c.clock, c.workspace, second);
   c.github.scriptClosedOutside(1);
   await c.landing.converge();
-  expect(landingState(c.db, getTask(c.db, c.root.id)!)).toBe("close_observed");
 
-  // 閉じた PR を GitHub で開き直して merge すると、盤面が push しなかった修理を欠く
-  await expect(c.door(false)).rejects.toMatchObject({ landingEnds: [{ id: c.root.id, pr_head_lacks_unpushed_content: true }, { id: c.child.id }, { id: second.id }] });
-  await c.door();
-
-  expect([c.root, c.child, second].map((task) => landingState(c.db, getTask(c.db, task.id)!))).toEqual(["close_observed", "workspace_deleted", "workspace_deleted"]);
-  await expectLandingDoesNothing(c, [c.root, c.child, second]);
+  await expect(c.door(false)).rejects.toMatchObject({ reasons: [{ code: "unsettled_tasks", count: 1 }] });
 });
 
 // ADR 0555 決定5: 人間がもう手放した着地は確認に出さない。記録は終える —— 終えないと、登録し直した名前で根として読まれる(ADR 0421 決定1)

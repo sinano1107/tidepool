@@ -437,8 +437,13 @@ export type EventPayload =
   | { kind: "landing_failure_asked"; question_id: string; by?: LandingFailureAsker }
   // その question を回答なしで閉じた —— PR を失敗せずに処理し終えたか、PR が無人 merge のキューと走査から外れた(ADR 0549 決定4)。question 自身に刻む
   | { kind: "landing_failure_over" }
-  // 収束が立てたその question を、同じ根の着地の別の失敗を問う question が置き換えた(ADR 0553)。question 自身に刻む
+  // 昇格失敗の question を、同じ根の着地を問う新しい question が置き換えた —— 収束が remote を待って立てたものを別の失敗が(ADR 0553)、どの理由のものも、閉じた
+  // PR に残った仕事を問うものが(ADR 0555 決定1)。question 自身に刻む
   | { kind: "landing_failure_replaced" }
+  // ADR 0555 決定1: 閉じた PR の根に残った仕事が無くなったので、昇格失敗の question を回答なしで閉じた。question 自身に刻む
+  | { kind: "closed_pr_nothing_left" }
+  // ADR 0555 決定3・8: 根の PR が merge されたと観測したので、昇格失敗の question を回答なしで閉じた —— 「打ち切る」の答えは実行していない。question 自身に刻む
+  | { kind: "root_pr_merged_observed" }
   // ADR 0482 決定5: 作業台へ倒れた根の開いている作業台の question を、人間が conflict を外で扱ったという観測(外の merge・close、外で動いて conflict の
   // 無くなった head)で閉じた —— `task/<root>` の専有が解ける(ADR 0503 決定2)。question 自身に刻む
   | { kind: "conflict_settled_outside_observed"; observed: PrOutsideChange }

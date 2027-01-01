@@ -1320,7 +1320,8 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         "memory approval is written as your own approved entry and supersedes the candidate. The answers in the question's needs_comment require a " +
         "non-blank comment: why for a reject on any proposal or approval question, what is still undecided for a defer on a memory proposal. Every other answer takes an optional comment. " +
         "`drop this work` on a PR promotion question cancels every unsettled task under the root. While one of them is running it refuses with that task's id and changes nothing; " +
-        "after the human explicitly approves stopping it, answer again with that id as stop_approval, which no other answer takes. The comment is recorded as the reason of that stop.", "tier", "settled", "exemplar", "interview", "knowledge", "definition"),
+        "after the human explicitly approves stopping it, answer again with that id as stop_approval, which no other answer takes. The comment is recorded as the reason of that stop. " +
+        "When the board reads that the root's PR was already merged, it cancels nothing and closes the question without your answer; `notice` in the reply says so.", "tier", "settled", "exemplar", "interview", "knowledge", "definition"),
       inputSchema: answerInputSchema.extend({ task_id: z.string() }),
     },
     async ({ task_id, answers, comment, amendment, stop_approval }) => {

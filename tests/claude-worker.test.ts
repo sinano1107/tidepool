@@ -149,6 +149,7 @@ function makeTask(
     question_intake_workspace: null,
     question_pr_promotion_repo_mismatch: null,
     question_pr_promotion_left_behind: null,
+    question_pr_promotion_pr_closed: null,
     question_cli_auth_expiry: null,
     question_instruction_stop: null,
     question_issue_version: null,

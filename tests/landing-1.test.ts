@@ -775,7 +775,7 @@ it.each([
 });
 
 // ADR 0241 決定3: 盤面の外で閉じられた PR には push せず、閉じたことを観測として刻む(#1734)
-it("盤面の外で閉じた PR を持つ根の収束は push せず、閉じた観測を1件だけ刻み、着地したと返さず失敗 question も立てない。次の回からは候補に入らず、retry は閉じたことを理由に拒まれる", async () => {
+it("盤面の外で閉じた PR を持つ根の収束は push せず、閉じた観測を1件だけ刻み、着地したと返さず、残った内容を問う question を1つだけ立てる。別の理由の question への retry は閉じたことを理由に拒まれる", async () => {
   const { workspace } = await makeLandingWorkspace("landing-closed-pr");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
@@ -796,10 +796,10 @@ it("盤面の外で閉じた PR を持つ根の収束は push せず、閉じた
   await expect(convergeOn(landing, task.id)).resolves.toBeUndefined();
   expect(github.pushes).toEqual([]);
   expect(boardEvents(db, task.id, "pr_close_observed")).toEqual(closeObserved(1));
-  expect(promotionFailures(db, task.id)).toEqual([]);
+  expect(promotionFailures(db, task.id)).toMatchObject([{ question_pr_promotion_pr_closed: 1 }]);
 
   registerPrPromotionFailureQuestion(db, getTask(db, task.id)!, "earlier failure", clock.now());
-  const [failure] = promotionFailures(db, task.id);
+  const [, failure] = promotionFailures(db, task.id);
   await expect(answerPromotion(db, clock, landing, workspace, failure!, "retry")).rejects.toThrow("PR #1 was closed");
   expect(getTask(db, failure!.id)).toMatchObject({ status: "todo", question_answer: null });
   expect(github.pushes).toEqual([]);
@@ -1134,7 +1134,7 @@ it("GitHub に同じ head の merge 済み PR がある根の着地は、番号�
   expect(promotionFailures(db, work.id)).toEqual([]);
 });
 
-it("GitHub に同じ head の閉じた PR がある根の着地は、番号と閉じた観測を刻み、PR を作らず失敗 question も立てない", async () => {
+it("GitHub に同じ head の閉じた PR がある根の着地は、番号と閉じた観測を刻み、PR を作らず、盤面が push した記録が無いので内容を読めなかったと問う", async () => {
   const { workspace } = await makeLandingWorkspace("landing-find-closed-pr");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
@@ -1150,7 +1150,7 @@ it("GitHub に同じ head の閉じた PR がある根の着地は、番号と�
   expect(github.requests).toEqual([]);
   expect(getTask(db, work.id)?.pr_number).toBe(closed);
   expect(boardEvents(db, work.id, "pr_close_observed")).toEqual(closeObserved(closed));
-  expect(promotionFailures(db, work.id)).toEqual([]);
+  expect(promotionFailures(db, work.id)).toMatchObject([{ question_pr_promotion_pr_closed: 1, purpose: expect.stringContaining("could not read whether finished work is missing") }]);
 });
 
 it("同じ head の PR を探す読み取りが失敗した根の着地は、PR を作らず失敗 question に落ちる", async () => {
@@ -1935,8 +1935,8 @@ it("PR が開いている根の下で完了し、根のブランチへ帰る子�
   expect(github.requests.map(({ branch }) => branch)).toEqual([`task/${root.id}`]);
 });
 
-// ADR 0250 決定1 / ADR 0229 決定3: 閉じた根への修理は閉じる判断の内側で、問い返さない
-it("閉じた PR の根の内容が保護ブランチに無いまま、根のブランチへ帰って完了した子孫は撃たれず、根にも push せず、question も立たない", async () => {
+// ADR 0250 決定1 / ADR 0555 決定1: 閉じた後に出来上がったものは、閉じた時の判断に含まれていないので、question で問う
+it("閉じた PR の根の内容が保護ブランチに無いまま、根のブランチへ帰って完了した子孫は撃たれず、根にも push せず、残った内容を問う question だけが開く", async () => {
   const { workspace, db, clock, github, landing, root } = await rootWithOpenedPr("landing-carried-closed-back");
   github.scriptClosedOutside(1);
   await commitThroughTaskCheckout(db, clock, workspace, root, "repair.txt", "a repair the closed PR never gets\n");
@@ -1947,19 +1947,23 @@ it("閉じた PR の根の内容が保護ブランチに無いまま、根のブ
 
   await expect(landing.converge()).resolves.toEqual([]);
   expect(github.pushes).toEqual([]);
-  expect(promotionFailures(db, root.id)).toEqual([]);
+  expect(openPromotionQuestions(db, root.id)).toMatchObject([{ question_pr_promotion_pr_closed: 1, purpose: expect.stringContaining(child.id) }]);
+  expect(promotionFailures(db, child.id)).toEqual([]);
 });
 
 // #1840 の実装で見つけた3点(#1842 のコメント)
-it("断念した根の PR が盤面の外で閉じられたと観測されていれば、内容が変わっても昇格を問い直さない", async () => {
+it("断念した根の PR が盤面の外で閉じられたと観測されていれば、断念した時のままの内容は問わず、内容が変われば、閉じた PR に残った内容として問う", async () => {
   const { workspace, db, clock, landing, root } = await rootWithOpenedPr("landing-abandoned-then-closed");
-  registerPrPromotionFailureQuestion(db, root, "push rejected", clock.now());
+  await commitThroughTaskCheckout(db, clock, workspace, root, "unpushed.txt", "never pushed\n");
+  registerPrPromotionFailureQuestion(db, root, "push rejected", clock.now(), undefined, git(workspace.path, "rev-parse", `task/${root.id}`));
   await answerPromotion(db, clock, landing, workspace, promotionFailures(db, root.id)[0]!, "abandon promotion");
   appendEvent(db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_close_observed", pr_number: 1 }, at: clock.now() });
-  commitWork(workspace.path, "repair.txt", "changed after the abandon\n");
-
   await expect(landing.converge()).resolves.toEqual([]);
   expect(openPromotionQuestions(db, root.id)).toEqual([]);
+
+  await commitThroughTaskCheckout(db, clock, workspace, root, "repair.txt", "changed after the abandon\n");
+  await expect(landing.converge()).resolves.toEqual([]);
+  expect(openPromotionQuestions(db, root.id)).toMatchObject([{ question_pr_promotion_pr_closed: 1 }]);
 });
 
 it("閉じた PR を初めて読んだ根は、追いつきの merge をせずにタスクブランチを残す", async () => {

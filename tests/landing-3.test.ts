@@ -17,6 +17,7 @@ import {
   lastPushedHead,
   registerLocalMergeQuestion,
   registerPrPromotionFailureQuestion,
+  settledByObservation,
   taskIdsAwaitingLandingInWorkspace,
 } from "../src/landing.js";
 import { openQuarantineQuestion, openQuarantineValues, RESTORE_THE_BASELINE } from "../src/quarantine.js";
@@ -58,7 +59,6 @@ import {
   completeAtGate,
   completeOnTaskBranch,
   deliverMergeBacksNow,
-  failEventInsert,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HUMAN_WEBUI,
@@ -218,17 +218,13 @@ it("別の workspace の同じ番号の PR の観測は、それぞれの worksp
 });
 
 // #2026: 外で閉じた escalate の根の閉じた記録が question の側にあり、収束が読めずに撃ち続けていた
-it("遅い走査が外で閉じたと観測した escalate の根は、次の収束で候補から外れ、git も読まれず verdict にも出ない", async () => {
-  const { workspace, db, github, landing, root } = await escalatedRootWithOpenedPr("landing-scan-closed-root");
+it("遅い走査が外で閉じたと観測した、残った仕事の無い escalate の根は、次の収束で push されず、verdict にも出ず、question も立たない", async () => {
+  const { db, github, landing, root } = await escalatedRootWithOpenedPr("landing-scan-closed-root");
   expect(listBoard(db).filter((q) => q.question_pending_merge_pr === 1)).toHaveLength(1);
   github.scriptClosedOutside(1);
   const pushes = github.pushes.length;
 
   await landing.tick("outside_merge");
-  // 読めば壊れていると分かる checkout でも、閉じた根は読まれない
-  git(workspace.path, "checkout", "main");
-  git(workspace.path, "branch", "-D", `task/${root.id}`);
-
   await expect(landing.converge()).resolves.toEqual([]);
   await expect(landing.converge()).resolves.toEqual([]);
   expect(promotionFailures(db, root.id)).toEqual([]);
@@ -250,17 +246,17 @@ async function escalatedRootWithOpenedPr(name: string) {
 }
 
 // 観測の重複除け: 根の決着は経路の順によらず1件だけ刻まれ、question は回答なしの done で閉じる
-it("収束が先に閉じた PR を観測した根の merge question は、遅い走査が回答なしで閉じ、根に閉じた観測を重ねない", async () => {
+it("収束が先に閉じた PR を観測した根の merge question は、残った仕事を問う question と並ばずに回答なしで閉じ、遅い走査も根に閉じた観測を重ねない", async () => {
   const { workspace, db, clock, github, landing, root } = await escalatedRootWithOpenedPr("landing-converge-then-scan");
   await commitThroughTaskCheckout(db, clock, workspace, root, "repair.txt", "fixed\n");
   github.scriptClosedOutside(1);
   const question = listBoard(db).find((q) => q.question_pending_merge_pr === 1)!;
 
   await expect(convergeOn(landing, root.id)).resolves.toMatchObject({ reason: "pull_request_closed" });
-  expect(getTask(db, question.id)!.status).toBe("todo");
+  expect(getTask(db, question.id)).toMatchObject({ status: "done", question_answer: null });
+  expect(settledByObservation(db, getTask(db, question.id)!)).toBe("pr_close_observed");
   await landing.tick("outside_merge");
 
-  expect(getTask(db, question.id)).toMatchObject({ status: "done", question_answer: null });
   expect(boardEvents(db, root.id, "pr_close_observed")).toEqual(closeObserved(1));
 });
 
@@ -285,54 +281,21 @@ it("収束が PR の状態を読んでいる間に遅い走査が閉じた観測
   expect(boardEvents(db, root.id, "pr_close_observed")).toEqual(closeObserved(1));
 });
 
-// ADR 0265 決定6 / ADR 0413 決定1: 閉じた根の付帯子は cancel せず、観測の時点で根の下に未決着の子があれば、盤面名義の判断行が
-// 閉じた PR と出口2つを言う。子を数えず git を読まない —— どの子がなぜ走らないかはキューの行と子の詳細が言う
-const CLOSED_NOTICE =
-  "PR #1 was closed outside the board. Tasks under it that return to its branch will not run until its content reaches the protected branch " +
-  "— the queue marks them skipped. To go on, reopen the PR on GitHub and merge it; the board checks the PR about every ten minutes, " +
-  "so they can stay blocked for that long after the merge. To stop, cancel them.";
-const closedNotice = [{ actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "decision_logged", line: CLOSED_NOTICE } }];
-
-it("遅い走査が外で閉じたと観測した根の下に未決着の子があれば、盤面名義の判断行が1行だけ流れ、PR と出口2つを言い、子の id を言わない", async () => {
-  const { db, clock, github, landing, root } = await escalatedRootWithOpenedPr("landing-scan-closed-announce");
+// ADR 0555 決定1: 残った仕事は question が問うので(closed-pr-work-left.test.ts)、閉じた観測は判断行を書かない
+it("外で閉じたと観測した根の下に未決着の子があっても、走査も収束も盤面名義の判断行を書かない", async () => {
+  const { db, clock, github, landing, root } = await escalatedRootWithOpenedPr("landing-closed-silent");
   attachUnsettledChild(db, clock, root.id);
   github.scriptClosedOutside(1);
 
-  await landing.tick("outside_merge");
   await landing.tick("outside_merge");
   await landing.converge();
 
-  expect(boardEvents(db, root.id, "decision_logged")).toEqual(closedNotice);
-});
-
-it("名前の場所の git が読めなくても、閉じた観測は根の下の未決着の子の告知を書く", async () => {
-  const { db, clock, github, landing, root, workspace } = await escalatedRootWithOpenedPr("landing-scan-closed-announce-unreadable");
-  attachUnsettledChild(db, clock, root.id);
-  github.scriptClosedOutside(1);
-  renameSync(join(workspace.path, ".git"), join(workspace.path, "saved-git"));
-
-  try {
-    await landing.tick("outside_merge");
-  } finally {
-    renameSync(join(workspace.path, "saved-git"), join(workspace.path, ".git"));
-  }
-
   expect(boardEvents(db, root.id, "pr_close_observed")).toEqual(closeObserved(1));
-  expect(boardEvents(db, root.id, "decision_logged")).toEqual(closedNotice);
+  expect(boardEvents(db, root.id, "decision_logged")).toEqual([]);
 });
 
-it("根の下の未決着の子が走っている1件だけでも、閉じた観測は告知を書く", async () => {
-  const { db, clock, github, landing, root } = await escalatedRootWithOpenedPr("landing-scan-closed-announce-running");
-  pickupTask(db, attachUnsettledChild(db, clock, root.id), "worker", clock.now());
-  github.scriptClosedOutside(1);
-
-  await landing.tick("outside_merge");
-
-  expect(boardEvents(db, root.id, "decision_logged")).toEqual(closedNotice);
-});
-
-it("ref が動いていても、回答時に閉じた PR を観測すれば、盤面名義の告知が1行流れる", async () => {
-  const { db, clock, github, landing, root, workspace } = await escalatedRootWithOpenedPr("landing-backstop-closed-announce");
+it("ref が動いていても、回答時に閉じた PR を観測すれば、閉じた観測を刻んで question を閉じる", async () => {
+  const { db, clock, github, landing, root, workspace } = await escalatedRootWithOpenedPr("landing-backstop-closed");
   attachUnsettledChild(db, clock, root.id);
   github.scriptClosedOutside(1);
   git(workspace.path, "tag", "intruder");
@@ -346,55 +309,9 @@ it("ref が動いていても、回答時に閉じた PR を観測すれば、�
     () => clock.now(),
     "webui",
   )).resolves.toMatchObject({ status: "done", question_answer: null });
-  await landing.tick("outside_merge");
 
   expect(boardEvents(db, root.id, "pr_close_observed")).toEqual(closeObserved(1));
   expect(quarantineQuestion(db, "workspace", workspace.name)).toBeUndefined();
-  expect(boardEvents(db, root.id, "decision_logged")).toEqual(closedNotice);
-});
-
-// ADR 0405 決定2: 閉じた観測と告知の判断行は1つの transaction —— 判断行が書けなければ観測も刻まれず、次の tick が通り直す
-it("quarantine 回答前の観測が閉じた PR を読んでも、告知の判断行が書けなければキューの行を外さず、次の観測が通り直す", async () => {
-  const { db, clock, github, landing, work } = await openPrByConvergence("landing-observe-closed-announce-rollback", "auto_if_ci_green");
-  attachUnsettledChild(db, clock, work.id);
-  github.scriptClosedOutside(1);
-  const repair = failEventInsert(db, "decision_logged");
-
-  await expect(landing.observeAutoMergeOutcomes("tako")).rejects.toThrow("decision_logged write failed");
-  expect(boardEvents(db, work.id, "pr_close_observed")).toEqual([]);
-
-  repair();
-  await landing.observeAutoMergeOutcomes("tako");
-  expect(boardEvents(db, work.id, "pr_close_observed")).toEqual(closeObserved(1));
-  expect(boardEvents(db, work.id, "decision_logged")).toEqual(closedNotice);
-});
-
-it("遅い走査が閉じた PR を観測しても、告知の判断行が書けなければ merge question を開いたまま残し、次の tick が通り直す", async () => {
-  const { db, clock, github, landing, root } = await escalatedRootWithOpenedPr("landing-scan-closed-announce-rollback");
-  attachUnsettledChild(db, clock, root.id);
-  github.scriptClosedOutside(1);
-  const question = listBoard(db).find((q) => q.question_pending_merge_pr === 1)!;
-  const repair = failEventInsert(db, "decision_logged");
-
-  await landing.tick("outside_merge");
-  expect(getTask(db, question.id)!.status).toBe("todo");
-  expect(boardEvents(db, root.id, "pr_close_observed")).toEqual([]);
-
-  repair();
-  await landing.tick("outside_merge");
-  expect(getTask(db, question.id)!.status).toBe("done");
-  expect(boardEvents(db, root.id, "decision_logged")).toEqual(closedNotice);
-});
-
-it("遅い走査が外で閉じたと観測した根の下に未決着の子が無ければ —— 決着した子だけなら —— 判断行は流れない", async () => {
-  const { db, clock, github, landing, root } = await escalatedRootWithOpenedPr("landing-scan-closed-silent");
-  cancelTaskDirectly(db, attachUnsettledChild(db, clock, root.id), null, clock.now(), {}, "webui");
-  github.scriptClosedOutside(1);
-
-  await landing.tick("outside_merge");
-
-  expect(boardEvents(db, root.id, "pr_close_observed")).toEqual(closeObserved(1));
-  expect(boardEvents(db, root.id, "decision_logged")).toEqual([]);
 });
 
 it("遅い走査が外で閉じたと観測した根への retry は、閉じたことを理由に verdict で拒まれる", async () => {

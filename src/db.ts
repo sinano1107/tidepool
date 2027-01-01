@@ -260,6 +260,8 @@ function initializeDb(db: Db): void {
       question_pr_promotion_repo_mismatch INTEGER CHECK (question_pr_promotion_repo_mismatch = 1),
       -- ADR 0492 決定4: the PR promotion failure question says content was left behind (ADR 0241 決定7); 1 or NULL, like the column above.
       question_pr_promotion_left_behind INTEGER CHECK (question_pr_promotion_left_behind = 1),
+      -- ADR 0555 決定1: the PR promotion failure question asks about the work left under a root whose PR was closed; 1 or NULL, like the columns above.
+      question_pr_promotion_pr_closed INTEGER CHECK (question_pr_promotion_pr_closed = 1),
       -- ADR 0394 決定1: 着地の question を立てた時点に問うた内容。
       question_landing_tip TEXT,
       question_pr_merge_outside_sha TEXT,
