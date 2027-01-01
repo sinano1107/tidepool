@@ -41,6 +41,12 @@ export interface LogEntryProps {
   onExpand?: () => void;
   /** A `causeEntries` or `memoryEntries` link was followed; it never triggers the row's Object. */
   onOpenMemoryEntry?: (id: number) => void;
+  /** What the two objection annotations call themselves; "objection" and
+   *  "bundled" when omitted. */
+  objectionLabels?: { pending?: string; bundled?: string };
+  /** Replaces the heading line and the text inside the Object affordance, for
+   *  a surface that lays out the record itself (a conversation's message). */
+  children?: React.ReactNode;
   /** Objection composer open for this row (coral tint + "objecting…" marker). */
   active?: boolean;
   style?: React.CSSProperties;

@@ -204,6 +204,7 @@ const describedAnnotations = Object.entries(QUESTION_ANNOTATION_DESCRIPTIONS).fl
   typeof description === "string" ? [`\`${field}\` (${description})`] : [],
 );
 const QUESTION_ANNOTATIONS_DESCRIPTION =
+  "`conversation_id` is the root_task_id with which read_decision_log returns the conversation the task or question is in, or null for a question that is in none. " +
   `A question also carries ${new Intl.ListFormat("en").format(describedAnnotations)}` +
   ". A non-question task carries `falling_roots` for direct cancellation and `discards`: the done work holding an artifact on its task branch that a direct cancel_task of it would discard, empty when it cannot be directly cancelled or nothing would be discarded. " +
   definitionsOf("recipientQuestion", "conflictResolver", "allowlistRefusal", "ciRepair");

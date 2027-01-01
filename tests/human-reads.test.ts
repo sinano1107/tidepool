@@ -87,21 +87,21 @@ it("許可リストの拒否は、通した完了かどうかによらず、task
 /** 人間面の読みが元の行に足した欄。 */
 const added = (row: object, base: object) => Object.entries(row).filter(([field, value]) => !(field in base) && value !== undefined).map(([field]) => field).sort();
 
-it("一覧の行が盤面の行に足すのは、question なら question の注釈の全部、それ以外なら着地の状態と PR が動いていない理由と直接の cancel が倒す根と捨てる成果だけ", () => {
+it("一覧の行が盤面の行に足すのは、会話の根と、question なら question の注釈の全部、それ以外なら着地の状態と PR が動いていない理由と直接の cancel が倒す根と捨てる成果だけ", () => {
   const db = openDb(":memory:");
   const question = failureQuestion(db, refusedWork(db).id, at);
   const base = new Map(listBoard(db).map((row) => [row.id, row]));
 
   const [work, asked] = readBoard({ db }, { nonQuestion: {} }).map((row) => added(row, base.get(row.id)!));
 
-  expect(work).toEqual(["discards", "falling_roots", "landing_state", "landing_wait"]);
-  expect(asked).toEqual(Object.keys(questionAnnotations(db, question)).sort());
+  expect(work).toEqual(["conversation_id", "discards", "falling_roots", "landing_state", "landing_wait"]);
+  expect(asked).toEqual([...Object.keys(questionAnnotations(db, question)), "conversation_id"].sort());
 });
 
 const reads = (db: Db) => ({ clock: new FakeClock(), issueContent: new IssueContentCache(db), queueFailuresJson: () => ({}), taskExecutionCandidates: implicitTaskExecutionCandidates(db) });
 const single = (deps: Omit<TaskReadDeps, keyof ReturnType<typeof reads>>, task: { id: string }) => readTask({ ...reads(deps.db), ...deps }, getTask(deps.db, task.id)!, {});
 
-it("task 1件の読みは、停止と置いた根と GitHub の verb で書いたものをどの行にも、着地の状態と PR が動いていない理由とまだ着地していないかと直接の cancel が倒す根と捨てる成果を question でない行に、面接室と出題の head を Interview の root に、作業台をタスクブランチを持つ work に、完了に見せる答える項目を人間担当の task に足す", async () => {
+it("task 1件の読みは、会話の根と停止と置いた根と GitHub の verb で書いたものをどの行にも、着地の状態と PR が動いていない理由とまだ着地していないかと直接の cancel が倒す根と捨てる成果を question でない行に、面接室と出題の head を Interview の root に、作業台をタスクブランチを持つ work に、完了に見せる答える項目を人間担当の task に足す", async () => {
   const db = openDb(":memory:");
   const work = refusedWork(db);
   const question = failureQuestion(db, work.id, at);
@@ -112,9 +112,9 @@ it("task 1件の読みは、停止と置いた根と GitHub の verb で書い�
   const interview = listBoard(db).find((row) => row.type === "interview")!;
   const fields = async (task: { id: string }) => added(await single({ db, workspacesDir: "/dev/null/workspaces" }, task), presentTask(db, task));
 
-  const notQuestion = ["discards", "falling_roots", "github_writes", "human_stops", "landing_state", "landing_wait", "placed_roots", "yet_to_land"];
+  const notQuestion = ["conversation_id", "discards", "falling_roots", "github_writes", "human_stops", "landing_state", "landing_wait", "placed_roots", "yet_to_land"];
   expect(await fields(work)).toEqual(notQuestion);
-  expect(await fields(question)).toEqual([...Object.keys(questionAnnotations(db, question)), "github_writes", "human_stops", "placed_roots"].sort());
+  expect(await fields(question)).toEqual([...Object.keys(questionAnnotations(db, question)), "conversation_id", "github_writes", "human_stops", "placed_roots"].sort());
   expect(await fields(byHand)).toEqual([...notQuestion, "items_to_answer"].sort());
   expect(await fields(started)).toEqual([...notQuestion, "items_to_answer", "workbench"].sort());
   expect(await fields(interview)).toEqual([...notQuestion, "interview_room", "posed_head"].sort());

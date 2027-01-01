@@ -68,6 +68,18 @@ it("1つの会話に、根とその下の task の作業記録が、書かれた
   expect(readConversation({ db }, child!.id)).toEqual(readConversation({ db }, root.id));
 });
 
+it("判明も、決定と同じ session の id を持つ。人間が書いた判明には無い", () => {
+  const db = openDb(":memory:");
+  const root = work(db, "chart the shoals");
+  markPickedUp(db, root.id, AT);
+  const spawned = says(db, root, WORKER_SPAWNED, BOARD_ACTOR_ID, "board");
+  says(db, root, { kind: "fact_recorded", name: "f1", fact: "the datum is low water" });
+  says(db, root, decision("chart from low water"));
+  says(db, root, { kind: "fact_recorded", name: "f2", fact: "one buoy is gone" }, HUMAN_ACTOR_ID, "webui");
+
+  expect(entriesOf(db, root).map((entry) => "worker_spawned_event_id" in entry && entry.worker_spawned_event_id)).toEqual([spawned, spawned, null]);
+});
+
 /** 盤面が `kind` の question を、どの task の下でもなく立てる。 */
 const boardAsks = (db: Db, title: string, kind: QuestionKind): Task =>
   registerTask(

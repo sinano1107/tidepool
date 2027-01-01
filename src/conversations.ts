@@ -1,7 +1,7 @@
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import { allowlistRefusalSummary } from "./allowlist-refusals.js";
 import type { Db } from "./db.js";
-import { type EventKind, type EventOrigin, type EventRow, type EventRowOf, getEvent, hideCheckoutLocationsIn, isObjectableEntry, latestEventOfTask, listEvents, OBJECTABLE_KINDS, type ObjectableEntry, passedCompletionId, SESSION_WINDOW_KINDS, SKIM_TASK_SQL } from "./events.js";
+import { type EventKind, type EventOrigin, type EventRow, type EventRowOf, getEvent, hideCheckoutLocationsIn, isObjectableEntry, isWorkerEvent, latestEventOfTask, listEvents, OBJECTABLE_KINDS, type ObjectableEntry, passedCompletionId, SESSION_WINDOW_KINDS, SKIM_TASK_SQL, sessionSpawnOf } from "./events.js";
 import { settledByObservation, stillToLand } from "./landing.js";
 import { questionKindOf } from "./question-kind.js";
 import type { CompletionRecord, DecisionRecord, FactRecord, FindingRecord } from "./task-log.js";
@@ -34,7 +34,7 @@ type ObjectableContent = EntryAnnotations &
 
 /** 読むだけの1件(ADR 0552 決定9): 判明、質問と回答、着地の結果・取りやめ・途中で終わった session を言う盤面の行。 */
 type ReadOnlyContent =
-  | ({ kind: "fact" } & Omit<FactRecord, "name">)
+  | ({ kind: "fact" } & Omit<FactRecord, "name"> & Pick<EntryAnnotations, "worker_spawned_event_id">)
   | ({ kind: "question"; title: string; context: string; items: QuestionItem[]; status: Task["status"] } & SettledMark)
   | { kind: "answer"; answers: string[]; comment?: string }
   | { kind: "landing"; result: LandingResult; pr_number?: number }
@@ -68,7 +68,7 @@ export interface ConversationSummary {
 
 /** 会話に居る task → その会話の根(ADR 0552 決定1)。親をたどり、受験者は Interview の root へ、親を持たずに task を名指す question は名指す task へ上がる。
  *  上がった先が question で終わるものは、どの根にも属さないので入らない(決定9)。task の登録順。 */
-function conversationRoots(db: Db): Map<string, string> {
+export function conversationRoots(db: Db): Map<string, string> {
   const rows = db
     .prepare("SELECT id, type, COALESCE(parent_id, (SELECT task_id FROM interview_targets WHERE interview_targets.id = tasks.interview_target_id)) AS above FROM tasks ORDER BY rowid")
     .all() as Array<{ id: string; type: string; above: string | null }>;
@@ -251,7 +251,7 @@ function readOnlyContent(db: Db, task: Task, event: EventRow, events: () => read
   switch (payload.kind) {
     case "fact_recorded": {
       const { kind: _, name: __, ...fact } = payload;
-      return { kind: "fact", ...fact };
+      return { kind: "fact", ...fact, worker_spawned_event_id: isWorkerEvent(event) ? sessionSpawnOf(events(), event)?.id ?? null : null };
     }
     case "task_registered":
       if (task.type !== "question") return undefined;

@@ -8,7 +8,7 @@ const kindColors = {
   objection: 'var(--coral-4)',
 };
 
-export function LogEntry({ entry = {}, onObject, onExpand, onOpenMemoryEntry, active = false, style }) {
+export function LogEntry({ entry = {}, onObject, onExpand, onOpenMemoryEntry, objectionLabels = {}, active = false, style, children }) {
   const { time, taskId, agent, agentIcon, human = false, kind = 'decision', text, objection, bundledObjection, cause, causeEntries = [], causeEvidence, memoryEntries = [], unread = false } = entry;
   const completion = kind === 'completion';
   const clickable = !!onObject;
@@ -49,16 +49,18 @@ export function LogEntry({ entry = {}, onObject, onExpand, onOpenMemoryEntry, ac
         onKeyDown={clickable ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onObject(); } } : undefined}
         style={{ minWidth: 0 }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)' }}>
-          <span>{time}</span>
-          <AgentChip name={agent} icon={agentIcon} human={human} size="sm" />
-          <IdChip id={taskId} />
-          {active && <span style={{ marginLeft: 'auto', color: 'var(--coral-4)' }}>objecting…</span>}
-        </div>
-        <div style={{ fontSize: 'var(--text-sm)', color: kindColors[kind], lineHeight: 'var(--leading-normal)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-          {completion && <strong style={{ fontWeight: 'var(--weight-semibold)', marginRight: 4 }}>done —</strong>}
-          {text}
-        </div>
+        {children ?? <>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)' }}>
+            <span>{time}</span>
+            <AgentChip name={agent} icon={agentIcon} human={human} size="sm" />
+            <IdChip id={taskId} />
+            {active && <span style={{ marginLeft: 'auto', color: 'var(--coral-4)' }}>objecting…</span>}
+          </div>
+          <div style={{ fontSize: 'var(--text-sm)', color: kindColors[kind], lineHeight: 'var(--leading-normal)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+            {completion && <strong style={{ fontWeight: 'var(--weight-semibold)', marginRight: 4 }}>done —</strong>}
+            {text}
+          </div>
+        </>}
       </div>
       {onExpand && (
         <button
@@ -78,14 +80,14 @@ export function LogEntry({ entry = {}, onObject, onExpand, onOpenMemoryEntry, ac
         <div style={{ gridColumn: '1 / -1' }}>
           {objection && (
             <div style={{ ...band, background: 'var(--coral-1)', color: 'var(--coral-4)' }}>
-              <span>objection: {objection}</span>
+              <span>{objectionLabels.pending ?? 'objection'}: {objection}</span>
               {causeNote}
             </div>
           )}
           {bundledObjection && (
             <div style={{ ...band, background: 'var(--surface-recessed)', color: 'var(--text-muted)' }}>
               <span>
-                <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', textTransform: 'uppercase', letterSpacing: '0.06em', marginRight: 6 }}>bundled</span>
+                <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', textTransform: 'uppercase', letterSpacing: '0.06em', marginRight: 6 }}>{objectionLabels.bundled ?? 'bundled'}</span>
                 {bundledObjection}
               </span>
               {!objection && causeNote}

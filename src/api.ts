@@ -1413,7 +1413,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       sendJson(res.status(404), { error: noConversation(req.params.id) });
       return;
     }
-    sendJson(res, conversation);
+    sendJson(res, conversation satisfies WireContract["GET /api/conversations/:id"]);
   });
 
   router.post("/log/cursor", (req, res) => {
