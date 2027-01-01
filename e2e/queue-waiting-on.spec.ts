@@ -97,7 +97,7 @@ test("打ち切った根に塞がれ、依存も待つ行と詳細に、両方�
   await page.getByRole("button", { name: "Board" }).click();
   await page.getByTitle(child.id).first().click();
   await expect(page.getByTestId("waiting-on")).toHaveCount(2);
-  await expect(page.getByTestId("waiting-on").first()).toContainText("was dropped with PR #1 left as it was. Cancel this task");
+  await expect(page.getByTestId("waiting-on").first()).toContainText("was dropped with PR #1 left as it was. Answer the question about the work that appeared under it");
   await expect(page.getByTestId("waiting-on").first().getByTitle(root.id)).toBeVisible();
   await expect(page.getByTestId("waiting-on").last()).toContainText("waits for acme/widget#1");
 });

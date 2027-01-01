@@ -197,7 +197,7 @@ it("収束の回で registry の止まりの判定の読みが投げ続けても
   vi.spyOn(console, "error").mockImplementation(() => {});
   const c = await pushedRoot("registry-stop-read-keeps-throwing");
   failRegistryStopReads(c.db);
-  failPrepareOnce(c.db, "pr_merge_observed", "the board hit a bug");
+  failPrepareOnce(c.db, "json_extract(payload, '$.head') AS head","the board hit a bug");
 
   expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "failed", reason: "landing_failed" });
   expect(promotionFailures(c.db, c.work.id)).toEqual([
