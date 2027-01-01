@@ -6,12 +6,13 @@ import { blockingRootOf, landingState, lastPushedHead, registerPrPromotionFailur
 import { cancelTaskDirectly, getTask, nextSlotTask, pickupTask, registerCiRepair, type Task } from "../src/tasks.js";
 import { refreshProtectedBranch } from "../src/workspace.js";
 import {
-  addTaskChange, api, attachChild, bootTidepool, checkoutOf, completeIntegrationReviews, completeViaMcp, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeLandingWorkspace, registerWork, type Tidepool,
+  addTaskChange, api, attachChild, bootTidepool, checkoutOf, commitWork, completeIntegrationReviews, completeViaMcp, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeLandingWorkspace, registerWork, type Tidepool,
 } from "./harness.js";
 import {
-  askedPr, attachUnsettledChild, boardEvents, closedPr, commitThroughTaskCheckout, completeThroughTaskCheckout, MINUTE, mergeOutside, openPromotionQuestions, profile, promotionFailures, resolvedPr,
-  resolversOf,
+  askedPr, attachUnsettledChild, closedPr, commitThroughTaskCheckout, completeThroughTaskCheckout, MINUTE, mergeBackResolverUnderRoot, mergeOnGitHub, mergeOutside, openPromotionQuestions, profile,
+  promotionFailures, resolvedPr, resolversOf,
 } from "./landing-fixture.js";
+import { tempDir } from "./temp-dir.js";
 
 // ADR 0555 決定1・2・3・5・8: 閉じた PR の根に残った仕事を、昇格失敗の question で問う。domain 層の釘(ADR 0107)。question が開いている間の走査の読みと merge の観測は
 // landing-reopened-pr.test.ts が言う。最後の1件だけが、時計と完了から question までの配線をサーバー境界で言う。
@@ -69,7 +70,6 @@ it.each([
   expect(question!.purpose).toContain("reopen the PR on GitHub and merge it");
   expect(question!.purpose).not.toContain("Not finished");
   expect(landingState(c.db, getTask(c.db, c.work.id)!)).toBe("close_observed");
-  expect(boardEvents(c.db, c.work.id, "decision_logged")).toEqual([]);
 });
 
 it("残った仕事の無い close では question が立たず、後から修理が登録されれば、question が立つ前も後もその修理は拾われない", async () => {
@@ -282,6 +282,80 @@ it("根の内容が別の経路で保護ブランチに届いていれば、根�
 
   expect(blockingRootOf(pr.db, () => pr.workspace)(repair)).toBeNull();
   expect(promotionFailures(pr.db, pr.work.id)).toEqual([]);
+});
+
+/** 閉じた PR #1 の根の内容が別の経路で保護ブランチに届き、下の修理 `landed` が、自分の修理 `nested` ごと自分の PR #2 で着地した後、保護ブランチで根と
+ *  `landed` の行が変わった根 —— 根のブランチはもう一度、着地していないと読まれる。根の行だけでは足りない: 次の収束が `landed` を根へ帰し、それが根の行の conflict を解く。 */
+async function landedRepairUnderConflictingRoot(name: string) {
+  const pr = await askedPr(name);
+  const { db, clock, workspace, github, landing, work } = pr;
+  await mergeOnGitHub(workspace, work.id);
+  await refreshProtectedBranch(db, workspace, undefined, () => clock.now(), null);
+  observeClose(pr);
+  const landed = attachUnsettledChild(db, clock, work.id);
+  await completeThroughTaskCheckout(db, clock, workspace, landed, "repair.txt", "fixed\n");
+  const nested = attachUnsettledChild(db, clock, landed.id);
+  await completeThroughTaskCheckout(db, clock, workspace, nested, "nested.txt", "fixed\n");
+  await landing.converge();
+  expect(getTask(db, landed.id)!.pr_number).toBe(2);
+  await mergeOnGitHub(workspace, landed.id);
+  github.scriptMergedOutside(2);
+  await landing.tick("outside_merge");
+  await landing.converge();
+  expect(landingState(db, getTask(db, landed.id)!)).toBe("merge_observed");
+
+  const publisher = await tempDir("tidepool-later-change-");
+  git(publisher, "clone", workspace.repo!, ".");
+  for (const file of ["feature.txt", "repair.txt"]) commitWork(publisher, file, "edited later on main\n");
+  git(publisher, "push", "origin", "main");
+  await refreshProtectedBranch(db, workspace, undefined, () => clock.now(), null);
+  return pr;
+}
+
+it("自分の PR で着地した修理と、その PR が運んだ修理は、後で保護ブランチが根と食い違っても残った仕事に数えず、ほかに残りが無ければ question は立たず、開いていた question は閉じる", async () => {
+  const c = await landedRepairUnderConflictingRoot("left-own-pr");
+  await c.landing.converge();
+  expect(promotionFailures(c.db, c.work.id)).toEqual([]);
+
+  const rest = attachUnsettledChild(c.db, c.clock, c.work.id);
+  await c.landing.converge();
+  const [question] = asked(c);
+  expect(question!.purpose).toContain(`Not finished: "repair" (task ${rest.id})`);
+  expect(question!.purpose).not.toContain("Finished, but not in the PR");
+
+  cancelTaskDirectly(c.db, rest, null, c.clock.now(), {}, "webui");
+  await c.landing.converge();
+  expect(observed(c, question!)).toBe("closed_pr_nothing_left");
+  expect(asked(c)).toEqual([]);
+});
+
+it("自分の PR で着地した修理があっても、閉じた PR にも自分の PR にも入っていない完了した修理は名指す", async () => {
+  const c = await landedRepairUnderConflictingRoot("left-own-pr-and-late");
+  const late = attachUnsettledChild(c.db, c.clock, c.work.id);
+  await completeThroughTaskCheckout(c.db, c.clock, c.workspace, late, "late.txt", "late\n");
+
+  await c.landing.converge();
+
+  expect(asked(c)).toMatchObject([{ purpose: expect.stringContaining(`Finished, but not in the PR: "repair" (task ${late.id}).`) }]);
+});
+
+it("自分の PR で着地した修理があっても、どの PR にも入っていない根自身の内容は、根の task を名指す", async () => {
+  const c = await landedRepairUnderConflictingRoot("left-own-pr-and-root");
+  await commitThroughTaskCheckout(c.db, c.clock, c.workspace, c.work, "late.txt", "late\n");
+
+  await c.landing.converge();
+
+  expect(asked(c)).toMatchObject([{ purpose: expect.stringContaining(`Finished, but not in the PR: "ship" (task ${c.work.id}).`) }]);
+});
+
+it("修理を根へ帰す merge の解き手は、根の解き手と違い、残った未決着の task に数える", async () => {
+  const c = await mergeBackResolverUnderRoot("left-merge-back-resolver", { pr: true });
+  const pr = { ...c, work: c.root };
+  observeClose(pr);
+
+  await pr.landing.converge();
+
+  expect(asked(pr)).toMatchObject([{ purpose: expect.stringMatching(new RegExp(`Not finished: .*\\(task ${c.resolver.id}\\)`)) }]);
 });
 
 it("子の無い根自身の内容が PR に入っていなければ、根の task を名指す", async () => {

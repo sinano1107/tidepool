@@ -4376,9 +4376,9 @@ export function mergeQuestionWasReplaced(db: Db, question: Pick<Task, "id" | "qu
  *  決定ログも立たない —— 誰も決めていないものを決定として読み戻させないため。
  *  既に閉じた question を二度目の観測が再スタンプしないのも同じ1本で守る。観測 event は
  *  既定で question に、PR の決着なら `recordOn`(PR を開いた根)に刻み(ADR 0265 決定1)、根が既に
- *  決着を持っていれば null で刻まない —— question だけを閉じる。`payload` が null でも question だけを閉じる(打ち切りの回答が閉じる
- *  根の着地の question(ADR 0399 決定6)と、昇格の断念が閉じる同じ根の他の昇格失敗の question(ADR 0225 の Status 追記)——
- *  どちらも理由は根の `landing_declined` が持つ。失われた ref の give-up と削除の扉は理由を question に刻む、
+ *  決着を持っていれば null で刻まない —— question だけを閉じる。`payload` が null でも question だけを閉じ、理由は根の記録が持つ(打ち切りの回答が閉じる
+ *  根の着地の question(ADR 0399 決定6)と、昇格の断念が閉じる同じ根の他の昇格失敗の question(ADR 0225 の Status 追記)は
+ *  `landing_declined`、閉じた PR に残った仕事を問う収束が閉じる merge question(ADR 0555 決定1)は `pr_close_observed`。失われた ref の give-up と削除の扉は理由を question に刻む、
  *  ADR 0407 決定2 / ADR 0421 決定1)。
  *  観測 event を刻んだら true。 */
 export function settleQuestionAsObserved(
@@ -4422,8 +4422,8 @@ export function clearPendingAutoMerge(db: Db, taskId: string): void {
 
 /** task `taskId` の着地の決裁を引退させる: 無人 merge キューから外し、その task を指す開いた着地の question(merge・昇格失敗・local 着地)を
  *  回答なしで閉じる。打ち切りの回答(ADR 0399 決定6 —— 答えている `answering` は除き、何も刻まない)、失われた ref を諦める受理
- *  (ADR 0407 決定2 —— 根でない失われた task にも当てる)、削除の扉(ADR 0421 決定1)が共有する。後の2つは `stamp` で閉じた理由を閉じた
- *  question 自身に刻む。呼び手の transaction の中で呼ぶ。閉じた question の id を返す。 */
+ *  (ADR 0407 決定2 —— 根でない失われた task にも当てる)、削除の扉(ADR 0421 決定1)、閉じた PR に残った仕事を問う収束(ADR 0555 決定1 —— 何も
+ *  刻まない)が共有する。諦める受理と削除の扉は `stamp` で閉じた理由を閉じた question 自身に刻む。呼び手の transaction の中で呼ぶ。閉じた question の id を返す。 */
 export function retireLandingDecisions(db: Db, taskId: string, now: Date, { answering, stamp = null }: { answering?: string; stamp?: TaskScopedPayload | null }): string[] {
   clearPendingAutoMerge(db, taskId);
   const open = db
@@ -5685,20 +5685,20 @@ export function registerCiRepair(
 const ciRepairSql = (rowRef: string): string =>
   `EXISTS (SELECT 1 FROM events r WHERE r.task_id = ${rowRef}.id AND r.kind = 'task_registered' AND json_extract(r.payload, '$.ci_repair') IS NOT NULL)`;
 
-/** ADR 0555 決定1・9: 閉じた PR の根 `rootId` の下に残った未決着の task(question を除く)、登録順。未決着の CI 修理子と、その PR の conflict を解く根の解き手は
- *  配下ごと除く —— 閉じたと観測した盤面が片づける。解き手の相手側は、merge back なら `task/<id>`、根の解き手なら保護ブランチの ref(`isRootResolverMark`)。 */
-export function unsettledUnderClosedPr(db: Db, rootId: string): TitledTask[] {
+/** ADR 0555 決定1・9: 閉じた PR の根 `rootId` の下に残った未決着の task(question を除く)、登録順。未決着の CI 修理子と、その PR の conflict を解く根の解き手(`isRootResolverMark`)は
+ *  配下ごと除く —— 閉じたと観測した盤面が片づける。 */
+export function unsettledUnderClosedPr(db: Db, rootId: string, protectedRef: string): TitledTask[] {
   return db
     .prepare(
       `WITH RECURSIVE left_under(id) AS (
          SELECT c.id FROM tasks c WHERE c.parent_id = @root AND NOT (${unsettledSql("c.status")} AND (${ciRepairSql("c")}
            OR EXISTS (SELECT 1 FROM events mark WHERE mark.task_id = c.id AND mark.kind = 'task_registered'
-                AND json_extract(mark.payload, '$.resolver.target') = 'task/' || @root AND json_extract(mark.payload, '$.resolver.counterpart') NOT LIKE 'task/%')))
+                AND json_extract(mark.payload, '$.resolver.target') = 'task/' || @root AND json_extract(mark.payload, '$.resolver.counterpart') = @protectedRef)))
          UNION SELECT c.id FROM tasks c JOIN left_under ON c.parent_id = left_under.id)
        SELECT id FROM tasks WHERE id IN (SELECT id FROM left_under) AND type <> 'question' AND ${unsettledSql("status")} ORDER BY rowid`,
     )
     .pluck()
-    .all({ root: rootId })
+    .all({ root: rootId, protectedRef })
     .map((id) => getTask(db, id as string)!);
 }
 
@@ -5759,7 +5759,7 @@ export function isRootResolver(db: Db, taskId: string, protectedRef: string): bo
 }
 
 /** ADR 0482 決定2 / ADR 0492 決定2: 解き手の印の相手側が保護ブランチ `protectedRef` なら根の解き手、それ以外(運ばれる側のタスクブランチ)なら merge back の
- *  解き手 —— 分け方はこの1つで、SQL の側(`resolversInPeriod`・`mergeBackResolversOn`)も相手側を同じ `protectedRef` と比べる。 */
+ *  解き手 —— 分け方はこの1つで、SQL の側(`resolversInPeriod`・`mergeBackResolversOn`・`unsettledUnderClosedPr`)も相手側を同じ `protectedRef` と比べる。 */
 export const isRootResolverMark = (mark: ResolverMark, protectedRef: string): boolean => mark.counterpart === protectedRef;
 
 /** ADR 0482 決定4: 根の書く先 `task/<root>` を受けている未決着の、保護ブランチ `protectedRef` との解き手(`isRootResolver`)。無ければ undefined。 */

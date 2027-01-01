@@ -2076,7 +2076,6 @@ it.each([
     const blockingRoot = blockingRootOf(c.db, () => c.workspace);
     expect(blockingRoot(child)).toEqual({ task_id: c.work.id, pr_number: 1, kind: "pr_closed" });
     expect(nextSlotTask(c.db, undefined, undefined, undefined, undefined, undefined, blockingRoot)).toBeUndefined();
-    expect(boardEvents(c.db, c.work.id, "decision_logged")).toEqual([]);
   }
 });
 

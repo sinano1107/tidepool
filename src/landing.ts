@@ -58,6 +58,7 @@ import {
   isHumanAssigned,
   isRootResolver,
   issueRepoOf,
+  landedTipForLineage,
   landingDropped,
   landingEnded,
   landingEndedSql,
@@ -258,17 +259,33 @@ function contentMissingFromPr(db: Db, workspace: WorkspaceConfig, rootId: string
   return contentLeftBehindLocally(db, workspace, rootId, lastPushedHead(db, rootId), "board");
 }
 
+/** 閉じた PR の根 `rootId` の、その PR に入っていない完了済みの内容 `missing`(`contentMissingFromPr`)のうち、まだ残った仕事を持つ task の id。自分の PR を持つか
+ *  着地が終わった子孫と、その着地が運んだ子孫は残りでない —— 行き先は、それ自身の着地が決めた(ADR 0555 決定1)。 */
+function undeliveredUnder(db: Db, workspace: WorkspaceConfig, rootId: string, missing: string[]): string[] {
+  // 根のブランチは子孫の内容も持つので、子孫があれば子孫を名指す(`outsidePushOf` と同じ)
+  const descendants = missing.filter((id) => id !== rootId);
+  if (descendants.length === 0) return missing;
+  const own = descendants.filter((id) => getTask(db, id)!.pr_number !== null || landingOver(db, id));
+  // 打ち切った着地は、ブランチの内容全部を届けないと決めた(ADR 0555 決定5)
+  const heads = own.flatMap((id) => (landingDropped(db, id) ? `refs/heads/${taskBranch(id)}` : (lastPushedHead(db, id) ?? landedTipForLineage(db, id))) ?? []);
+  const left = descendants.filter((id) => !own.includes(id) && !heads.some((head) => historyHolds(workspace, head, `refs/heads/${taskBranch(id)}`)));
+  if (left.length > 0 || !missing.includes(rootId)) return left;
+  // 名指す子孫が無くなっても、根自身の commit が残っていれば根を名指す
+  const held = [lastPushedHead(db, rootId)!, protectedBranchRef(workspace), ...descendants.map((id) => `refs/heads/${taskBranch(id)}`)];
+  return Number(git(workspace.path, "rev-list", "--count", "--no-merges", `refs/heads/${taskBranch(rootId)}`, "--not", ...held)) > 0 ? [rootId] : [];
+}
+
 /** 閉じた PR の根に残った仕事(ADR 0555 決定1): 未決着の task と、PR に入っていない完了済みの内容を持つ task(null は読めなかった)。 */
 type WorkLeft = { unsettled: TitledTask[]; undelivered: TitledTask[] | null };
 
 /** ADR 0555 決定1: 閉じたと記録した PR の根 `rootId` に残った仕事 —— question を立てる・閉じる・立て直すのが読む1つの判定(走査は、開いた question を通して読む)。
  *  昇格を断念した時のままの内容は、届けないと人間が決めた記録があるので数えない(同決定、ADR 0225)。`landed` は、根のブランチの内容が別の経路で全部保護ブランチに届いていること —— 根はもう子を塞がず、残りは自分で根になって着地する(ADR 0250 決定1)。 */
 function workLeftUnderClosedPr(db: Db, workspace: WorkspaceConfig, rootId: string): WorkLeft | "landed" {
-  const unsettled = unsettledUnderClosedPr(db, rootId);
+  const unsettled = unsettledUnderClosedPr(db, rootId, exactProtectedBranchRef(workspace));
   const abandoned = declineInForce(db, rootId, "pr_promotion_retry");
   const read = tryRead("contentLeftBehind", () => {
     const missing = contentMissingFromPr(db, workspace, rootId);
-    return taskHasContentToLand(workspace, rootId) ? missing : "landed";
+    return taskHasContentToLand(workspace, rootId) ? undeliveredUnder(db, workspace, rootId, missing) : "landed";
   });
   if (!read.ok) {
     console.error(`[landing] could not read what is left under closed root ${rootId}:`, read.reason);
@@ -276,9 +293,7 @@ function workLeftUnderClosedPr(db: Db, workspace: WorkspaceConfig, rootId: strin
   }
   if (read.value === "landed") return "landed";
   if (abandoned && !declinedContentChanged(() => workspace, getTask(db, rootId)!, abandoned.payload)) return { unsettled, undelivered: [] };
-  // 根のブランチは子孫の内容も持つので、子孫があれば子孫を名指す(`outsidePushOf` と同じ)
-  const descendants = read.value.filter((id) => id !== rootId);
-  return { unsettled, undelivered: (descendants.length > 0 ? descendants : read.value).map((id) => getTask(db, id)!) };
+  return { unsettled, undelivered: read.value.map((id) => getTask(db, id)!) };
 }
 
 /** 閉じた PR の question の本文: 何が残っているかと、続ける道。`unreachable` は、記録の repo が今の宣言と食い違って盤面がその PR を読めない理由。 */
@@ -1077,8 +1092,8 @@ export function landingState(db: Db, task: Pick<Task, "id" | "type" | "workspace
 }
 
 /** ADR 0546 決定7: done の task の成果を運ぶ根 —— 自分と祖先のうち PR かローカルの merge question を持つ最も近い task(無人 merge の行は PR の根だけが
- *  持つ)、無ければ木のいちばん上。着地しないか、もう着地を待たなければ undefined: cancel された work が途中にある(ADR 0271 決定1)、根の PR が決着したか
- *  着地が終わった、自分も根も着地の対象でない(ブランチの無い人間の work)。記録だけを読み、git の系譜は解かない。 */
+ *  持つ)、無ければ木のいちばん上。着地しないか、もう着地を待たなければ undefined: cancel された work が途中にある(ADR 0271 決定1)、根の着地が終わった、
+ *  根の PR が決着した(閉じた PR に残った仕事を問う question が開いている間は根を返す、ADR 0555 帰結)、自分も根も着地の対象でない(ブランチの無い人間の work)。記録だけを読み、git の系譜は解かない。 */
 export function awaitedCarrier(db: Db, task: Task): Task | undefined {
   if (landingEnded(db, task.id)) return undefined;
   const asked = db.prepare("SELECT 1 FROM tasks WHERE question_pending_local_merge_task_id = ?");
@@ -1108,7 +1123,8 @@ function contentLandedAt(db: Db, rootId: string): number | undefined {
 }
 
 /** ADR 0552 決定3: done の task の成果が、まだこれから着地するか —— 運ぶ根が着地を待つか(`awaitedCarrier`)、最も近い着地した祖先に間に合わず、自分で根に
- *  なって運ぶ(ADR 0500 決定3)。根と一緒に着地したもの、帰り先の無いもの、閉じた PR の根か人間が打ち切った根の下のものは、もう着地しない。
+ *  なって運ぶ(ADR 0500 決定3)。根と一緒に着地したもの、帰り先の無いもの、人間が打ち切った根の下のものは、もう着地しない。閉じた PR の根の下のものは、残った仕事を問う
+ *  question が開いている間だけ、まだ着地しうる(ADR 0555 帰結)。
  *  shortcut: 記録だけを読むので、閉じた根の内容が別の経路で保護ブランチに届いた後の子孫(ADR 0250 決定1)は、自分の PR を持つまで「着地しない」と読む。 */
 export function stillToLand(db: Db, task: Task): boolean {
   if (awaitedCarrier(db, task)) return true;

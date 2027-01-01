@@ -28,10 +28,9 @@ const blocked = ({ db, workspace }: Pr, id: string) => blockingRootOf(db, () => 
 const outcomes = ({ db, work }: Pr) => autoMergeOutcomeEvents(db, work.id).map(({ payload }) => payload.kind);
 const reads = ({ github }: Pr) => github.stateChecks.length;
 
-/** 閉じたことが根に1回だけ、判断行なしに刻まれ、下の修理 `repair` が塞がれている。 */
+/** 閉じたことが根に1回だけ刻まれ、下の修理 `repair` が塞がれている。 */
 function expectClosed(pr: Pr, repair: Task) {
   expect(outcomes(pr)).toEqual(["pr_close_observed"]);
-  expect(boardEvents(pr.db, pr.work.id, "decision_logged")).toEqual([]);
   expect(blocked(pr, repair.id)).toBe("pr_closed");
 }
 

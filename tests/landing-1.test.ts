@@ -1935,7 +1935,7 @@ it("PR が開いている根の下で完了し、根のブランチへ帰る子�
   expect(github.requests.map(({ branch }) => branch)).toEqual([`task/${root.id}`]);
 });
 
-// ADR 0250 決定1 / ADR 0229 決定3: 閉じた根への修理は閉じる判断の内側で、問い返さない
+// ADR 0250 決定1 / ADR 0555 決定1: 閉じた後に出来上がったものは、閉じた時の判断に含まれていないので、question で問う
 it("閉じた PR の根の内容が保護ブランチに無いまま、根のブランチへ帰って完了した子孫は撃たれず、根にも push せず、残った内容を問う question だけが開く", async () => {
   const { workspace, db, clock, github, landing, root } = await rootWithOpenedPr("landing-carried-closed-back");
   github.scriptClosedOutside(1);
