@@ -602,6 +602,22 @@ function initializeDb(db: Db): void {
       language TEXT NOT NULL DEFAULT 'Japanese'
     );
 
+    -- what the texts of a conversation are made with (ADR 0552 決定5): JSON null is "do not make them". No row means never configured —
+    -- conversation-text-setting.ts falls back to the seed.
+    CREATE TABLE IF NOT EXISTS conversation_text_setting (
+      id      INTEGER PRIMARY KEY CHECK (id = 1),
+      setting TEXT NOT NULL
+    );
+
+    -- the text a human reads in place of one prose field of a worker's record (ADR 0552 決定4): keyed by the record, because the same words read
+    -- differently after different ones. Written once, all of a session's in one transaction, and never changed.
+    CREATE TABLE IF NOT EXISTS conversation_texts (
+      event_id INTEGER NOT NULL REFERENCES events(id),
+      field    TEXT NOT NULL,
+      text     TEXT NOT NULL,
+      PRIMARY KEY (event_id, field)
+    );
+
     -- display-time translation cache (issue #47 / ADR 0015): keyed by a hash
     -- of the source fragment (not an event id) so every translation target —
     -- question purpose/item, memory entry, the wording a human types — shares one
@@ -623,7 +639,7 @@ function initializeDb(db: Db): void {
     -- concrete id that answered; a null effort is "none", a null cost is
     -- "not measurable" (Codex on ChatGPT auth returns none), never 0.
     CREATE TABLE IF NOT EXISTS board_calls (
-      use                   TEXT NOT NULL CHECK (use IN ('translation', 'task_draft', 'child_draft', 'completion_draft',
+      use                   TEXT NOT NULL CHECK (use IN ('translation', 'conversation_text', 'task_draft', 'child_draft', 'completion_draft',
                               'issue_inspection', 'allocation_review', 'attribution', 'behavior_draft',
                               'cli_auth_probe', 'model_probe', 'nested_discovery_probe')),
       provider              TEXT NOT NULL CHECK (provider IN ('anthropic', 'openai', 'moonshot')),

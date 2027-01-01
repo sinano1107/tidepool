@@ -246,6 +246,8 @@ spend_down() {
 configure_board() {
   # English means no display-time translation, whose Board calls would spend the budget being measured (#224)
   api POST /settings/display-language -d '{"language":"English"}' > /dev/null
+  # A conversation's text is written on an English board too (ADR 0552 決定5)
+  api POST /settings/conversation-text -d '{"setting":null}' > /dev/null
   local row
   while read -r row; do
     [[ -n "$row" ]] && api POST /settings/execution -d "{\"setting\":\"row\",\"row\":$row}" > /dev/null

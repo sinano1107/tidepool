@@ -21,6 +21,8 @@ import type { Clock } from "../src/clock.js";
 import type { CodexAppServerProbeResult } from "../src/codex-app-server.js";
 import { CODEX_CLI_VERSION, CODEX_FEATURE_SNAPSHOT, CODEX_PROMPT_MARKER, createCodexCapabilityCheck } from "../src/codex-worker.js";
 import type { HumanTaskLogInput } from "../src/completion-records.js";
+import type { ConversationTextSetting } from "../src/conversation-text-setting.js";
+import type { ConversationTextClient, ConversationTextInput } from "../src/conversation-texts.js";
 import type { Db } from "../src/db.js";
 import type {
   ChildDraftContext,
@@ -1755,6 +1757,22 @@ export class FakeDraftClient implements DraftClient {
 
   scriptCompletionFailure(err: Error): void {
     this.completionFailure = err;
+  }
+}
+
+/** Scripted stand-in at the ConversationTextClient seam (ADR 0552 決定4): records every call and answers each item with `[said] <text>` after
+ *  `pending`, or fails with `failure`. */
+export class FakeConversationTextClient implements ConversationTextClient {
+  readonly calls: Array<ConversationTextInput & { language: string; setting: ConversationTextSetting }> = [];
+  failure: Error | null = null;
+  pending: Promise<void> = Promise.resolve();
+  say = (text: string) => `[said] ${text}`;
+
+  async write(input: ConversationTextInput, language: string, setting: ConversationTextSetting): Promise<BoardCallAnswer<string[]>> {
+    this.calls.push({ ...input, language, setting });
+    await this.pending;
+    if (this.failure) throw this.failure;
+    return { output: input.items.map(({ text }) => this.say(text)), usage: BOARD_CALL_USAGE, setting, model_swaps: [], refusals: [] };
   }
 }
 

@@ -3,6 +3,7 @@ import type { BeyondBranchItem, BoardRef } from "./beyond-branch.js";
 import type { BoardRevision } from "./board-revision.js";
 import type { Cause } from "./cause.js";
 import type { TreeContextField } from "./completion-records.js";
+import type { ConversationTextSetting } from "./conversation-text-setting.js";
 import type { Db } from "./db.js";
 import type { ExecutionSetting, ExecutionSettingRow, ExecutionSettingsChange, routingPinChanges } from "./execution-setting.js";
 import type { ProtectedBranchWaitReason } from "./github.js";
@@ -900,6 +901,8 @@ export type EventPayload =
   | ({ kind: "human_share_changed" } & HumanShare)
   | ({ kind: "quiet_hours_changed" } & QuietHoursConfig)
   | { kind: "display_language_changed"; language: string }
+  // ADR 0552 決定5: null は「作らない」。その間に終わった session の文を後から作らないことは、この記録から決める(`conversationTextsOffAt`)
+  | { kind: "conversation_text_setting_changed"; setting: ConversationTextSetting | null }
   // ADR 0550 決定2: Spend-down の行を書き換えた4つの出来事 —— 有効化(押し直しも)・窓への結び付け・解除・失効。resets_at は結んだ窓の reset で、
   // 未確定なら null。observed_resets_at は、結んだ窓と違うと分かった窓の reset。bound と expired の event の時刻は、盤面が観測で気づいた時刻である ——
   // 線が戻った時刻ではない(それは expired の resets_at)。使用量は候補があるときしか読まないので、何時間もずれうる
@@ -1172,6 +1175,7 @@ const BOARD_SCOPED_KINDS = [
   "human_share_changed",
   "quiet_hours_changed",
   "display_language_changed",
+  "conversation_text_setting_changed",
   "spend_down_changed",
   "response_truncated",
   "baseline_restored",

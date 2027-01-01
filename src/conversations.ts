@@ -1,9 +1,12 @@
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import { allowlistRefusalSummary } from "./allowlist-refusals.js";
 import type { InstructionFilesReverted } from "./completion-records.js";
+import { conversationBlocks, messageEntries, type ProseKind, withProse } from "./conversation-messages.js";
 import { conversationRoots } from "./conversation-roots.js";
+import { conversationTextsOffAt, getConversationTextSetting } from "./conversation-text-setting.js";
 import type { Db } from "./db.js";
 import { type EventKind, type EventOrigin, type EventRow, type EventRowOf, getEvent, hideCheckoutLocationsIn, isObjectableEntry, isSpawn, isWorkerEvent, latestEventOfTask, listEvents, OBJECTABLE_KINDS, type ObjectableEntry, passedCompletionId, SESSION_WINDOW_KINDS, sessionSpawnOf, sessionWindow, taskLogEntries } from "./events.js";
+import { type Omissions, undeclaredFields } from "./human-reads.js";
 import { settledByObservation, stillToLand } from "./landing.js";
 import { episodeActionCount, episodeActionsAndNotes, projectionPending } from "./precedent.js";
 import { type CompletionRecord, type DecisionRecord, type FactRecord, type FindingRecord, objectionItemName } from "./task-log.js";
@@ -11,7 +14,7 @@ import { logRow, sessionNoteRows } from "./task-log-rows.js";
 import { isSettled } from "./task-status.js";
 import { type CommitSubjects, carriesOwnWork, getTask, isLandingQuestion, latestPosedProbe, prTitleOf, type QuestionItem, revertedAfter, type SessionCutBy, sessionCutShort, type Task } from "./tasks.js";
 import { type EntryAnnotations, entryAnnotator, unhandedObjections } from "./triage.js";
-import type { AllowlistRefusalSummary, ConversationNote, ConversationSession, ConversationStep, ObjectionStatus, SettledMark } from "./wire-contract.js";
+import type { AllowlistRefusalSummary, ConversationNote, ConversationSession, ConversationStep, ConversationTexts, ObjectionStatus, SettledMark } from "./wire-contract.js";
 import { buildWorkspaceResolver, commitSubjects, type WorkspaceConfig } from "./workspace.js";
 
 /** 会話の読みが使う依存。`workspace` と `resolveWorkspace` は commit の題を読む場所の解決。 */
@@ -365,8 +368,69 @@ export const noConversation = (taskId: string): string => `no conversation holds
 /** 会話に居ない session の id を渡されたときに、2つの口が断る文。 */
 export const noConversationSession = (taskId: string, session: number | string): string => `no session ${session} in the conversation that holds task ${taskId}`;
 
-/** 1つの会話の中身を書かれた順に(ADR 0552 決定1・9・12)。`taskId` は会話に居るどの task でもよい。どの会話にも居なければ undefined。同期で、何も書かない。 */
-export function readConversation(deps: ConversationReadDeps, taskId: string) {
+/** その task たちの記録から作った文。 */
+function madeTexts(db: Db, taskIds: readonly string[]): ConversationTexts {
+  const rows = db
+    .prepare("SELECT event_id, field, text FROM conversation_texts JOIN events ON events.id = event_id WHERE task_id IN (SELECT value FROM json_each(?))")
+    .all(JSON.stringify(taskIds)) as Array<{ event_id: number; field: string; text: string }>;
+  const texts: ConversationTexts = {};
+  for (const { event_id, field, text } of rows) (texts[event_id] ??= {})[field] = text;
+  return texts;
+}
+
+/** 会話に出る session 1つの、worker が書いた文。 */
+export interface SpokenSession {
+  id: number;
+  /** 画面で読まれる順に、畳む分を後ろに。`event_id` は記録の id。 */
+  prose: Array<{ event_id: number; field: string; kind: ProseKind; text: string }>;
+  /** 作った文を `prose` の順に。まだ作っていなければ空。 */
+  texts: string[];
+  /** 文を作る相手か: 終わっていて、文がまだ無い。「作らない」の間に終わった session は、設定を戻しても作らない(ADR 0552 決定5)。 */
+  to_make: boolean;
+}
+
+/** 会話に出る session を、会話の並びで。人間と盤面が書いた文は入らない(ADR 0552 帰結・決定12)。 */
+function spokenSessions(db: Db, conversation: Parameters<typeof conversationBlocks>[0], notes: readonly ConversationNote[], texts: ConversationTexts, events: readonly EventRow[]): SpokenSession[] {
+  const byWorker = new Set(events.filter(isWorkerEvent).map(({ id }) => id));
+  const proseOf = (entry: Parameters<typeof withProse>[0]) => {
+    const prose: SpokenSession["prose"] = [];
+    if (byWorker.has(entry.id)) withProse(entry, (field, kind, text) => (prose.push({ event_id: entry.id, field, kind, text }), text));
+    return prose;
+  };
+  const said = new Map<number, { shown: SpokenSession["prose"]; folded: SpokenSession["prose"] }>();
+  for (const { session, fold, messages } of conversationBlocks(conversation)) {
+    if (!session) continue;
+    const { shown, folded } = said.get(session.id) ?? said.set(session.id, { shown: [], folded: [] }).get(session.id)!;
+    shown.push(...messages.flatMap(messageEntries).flatMap(proseOf));
+    folded.push(...(fold?.facts ?? []).flatMap(proseOf));
+  }
+  const exits = new Map(events.flatMap(({ id, payload }) => (payload.kind === "worker_exited" ? [[payload.worker_spawned_event_id, id] as const] : [])));
+  const offAt = conversationTextsOffAt(db);
+  return [...said].map(([id, { shown, folded }]) => {
+    const prose = [...shown, ...folded, ...notes.flatMap((note) => (note.worker_spawned_event_id === id ? [{ event_id: note.id, field: "note", kind: "note" as const, text: note.note }] : []))];
+    const made = prose.flatMap(({ event_id, field }) => texts[event_id]?.[field] ?? []);
+    const exited = exits.get(id);
+    // 1つの session の文は1つの transaction で書くので、1つあれば作り終えている
+    return { id, prose, texts: made, to_make: prose.length > 0 && made.length === 0 && exited !== undefined && !offAt(exited) };
+  });
+}
+
+/** 1つの会話の中身を書かれた順に(ADR 0552 決定1・9・12)。`taskId` は会話に居るどの task でもよい。どの会話にも居なければ undefined。同期で、何も書かない。`omitted` は
+ *  口が返さない欄の宣言(ADR 0525 決定1)。 */
+export function readConversation<Omitted extends "texts" | "missing_texts" = never>(deps: ConversationReadDeps, taskId: string, omitted = {} as Omissions<Omitted>) {
+  const whole = wholeConversation(deps, taskId, commitSubjects(deps.db, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)));
+  return whole && {
+    ...whole.conversation,
+    ...undeclaredFields({ texts: whole.texts, missing_texts: () => getConversationTextSetting(deps.db) !== null && whole.spoken().some(({ to_make }) => to_make) }, omitted),
+  };
+}
+
+/** `taskId` の会話に出る session と、その文。文を作る側の読み(src/conversation-texts.ts)。 */
+export const readSpokenSessions = (deps: ConversationReadDeps, taskId: string): SpokenSession[] | undefined =>
+  // commit の題は文にしないので、git を読まない
+  wholeConversation(deps, taskId, () => null)?.spoken();
+
+function wholeConversation(deps: ConversationReadDeps, taskId: string, subjects: CommitSubjects) {
   const { db } = deps;
   const board = readBoardConversations(db);
   const { roots } = board;
@@ -375,7 +439,6 @@ export function readConversation(deps: ConversationReadDeps, taskId: string) {
   const tasks = board.tasksOf.get(rootId)!.map((id) => getTask(db, id)!);
   const root = tasks.find(({ id }) => id === rootId)!;
   const unread = new Set(board.unreadOf.get(rootId)?.map(({ id }) => id));
-  const subjects = commitSubjects(db, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
   // ADR 0268 決定1: 受験者の行は出さない
   const logs = tasks.filter(({ interview_target_id }) => interview_target_id === null).map((task) => ({ task, events: listEvents(db, task.id) }));
   const all = logs.flatMap(({ events }) => events);
@@ -385,7 +448,10 @@ export function readConversation(deps: ConversationReadDeps, taskId: string) {
   const noteOf = new Map(sessions.flatMap(({ notes }) => notes.map((note) => [note.id, note])));
   const placed = db.prepare("SELECT id, origin_task_id FROM tasks WHERE origin_task_id IS NOT NULL ORDER BY rowid").all() as Array<{ id: string; origin_task_id: string }>;
   const nameOf = (id: string) => titleOf(db, getTask(db, id)!);
-  return hideCheckoutLocationsIn(db, tasks.map(({ id }) => id), {
+  const taskIds = tasks.map(({ id }) => id);
+  // ADR 0485 決定3: model に渡す文も、model が返した文も、在り処を伏せたものだけ
+  const hidden = <T>(value: T): T => hideCheckoutLocationsIn(db, taskIds, value);
+  const conversation = hidden({
     ...summaryOf(deps, rootId, tasks, board),
     // ADR 0552 決定1: 別の workspace に置かれた根は別の会話で、置いた側と置かれた側が互いを名指す
     origin: root.origin_task_id === null ? null : { conversation_id: roots.get(root.origin_task_id)!, task_id: root.origin_task_id, title: nameOf(root.origin_task_id) },
@@ -396,6 +462,8 @@ export function readConversation(deps: ConversationReadDeps, taskId: string) {
     sessions: sessions.map(({ session }) => session),
     entries: logs.flatMap(({ task, events }) => taskEntries(db, task, events, annotate, subjects, progressOf, unread, noteOf)).sort((a, b) => a.id - b.id),
   });
+  const texts = () => hidden(madeTexts(db, taskIds));
+  return { conversation, texts, spoken: () => spokenSessions(db, conversation, hidden([...noteOf.values()]), texts(), all) };
 }
 
 /** 会話の session 1つの経緯(ADR 0552 決定7): `readConversation` の `sessions` の1つと、そのメモと操作を起きた順に。`taskId` の会話に居る session でなければ undefined。

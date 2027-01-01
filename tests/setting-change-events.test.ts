@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { setConversationTextSetting } from "../src/conversation-text-setting.js";
 import { type Db, openDb } from "../src/db.js";
 import { setDisplayLanguage } from "../src/display-language.js";
 import { type EventKind, isDecisionLogEntry, listEventsOfKinds } from "../src/events.js";
@@ -18,6 +19,7 @@ const KINDS = [
   "human_share_changed",
   "quiet_hours_changed",
   "display_language_changed",
+  "conversation_text_setting_changed",
   "memory_settings_changed",
   "meta_review_settings_changed",
 ] as const satisfies readonly EventKind[];
@@ -48,6 +50,7 @@ it.each<[string, (db: Db) => void, object]>([
     { kind: "quiet_hours_changed", start: "23:00", end: "07:00", tz: "America/New_York" },
   ],
   ["表示言語", (db) => setDisplayLanguage(db, "English", "webui", at), { kind: "display_language_changed", language: "English" }],
+  ["会話の文を作る設定", (db) => setConversationTextSetting(db, null, "webui", at), { kind: "conversation_text_setting_changed", setting: null }],
 ])("%sを変えると、変更後の値を持つ盤面スコープの event が人間名義で1件残り、同じ値をもう一度書いても増えない(ADR 0550 決定1)", (_, change, payload) => {
   const db = openDb(":memory:");
   change(db);
@@ -62,6 +65,7 @@ it.each<[string, (db: Db) => void]>([
   ["Quiet hours", (db) => setQuietHours(db, { start: "23:00", end: "07:00" }, "webui", at)],
   ["タイムゾーン", (db) => setBoardTimezone(db, "Asia/Tokyo", "webui", at)],
   ["表示言語", (db) => setDisplayLanguage(db, "Japanese", "webui", at)],
+  ["会話の文を作る設定", (db) => setConversationTextSetting(db, { provider: "anthropic", model: "sonnet", effort: "low" }, "webui", at)],
   ["記憶の設定", (db) => changeMemorySettings(db, { injection_token_cap: 2000 }, "webui", at)],
   ["meta-review の設定", (db) => changeMetaReviewSettings(db, { period_days: 7 }, "mcp", at)],
 ])("%sに既定と同じ値を保存しても、実効値は変わらないので event は残らない", (_, save) => {

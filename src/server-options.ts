@@ -25,6 +25,7 @@ import {
   createMoonshotCliAuthCheck,
   createMoonshotModelProbe,
 } from "./claude-cli-auth.js";
+import { ClaudeConversationTextClient } from "./claude-conversation-text-client.js";
 import { ClaudeDraftClient } from "./claude-draft-client.js";
 import { claudeNestedDiscoveryProbeThrough } from "./claude-nested-discovery-probe.js";
 import {
@@ -792,6 +793,8 @@ function boardCallers(board: BoardComposition, call: BoardCall, db: Db): BoardCa
   return {
     draftClient: draftClientFactory(board, call, db),
     translationClient: board.translationClient(call),
+    // ADR 0552 決定5: 会話の文。registry にも GLOSSARY.md にも依らず `claude` CLI だけで組める
+    conversationTextClient: new ClaudeConversationTextClient({ exec: execThrough(call, "conversation text") }),
     // ADR 0111 決定4: 配分評価の Board call。registry にも GLOSSARY.md にも依らず
     // `claude` CLI だけで組めるので、翻訳と同じく常に配線する
     allocationClient: new ClaudeAllocationClient({ exec: execThrough(call, "allocation review") }),

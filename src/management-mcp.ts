@@ -419,7 +419,8 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
           const { steps, ...envelope } = session;
           return packItems(read, "steps", steps, envelope, { keyOf: (step) => (step.kind === "note" ? `note ${step.id}` : `operation ${step.index}`) });
         }
-        const conversation = readConversation(deps, root_task_id);
+        // what an agent reads is the records themselves, in English (ADR 0015)
+        const conversation = readConversation(deps, root_task_id, { texts: { kind: "decided", adr: "0552 決定11" }, missing_texts: { kind: "decided", adr: "0552 決定11" } });
         if (!conversation) throw new DomainError(noConversation(root_task_id));
         const { entries, ...envelope } = conversation;
         return packItems(read, "entries", entries, envelope);
