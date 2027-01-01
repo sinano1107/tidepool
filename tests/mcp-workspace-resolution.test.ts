@@ -10,7 +10,7 @@ import { createMcpRouter } from "../src/mcp.js";
 import { Slot } from "../src/slot.js";
 import { getTask, pickupTask, registerTask } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
-import { FakeClock, fakeContainers } from "./fakes.js";
+import { FakeClock, fakeBoardSandboxes, fakeContainers } from "./fakes.js";
 import { commitWork, defaultingTo, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, sessionId, WORK_COMPLETION } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -37,7 +37,7 @@ async function connectedWork(sandbox: WorkspaceConfig, prod: WorkspaceConfig) {
   const app = express();
   app.use(
     "/mcp",
-    createMcpRouter({ defaultAgentName: "tako", db, slot, clock, containers, workspace: sandbox, resolveWorkspace: defaultingTo(sandbox, prod), pollNow: () => {} }),
+    createMcpRouter({ defaultAgentName: "tako", db, slot, clock, containers, boardSandboxes: fakeBoardSandboxes(containers, clock), workspace: sandbox, resolveWorkspace: defaultingTo(sandbox, prod), pollNow: () => {} }),
   );
   const listener = await new Promise<import("node:http").Server>((resolve) => {
     const l = app.listen(0, "127.0.0.1", () => resolve(l));

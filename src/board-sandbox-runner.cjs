@@ -1,0 +1,74 @@
+// The one long-lived process inside the board sandbox (ADR 0556 決定1): it starts the worker's programs and keeps them and their output. The
+// sandbox cannot read the board's checkout, so this text is handed to `node -e`. It takes one JSON request a line on stdin and answers each with
+// one JSON line on stdout. The board treats the answers as untrusted: a program in here can write to this stdout too.
+const { spawn } = require("node:child_process");
+const { createInterface } = require("node:readline");
+
+/** How many characters of a program's output are kept, counted from its end. */
+const KEPT_OUTPUT = 200_000;
+/** How much of it one answer carries. More than a verb's response takes. */
+const PIECE = 40_000;
+/** How long a program may take to end after SIGTERM. */
+const STOP_GRACE_MS = 5_000;
+
+const programs = new Map();
+const say = (answer) => process.stdout.write(`${JSON.stringify(answer)}\n`);
+const splitsPair = (code) => code >= 0xdc00 && code <= 0xdfff;
+
+function keep(program, text) {
+  program.output += text;
+  if (program.output.length <= 2 * KEPT_OUTPUT) return;
+  let drop = program.output.length - KEPT_OUTPUT;
+  if (splitsPair(program.output.charCodeAt(drop))) drop++;
+  program.output = program.output.slice(drop);
+  program.dropped += drop;
+}
+
+function signalGroup({ child }, signal) {
+  try {
+    process.kill(-child.pid, signal);
+  } catch (err) {
+    if (err.code !== "ESRCH") throw err; // the whole group has ended
+  }
+}
+
+const requests = {
+  start: ({ program: id, command }) =>
+    new Promise((resolve, reject) => {
+      const child = spawn("/bin/bash", ["-c", command], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+      const program = { child, output: "", dropped: 0, exit: null };
+      for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (text) => keep(program, text));
+      // "exit", not "close": a child the program leaves behind may hold the pipes open
+      program.ended = new Promise((end) => child.on("exit", (code, signal) => end((program.exit = { code, signal }))));
+      child.on("spawn", () => resolve(void programs.set(id, program)));
+      child.on("error", reject);
+    }),
+  output: ({ program: id, from }) => {
+    const { output, dropped, exit } = programs.get(id);
+    const start = Math.min(Math.max(from - dropped, 0), output.length);
+    let end = Math.min(start + PIECE, output.length);
+    if (splitsPair(output.charCodeAt(end))) end--;
+    return { text: output.slice(start, end), from: dropped + start, end: dropped + output.length, exit };
+  },
+  stop: async ({ program: id }) => {
+    const program = programs.get(id);
+    if (!program.exit) {
+      signalGroup(program, "SIGTERM");
+      await Promise.race([program.ended, new Promise((resolve) => setTimeout(resolve, STOP_GRACE_MS))]);
+    }
+    signalGroup(program, "SIGKILL"); // what ignored SIGTERM, and what the program left in its group
+    return program.ended;
+  },
+};
+
+createInterface({ input: process.stdin })
+  .on("line", async (line) => {
+    const { id, op, ...request } = JSON.parse(line);
+    try {
+      say({ id, answer: (await requests[op](request)) ?? null });
+    } catch (err) {
+      say({ id, error: err.message });
+    }
+  })
+  .on("close", () => process.exit());
+say({ ready: true });

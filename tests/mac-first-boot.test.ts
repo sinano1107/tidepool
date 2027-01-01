@@ -77,6 +77,12 @@ describe("Lima テンプレート", () => {
     }
   });
 
+  // ADR 0556 決定4: 盤面の sandbox が要る道具の一覧は checkout の script が持つ —— 既存の VM は更新の一行が同じ script を撃つ(scripts/vm-update.test.sh)
+  it("checkout を作った後、起動のたびに盤面の sandbox が要る道具を入れる", () => {
+    const user = (template.provision ?? []).find((entry) => entry.mode === "user")?.script ?? "";
+    expect(user.indexOf('\nsudo "$HOME/tidepool/scripts/install-sandbox-tools.sh"\n')).toBeGreaterThan(user.indexOf("git clone"));
+  });
+
   // ADR 0520 決定2: npm と依存の install script は `#!/usr/bin/env node` で node を PATH から引く
   it("初回の npm ci を盤面の node で走らせる", () => {
     const user = (template.provision ?? []).find((entry) => entry.mode === "user")?.script ?? "";

@@ -1,0 +1,308 @@
+import { existsSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import type { AgentView } from "../src/agent-create.js";
+import { appendEvent } from "../src/events.js";
+import { getTask, type Task } from "../src/tasks.js";
+import type { WorkspaceConfig } from "../src/workspace.js";
+import { CLAUDE_BASELINE, claudeCommand } from "./container-listings.js";
+import type { FakeBoardSandbox } from "./fakes.js";
+import { api, bootTidepool, callAsTask, checkoutOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeWorkspace, mcpClient, queueWork, RESPONSE_BUDGET_BYTES, rawMcpClient, sessionId, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+
+// 盤面の sandbox(ADR 0556、spec #5841)の盤面境界: 許可に応じた面、いつ作りいつ消すか、1呼び出し1行の記録。sandbox の口は偽物で、本物の隔離と
+// 回収は scripts/board-sandbox-conformance.ts が実機で言う。役ごとの面は board-sandbox-domain.test.ts。
+vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
+
+let t: Tidepool;
+afterEach(() => t?.stop());
+
+const MIN = 60 * 1000;
+const PROGRAM_VERBS = ["program_start", "program_output", "program_stop"];
+
+async function boot({ permitted = true, allowed_domains }: { permitted?: boolean } & Pick<WorkspaceConfig, "allowed_domains"> = {}) {
+  const workspace = { ...(await makeWorkspace("sandbox")), ...(allowed_domains && { allowed_domains }) };
+  t = await bootTidepool({
+    workspace,
+    watchdog: { timeLimits: { work: 90 * MIN }, grace: MIN, reclaimTimeout: 5 * MIN },
+    agentAdmin: { list: () => [{ name: "fake-worker", ...(permitted && { boardSandbox: true }) } as AgentView] },
+  });
+}
+
+async function pickUp(title = "build the page"): Promise<Task> {
+  const task = queueWork(t, title);
+  await t.clock.advance(HOUR);
+  expect(t.worker.started.map(({ id }) => id)).toContain(task.id);
+  return task;
+}
+
+const call = (task: Task, verb: string, args: Record<string, unknown> = {}): Promise<any> => callAsTask(t, task.id, verb, args);
+const text = (result: any): string => result.content[0].text;
+/** verb の応答。拒まれていれば落ちる。 */
+async function ok(task: Task, verb: string, args: Record<string, unknown> = {}): Promise<any> {
+  const result = await call(task, verb, args);
+  expect(result.isError, text(result)).not.toBe(true);
+  return JSON.parse(text(result));
+}
+const start = async (task: Task, command = "npm run dev"): Promise<number> => (await ok(task, "program_start", { command })).program_id;
+const made = (): FakeBoardSandbox[] => t.boardSandboxes.made;
+const statusOf = async (task: Task) => (await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status;
+const calls = async (task: Task) => (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/board-sandbox-calls`)).json;
+/** 時計を進める前に、走り出した呼び出しが盤面に届くのを待つ。 */
+const reached = (check: () => void) => vi.waitFor(check);
+
+async function toolNames(task: Task): Promise<string[]> {
+  const client = await mcpClient(t.mcpBaseUrl, task.id);
+  try {
+    return (await client.listTools()).tools.map(({ name }) => name);
+  } finally {
+    await client.close();
+  }
+}
+
+it("agent 定義の許可が無ければ program_* は面に出ず、呼んでも何も作らずに拒まれ、その呼び出しも記録に残る", async () => {
+  await boot({ permitted: false });
+  const task = await pickUp();
+
+  expect((await toolNames(task)).filter((name) => name.startsWith("program_"))).toEqual([]);
+  const refused = await call(task, "program_start", { command: "true" });
+
+  expect(text(refused)).toBe("program_start is not available in this session");
+  expect(made()).toEqual([]);
+  expect(await calls(task)).toMatchObject([{ verb: "program_start", outcome: "refused", detail: "program_start is not available in this session" }]);
+});
+
+it("許可があれば program_* が面に出て、盤面の sandbox は最初の呼び出しまで作られず、重なった最初の呼び出しも1つにまとまる", async () => {
+  await boot({ allowed_domains: ["example.com"] });
+  const task = await pickUp();
+  expect((await toolNames(task)).filter((name) => name.startsWith("program_"))).toEqual(PROGRAM_VERBS);
+  await ok(task, "get_current_task");
+  expect(made()).toEqual([]);
+
+  const ids = await Promise.all([start(task, "npm run dev"), start(task, "npm run api")]);
+
+  expect(made()).toHaveLength(1);
+  expect([...made()[0]!.running]).toEqual(expect.arrayContaining([[ids[0], "npm run dev"], [ids[1], "npm run api"]]));
+  expect(new Set(ids).size).toBe(2);
+  const { spec } = made()[0]!;
+  expect(spec).toMatchObject({ checkout: realpathSync(checkoutOf(t.db, task.id)), allowedDomains: ["example.com"] });
+  // 起動時の復旧が task の接頭辞で掃く場所(ADR 0315 決定5)
+  expect(spec.temp.startsWith(join(realpathSync(t.areaPath), `${task.id}-`))).toBe(true);
+});
+
+it("起こしたプログラムは次の呼び出しでも動いていて、続きの出力を next で読め、止めると終わり方が返る", async () => {
+  await boot();
+  const task = await pickUp();
+  const program_id = await start(task);
+  const { scripted } = made()[0]!;
+  const long = "ログ".repeat(RESPONSE_BUDGET_BYTES);
+  scripted.set(program_id, { output: long });
+
+  let read = await ok(task, "program_output", { program_id });
+  expect(read).toMatchObject({ program_id, running: true, remaining: long.length - read.output.length });
+  let output = read.output;
+  while (read.remaining) {
+    read = await ok(task, "program_output", { next: read.next });
+    output += read.output;
+  }
+  expect(output).toBe(long);
+  scripted.set(program_id, { output: `${long}listening\n`, exit: { code: 1, signal: null } });
+  expect(await ok(task, "program_output", { next: read.next })).toEqual({ program_id, running: false, exit_code: 1, signal: null, output: "listening\n" });
+
+  expect(await ok(task, "program_stop", { program_id })).toEqual({ program_id, running: false, exit_code: null, signal: "SIGTERM" });
+  expect(made()).toHaveLength(1);
+  expect(text(await call(task, "program_stop", { program_id: 9 }))).toBe("no program in this session has the program_id 9");
+});
+
+it("盤面の sandbox が落ちた後の呼び出しは作り直し、前の sandbox のプログラムは終わった理由とともに無いと言う", async () => {
+  await boot();
+  const task = await pickUp();
+  const before = await start(task);
+  made()[0]!.end("its process exited with SIGKILL");
+  await reached(() => expect(made()[0]!.removed).toBe(true));
+
+  expect(text(await call(task, "program_output", { program_id: before }))).toContain(`program ${before} no longer exists: the board sandbox it ran in has ended (its process exited with SIGKILL)`);
+  const after = await start(task);
+
+  expect(after).not.toBe(before);
+  expect(made()).toHaveLength(2);
+  expect(made()[1]!.spec.temp).not.toBe(made()[0]!.spec.temp);
+  expect(existsSync(made()[0]!.spec.temp)).toBe(false);
+});
+
+it("起き終えない盤面の sandbox は上限で消されて理由が返り、待つ間も盤面はほかの要求に答え、次の呼び出しは作り直す", async () => {
+  await boot();
+  const task = await pickUp();
+  t.boardSandboxes.slowToStart = true;
+  const pending = call(task, "program_start", { command: "npm run dev" });
+  await reached(() => expect(made()).toHaveLength(1));
+  expect(await statusOf(task)).toBe("in_progress");
+  await t.clock.advance(MIN);
+
+  expect(text(await pending)).toContain("did not answer within 30 seconds, so the board removed it");
+  expect(made()[0]!.removed).toBe(true);
+  expect(await calls(task)).toMatchObject([{ outcome: "failed", duration_ms: expect.any(Number) }]);
+  t.boardSandboxes.slowToStart = false;
+  await start(task);
+  expect(made()).toHaveLength(2);
+});
+
+// 完了の門が読む木に、プログラムの最後の書き込みまで入っている —— 消すのが門の後なら、この書き込みは門を通って残る
+it("完了は、盤面の sandbox を消してから門が木を読む。門が拒めば session は続き、次の program_start が作り直す", async () => {
+  await boot();
+  const task = await pickUp();
+  await start(task);
+  const checkout = checkoutOf(t.db, task.id);
+  commitWork(checkout, "page.html", "<h1>hi</h1>\n");
+  made()[0]!.onRemoved = () => writeFileSync(join(checkout, "last-words.txt"), "written while dying\n");
+
+  const refused = await call(task, "complete_task", WORK_COMPLETION);
+
+  expect(refused.isError).toBe(true);
+  expect(text(refused)).toContain("last-words.txt");
+  expect(made()[0]!.removed).toBe(true);
+  expect(await statusOf(task)).toBe("in_progress");
+  await start(task);
+  expect(made()).toHaveLength(2);
+});
+
+it.each<[string, Record<string, unknown>, string]>([
+  ["complete_task", WORK_COMPLETION, "done"],
+  ["escalate", { context: "c", questions: [{ title: "which way?", options: ["a", "b"], recommendation: "a" }] }, "blocked"],
+  ["decompose", { reason: "two parts", children: [{ title: "part", purpose: "p", completion_criteria: "c" }] }, "blocked"],
+])("%s は、盤面の sandbox を消してから結果を記録し、その後の program_start は作らない", async (verb, args, settled) => {
+  await boot();
+  const task = await pickUp();
+  await start(task);
+  commitWork(checkoutOf(t.db, task.id), "page.html", "<h1>hi</h1>\n");
+  let statusAtRemoval: string | undefined;
+  const { spec } = made()[0]!;
+  made()[0]!.onRemoved = () => {
+    statusAtRemoval = getTask(t.db, task.id)!.status;
+  };
+  // 枠を空けない —— 終わった session からの呼び出しとして拒まれることを見る
+  t.containers.hold(task.id);
+
+  await ok(task, verb, args);
+
+  expect(statusAtRemoval).toBe("in_progress");
+  expect(await statusOf(task)).toBe(settled);
+  expect(existsSync(spec.temp)).toBe(false);
+  expect((await call(task, "program_start", { command: "true" })).isError).toBe(true);
+  expect(made()).toHaveLength(1);
+});
+
+it("session を終えない1回目の呼び出しと、走っている作業の拒否では、盤面の sandbox を消さない", async () => {
+  await boot();
+  const task = await pickUp();
+  await start(task);
+  const client = await rawMcpClient(t.mcpBaseUrl, task.id);
+  try {
+    expect((await client.callTool({ name: "complete_task", arguments: {} })).isError).not.toBe(true);
+    expect(made()[0]!.removed).toBe(false);
+
+    appendEvent(t.db, { taskId: task.id, actorId: t.worker.id, origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, harness: "claude-code" } });
+    t.containers.scriptProcesses(claudeCommand(["npm", "test"]));
+    const reads = t.containers.processReads;
+    const pending = client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
+    await reached(() => expect(t.containers.processReads).toBeGreaterThan(reads));
+    await t.clock.advance(10_000);
+
+    expect(text(await pending)).toContain("- npm test");
+    expect([...made()[0]!.running]).toHaveLength(1);
+
+    // 消えるのを待つ間に始まった worker のコマンドも、成果として記録する前に拒む
+    t.containers.scriptProcesses(CLAUDE_BASELINE);
+    made()[0]!.onRemoved = () => t.containers.scriptProcesses(claudeCommand(["npm", "run", "late"]));
+    expect(text(await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION }))).toContain("- npm run late");
+    expect(await statusOf(task)).toBe("in_progress");
+  } finally {
+    await client.close();
+  }
+});
+
+it("盤面の sandbox を消している間の program_start は拒まれ、新しいものを作らない", async () => {
+  await boot();
+  const task = await pickUp();
+  await start(task);
+  commitWork(checkoutOf(t.db, task.id), "page.html", "<h1>hi</h1>\n");
+  let during: Promise<any> | undefined;
+  const remove = made()[0]!.remove.bind(made()[0]!);
+  made()[0]!.remove = async () => {
+    during = call(task, "program_start", { command: "true" });
+    await during;
+    await remove();
+  };
+
+  await ok(task, "complete_task", WORK_COMPLETION);
+
+  expect(text(await during)).toBe("this session is ending, so nothing can run in its board sandbox");
+  expect(made()).toHaveLength(1);
+});
+
+// 終える verb を通らない終わり方は、session の容器の強制回収が中の盤面の sandbox ごと殺す。回収を撃った後の容器には何も起こさせない
+it.each<[string, (task: Task) => Promise<unknown>]>([
+  ["worker の root の exit", async (task) => t.worker.exit(task.id)],
+  ["人間の停止", async (task) => {
+    expect((await api(t.baseUrl, "POST", `/api/tasks/${task.id}/stop`, {})).status).toBe(200);
+    await t.clock.advance(2 * MIN);
+  }],
+  ["時間切れ", () => t.clock.advance(95 * MIN)],
+])("%s では、容器の回収とともに盤面の sandbox が終わって一時領域が消え、もう作られない", async (_, end) => {
+  await boot();
+  const task = await pickUp();
+  const program_id = await start(task);
+  const { spec } = made()[0]!;
+  const client = await mcpClient(t.mcpBaseUrl, task.id);
+  try {
+    // 空になるまでの間にも作らせない
+    t.containers.hold(task.id);
+    const session = String(sessionId(t.db, task.id));
+    await end(task);
+    await reached(() => expect(t.containers.forceReclaims).toContain(session));
+    expect((await client.callTool({ name: "program_start", arguments: { command: "true" } })).isError).toBe(true);
+    expect(made()).toHaveLength(1);
+
+    t.containers.fireEmpty(session);
+    await reached(() => expect(existsSync(spec.temp)).toBe(false));
+    expect([...made()[0]!.running]).toEqual([]);
+    expect((await client.callTool({ name: "program_output", arguments: { program_id } })).isError).toBe(true);
+    expect(made()).toHaveLength(1);
+  } finally {
+    await client.close();
+  }
+});
+
+// 容器に入る前の process には cgroup.kill が届かない —— 起きかけの間に届いた強制回収は、起き終えた時に撃ち直す
+it("盤面の sandbox が起きる間に session の強制回収が届いたら、起き終えた時にもう一度回収する", async () => {
+  await boot();
+  const task = await pickUp();
+  t.boardSandboxes.slowToStart = true;
+  const pending = call(task, "program_start", { command: "true" });
+  await reached(() => expect(made()).toHaveLength(1));
+  t.containers.hold(task.id);
+  t.worker.exit(task.id);
+  const sent = t.containers.forceReclaims.length;
+
+  made()[0]!.becomeReady();
+
+  await reached(() => expect(t.containers.forceReclaims.length).toBeGreaterThan(sent));
+  made()[0]!.end("killed");
+  await pending;
+});
+
+it("program_* の1呼び出しごとに、session・引数・結果・かかった時間の1行が残る", async () => {
+  await boot();
+  const task = await pickUp();
+  const at = t.clock.now().toISOString();
+  const program_id = await start(task, "npm run dev");
+  await ok(task, "program_output", { program_id });
+  await call(task, "program_stop", { program_id: 7 });
+  const session_id = sessionId(t.db, task.id);
+  const row = { session_id, duration_ms: 0, created_at: at };
+
+  expect(await calls(task)).toEqual([
+    { ...row, verb: "program_start", arguments: { command: "npm run dev" }, outcome: "ok", detail: null },
+    { ...row, verb: "program_output", arguments: { program_id }, outcome: "ok", detail: null },
+    { ...row, verb: "program_stop", arguments: { program_id: 7 }, outcome: "refused", detail: "no program in this session has the program_id 7" },
+  ]);
+});

@@ -16,7 +16,7 @@ import { openDb } from "../src/db.js";
 import { startServer, type TidepoolServer } from "../src/server.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { TranscriptStore } from "../src/transcript-store.js";
-import { FakeClock, FakeContainerRuntime, FakeWorkerArea, pinnedCliVersions, ScriptedWorker } from "./fakes.js";
+import { FakeBoardSandboxes, FakeClock, FakeContainerRuntime, FakeWorkerArea, pinnedCliVersions, ScriptedWorker } from "./fakes.js";
 import { tempDir } from "./temp-dir.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -147,6 +147,7 @@ async function bootWithTokenFile(tokenFile: string): Promise<TidepoolServer> {
     worker: () => new ScriptedWorker(clock),
     containerRuntime: new FakeContainerRuntime(),
     workerArea: new FakeWorkerArea(),
+    boardSandbox: new FakeBoardSandboxes().make,
     transcripts: new TranscriptStore(dir),
     // 家を通らない盤面 —— 在らない置き場は復旧が読み飛ばす
     codexHomesDir: "/nonexistent/codex-homes",

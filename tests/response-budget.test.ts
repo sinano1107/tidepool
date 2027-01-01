@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { openDb } from "../src/db.js";
 import { listEventsOfKinds } from "../src/events.js";
 import { toolError, toolResult } from "../src/mcp.js";
-import { floorResponse, listFloorRows, nextDescription, packItems, type ResponseSurface, readNext } from "../src/response-budget.js";
+import { floorResponse, listFloorRows, nextDescription, nextInText, packItems, packText, type ResponseSurface, readNext } from "../src/response-budget.js";
 import { RESPONSE_BUDGET_BYTES } from "./harness.js";
 
 // 応答予算(ADR 0195): 詰める関数の境目・欄の分割・続きの error と、出口の床はここで言う(issue #1388)。
@@ -544,4 +544,20 @@ it("鍵で引き直す口の説明は、最初の応答だけの部分があれ�
   expect(nextDescription("get_task", "events", undefined, true)).toContain(
     "Events added after the first call are not returned: call again without `next` to see them.",
   );
+});
+
+it("伸びうる1本の文は、予算に収まるだけを文字の途中で切らずに載せ、続きは読んだ文字数から始まる", () => {
+  const text = "ログ\u0001\n".repeat(RESPONSE_BUDGET_BYTES / 4);
+  const respond = (rest: string, at: number) => packText(rest, (output) => ({ output, next: nextInText("program_output", { program_id: 1 }, at + output.length) }));
+
+  let [read, pieces] = ["", 0];
+  while (read.length < text.length) {
+    const response = respond(text.slice(read.length), read.length);
+    expect(bytesOf(response)).toBeLessThanOrEqual(RESPONSE_BUDGET_BYTES);
+    read += response.output;
+    expect(readNext("program_output", response.next)).toMatchObject({ args: { program_id: 1 }, at: read.length });
+    pieces++;
+  }
+  expect(read).toBe(text);
+  expect(pieces).toBeGreaterThan(1);
 });

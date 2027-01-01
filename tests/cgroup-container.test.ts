@@ -625,3 +625,63 @@ it("監視を1つ張れなくても spawn は投げず、先に張れた監視�
 
   await vi.waitFor(() => expect(killed()).toBe(true));
 });
+
+// 盤面の sandbox だけが入る中の容器(ADR 0556 決定1)
+async function withInner(id: string) {
+  const paths = await fakeCgroupfs();
+  const container = ready(paths).create(id, "worker_session");
+  const inner = container.openInner();
+  const dir = join(paths.containers, nameOf(id));
+  const innerDir = join(dir, "board-sandbox");
+  events(paths, id, 1);
+  const innerPopulated = (populated: 0 | 1) => writeFileSync(join(innerDir, "cgroup.events"), `populated ${populated}\nfrozen 0\n`);
+  innerPopulated(1);
+  return { paths, container, inner, dir, innerDir, innerPopulated, cwd: paths.mount };
+}
+
+it("中の容器へ起こした process は中の cgroup に入り、容器の process の一覧には出ない", async () => {
+  const { container, inner, dir, innerDir, cwd } = await withInner("task-20");
+  writeFileSync(join(dir, "cgroup.procs"), "");
+
+  const child = inner.spawn("/bin/echo", ["hi"], { cwd, env: process.env });
+
+  expect((await collect(child.stdout)).trim()).toBe("hi");
+  expect(readFileSync(join(innerDir, "cgroup.procs"), "utf8").trim()).toMatch(/^\d+$/);
+  expect(container.processes()).toEqual([]);
+});
+
+it("中の容器の強制回収は外の容器を殺さず、中が空になったことだけを言う", async () => {
+  const { container, inner, dir, innerDir, innerPopulated, cwd } = await withInner("task-21");
+  const worker = container.spawn("/bin/sleep", ["5"], { cwd, env: process.env });
+  onTestFinished(() => void worker.kill("SIGKILL"));
+  const program = inner.spawn("/bin/sleep", ["5"], { cwd, env: process.env });
+  const outerEmpty = observing(container);
+
+  inner.forceReclaim();
+  expect(readFileSync(join(innerDir, "cgroup.kill"), "utf8")).toBe("1");
+  expect(existsSync(join(dir, "cgroup.kill"))).toBe(false);
+  program.kill("SIGKILL");
+  innerPopulated(0);
+
+  await inner.reclaimed;
+  expect(outerEmpty()).toBe(false);
+});
+
+it("中の容器に子が居る間は外の容器も空と読まず、外が空になれば中も空になったと言う", async () => {
+  const { paths, container, inner, cwd } = await withInner("task-22");
+  const worker = container.spawn("/bin/sleep", ["5"], { cwd, env: process.env });
+  const program = inner.spawn("/bin/sleep", ["5"], { cwd, env: process.env });
+  const outerEmpty = observing(container);
+  // 中の子が入場する前の姿: 外の cgroup はもう空に見える
+  events(paths, "task-22", 0);
+  const exited = new Promise((resolve) => worker.on("exit", resolve));
+  worker.kill("SIGKILL");
+  await exited;
+  await settle();
+  expect(outerEmpty()).toBe(false);
+
+  program.kill("SIGKILL");
+
+  await container.reclaimed;
+  await inner.reclaimed;
+});

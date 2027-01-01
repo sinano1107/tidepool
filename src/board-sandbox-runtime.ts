@@ -1,0 +1,118 @@
+/** 盤面の sandbox の口の実物(ADR 0556 決定4): sandbox-runtime の設定と、中に残る1つの process とのやりとり。 */
+
+import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { z } from "zod";
+import { TOOLCHAIN_NODE } from "./board-node.js";
+import { BoardSandboxError, type BoardSandboxSpec, type MakeBoardSandbox } from "./board-sandbox.js";
+import { readLines, readStderrTail } from "./child-stream.js";
+import { boardNodeCommand } from "./shell-command.js";
+import { parseStreamLine } from "./stream-json.js";
+import { makeCommandHome, workerBaseEnv } from "./worker.js";
+
+const HELPER = fileURLToPath(new URL("./board-sandbox-helper.mjs", import.meta.url));
+const RUNNER = readFileSync(new URL("./board-sandbox-runner.cjs", import.meta.url), "utf8");
+
+/** 中からの1行の上限。本物の答えは出力の1切れ(4万字)を JSON にしたもの。 */
+const ANSWER_MAX_BYTES = 1_000_000;
+/** 中のプログラムも、答えの通り道に書ける。待っている答えでない行が1つでも来たら終わりにする —— 読み続けると、流し込みが盤面の event loop を塞ぐ。 */
+const NOT_AN_ANSWER = "something in it wrote to the channel the board reads its answers from";
+
+const exitSchema = z.object({ code: z.number().nullable(), signal: z.string().nullable() });
+const outputSchema = z.object({ text: z.string(), from: z.number().int().nonnegative(), end: z.number().int().nonnegative(), exit: exitSchema.nullable() });
+const lineSchema = z.union([
+  z.object({ ready: z.literal(true) }),
+  z.object({ id: z.number(), answer: z.unknown() }),
+  z.object({ id: z.number(), error: z.string() }),
+]);
+
+/** ADR 0556 決定2: 読み書きは床から導いた範囲、通信先は workspace の許可リストだけ。allowNestedUserNamespaces は付けない —— 書き込みの拒否を弱める
+ *  (#5842 の実測3)。 */
+const sandboxRuntimeConfig = ({ range, allowedDomains }: BoardSandboxSpec) => ({
+  network: { allowedDomains, deniedDomains: [], allowLocalBinding: true, allowAllUnixSockets: true },
+  filesystem: range,
+  // sandbox-runtime は `/tmp/claude` への書き込みをいつも許すので、host にそれが在ると session どうしが出会う(#5842 の実測)。`denyRead` は書ける場所を
+  // 上に張り直されて効かず、張り直しを止めるのは資格情報の deny だけ(0.0.84 の source と実機の検査)
+  credentials: { files: [{ path: "/tmp/claude", mode: "deny" }] },
+});
+
+/** ADR 0358 決定2 / ADR 0556 決定2: 列挙だけで組む。盤面の env からは何も写さない(`PATH` と `HOME` は下で置き換える)。 */
+function sandboxEnv({ temp }: BoardSandboxSpec): NodeJS.ProcessEnv {
+  return {
+    ...workerBaseEnv(temp),
+    PATH: [dirname(TOOLCHAIN_NODE), "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
+    HOME: makeCommandHome(temp),
+    // sandbox-runtime が中の `TMPDIR` に置く値。無ければ、どの sandbox にも同じ `/tmp/claude` になる
+    CLAUDE_CODE_TMPDIR: temp,
+  };
+}
+
+/** sandbox-runtime で盤面の sandbox を作る。中の1つの process が、プログラムを起こして持ち続ける。 */
+export const sandboxRuntimeBoardSandbox: MakeBoardSandbox = (container, spec) => {
+  const inner = container.openInner();
+  const child = inner.spawn(
+    process.execPath,
+    [HELPER, JSON.stringify({ config: sandboxRuntimeConfig(spec), command: boardNodeCommand("-e", RUNNER) })],
+    { cwd: spec.checkout, env: sandboxEnv(spec), stdin: "pipe" },
+  );
+  const waiting = new Map<number, { resolve(answer: unknown): void; reject(err: Error): void }>();
+  let lastRequest = 0;
+  let markReady!: () => void;
+  let markEnded!: (reason: string) => void;
+  const ready = new Promise<void>((resolve) => {
+    markReady = resolve;
+  });
+  const ended = new Promise<string>((resolve) => {
+    markEnded = resolve;
+  });
+  const remove = () => {
+    // cgroup へ入る前の process には cgroup.kill が届かないので、直の子へは signal でも送る
+    child.kill("SIGKILL");
+    inner.forceReclaim();
+    return inner.reclaimed;
+  };
+
+  const stderrTail = readStderrTail(child.stderr);
+  child.on("exit", (code, signal) => markEnded([`its process exited with ${signal ?? `code ${code}`}`, stderrTail()].filter(Boolean).join(": ")));
+  child.on("error", (err) => markEnded(err.message));
+  // 終わった sandbox へ書いた要求は EPIPE になる —— 待っている呼び出しには `ended` が答える
+  child.stdin!.on("error", () => {});
+
+  let unread = 0;
+  child.stdout.on("data", (chunk: Buffer) => {
+    unread = chunk.includes(10) ? chunk.length - chunk.lastIndexOf(10) : unread + chunk.length;
+    if (unread > ANSWER_MAX_BYTES) markEnded(NOT_AN_ANSWER);
+  });
+  readLines(child.stdout, (line) => {
+    const message = lineSchema.safeParse(parseStreamLine(line)).data;
+    if (message && "ready" in message) return markReady();
+    const call = message && waiting.get(message.id);
+    if (!call) return markEnded(NOT_AN_ANSWER);
+    waiting.delete(message.id);
+    if ("error" in message) call.reject(new BoardSandboxError(`the program could not be handled: ${message.error}`));
+    else call.resolve(message.answer);
+  });
+
+  const ask = <T>(answer: z.ZodType<T>, request: object): Promise<T> =>
+    new Promise<unknown>((resolve, reject) => {
+      const id = ++lastRequest;
+      waiting.set(id, { resolve, reject });
+      child.stdin!.write(`${JSON.stringify({ id, ...request })}\n`);
+    }).then((given) => {
+      const read = answer.safeParse(given);
+      if (!read.success) throw new BoardSandboxError("the board sandbox gave an answer the board cannot read");
+      return read.data;
+    });
+
+  return {
+    ready,
+    ended,
+    start: async (program, command) => {
+      await ask(z.unknown(), { op: "start", program, command });
+    },
+    output: (program, from) => ask(outputSchema, { op: "output", program, from }),
+    stop: (program) => ask(exitSchema, { op: "stop", program }),
+    remove,
+  };
+};

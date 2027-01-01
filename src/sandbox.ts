@@ -186,6 +186,9 @@ export const PROJECT_SETTINGS_PATHS = PROJECT_SETTINGS_FILES.map((name) => `.cla
  *  settings があっても無くても bind する2 path(ADR 0360 Status 追記、#3111)。 */
 export const SANDBOX_STUB_PATHS = [...SANDBOX_SHADOW_PATHS, ...PROJECT_SETTINGS_PATHS];
 
+/** ADR 0293 追記: the Git config that keeps a sparse S bit when a file sits at a path outside the patterns. */
+export const EXPECT_FILES_OUTSIDE_OF_PATTERNS = { key: "sparse.expectFilesOutsideOfPatterns", value: "true" } as const;
+
 /** ADR 0037's OS-layer half: the sandbox confines Bash, so this is what stops a
  *  `work` session redirecting into its own settings and re-defining the floor
  *  for the *next* Bash call (project settings hot-reload mid-session — the
@@ -386,6 +389,24 @@ export interface WorkerSessionSettingsInput {
   skillOff?: readonly string[];
 }
 
+/** The read and write range of a session's floor (ADR 0033 / ADR 0257). The worker's own sandbox and the board sandbox
+ *  (ADR 0556 決定2) both take it from here, each with its own `temp`. The comments on `buildSandboxSettings` say why each row has its shape. */
+export function floorRange(input: { taskType: Task["type"]; workspacePath: string; temp: string; lib64: boolean; readPaths: readonly string[] }) {
+  const { taskType, workspacePath, temp, lib64, readPaths } = input;
+  return {
+    denyRead: ["/"],
+    // ADR 0033 Status addendum (#3211): no host git config location is re-opened. The re-allow existed because git
+    // died with `fatal` without `~/.gitconfig`; ADR 0358 決定2's `GIT_CONFIG_GLOBAL=/dev/null` removed that, and
+    // git-credential-store also reads `~/.config/git/credentials`, so "config, never credentials" never held per directory.
+    allowRead: [workspacePath, temp, ...OS_READ, ...(lib64 ? ["/lib64"] : []), ...readPaths],
+    allowWrite: carriesReadOnly(taskType) ? [temp] : [workspacePath, temp],
+    // ADR 0037: on both profiles, and file-level for a reason — see
+    // settingsDenyWrite. review's permission layer refuses these writes
+    // anyway, but the floor does not ask which profile is running (ADR 0013).
+    denyWrite: settingsDenyWrite(workspacePath),
+  };
+}
+
 /** ADR 0033's two profiles as one code constant (ADR 0013: the floor lives in
  *  code, never in registry data).
  *
@@ -488,24 +509,7 @@ export function buildSandboxSettings(input: WorkerSessionSettingsInput): WorkerS
       // ADR 0035: review's write floor is the permission layer, and the
       // sandbox would otherwise wave Bash past it entirely. Work says true outright (see the type)
       autoAllowBashIfSandboxed: !readOnly,
-      filesystem: {
-        denyRead: ["/"],
-        // ADR 0033 Status addendum (#3211): no host git config location is re-opened. The re-allow existed because git
-        // died with `fatal` without `~/.gitconfig`; ADR 0358 決定2's `GIT_CONFIG_GLOBAL=/dev/null` removed that, and
-        // git-credential-store also reads `~/.config/git/credentials`, so "config, never credentials" never held per directory.
-        allowRead: [
-          workspacePath,
-          taskTemp,
-          ...OS_READ,
-          ...(lib64 ? ["/lib64"] : []),
-          ...readPaths,
-        ],
-        allowWrite: readOnly ? [taskTemp] : [workspacePath, taskTemp],
-        // ADR 0037: on both profiles, and file-level for a reason — see
-        // settingsDenyWrite. review's permission layer refuses these writes
-        // anyway, but the floor does not ask which profile is running (ADR 0013).
-        denyWrite: settingsDenyWrite(workspacePath),
-      },
+      filesystem: floorRange({ taskType, workspacePath, temp: taskTemp, lib64, readPaths }),
       // ADR 0033 追記 / issue #146: not keyed on the profile — a worker of
       // either type has to be able to run the suite it is judging.
       // ADR 0139: deniedDomains stays empty — the floor is the default deny.

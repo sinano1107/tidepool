@@ -1543,7 +1543,7 @@ const NETWORK_AND_REGISTRY_READS = {
   registryStopOpen: untypedOnly({ kind: "copied", issue: 5078 }),
   /** Whether an agent runs on a Harness, for the stops of one. An agent whose definition does not stand runs on none. */
   agentHarnesses: counted({ kind: "copied", issue: 5112 }, "unresolvableAgent"),
-  /** The GitHub operations open to a task, for the listing of its verbs and for the issue text the pickup writes. Unreadable is none. */
+  /** The GitHub operations and the board sandbox's verbs open to a task, for the listing of its verbs, and the operations for the issue text the pickup writes. Unreadable is none. */
   githubOperationSurface: {
     ...untypedOnly({ kind: "copied", issue: 5078 }),
     ...counted({ kind: "copied", issue: 5034 }, "stopRaised"),

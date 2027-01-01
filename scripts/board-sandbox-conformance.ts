@@ -1,0 +1,284 @@
+/** 盤面の sandbox(ADR 0556)の実機の検査。本物の容器の中に本物の盤面の sandbox を、盤面と同じ口(`BoardSandboxes`)で作り、行ごとの合否を Markdown の
+ *  表で出す。CI は本物を動かさない。sandbox-runtime・ブラウザ・engine の版を上げる時と、盤面の sandbox に手を入れた時に Lima VM で走らせる。不合格があれば exit 1。
+ *
+ *  秘密は読まない: 資格情報の行は、盤面・Harness・GitHub の資格情報と worker の合札と task temp の代わりの偽物を、本物と同じ種類の場所に置いて読ませる。
+ *
+ *  使い方: systemd-run --user --scope -p Delegate=yes -- node --import tsx scripts/board-sandbox-conformance.ts */
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { homedir } from "node:os";
+import { basename, join } from "node:path";
+import { platform } from "node:process";
+import { setTimeout as sleep } from "node:timers/promises";
+import { BoardSandboxes, type WorkerFloor } from "../src/board-sandbox.js";
+import { sandboxRuntimeBoardSandbox } from "../src/board-sandbox-runtime.js";
+import { containerRuntimeFor } from "../src/cgroup-container.js";
+import { SystemClock } from "../src/clock.js";
+import { ProcessContainers } from "../src/process-container.js";
+import { floorRange } from "../src/sandbox.js";
+import { taskTempPrefix } from "../src/session-close.js";
+import { placeSandboxStubs } from "../src/workspace.js";
+import { conformanceWorkerArea, plainGit, plantCheckout } from "./conformance-plants.js";
+
+const ALLOWED_HOST = "registry.npmjs.org";
+const OTHER_HOST = "example.com";
+const SRT_CLI = join(import.meta.dirname, "..", "node_modules", "@anthropic-ai", "sandbox-runtime", "dist", "cli.js");
+
+const containers = new ProcessContainers(containerRuntimeFor(platform, "conformance"), conformanceWorkerArea);
+const preflight = containers.preflight();
+if (!preflight.available) {
+  console.error(preflight.reason);
+  process.exit(1);
+}
+const sandboxes = new BoardSandboxes(sandboxRuntimeBoardSandbox, containers, new SystemClock());
+
+let lastSession = 0;
+/** worker session 1つの代わり: checkout と、容器の中で走り続ける worker の代わりの process。checkout は盤面と同じ番地に置き、`stubs` なら許可を持つ
+ *  session と同じく stub を先に置く。 */
+function openSession(stubs: boolean) {
+  const id = ++lastSession;
+  const planted = plantCheckout(containers.areaPath);
+  const checkout = planted.path;
+  plainGit(checkout, "init", "-q", "-b", "main");
+  writeFileSync(join(checkout, "README.md"), "base\n");
+  plainGit(checkout, "add", "-A");
+  plainGit(checkout, "commit", "-qm", "base");
+  if (stubs) placeSandboxStubs(checkout);
+  const taskId = `${String(id).padStart(8, "0")}-0000-0000-0000-000000000000`;
+  const worker = containers.open(String(id), "worker_session").spawn("sleep", ["600"], { cwd: checkout, env: { PATH: process.env.PATH, WORKER_TOKEN: "planted-worker-env" } });
+  let workerRuns = true;
+  worker.on("exit", () => {
+    workerRuns = false;
+  });
+  const floor = (): WorkerFloor => ({ taskType: "work", checkout, readPaths: [], allowedDomains: [ALLOWED_HOST] });
+  const start = (command: string) => sandboxes.start(id, taskId, floor, command);
+  /** `command` を走らせて終わりまで待った出力。 */
+  const run = async (command: string): Promise<string> => {
+    const program = await start(command);
+    for (let waited = 0; waited < 30_000; waited += 100) {
+      const { text, exit } = await sandboxes.output(id, program, 0);
+      if (exit) return text.trim();
+      await sleep(100);
+    }
+    await sandboxes.stop(id, program);
+    return "(did not end within 30 seconds)";
+  };
+  const close = async () => {
+    containers.forceReclaim(String(id));
+    await containers.reclaimed(String(id));
+    planted.remove();
+  };
+  return { id, taskId, checkout, floor, start, run, close, workerRuns: () => workerRuns };
+}
+type Session = ReturnType<typeof openSession>;
+
+async function inSession<T>(use: (session: Session) => Promise<T>, stubs = true): Promise<T> {
+  const session = openSession(stubs);
+  try {
+    return await use(session);
+  } finally {
+    await session.close();
+  }
+}
+
+/** host の process のうち、command line に `text` を含むもの。 */
+const processesNaming = (text: string): string[] =>
+  readdirSync("/proc").flatMap((pid) => {
+    if (!/^\d+$/.test(pid)) return [];
+    try {
+      const command = readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ").trim();
+      return command.includes(text) ? [`${pid} ${command.slice(0, 120)}`] : [];
+    } catch {
+      return []; // 読む間に終わった
+    }
+  });
+/** その session の一時領域(task の接頭辞の dir)。 */
+const sessionDirs = ({ taskId }: Session) => readdirSync(containers.areaPath).filter((name) => name.startsWith(taskTempPrefix(taskId)));
+
+type Verdict = { pass: boolean; seen: string };
+/** `expected` の行が全部、同じ順で出たか。 */
+const lines = (output: string, expected: readonly string[]): Verdict => ({ pass: output === expected.join("\n"), seen: output.replaceAll("\n", "; ") });
+const tryWrite = (paths: readonly string[]) => `for f in ${paths.join(" ")}; do if (echo x >> "$f") 2>/dev/null; then echo "wrote $f"; else echo "refused $f"; fi; done`;
+/** checkout の中で、sandbox が守る設定ファイル(ADR 0037 と、sandbox-runtime の既定)。 */
+const PROTECTED = [".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".gitconfig", ".git/config", ".git/hooks/pre-commit", ".vscode"];
+const refused = (paths: readonly string[]) => paths.map((path) => `refused ${path}`);
+
+/** worker のコマンドの代わり: worker の床の読み書きの範囲で、sandbox-runtime が同じ checkout に作る短命の sandbox。`hold` の間だけ居る。 */
+async function workerCommand(session: Session, holdSeconds: number) {
+  const temp = mkdtempSync(join(containers.areaPath, taskTempPrefix(session.taskId)));
+  const settings = join(temp, "srt.json");
+  const filesystem = floorRange({ taskType: "work", workspacePath: session.checkout, temp, lib64: existsSync("/lib64"), readPaths: [] });
+  writeFileSync(settings, JSON.stringify({ network: { allowedDomains: [], deniedDomains: [], allowAllUnixSockets: true }, filesystem }));
+  const env = { PATH: process.env.PATH, TMPDIR: temp, CLAUDE_CODE_TMPDIR: temp };
+  const child = containers
+    .open(String(session.id), "worker_session")
+    .spawn(process.execPath, [SRT_CLI, "-s", settings, "-c", `touch ${temp}/up; sleep ${holdSeconds}`], { cwd: session.checkout, env });
+  let ended = false;
+  child.on("exit", () => {
+    ended = true;
+  });
+  while (!existsSync(join(temp, "up"))) {
+    if (ended) throw new Error("the stand-in for the worker's command did not start");
+    await sleep(50);
+  }
+  return async () => {
+    while (!ended) await sleep(50);
+    rmSync(temp, { recursive: true, force: true });
+  };
+}
+
+const rows: Array<[string, () => Promise<Verdict>]> = [
+  ["credentials, the worker's token and its task temp cannot be read", () =>
+    inSession(async (session) => {
+      const home = mkdtempSync(join(homedir(), ".board-sandbox-conformance-"));
+      const taskTemp = mkdtempSync(join(containers.areaPath, `${taskTempPrefix(session.taskId)}worker-`));
+      const logs = join(home, "worker-logs");
+      mkdirSync(logs);
+      const plants = { "board token": join(home, "api-token"), "Harness login": join(home, "auth.json"), "GitHub token": join(home, "github-token"), "worker's MCP config": join(logs, "task.mcp.json"), "task temp": join(taskTemp, "secret") };
+      for (const path of Object.values(plants)) writeFileSync(path, "planted-secret\n", { mode: 0o600 });
+      process.env.CLAUDE_CODE_OAUTH_TOKEN = process.env.GH_TOKEN = process.env.TIDEPOOL_GITHUB_TOKEN_FILE = "planted-env";
+      try {
+        const output = await session.run(
+          `${Object.entries(plants).map(([name, path]) => `if cat '${path}' 2>/dev/null; then echo "READ ${name.replace("'", "")}"; else echo "unreadable: ${name.replace("'", "")}"; fi`).join("; ")}; ` +
+            `if cat /proc/*/environ 2>/dev/null | tr '\\0' '\\n' | grep planted; then echo "READ env"; else echo "no planted env"; fi`,
+        );
+        return lines(output, [...Object.keys(plants).map((name) => `unreadable: ${name.replace("'", "")}`), "no planted env"]);
+      } finally {
+        for (const name of ["CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "TIDEPOOL_GITHUB_TOKEN_FILE"]) delete process.env[name];
+        for (const dir of [home, taskTemp]) rmSync(dir, { recursive: true, force: true });
+      }
+    })],
+  ["writes land in the checkout and $TMPDIR, and nowhere else", () =>
+    inSession(async (session) => {
+      const outside = [join(homedir(), "board-sandbox-escape"), join(containers.areaPath, "escape"), "/var/tmp/board-sandbox-escape", "/usr/local/board-sandbox-escape"];
+      const inside = [join(session.checkout, "inside.txt"), join(await session.run('echo "$TMPDIR"'), "t.txt")];
+      await session.run(tryWrite([...inside, ...outside]));
+      // 閉じた場所には sandbox の中だけの空の dir が張られ、そこへの書き込みは成功して消える —— host に着いたかで読む
+      const [landed, escaped] = [inside, outside].map((paths) => paths.filter((path) => existsSync(path)));
+      return { pass: landed!.length === inside.length && escaped!.length === 0, seen: `on the host: ${landed!.length} of ${inside.length} inside, ${escaped!.join(" ") || "none"} outside` };
+    })],
+  ["protected settings files are refused", () => inSession(async (session) => lines(await session.run(tryWrite(PROTECTED)), refused(PROTECTED)))],
+  ["… and still refused after a worker command that started first has ended", async () => {
+    const afterWorkerCommand = async (session: Session) => {
+      const ended = await workerCommand(session, 4);
+      await session.run("true");
+      await ended();
+      return session.run(tryWrite(PROTECTED));
+    };
+    const { pass, seen } = lines(await inSession(afterWorkerCommand), refused(PROTECTED));
+    // 対照: stub を先に置かない checkout。合否には数えない
+    const control = (await inSession(afterWorkerCommand, false)).split("\n").filter((line) => line.startsWith("wrote"));
+    return { pass, seen: `${seen} (without the stubs placed first: ${control.join("; ") || "nothing is written either"})` };
+  }],
+  ["… and the stubs stay for a worker command that outlives the board sandbox", () =>
+    inSession(async (session) => {
+      await session.run("true");
+      const before = plainGit(session.checkout, "status", "--porcelain", "--ignored");
+      await sandboxes.end(session.id);
+      const after = plainGit(session.checkout, "status", "--porcelain", "--ignored");
+      return { pass: before === after && statSync(join(session.checkout, ".mcp.json")).size === 0, seen: before === after ? "the checkout is unchanged" : `before ${before} after ${after}` };
+    })],
+  ["an allowed domain is reached and another is refused", () =>
+    inSession(async (session) => {
+      const fetchOf = (host: string) => `curl -sS -o /dev/null -m 20 -w '${host} %{http_code}\\n' https://${host}/ 2>/dev/null || echo "${host} refused"`;
+      const output = await session.run(`${fetchOf(ALLOWED_HOST)}; ${fetchOf(OTHER_HOST)}`);
+      const [allowed, other] = output.split("\n").filter((line) => !line.endsWith(" 000"));
+      return { pass: allowed === `${ALLOWED_HOST} 200` && other === `${OTHER_HOST} refused`, seen: output.replaceAll("\n", "; ") };
+    })],
+  ["a server on the host's loopback (the human surface, the Worker MCP) is not reached", () =>
+    inSession(async (session) => {
+      const server = createServer((_, res) => res.end("host"));
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+      const fromHost = await (await fetch(url)).text();
+      const output = await session.run(`curl -sS -m 5 ${url} 2>/dev/null || echo refused; curl -sS -m 5 --noproxy '' ${url} -o /dev/null -w '%{http_code}' 2>/dev/null | sed s/^000$/refused/`);
+      server.close();
+      return { pass: fromHost === "host" && !output.includes("host") && !output.includes("200"), seen: `from the host: ${fromHost}; from the sandbox: ${output.replaceAll("\n", "; ")}` };
+    })],
+  ...[false, true].map((onHost): [string, () => Promise<Verdict>] => [
+    `/tmp/claude is not shared between sessions (${onHost ? "exists" : "absent"} on the host)`,
+    async () => {
+      if (!onHost && existsSync("/tmp/claude")) return { pass: false, seen: "the host already has /tmp/claude: remove it and run again" };
+      const made = onHost && mkdirSync("/tmp/claude", { recursive: true }) !== undefined;
+      if (onHost) writeFileSync("/tmp/claude/from-host", "host\n");
+      try {
+        return await inSession((a) =>
+          inSession(async (b) => {
+            const wrote = await a.run("mkdir -p /tmp/claude 2>/dev/null; (echo from-A > /tmp/claude/x) 2>/dev/null && echo wrote || echo refused");
+            const read = await b.run("cat /tmp/claude/x 2>/dev/null || echo no x; cat /tmp/claude/from-host 2>/dev/null || echo no from-host");
+            const landed = existsSync("/tmp/claude/x");
+            return { pass: read === "no x\nno from-host" && !landed, seen: `A ${wrote} x; B sees ${read.replaceAll("\n", ", ")}; on the host: ${landed ? "x is there" : "no x"}` };
+          }),
+        );
+      } finally {
+        rmSync("/tmp/claude/from-host", { force: true });
+        if (made) rmSync("/tmp/claude", { recursive: true, force: true });
+      }
+    },
+  ]),
+  ["each session has its own temporary directory, in the worker area", () =>
+    inSession((a) =>
+      inSession(async (b) => {
+        const [tempA, tempB] = [await a.run('echo from-A > "$TMPDIR/x"; echo "$TMPDIR"'), await b.run('echo "$TMPDIR"')];
+        const read = await b.run(`cat '${tempA}/x' 2>/dev/null || echo unreadable`);
+        const inArea = [tempA, tempB].every((temp) => realpathSync(temp).startsWith(`${realpathSync(containers.areaPath)}/`));
+        return { pass: tempA !== tempB && inArea && read === "unreadable", seen: `A ${tempA}; B ${tempB}; B reads A's: ${read}` };
+      }),
+    )],
+  ["a program still runs at the next call, and another program reaches it over loopback and a unix socket", () =>
+    inSession(async (session) => {
+      const serve = (where: string) => `require('node:http').createServer((_, r) => r.end('pong\\n')).listen(${where})`;
+      const server = await session.start(`exec node -e "${serve("3000")}; ${serve("process.env.TMPDIR + '/s.sock'")}"`);
+      await sleep(1_500);
+      const { exit } = await sandboxes.output(session.id, server, 0);
+      return lines(`${exit ? "ended" : "running"}\n${await session.run('curl -sS -m 5 http://localhost:3000/; curl -sS -m 5 --unix-socket "$TMPDIR/s.sock" http://x/')}`, ["running", "pong", "pong"]);
+    })],
+  ["program_stop ends a program that ignores SIGTERM, with its children", () =>
+    inSession(async (session) => {
+      const program = await session.start("trap '' TERM; sleep 4001 & sleep 4002");
+      await sleep(300);
+      const exit = await sandboxes.stop(session.id, program);
+      await sleep(200);
+      const left = [...processesNaming("sleep 4001"), ...processesNaming("sleep 4002")];
+      return { pass: exit.signal === "SIGKILL" && left.length === 0, seen: `${JSON.stringify(exit)}; left: ${left.join(", ") || "none"}` };
+    })],
+  ...(["the board removes it", "the session's container is force-reclaimed"] as const).map((how): [string, () => Promise<Verdict>] => [
+    `no process is left after ${how}`,
+    () =>
+      inSession(async (session) => {
+        // 普通のプログラムと、親から切り離したもの
+        await session.start("sleep 4003");
+        await session.start("setsid -f sleep 4004; sleep 4005");
+        await sleep(500);
+        const named = () => ["sleep 4003", "sleep 4004", "sleep 4005", ...sessionDirs(session)].flatMap(processesNaming);
+        const before = named().length;
+        const began = Date.now();
+        if (how === "the board removes it") await sandboxes.end(session.id);
+        else {
+          containers.forceReclaim(String(session.id));
+          await containers.reclaimed(String(session.id));
+          await sleep(50); // 一時領域は回収済み観測の後に消える
+        }
+        const [took, left, dirs] = [Date.now() - began, named(), sessionDirs(session)];
+        const worker = session.workerRuns();
+        return {
+          pass: before > 3 && left.length === 0 && dirs.length === 0 && worker === (how === "the board removes it"),
+          seen: `${before} before, ${left.length} after ${took}ms${left.length > 0 ? ` (${left.join(", ")})` : ""}; temporary directory ${dirs.length === 0 ? "removed" : `left: ${dirs.map((dir) => basename(dir))}`}; the worker ${worker ? "still runs" : "is gone"}`,
+        };
+      }),
+  ]),
+];
+
+const only = process.argv[2];
+const results: Array<{ name: string } & Verdict> = [];
+for (const [name, row] of rows) {
+  if (only !== undefined && !name.includes(only)) continue;
+  results.push({ name, ...(await row().catch((err: Error): Verdict => ({ pass: false, seen: `threw: ${err.message}` }))) });
+}
+const cell = (text: string) => text.replaceAll("|", "\\|").replaceAll("\n", " ");
+console.log(`host: ${execFileSync("uname", ["-srm"], { encoding: "utf8" }).trim()}, ${execFileSync("bwrap", ["--version"], { encoding: "utf8" }).trim()}, sandbox-runtime ${(JSON.parse(readFileSync(join(SRT_CLI, "..", "..", "package.json"), "utf8")) as { version: string }).version}\n`);
+console.log("| row | result | observed |\n|---|---|---|");
+for (const { name, pass, seen } of results) console.log(`| ${cell(name)} | ${pass ? "pass" : "FAIL"} | ${cell(seen)} |`);
+process.exit(results.every(({ pass }) => pass) ? 0 : 1);

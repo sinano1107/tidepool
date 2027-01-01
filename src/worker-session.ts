@@ -1,6 +1,7 @@
 import { basename } from "node:path";
 import { type ResolvedAgent, resolveAgentOrQuarantine, resolveExecutionAgent } from "./agent.js";
 import { boardProse, taskPrompt } from "./board-prose.js";
+import { type ProgramVerb, programVerbsOf } from "./board-sandbox.js";
 import { type BoardStatePath, boardStateOverlap } from "./board-state.js";
 import { readLines, readStderrTail, sendWorkerPrompt, settleOnOutputClose } from "./child-stream.js";
 import type { Clock } from "./clock.js";
@@ -26,6 +27,7 @@ import { settleFailure } from "./unattended-failure.js";
 import { RECLAIM_TIMEOUT } from "./watchdog.js";
 import type { SpawnFailure, WorkerAdapter, WorkerExit, WorkerExitClassification, WorkerExitFacts } from "./worker.js";
 import {
+  placeSandboxStubs,
   quarantineWorkspace,
   resolveExecutionWorkspace,
   resolveOrQuarantine,
@@ -109,6 +111,8 @@ export interface SessionPickup {
   /** interview の root の出題が監査に受理されたか —— doctrine だけが読む。 */
   probeAccepted: boolean;
   github: ReturnType<typeof githubVerbSurface>;
+  /** 面に出る、盤面の sandbox でプログラムを起こす verb(ADR 0556 決定6)。 */
+  programs: readonly ProgramVerb[];
   proxied: readonly ProxiedGrant[];
   /** 名前を今の registry で引き直す(ADR 0378 決定7)。registry が読めなければ、止まりを立てて投げる。 */
   resolveCurrent(name: string): WorkspaceConfig;
@@ -353,6 +357,7 @@ export class WorkerSessions implements WorkerAdapter {
       probeAccepted: probeAccepted(db, task.id),
       // ADR 0450 決定2: MCP の面と同じ材料で引き、伏せた事実は spawn の記録に残す
       github: githubVerbSurface(db, task, { requested: agent.definition.githubOperations, profile: agent.profile, workspace, identity: this.board.githubIdentity === true }),
+      programs: programVerbsOf(db, task, agent.definition.boardSandbox),
       proxied: proxiedMcpSurface(db, task, { requested: agent.definition.mcp, profile: agent.profile, servers: registry.proxiedServers, endpoints, workspace }),
       resolveCurrent: (name) => resolveExecutionWorkspace(loadRegistryOrStop(db, this.board.registry, clock), this.board.workspace, name, workspacesDir),
       live: liveSession(db, task.id),
@@ -541,6 +546,7 @@ export class WorkerSessions implements WorkerAdapter {
     const transcript = transcripts.open(task.id, pickup.sessionId, spawnedEventId, record);
     // issue #2570: 停止の帰責の門はこの session の Episode の投影が決着するまで開かない
     markProjectionPending(db, spawnedEventId);
+    if (pickup.programs.length > 0) placeSandboxStubs(place.path);
     const form = harness.launchForm({ spawnedEventId, limit: transcript.limit, prompt: promptInput(record) });
     this.run(pickup, { spawnedEventId, transcript, spawnFailed }, form, harness);
   }

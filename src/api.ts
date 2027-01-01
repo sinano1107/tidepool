@@ -2,6 +2,7 @@ import { type ErrorRequestHandler, json, type RequestHandler, type Response, Rou
 import { z } from "zod";
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import { listTranslationUsage } from "./board-call-usage.js";
+import { boardSandboxCalls } from "./board-sandbox.js";
 import { quarantineCliAuthFailure } from "./cli-auth.js";
 import { whyInvalidClockTime } from "./clock-time.js";
 import { completionDeclarationOf, prBodyInstructions } from "./completion-declaration.js";
@@ -1972,6 +1973,15 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       return;
     }
     sendJson(res, proxiedMcpCalls(db, req.params.id));
+  });
+
+  // 呼び出しの数に上限が無いので、上と同じく task 詳細には載せない
+  router.get("/tasks/:id/board-sandbox-calls", (req, res) => {
+    if (!getTask(db, req.params.id)) {
+      sendJson(res.status(404), { error: "task not found" });
+      return;
+    }
+    sendJson(res, boardSandboxCalls(db, req.params.id));
   });
 
   router.get("/tasks/:id", async (req, res) => {

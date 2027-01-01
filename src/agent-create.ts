@@ -185,12 +185,13 @@ export async function updateAgent(input: UpdateAgentInput, deps: AgentAdminDeps)
   // shortcut: フォームも管理 MCP も github_operations を運ばないので保存側の値を持ち越す —— 盤面の扉から変えたくなったら入力に欄を足す。
   // 知らない操作の名前は schema に無いキーと同じく書き直しで落とす(塞ぐとこの編集が修復経路でなくなる)
   const githubOperations = existing.githubOperations?.filter(isGitHubOperation);
-  // shortcut: mcp も同じ —— 扉の欄は #2714
+  // shortcut: mcp も同じ —— 扉の欄は #2714。board_sandbox も同じ —— 扉から変えたくなったら入力に欄を足す
   const grants = Object.entries(existing.mcp ?? {}).filter(([server, tools]) => whyInvalidMcpGrant(server, tools, registry.proxiedServers) === undefined);
   const definition = {
     ...normalizedDefinition(input),
     ...(githubOperations?.length && { githubOperations }),
     ...(grants.length > 0 && { mcp: Object.fromEntries(grants) }),
+    ...(existing.boardSandbox && { boardSandbox: existing.boardSandbox }),
   };
   assertValidAgentDefinition(input.name, definition, registry.proxiedServers);
   assertMaintainerConfirmed(input, existing);
@@ -235,6 +236,7 @@ function sameEffectiveFields(
     // 入力の付与は保存側から成立しないものを落としただけなので、違いは server の数に出る
     Object.keys(existing.mcp ?? {}).length === Object.keys(input.mcp ?? {}).length &&
     existing.instructionMaintainer === input.instructionMaintainer &&
+    existing.boardSandbox === input.boardSandbox &&
     existing.systemPrompt === input.systemPrompt.trim()
   );
 }
@@ -435,6 +437,7 @@ function serializeAgentFile(definition: AgentDefinition): string {
   if (definition.instructionMaintainer) meta.instruction_maintainer = true;
   if (definition.githubOperations?.length) meta.github_operations = definition.githubOperations;
   if (definition.mcp) meta.mcp = definition.mcp;
+  if (definition.boardSandbox) meta.board_sandbox = true;
   // 外側の空白は trim して書く: parseAgentFile が body.trim() で読む以上、
   // 保存できるのは trim 済みの正規形だけ — 書き込み側も同じ正規形に揃える
   // ことでラウンドトリップと no-change 判定(sameEffectiveFields)が一致する

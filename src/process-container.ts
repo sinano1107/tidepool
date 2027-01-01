@@ -109,7 +109,13 @@ export interface ProcessContainer {
   onAllotmentHit(listener: (hit: AllotmentHit) => void): void;
   /** 当たったかを今読み、当たっていれば listener へ知らせる —— signal がまだ届いていない当たりを、exit の決定が落とさないため。 */
   checkAllotment(): void;
+  /** 盤面の sandbox だけが入る、この容器の中の容器(ADR 0556 決定1)。これだけを回収でき、この容器の強制回収はこれも回収し、空はこれも空に
+   *  なってから観測される。中の process は `processes` に出ない —— 門が数えるのは worker の仕事だけである。作り直すのは前のものの `reclaimed` の後。 */
+  openInner(): InnerContainer;
 }
+
+/** `ProcessContainer.openInner` が返すもの。意味は `ProcessContainer` の同じ名前のもの。 */
+export type InnerContainer = Pick<ProcessContainer, "spawn" | "forceReclaim" | "reclaimed">;
 
 /** 容器機構(container runtime)— ADR 0099 決定2 が立てる唯一の新しい seam。
  *  platform ごとに実装が違ってよい(cgroup v2 / process group)が、force と
@@ -219,6 +225,12 @@ export class ProcessContainers {
   /** その単位の、まだ空を観測していない容器がこの run の帳簿に在るか。強制回収を撃ったかは問わない(それは `pendingReclaim`)。 */
   has(id: string): boolean {
     return this.live.has(id);
+  }
+
+  /** まだ中へ spawn してよい、その単位の容器。容器を作らない —— 帳簿に無い id と、強制回収を送った id は undefined。 */
+  running(id: string): ProcessContainer | undefined {
+    const entry = this.live.get(id);
+    return entry?.forced ? undefined : entry?.container;
   }
 
   /** その単位の容器の中の process の一覧(ADR 0452 決定2)。容器を作らない —— 帳簿に無い id は undefined。 */

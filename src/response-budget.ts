@@ -306,6 +306,16 @@ export function packItems<T>(
   return { ...render(rest.slice(0, k)), ...continueFrom(k) };
 }
 
+/** 伸びうる1本の文の、`at` 文字目からを指す続き(`readPosition` の `at` が読む)。先頭の範囲の digest は持たない —— 続きを読む間に伸びてよい。 */
+export const nextInText = (verb: string, args: object, at: number): string => encodeNext({ verb, args, at, count: 0, digest: "" });
+
+/** `text` の先頭から、`render` の応答が予算に収まるだけの文字を載せた応答(ADR 0195 決定3)。 */
+export function packText<R extends object>(text: string, render: (fragment: string) => R): R {
+  const source = Buffer.from(text);
+  const upTo = (end: number) => render(source.subarray(0, end).toString());
+  return upTo(fitEnd(source, 0, (end) => responseBytes(JSON.stringify(upTo(end))) <= RESPONSE_BUDGET_BYTES));
+}
+
 const valueAt = (node: unknown, path: string[]) => path.reduce<any>((child, name) => child?.[name], node);
 
 /** object の中の文字列の欄を UTF-8 バイト数の大きい順に。object そのものが文字列なら path は空。 */
