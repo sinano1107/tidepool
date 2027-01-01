@@ -945,6 +945,7 @@ function assertQuestionSpec(input: RegisterTaskInput): void {
   if (!takesNoAnswer && (!items || items.length < 1 || items.length > 4)) {
     throw new DomainError("a question carries 1 to 4 items");
   }
+  // 閉じた PR に残った仕事か、打ち切った根に現れた仕事を問う
   const asksClosedPr = kind?.kind === "pr_promotion_retry" && kind.pr_closed === true;
   for (const item of items) {
     const minOptions = asksClosedPr || kind?.kind === "quarantine" || kind?.kind === "recipient" || kind?.kind === "merge_back_workbench" || kind?.kind === "merge_back_failure" || (kind?.kind === "failure" && item.options.length === 1 && item.options[0] === kind.cancel_option) ? 1 : 2;
@@ -1099,7 +1100,7 @@ export function localLandingExecutedSql(taskRef: string): string {
  *  (`nothing_to_land`)、削除の扉が着地を終えた task(`landing_ended_workspace_deleted`、ADR 0421 決定2)。`landingEndedSql` だけが読む。 */
 const LANDING_ENDED_KINDS_SQL = "('landing_finished', 'nothing_to_land', 'landing_ended_workspace_deleted')";
 
-/** 人間が閉じた PR の根を続けると答えた最新の event の id(ADR 0555 決定3)の SQL 式、無ければ 0 —— これより前の PR の記録は、今の着地のことを言わない。 */
+/** 人間が閉じた PR の根か打ち切った根を続けると答えた最新の event の id(ADR 0555 決定3)の SQL 式、無ければ 0 —— これより前の PR の記録は、今の着地のことを言わない。 */
 export function landingContinuedAtSql(taskRef: string): string {
   return `COALESCE((SELECT MAX(continued.id) FROM events continued WHERE continued.task_id = ${taskRef} AND continued.kind = 'landing_continued'), 0)`;
 }
@@ -1107,14 +1108,21 @@ export function landingContinuedAtSql(taskRef: string): string {
 /** `landingContinuedAtSql` の1件の読み。 */
 export const landingContinuedAt = (db: Db, taskId: string): number => latestEventOfTask(db, taskId, "landing_continued")?.id ?? 0;
 
-/** 人間が打ち切った根(ADR 0555 決定5)の SQL 述語 —— 昇格の断念も同じ kind に刻むので、`dropped` で見分ける。 */
+/** 人間が打ち切った根(ADR 0555 決定5)の SQL 述語 —— 昇格の断念も同じ kind に刻むので、`dropped` で見分ける。後の「続ける」(決定6)か、後に観測した PR の merge で
+ *  効かなくなる。打ち切る前の merge では効いたまま —— 着地の終わらない根の出口(ADR 0500 決定9)である。 */
 function landingDroppedSql(taskRef: string): string {
-  return `EXISTS (SELECT 1 FROM events dropped WHERE dropped.task_id = ${taskRef} AND dropped.kind = 'landing_declined' AND json_extract(dropped.payload, '$.dropped') = 1)`;
+  return `EXISTS (SELECT 1 FROM events dropped WHERE dropped.task_id = ${taskRef} AND dropped.kind = 'landing_declined' AND json_extract(dropped.payload, '$.dropped') = 1
+            AND NOT EXISTS (SELECT 1 FROM events later WHERE later.task_id = dropped.task_id AND later.id > dropped.id AND later.kind IN ('landing_continued', 'pr_merged', 'pr_merge_observed')))`;
 }
 
 /** `landingDroppedSql` の1件の読み。 */
 export function landingDropped(db: Db, taskId: string): boolean {
   return db.prepare(`SELECT 1 FROM tasks t WHERE t.id = ? AND ${landingDroppedSql("t.id")}`).get(taskId) !== undefined;
+}
+
+/** 打ち切りが効いている根の id、登録順 —— 収束と走査が、打ち切った後に現れた仕事のために見る(ADR 0555 決定6)。 */
+export function droppedRootIds(db: Db): string[] {
+  return db.prepare(`SELECT t.id FROM tasks t WHERE ${landingDroppedSql("t.id")} AND NOT ${taskBranchLostInForceSql("t.id")} ORDER BY t.rowid`).pluck().all() as string[];
 }
 
 /** `taskBranchLostInForce` の SQL の対(ADR 0375 決定2): 失われた event の後に `task_branch_created` が無い。 */
@@ -1156,9 +1164,13 @@ export function openPrPromotionQuestionIds(db: Db, taskId: string): string[] {
   return db.prepare("SELECT id FROM tasks WHERE question_pending_pr_promotion_task_id = ? AND status = 'todo'").pluck().all(taskId) as string[];
 }
 
-/** 閉じた PR の根 `rootId` に残った仕事を問う昇格失敗の question(ADR 0555 決定1)が開いているか。 */
-export function closedPrQuestionOpen(db: Db, rootId: string): boolean {
-  return db.prepare("SELECT 1 FROM tasks WHERE question_pending_pr_promotion_task_id = ? AND question_pr_promotion_pr_closed = 1 AND status = 'todo'").get(rootId) !== undefined;
+/** 閉じた PR の根に残った仕事(ADR 0555 決定1)か、打ち切った根に後から現れた仕事(同 決定6)を問う昇格失敗の question が開いている SQL 述語。 */
+export const leftWorkQuestionOpenSql = (taskRef: string): string =>
+  `EXISTS (SELECT 1 FROM tasks asked WHERE asked.question_pending_pr_promotion_task_id = ${taskRef} AND asked.question_pr_promotion_pr_closed = 1 AND asked.status = 'todo')`;
+
+/** `leftWorkQuestionOpenSql` の1件の読み。 */
+export function leftWorkQuestionOpen(db: Db, rootId: string): boolean {
+  return db.prepare(`SELECT 1 FROM tasks t WHERE t.id = ? AND ${leftWorkQuestionOpenSql("t.id")}`).get(rootId) !== undefined;
 }
 
 /** 盤面が回答なしで閉じてよい、開いている昇格失敗の question のうち、`by` が立てたもの(ADR 0549 決定4 / ADR 0553 決定7)。`root` を渡せば、その根のものだけを引く。 */
@@ -4327,6 +4339,9 @@ export const DROP_OPTION = "drop this work";
 /** ADR 0555 決定2・3: 閉じた PR に残った仕事を問う question の、続ける答え —— 残った task が走り、決着したら根の内容全部を新しい PR で届ける。 */
 export const CONTINUE_OPTION = "continue in a new PR";
 
+/** ADR 0555 決定6: 打ち切った根の PR が閉じていないときの、同じ答え —— 開いている PR を使うか最初の PR を開くので、新しい PR を約束しない。 */
+export const RESUME_OPTION = "continue this work";
+
 /** ADR 0394 決定2 / ADR 0462 決定3: 外の部分が変わったときや未提示の参照があるときは、開いた question を観測で閉じて立て直す。 */
 export function registerMergeQuestion(
   db: Db,
@@ -4455,7 +4470,7 @@ export function recordPrNumber(db: Db, taskId: string, prNumber: number): void {
   db.prepare("UPDATE tasks SET pr_number = ? WHERE id = ?").run(prNumber, taskId);
 }
 
-/** ADR 0555 決定3: 続けると答えた根は、次の PR を記録するまで PR を持たない根に戻る。`landing_continued` と同じ transaction で呼ぶ。 */
+/** ADR 0555 決定3・6: 続けると答えた根は、次の PR を記録するまで PR を持たない根に戻る。`landing_continued` と同じ transaction で呼ぶ。 */
 export function forgetPrNumber(db: Db, taskId: string): void {
   db.prepare("UPDATE tasks SET pr_number = NULL WHERE id = ?").run(taskId);
 }
@@ -4519,8 +4534,8 @@ export function recordPrOpened(
               `auto_if_ci_green never auto-merges a risky task. Merge it now?`,
             human_merge_paths: `"${task.title}" completed and opened PR #${prNumber}. Merge it now, or hold?`,
             continued:
-              `An earlier PR of "${task.title}" was closed outside the board, and a human chose to go on. PR #${prNumber} is open with all of its work — ` +
-              "auto_if_ci_green never auto-merges a PR that goes on after a close. Merge it now, or hold?",
+              `A human chose to go on with "${task.title}" after its PR was closed or its work was dropped. PR #${prNumber} is open with all of its work — ` +
+              "auto_if_ci_green never auto-merges a PR that goes on after that. Merge it now, or hold?",
           }[landing.reason],
         );
         break;
@@ -6558,7 +6573,7 @@ export function recipientAnnotation(task: QuestionColumns<TierRef> & Pick<Task, 
 }
 
 /** 盤面が固定する選択肢ごとの1行(ADR 0459 決定8): 答えると何が起き、次に誰が動くか。埋めるのは宛先の question の「登録しない」、盤面が checkout を持つ取り置きの question の2つの答え、
- *  昇格失敗の question の打ち切りと、新しい PR で続ける答え(他の question は #4291)。 */
+ *  昇格失敗の question の打ち切りと、続ける答え(他の question は #4291)。 */
 export function optionDescriptions(db: Db, task: QuestionColumns<TierRef> & Pick<Task, "parent_id" | "question_items">): Record<string, string> {
   const kind = questionKindOf(task);
   // ADR 0485 決定2: 盤面が checkout を持つ間の2つの答え —— どちらも question を閉じない
@@ -6572,6 +6587,9 @@ export function optionDescriptions(db: Db, task: QuestionColumns<TierRef> & Pick
     return {
       ...(task.question_items![0]!.options.includes(CONTINUE_OPTION) && {
         [CONTINUE_OPTION]: "The tasks that wait under this one can start. Once they have settled, the board opens one new PR with all of its work, and a human decides on the merge. If the closed PR is open again by then, the board uses it instead.",
+      }),
+      ...(task.question_items![0]!.options.includes(RESUME_OPTION) && {
+        [RESUME_OPTION]: "The tasks that wait under this one can start. Once they have settled, the board puts all of its work in its open PR, or opens one if none is open, and a human decides on the merge.",
       }),
       [DROP_OPTION]: "Finished work that has not landed is not delivered, and every unsettled task under this one is cancelled. The branch and any PR stay as they are.",
     };

@@ -67,7 +67,7 @@ import {
 } from "./instruction-stop.js";
 import { ancestorWaitRefusal } from "./issue-dependencies.js";
 import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
-import { actIfGateOpen, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, closedByAbandonment, conflictedPrRoute, contentLeftBehindLocally, hasContentToLand, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, leftOnGitHub, type MergeReferenceCheck, observePrHead, ownMergeRoute, type PrHeadOrigin, prInFlightRefusal, promotionAbandoned, promotionFailureOptions, type RootVerdict, raiseRootResolver, refuseUnaskedHead, rootPrOutcome, rootPrRecord, settledByObservation, staleCiPair, stopCiPursuit, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
+import { actIfGateOpen, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, closedByAbandonment, conflictedPrRoute, contentLeftBehindLocally, hasContentToLand, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, leftOnGitHub, type MergeReferenceCheck, observePrHead, ownMergeRoute, type PrHeadOrigin, prInFlightRefusal, promotionAbandoned, promotionFailureOptions, questionTip, type RootVerdict, raiseRootResolver, refuseUnaskedHead, rootPrOutcome, rootPrRecord, settledByObservation, staleCiPair, stopCiPursuit, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf, taskIdOfBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
@@ -150,6 +150,7 @@ import {
   isRca,
   issueRepoOf,
   keptWorkAnswers,
+  landingDropped,
   latestChild,
   latestPosedProbe,
   listChildren,
@@ -165,6 +166,7 @@ import {
   placeInAnotherWorkspace,
   presentTask,
   QuestionClosedError,
+  RESUME_OPTION,
   type RecipientRegistry,
   type RegisterTaskInput,
   registerChildrenOfTrustedInstructions,
@@ -1791,7 +1793,8 @@ const BLOCKING_ROOT_REFUSAL: Record<BlockingRoot["kind"], (root: BlockingRoot) =
     "To stop only this task, cancel it.",
   landing_dropped: (root) =>
     `cannot start work: this task's work returns to the branch of task ${root.task_id}, which a human dropped with ${leftOnGitHub(root)} left as it was, so it would not land. ` +
-    "Cancel this task; register the work again if it is still wanted.",
+    `Answer the board's question about the work that appeared under it: after \`${RESUME_OPTION}\` or \`${CONTINUE_OPTION}\`, whichever it offers, you can start this task, and \`${DROP_OPTION}\` cancels it with the rest. ` +
+    "To stop only this task, cancel it.",
 };
 
 /** ADR 0440 決定1・3: `start_work` の門は、pickup が飛ばすのと同じ述語で塞がれた子も拒む。述語は git を読むので、記録だけの門の後に掛ける。 */
@@ -2197,7 +2200,7 @@ export async function submitAnswer(
   // 提案は段を id で持つ。修正値・書き込みは名前で喋るので、いまの名前に引いた形で読む(issue #1436)
   const kind = questionKindOf(task);
   const dropping = kind.kind === "pr_promotion_retry" && answers[0] === DROP_OPTION;
-  const continuing = kind.kind === "pr_promotion_retry" && answers[0] === CONTINUE_OPTION;
+  const continuing = kind.kind === "pr_promotion_retry" && (answers[0] === CONTINUE_OPTION || answers[0] === RESUME_OPTION);
   if (stopApproval !== undefined && !dropping) throw new DomainError(`only the answer "${DROP_OPTION}" takes a stop approval`);
   if (kind.kind === "kept_work") {
     // ADR 0485 決定2: 盤面が checkout を持つ間の答えは question を閉じない —— 理由の comment も修正値も受けない(黙って捨てない)
@@ -2248,6 +2251,8 @@ export async function submitAnswer(
   // 着地の回答が根に刻む事実 —— 回答と同じトランザクションで刻む(PR の merge は ADR 0265 決定1、ローカル着地の merge と hold は ADR 0289 決定1・3、
   // 断る回答は ADR 0394 決定5)。merge も断りも選択肢が名指す行為なので、どれも回答した人間の名義(ADR 0400 決定1・3)
   let rootRecord: { root: string; payload: TaskScopedPayload } | undefined;
+  // 続ける答えが、打ち切りを終わらせるか(ADR 0555 決定6)
+  let resumed = false;
   /** 運ばれないと言う文(ADR 0504 決定3)のためだけの解決 —— 解けない・registry を読めないときは undefined。 */
   const resolvedOrUndefined = (workspace: string | null): WorkspaceConfig | undefined => {
     try {
@@ -2296,22 +2301,26 @@ export async function submitAnswer(
           if (await deps.landing.observeMergeBeforeAnswer(task, { continuing })) {
             return {
               ...presentAnswered(deps, task),
-              notice: `PR #${getTask(deps.db, root)!.pr_number} is already merged, so ${continuing ? "the board opens no new PR" : "this work was not dropped and nothing was cancelled"}. The board closed this question; what is left lands on its own.`,
+              notice: `PR #${getTask(deps.db, root)!.pr_number} is already merged, so ${continuing ? "this answer was not carried out" : "this work was not dropped and nothing was cancelled"}. The board closed this question; what is left lands on its own.`,
             };
           }
           if (getTask(deps.db, task.id)!.status !== "todo") throw new QuestionClosedError();
           // 無人 merge の tick は await をまたいで処理中の印を持つ。印がある間に終えると、キューの行の取り下げ(ADR 0399 決定6)が執行中の merge と競る
           const refusal = inFlightRefusalOf(deps.db, deps.landing, [root]);
           if (refusal) throw new DomainError(refusal);
+          const { pr_number, workspace: rootWorkspace } = getTask(deps.db, root)!;
+          resumed = continuing && landingDropped(deps.db, root);
+          // 打ち切りが断るのは、question が立った時でなく答えた時の内容の全部 —— その間に完了した内容だけで問い直さない(ADR 0555 決定6)
+          const tip = continuing ? null : questionTip(root, resolvedOrUndefined(rootWorkspace));
           // 回答と同じ transaction で: 続けるなら、前の PR の記録を終わらせて PR を持たない根に戻す(ADR 0555 決定3)。打ち切るなら、根の下の未決着の task の cancel と、
           // キューの行と開いた着地の question の後始末(ADR 0555 決定5 / ADR 0399 決定6)
           withAnswer = continuing ? (questionId) => {
-            rootRecord = { root, payload: { kind: "landing_continued", question_id: questionId, pr_number: getTask(deps.db, root)!.pr_number! } };
+            rootRecord = { root, payload: { kind: "landing_continued", question_id: questionId, pr_number } };
             forgetPrNumber(deps.db, root);
           } : (questionId, stopped) => {
             dropUnsettledUnder(deps.db, root, questionId, now(), origin, stopped);
             const closed = retireLandingDecisions(deps.db, root, now(), { answering: questionId });
-            rootRecord = { root, payload: { ...landingDeclined(questionId, kind), closed_question_ids: closed, dropped: true } };
+            rootRecord = { root, payload: { ...landingDeclined(questionId, { ...kind, tip }), closed_question_ids: closed, dropped: true } };
           };
         } else {
           const root = kind.task_id;
@@ -2921,7 +2930,7 @@ export async function submitAnswer(
         logDecision(
           deps.db,
           answered,
-          `Task ${rootRecord.root} goes on after its PR #${rootRecord.payload.pr_number} was closed — the tasks left under it can start, and once they have settled all of its work goes into one open PR that a human decides to merge`,
+          `Task ${rootRecord.root} goes on after ${resumed ? "it was dropped" : `its PR #${rootRecord.payload.pr_number} was closed`} — the tasks left under it can start, and once they have settled all of its work goes into one open PR that a human decides to merge`,
           HUMAN_ACTOR_ID,
           now(),
           origin,

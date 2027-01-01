@@ -1797,7 +1797,7 @@ it("workspace を解決できず昇格失敗の question に写す tip が読め
 /** 根の導出の最初の読み(根の PR の決着)を1回だけ落とす —— 回の根ごとの catch に届く想定外の例外。 */
 function failRootDerivationRead(db: Db) {
   vi.spyOn(console, "error").mockImplementation(() => {});
-  failPrepareOnce(db, "pr_merge_observed", "the board hit a bug");
+  failPrepareOnce(db, "json_extract(payload, '$.head') AS head", "the board hit a bug");
 }
 
 const LANDING_FAILED = { kind: "failed", reason: "landing_failed" };

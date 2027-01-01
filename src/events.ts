@@ -438,15 +438,16 @@ export type EventPayload =
   // その question を回答なしで閉じた —— PR を失敗せずに処理し終えたか、PR が無人 merge のキューと走査から外れた(ADR 0549 決定4)。question 自身に刻む
   | { kind: "landing_failure_over" }
   // 昇格失敗の question を、同じ根の着地を問う新しい question が置き換えた —— 収束が remote を待って立てたものを別の失敗が(ADR 0553)、どの理由のものも、閉じた
-  // PR に残った仕事を問うものが(ADR 0555 決定1)。question 自身に刻む
+  // PR に残った仕事か打ち切った根に現れた仕事を問うものが(ADR 0555 決定1・6)。question 自身に刻む
   | { kind: "landing_failure_replaced" }
-  // ADR 0555 決定1: 閉じた PR の根に残った仕事が無くなったので、昇格失敗の question を回答なしで閉じた。question 自身に刻む
+  // ADR 0555 決定1・6: 閉じた PR の根に残った仕事か、打ち切った根に現れた仕事が無くなったので、昇格失敗の question を回答なしで閉じた。question 自身に刻む
   | { kind: "closed_pr_nothing_left" }
   // ADR 0555 決定3・8: 根の PR が merge されたと観測したので、昇格失敗の question を回答なしで閉じた —— 「打ち切る」の答えは実行していない。question 自身に刻む
   | { kind: "root_pr_merged_observed" }
   // ADR 0555 決定3: 閉じた PR #`pr_number` の根を、人間が新しい PR で続けると答えた。これより前の PR の決着・保留・断念は効かない —— 記録した PR 番号も同じ
-  // transaction で消し、次の `pr_opened` まで PR を持たない根に戻す。回答した人間の名義で根に刻む
-  | { kind: "landing_continued"; question_id: string; pr_number: number }
+  // transaction で消し、次の `pr_opened` まで PR を持たない根に戻す。打ち切った根を続ける答え(決定6)も同じで、打ち切りも効かなくなる —— PR の無いまま打ち切った
+  // 根では null。回答した人間の名義で根に刻む
+  | { kind: "landing_continued"; question_id: string; pr_number: number | null }
   // ADR 0482 決定5: 作業台へ倒れた根の開いている作業台の question を、人間が conflict を外で扱ったという観測(外の merge・close、外で動いて conflict の
   // 無くなった head)で閉じた —— `task/<root>` の専有が解ける(ADR 0503 決定2)。question 自身に刻む
   | { kind: "conflict_settled_outside_observed"; observed: PrOutsideChange }

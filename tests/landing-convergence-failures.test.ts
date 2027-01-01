@@ -180,7 +180,7 @@ it("根ごとの catch が question を立てられなくても、回は落ち�
   const c = await pushedRoot("per-root-question-unasked");
   const logged = silenced();
   c.db.exec("CREATE TEMP TRIGGER fail_question BEFORE INSERT ON tasks WHEN NEW.type = 'question' BEGIN SELECT RAISE(ABORT, 'question insert failed'); END");
-  failPrepareOnce(c.db, "pr_merge_observed", "the board hit a bug");
+  failPrepareOnce(c.db, "json_extract(payload, '$.head') AS head", "the board hit a bug");
 
   expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "failed", reason: "landing_failed" });
 

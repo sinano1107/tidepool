@@ -210,7 +210,7 @@ it("「retry」が待つ根の着地が回の中で例外に落ちれば、拒�
   const landing = landingThatFirst(c, () => {
     // 根の PR の決着の読み(回が根ごとに最初に読む記録)が1回だけ落ちる
     const spy = vi.spyOn(c.db, "prepare").mockImplementation(((sql: string) => {
-      if (!sql.includes("pr_merge_observed")) return prepare(sql);
+      if (!sql.includes("json_extract(payload, '$.head') AS head")) return prepare(sql);
       spy.mockRestore();
       throw new Error("database is locked");
     }) as typeof c.db.prepare);
