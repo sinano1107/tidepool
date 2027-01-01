@@ -849,18 +849,15 @@ const S_COMMIT = 4;
 const TP_LANDING_BLOCKED: Record<string, string> = {
   attached_children: 'attached children unsettled',
   live_receivers: 'merge conflict unresolved',
-  objections: 'objections await commit',
+  objections: 'objections not handed over to repair yet',
 };
-
-/** コミットが束ねる異議の付いた記録の id と、その task の id(TriageScreen の件数と、コミットの結果の文が数える)。 */
-const countObjected = (entries: WireContract['GET /api/triage']['objected_entries'], key: 'entry_id' | 'task_id') => new Set(entries.map((entry) => entry[key])).size;
 
 // onAnswer / onScratchAdd persist immediately (中断安全), loadPreview fetches
 // the server's staged S3 queue, loadLanding re-reads the landing questions'
 // answerability. onCommit always closes the flow.
 // biome-ignore lint/correctness/noUnusedVariables: rendered by webui/app.tsx — one concatenated bundle
 function TriageScreen({ data, conversationOpen, onCommit, onAnswer, onScratchAdd, loadPreview, loadLanding, onTranslate, onOpenConversation, onOpenSettings }: {
-  data: { questions: TpTriageQuestion[]; conversations: TpConversationSummary[]; objectedEntries: WireContract['GET /api/triage']['objected_entries']; scratchpad?: TpScratchLine[] };
+  data: { questions: TpTriageQuestion[]; conversations: TpConversationSummary[]; scratchpad?: TpScratchLine[] };
   /** 会話がこの画面の上に開いている。 */
   conversationOpen: boolean;
   onCommit: (answers: Record<string, string[]>, scratch: { id: number; text: string; kind: string }[]) => void;
@@ -929,7 +926,6 @@ function TriageScreen({ data, conversationOpen, onCommit, onAnswer, onScratchAdd
     if (section === S_MERGE && !conversationOpen) loadLanding().then(setLandingNow).catch(() => {});
   }, [section, conversationOpen]);
   const answered = generalQuestions.filter((q) => answers[q.id]).length;
-  const nObjections = countObjected(data.objectedEntries, 'entry_id');
   const progress = (section + (section === S_QUESTIONS ? answered / Math.max(1, nQuestions) : 0)) / (S_COMMIT + 1);
   // カードを出すかは盤面が言う(`landing.blocked_by`)。merge 判断に入ったときの読み直しが
   // あればそれを、無ければ凍結 snapshot の注釈を使う。回答済みは locked のまま残す。
@@ -1045,15 +1041,9 @@ function TriageScreen({ data, conversationOpen, onCommit, onAnswer, onScratchAdd
       )}
 
       {section === S_COMMIT && (() => {
-        // 振り分けと束ねの件数は終端に置く(GLOSSARY.md の Scratchpad / Objection) —
-        // どちらもコミットが適用する行為であって、キューの確認ではない
+        // 振り分けは終端に置く(GLOSSARY.md の Scratchpad) —— コミットが適用する行為であって、キューの確認ではない
         return (
           <div>
-            {nObjections > 0 && (
-              <p style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', margin: 0 }}>
-                {nObjections} objection{nObjections > 1 ? 's' : ''} bundle at commit. For each task, the board groups eligible rows into a work, memory, or routing repair for each kind present. If a repair needs an assignee, a question keeps it pending until you choose who takes it or decline it.
-              </p>
-            )}
             {scratch.length > 0 && (
               <div style={{ marginTop: 20, background: 'var(--surface-card)', border: '1px solid var(--border-hairline)', borderRadius: 'var(--radius-md)', padding: 14 }}>
                 <div style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--tide-4)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 10 }}>scratchpad — triage before commit</div>

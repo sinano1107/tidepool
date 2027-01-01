@@ -19,9 +19,9 @@ import {
   searchMemory,
 } from "../src/memory.js";
 import { listChildren, logDecision, registerTask, type Task } from "../src/tasks.js";
-import { commitTriage, raiseObjection } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
-import { examineeRootId, HUMAN_WEBUI, interviewExaminee, markPickedUp } from "./harness.js";
+import { examineeRootId, HUMAN_WEBUI, handOverAll, interviewExaminee, markPickedUp } from "./harness.js";
 
 /** AI の Knowledge は candidate で始まり、承認前は書き手の親の部分木の視界にだけ入る(issue #4063 / ADR 0449 決定1・3・7)のドメイン層。
  *  verb の説明の文面はサーバ境界(tests/mcp-record-knowledge.test.ts)が言う。 */
@@ -150,7 +150,7 @@ it("candidate を作った書き込みの行の文は、candidate であるこ�
   // 異議された meta-review の無効化を修理子が逆操作で戻す —— 復元の複製は元の書き手の candidate
   const dropped = invalidateMemoryByMetaReview(db, { entry_id: child, reason: "capability" }, "auditor", "worker", at, review.id);
   raiseObjection(db, dropped, "keep the note", at);
-  commitTriage(db, at);
+  handOverAll(db, at);
   const repair = listChildren(db, review.id).find((c) => c.type === "memory_repair")!;
   const restored = repairRestore(db, declared, { taskId: repair.id, agent: "deckhand" }, { entry_id: child }, at);
 
@@ -243,7 +243,7 @@ it("candidate を作った書き込みの行に異議でき、記憶の修理子
   markPickedUp(db, writer.id, at);
   const wrote = write(writer);
   raiseObjection(db, taskDecisionLog(db, writer.id)[0]!.id, "the gauge does not lag", at);
-  commitTriage(db, at);
+  handOverAll(db, at);
   const repair = listChildren(db, writer.id).find((c) => c.type === "memory_repair")!;
 
   const replaced = repairReplace(

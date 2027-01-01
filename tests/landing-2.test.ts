@@ -81,7 +81,7 @@ import {
   pushedRoot,
   pushOutsideBoard,
   queueAutoMerge,
-  raiseUnbundledObjection,
+  raiseUnhandedObjection,
   readOnNextTick,
   recordPrOpenedOutsideConvergence,
   recordPushedHeadRepo,
@@ -2032,10 +2032,10 @@ it("未決着の付帯子を持つ着地 question は attached_children で塞�
   ).toEqual({ blocked_by: "attached_children" });
 });
 
-it("同じ triage で未束ねの異議を持つ着地 question は objections で塞がる", async () => {
+it("まだ渡していない異議を持つ着地 question は objections で塞がる", async () => {
   const { db, clock } = await openBoard();
   const work = landingWork(db, clock);
-  raiseUnbundledObjection(db, clock, work.id);
+  raiseUnhandedObjection(db, clock, work.id);
 
   expect(
     landingAnnotation(db, mergeQuestion(db, clock, { pending_local_merge_task_id: work.id })),
@@ -2046,7 +2046,7 @@ it("付帯子と異議が両方あれば attached_children を名乗り、回答
   const { db, clock } = await openBoard();
   const work = landingWork(db, clock);
   attachUnsettledChild(db, clock, work.id);
-  raiseUnbundledObjection(db, clock, work.id);
+  raiseUnhandedObjection(db, clock, work.id);
   const question = mergeQuestion(db, clock, { pending_local_merge_task_id: work.id });
 
   expect(landingAnnotation(db, question)).toEqual({ blocked_by: "attached_children" });

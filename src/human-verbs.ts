@@ -194,7 +194,7 @@ import {
 import { type FailedTeardownCheck, redoReleasesOverLimit, sessionInTeardown, teardownStep, type UnclosedSessionCheck, writeStopping, writeStoppingFallingResolver } from "./teardown.js";
 import { proposalTierNames, type Tier, tierNames } from "./tier.js";
 import { probeRecordContainer } from "./transcript-store.js";
-import { stageFrontInsert, triageActivity } from "./triage.js";
+import { HAND_OVER_AFTER_TEXT, stageFrontInsert, triageActivity } from "./triage.js";
 import { retriedOnce } from "./unobserved.js";
 import { type PendingReclaim, recordHumanStop, type StopSession } from "./watchdog.js";
 import { hasWorkspaceField } from "./webui-rules.js";
@@ -1538,10 +1538,13 @@ function humanCancelDefaults(
   };
 }
 
+const handOverWait = (count: number) =>
+  `${count} objection(s) to this work are not handed over to repair yet; hand them over in the conversation, or the board does it ${HAND_OVER_AFTER_TEXT} after the last one`;
+
 /** ADR 0092 決定5: 着地 question への `merge` 回答を受理する直前の検証。門(決定1)は
- *  question が立つ瞬間の盤面しか見ていないので、立った後に付いた付帯子や、この triage で
- *  出た未束ねの異議はここでしか捕まらない。異議は Commit で修理子へ束ねられ(ADR 0046)、
- *  以後は (a) 側で捕まるので、2つの検査は同じ待ちを別の時刻から見た姿である。
+ *  question が立つ瞬間の盤面しか見ていないので、立った後に付いた付帯子や、まだ修理へ
+ *  渡していない異議はここでしか捕まらない。異議から立つ修理子と RCA は、渡した後は
+ *  付帯子の側で捕まる。何も立たなければ、待ちはそこで終わり、渡す口が促す poll の収束が着地を進める(ADR 0552 決定13)。
  *  PR 回答の始めの読みは早期退出、印の後の読みが merge を縛る(ADR 0330 決定1)。
  *  `hold` はこれを通さない — 着地しない決定はいつでもできる。ローカル着地の `hold` が拒まれるのは、履歴で保護ブランチに載ったと
  *  分かるときだけ(ADR 0401 決定4)。 */
@@ -1552,7 +1555,7 @@ function assertLandingAllowed(db: Db, landingTaskId: string): void {
     {
       attached_children: `cannot merge yet: ${block.count} attached child task(s) unsettled`,
       live_receivers: `cannot merge yet: ${liveReceiversWait(db, landingTaskId, block.count)}`,
-      objections: `cannot merge yet: ${block.count} objection(s) raised in this triage await commit`,
+      objections: `cannot merge yet: ${handOverWait(block.count)}`,
     }[block.kind],
   );
 }
@@ -1610,7 +1613,7 @@ function convergenceRefusal(db: Db, taskId: string, verdict: LandingVerdict | un
       return {
         attached_children: `review still running: ${verdict.count} attached child task(s) unsettled`,
         live_receivers: `cannot land yet: ${liveReceiversWait(db, taskId, verdict.count, true)}`,
-        objections: `cannot land yet: ${verdict.count} objection(s) raised in this triage await commit`,
+        objections: `cannot land yet: ${handOverWait(verdict.count)}`,
       }[verdict.reason];
   }
 }

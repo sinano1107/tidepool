@@ -31,9 +31,9 @@ import {
   searchMemory,
 } from "../src/memory.js";
 import { getTask, listChildren, logDecision, registerTask } from "../src/tasks.js";
-import { commitTriage, raiseObjection } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import { fixtureMemoryWrites } from "./declared.js";
-import { GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeRemoteBackedWorkspace, markPickedUp } from "./harness.js";
+import { GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, handOverAll, makeRemoteBackedWorkspace, markPickedUp } from "./harness.js";
 import { openBoard, registeredReef, reRegister } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -340,7 +340,7 @@ it("記憶の修理子は今の宣言を渡す —— 同じ path に食い違�
   defineMemoryBranch(db, registered(first), { scope: "charts", path: "tide", text: "Tide charts of the first repo.", author: HUMAN_AUTHOR }, "webui", at);
   const defined = defineMemoryBranch(db, registered(reRepoed), { scope: "charts", path: "tide", text: "Tide charts.", author: worker }, "worker", at, objected.id);
   raiseObjection(db, defined.event_id, "say which repo", at);
-  commitTriage(db, at);
+  handOverAll(db, at);
   const repairer = { taskId: listChildren(db, objected.id).find((c) => c.type === "memory_repair")!.id, agent: "deckhand" };
 
   repairReplace(db, fixtureMemoryWrites(registered(reRepoed)), repairer, { entry_id: defined.entry_id, text: "Tide charts of the next repo." }, at);

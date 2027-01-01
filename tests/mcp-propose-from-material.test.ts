@@ -18,6 +18,7 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
+  handOver,
   initWorkspaceCheckout,
   loggedEntry,
   managementMcpClient,
@@ -56,7 +57,7 @@ interface Objected {
   registrant?: string;
 }
 
-/** task ごとに cause を台本にしたエントリを1つ作り、1つの triage session で全エントリに異議を commit する。 */
+/** task ごとに cause を台本にしたエントリを1つ作り、全エントリに異議を打ってから修理へ渡す。 */
 async function objectedTasks(attributionClient: FakeAttributionClient, specs: Objected[]): Promise<any[]> {
   const made = [];
   for (const spec of specs) {
@@ -70,9 +71,8 @@ async function objectedTasks(attributionClient: FakeAttributionClient, specs: Ob
     attributionClient.scriptJudgment(entry.id, { cause: spec.cause, evidence: `scripted ${spec.cause}` });
     made.push({ task, entry });
   }
-  await api(t.baseUrl, "POST", "/api/triage/start");
   for (const { entry } of made) await api(t.baseUrl, "POST", "/api/triage/objection", { entry_id: entry.id, comment: "redo it" });
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
   const tasks = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   return made.map((m) => ({ ...m, kids: tasks.filter((x: any) => x.parent_id === m.task.id) }));
 }

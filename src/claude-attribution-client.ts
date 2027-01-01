@@ -23,7 +23,7 @@ const judgmentSchema = z.object({
   wrong_memory_entries: z.array(z.number().int()).nullish().transform((v) => v ?? undefined),
 });
 
-/** The question the board asks when an objection is bundled (ADR 0115 決定2):
+/** The question the board asks when an objection is handed over to repair (ADR 0115 決定2):
  *  the human has already objected and the objection stands; this call says
  *  whose shortfall the objection points at — so a way of working the
  *  human wants from now on, or a requirement that changed afterwards, is never read as a worker failure. */

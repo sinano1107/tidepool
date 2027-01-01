@@ -250,7 +250,7 @@ it("完了の門を通した盤面の task_completed は実行の事実ではな
 });
 
 /** #2374 の盤面: 一度も pickup されていない親への auditor RCA と、その spawn の id。
- *  ADR 0437 決定2 以降、commit は人間の decompose への異議から RCA を立てないので、既にある RCA を setup で置く。 */
+ *  ADR 0437 決定2 以降、人間の decompose への異議からは RCA が立たないので、既にある RCA を setup で置く。 */
 function auditorRcaUnderUnexecutedParent(db: Db, at: Date) {
   const parent = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   humanDecomposeTask(db, parent, { reason: "split the work", children: [{ title: "child", purpose: "p", completion_criteria: "c" }] }, at, "webui", {});

@@ -7,9 +7,9 @@
 export interface LogEntryProps {
   entry?: {
     kind?: 'decision' | 'completion';
-    /** Commit-pending objection comment(s), rendered as a coral annotation. */
+    /** Objection comment(s) not handed over to repair yet, rendered as a coral annotation. */
     objection?: string;
-    /** Already-bundled objection comment(s) from a closed session, rendered
+    /** Objection comment(s) already handed over to repair, rendered
      *  as a dimmed annotation with a "bundled" label (ADR 0085). Renders
      *  after `objection` when both are present. */
     bundledObjection?: string;

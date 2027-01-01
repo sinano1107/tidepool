@@ -19,9 +19,9 @@ import {
   restoreMemoryEntry,
 } from "../src/memory.js";
 import { listChildren, registerTask, type Task } from "../src/tasks.js";
-import { commitTriage, raiseObjection } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
-import { HUMAN_WEBUI, markPickedUp } from "./harness.js";
+import { HUMAN_WEBUI, handOverAll, markPickedUp } from "./harness.js";
 
 /** AI の Definition は candidate で始まり、承認前は書き手の親の部分木の INDEX にだけ出る(issue #4064 / ADR 0449 決定1・3・7)のドメイン層。
  *  視界の述語そのものは Knowledge と共有で、tests/memory-candidate-reach.test.ts が読み口ごとに言う。verb の説明の文面はサーバ境界
@@ -181,7 +181,7 @@ it("記憶の修理子の Definition の置き換えは旧い定義をその場�
   defineByHuman("What the charts team files about tides.");
   const wrote = define(objected, "Tide gauge readings.");
   raiseObjection(db, taskDecisionLog(db, objected.id)[0]!.id, "that is not what tides holds", at);
-  commitTriage(db, at);
+  handOverAll(db, at);
   const repair = listChildren(db, objected.id).find((c) => c.type === "memory_repair")!;
 
   const replaced = repairReplace(db, fixtureMemoryWrites(declared), { taskId: repair.id, agent: "deckhand" }, { entry_id: wrote, text: "Tide gauge readings and their quirks." }, at).entry_id;
@@ -234,7 +234,7 @@ it("修理子が盤面全体の candidate の定義を置き換えると、後�
     review.id,
   );
   raiseObjection(db, lifted.event_id, "say tides, not tide tables", at);
-  commitTriage(db, at);
+  handOverAll(db, at);
   const repair = listChildren(db, review.id).find((c) => c.type === "memory_repair")!;
 
   const replaced = repairReplace(db, fixtureMemoryWrites(declared), { taskId: repair.id, agent: "deckhand" }, { entry_id: lifted.entry_id, text: "What every workspace files about the tides." }, at);

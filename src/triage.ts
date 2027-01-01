@@ -58,6 +58,10 @@ export interface TriageCommitResult {
 /** Leave a session alone this long and the watchdog closes it. */
 export const TRIAGE_TIMEOUT = 30 * 60 * 1000;
 
+/** ADR 0552 決定13: a conversation's objections are handed over to repair by the board this long after the last one, unless the human does it first. */
+export const HAND_OVER_AFTER = 30 * 60 * 1000;
+export const HAND_OVER_AFTER_TEXT = `${HAND_OVER_AFTER / 60_000} minutes`;
+
 /** The one open session, if any — the system is single-human, so at most one
  *  triage session is ever open. */
 export function activeTriageSession(db: Db): TriageSession | undefined {
@@ -115,17 +119,17 @@ export function stageFrontInsert(db: Db, sessionId: number, taskId: string): voi
 
 /** The watchdog tick: close a session left alone past TRIAGE_TIMEOUT.
  *  Returns true when it closed one, so the caller can fire the immediate poll. */
-export function closeStaleTriage(db: Db, now: Date, assigneeDeps: AssigneeDeps = {}): boolean {
+export function closeStaleTriage(db: Db, now: Date): boolean {
   const open = activeTriageSession(db);
   if (!open) return false;
   if (now.getTime() - Date.parse(open.last_activity_at) < TRIAGE_TIMEOUT) return false;
-  closeTriageSessionOnly(db, now, "timeout", assigneeDeps);
+  closeTriageSessionOnly(db, now, "timeout");
   return true;
 }
 
 /** Object to one log entry: the annotation is appended to the entry's task at
- *  once (abandon-safe); bundling into repair tasks happens at commit. The
- *  direction comment is mandatory — validated by the caller's schema, asserted
+ *  once (abandon-safe) and waits there to be handed over to repair; the board
+ *  goes on (ADR 0552 決定13). The direction comment is mandatory — validated by the caller's schema, asserted
  *  here so the invariant cannot be bypassed. */
 export function raiseObjection(
   db: Db,
@@ -139,12 +143,12 @@ export function raiseObjection(
   if (getTask(db, entry.task_id)?.interview_target_id != null) {
     throw new DomainError("this entry belongs to an Interview's answer task, which is judged only by the Interview's scoring — object to the Interview root's entries instead");
   }
-  const open = triageActivity(db, now, true)!;
+  triageActivity(db, now);
   return appendEvent(db, {
     taskId: entry.task_id,
     actorId: HUMAN_ACTOR_ID,
     origin: "webui",
-    payload: { kind: "objection_raised", entry_id: entryId, comment: normalizeText(comment), session_id: open.id },
+    payload: { kind: "objection_raised", entry_id: entryId, comment: normalizeText(comment) },
     at: now,
   });
 }
@@ -154,9 +158,9 @@ function isDecisionRow({ payload }: ObjectableEntry): boolean {
   return payload.kind !== "memory_written" && !(payload.kind === "decision_logged" && (payload.judgment?.kind === "memory" || payload.judgment?.kind === "routing"));
 }
 
-/** One objected log entry with every direction comment raised against it this
- *  session (objection event order) and the ids of those objection events. */
-interface ObjectionPair {
+/** One objected log entry with every direction comment handed over with it
+ *  (objection event order) and the ids of those objection events. */
+export interface ObjectionPair {
   entry: ObjectableEntry;
   comments: string[];
   objection_event_ids: number[];
@@ -167,7 +171,6 @@ interface Objection {
   id: number;
   entry_id: number;
   comment: string;
-  session_id: number;
 }
 
 /** The one read of objection comments: every read of an entry's steering goes
@@ -177,15 +180,14 @@ function selectObjections(db: Db, where: string, params: unknown[]): Objection[]
   return db
     .prepare(
       `SELECT id, json_extract(payload, '$.entry_id') AS entry_id,
-              json_extract(payload, '$.comment') AS comment,
-              json_extract(payload, '$.session_id') AS session_id
+              json_extract(payload, '$.comment') AS comment
          FROM events WHERE kind = 'objection_raised' ${where} ORDER BY id`,
     )
     .all(...params) as Objection[];
 }
 
 /** Every objection ever raised against these entries (every entry when omitted),
- *  across sessions — one query however many entries. */
+ *  handed over or not — one query however many entries. */
 export function entryObjections(db: Db, entryIds?: number[]): Objection[] {
   const where = entryIds ? `AND json_extract(payload, '$.entry_id') IN (${entryIds.map(() => "?").join(", ")})` : "";
   return selectObjections(db, where, entryIds ?? []);
@@ -240,12 +242,25 @@ function renderObjectionPairs(
   );
 }
 
-/** Every entry objected to in one session, grouped per entry in objection
- *  order — the one collection both the Board call (before the transaction)
- *  and the bundling (inside it) read. */
-export function listObjectedEntries(db: Db, sessionId: number): ObjectionPair[] {
+/** The objections nobody has handed over to repair yet (ADR 0552 決定13), in the order they were raised. CROSS JOIN makes SQLite
+ *  start from `tasks`, so that the index on (task_id, kind) finds both kinds of event. */
+export function unhandedObjections(db: Db): Array<{ id: number; task_id: string; raised_at: string }> {
+  return db
+    .prepare(
+      `SELECT raised.id, raised.task_id, raised.created_at AS raised_at
+         FROM tasks CROSS JOIN events raised ON raised.task_id = tasks.id AND raised.kind = 'objection_raised'
+        WHERE NOT EXISTS (SELECT 1 FROM events handed, json_each(handed.payload, '$.objection_event_ids') material
+                           WHERE handed.task_id = tasks.id AND handed.kind = 'objections_handed_over' AND material.value = raised.id)
+        ORDER BY raised.id`,
+    )
+    .all() as ReturnType<typeof unhandedObjections>;
+}
+
+/** These objections grouped per entry, in objection order — the one collection both the Board call (before the transaction) and the hand-over
+ *  (inside it) read, so that an objection raised while the judge is asked is in neither. */
+export function objectedEntries(db: Db, objectionIds: number[]): ObjectionPair[] {
   const pairs = new Map<number, ObjectionPair>();
-  for (const { id, comment, entry_id } of selectObjections(db, "AND json_extract(payload, '$.session_id') = ?", [sessionId])) {
+  for (const { id, comment, entry_id } of selectObjections(db, `AND id IN (${objectionIds.map(() => "?").join(", ")})`, objectionIds)) {
     const pair = pairs.get(entry_id) ?? {
       entry: requireLogEntry(db, entry_id),
       comments: [],
@@ -303,15 +318,18 @@ export function registerRcaReview(
       parent_id: taskId,
     },
     now,
-    // 盤面の規則が立てる(ADR 0194 決定3)—— どの閉じ方でも盤面名義
+    // 盤面の規則が立てる(ADR 0194 決定3)—— 渡したのが人間でも盤面名義
     BOARD_ACTOR_ID,
     "board",
   );
 }
 
-/** Repair tasks per objected task, split by row kind (ADR 0272 決定1・2, reading
- *  ADR 0268 決定3 as 「行の成果の帰り先」). Every direction comment raised against
- *  the task's decision rows this session lands in one work repair's purpose, and
+/** Hand the objections in `pairs` over to repair (ADR 0552 決定13): the record of it and everything that stands for them, in one transaction.
+ *  The caller claims the objections before it asks the judge, so that none is handed over twice (src/objection-hand-over.ts).
+ *
+ *  Repair tasks per objected task, split by row kind (ADR 0272 決定1・2, reading
+ *  ADR 0268 決定3 as 「行の成果の帰り先」). Every direction comment handed over against
+ *  the task's decision rows lands in one work repair's purpose, and
  *  every one against its memory-write rows — and, on a memory meta-review, its typed
  *  judgment rows, which name their object (ADR 0279 決定3) — in one `memory_repair`'s purpose, and every
  *  one against a routing meta-review's typed judgment rows in one `routing_repair`'s (ADR 0279 決定4): a task
@@ -328,8 +346,7 @@ export function registerRcaReview(
  *
  *  Before anything is registered, every objected entry the Board call judged
  *  gets that judgment written as an `objection_attributed` event (ADR 0115
- *  決定1〜2). An entry without one — close-only / timeout closes never ask, and
- *  the commit path's call can be unavailable or fail — gets no event at all:
+ *  決定1〜2). An entry without one — the call can be unavailable or fail — gets no event at all:
  *  the record holds judgments only (ADR 0168 決定2). The set of causes then
  *  decides what stands beside the repair (ADR 0115 決定3): only worker entries
  *  (ADR 0437 決定2) whose
@@ -351,142 +368,144 @@ export function registerRcaReview(
  *    whose distance from the original judgment is its value (GLOSSARY.md's
  *    Review: 独立レビュー). `assignee` is left unset, a live
  *    reference to the board's Auditor pointer resolved fresh at pickup, not
- *    a value baked here at commit time — and, unlike an unset work
+ *    a value baked here at the hand-over — and, unlike an unset work
  *    assignee, pickup leaves it unset too (ADR 0233 決定3). This relies on the
  *    agent-quarantine gate (`typeAwareDefaultAgentSql`, `nextSlotTask`/
  *    `listQueue`), worker-session.ts's spawn resolution, and mcp.ts's
  *    attribution all being type-aware — a `review` task's unset `assignee`
  *    falls back to the Auditor pointer, never `defaultAgentName` (issue #42).
  */
-function bundleObjections(
+export function handOverObjections(
   db: Db,
-  sessionId: number,
-  now: Date,
+  pairs: readonly ObjectionPair[],
   judgments: Map<number, InitialJudgment>,
+  now: Date,
   origin: EventOrigin,
   assigneeDeps: AssigneeDeps,
 ): void {
   const byTask = new Map<string, ObjectionPair[]>();
-  for (const pair of listObjectedEntries(db, sessionId)) {
+  for (const pair of pairs) {
     byTask.set(pair.entry.task_id, [...(byTask.get(pair.entry.task_id) ?? []), pair]);
   }
-  for (const [taskId, pairs] of byTask) {
-    const objected = getTask(db, taskId);
-    if (!objected) continue;
-    const rcaPairs: ObjectionPair[] = [];
-    const acceptedJudgments = new Map<number, GatedJudgment>();
-    for (const pair of pairs) {
-      // ADR 0437 決定2: 帰責の対象外の行は RCA の門で未帰責として扱わない。
-      if (!isWorkerEvent(pair.entry)) continue;
-      const judgment = judgments.get(pair.entry.id);
-      if (!judgment) {
-        rcaPairs.push(pair);
-        continue;
-      }
-      // ADR 0170 決定1: 判定が読んだ列と今の群がずれると、読んでいない異議まで帰責済みに見える(#4101)。
-      const { objection_event_ids, decision_log_through, ...judged } = judgment;
-      if (objection_event_ids.length !== pair.objection_event_ids.length ||
-          !objection_event_ids.every((id, index) => id === pair.objection_event_ids[index])) {
-        recordInitialAttributionFailure(db, pair.entry, judgment, "Objection bundle changed after the judge read it", now);
-        rcaPairs.push(pair);
-        continue;
-      }
-      acceptedJudgments.set(pair.entry.id, judged);
-      if (RCA_CAUSES.includes(judged.cause)) rcaPairs.push(pair);
-      // 判定の後に log が伸びていなければ、この event の id で切っても判定が読んだ範囲と同じ —— 欄を持たない(#1572)
-      const grown = decision_log_through !== undefined && taskLogRows(db, taskId).at(-1)!.id !== decision_log_through;
+  db.transaction(() => {
+    for (const [taskId, ofTask] of byTask) {
+      const objected = getTask(db, taskId);
+      if (!objected) continue;
       appendEvent(db, {
         taskId,
-        actorId: BOARD_ACTOR_ID,
-        origin: "board",
-        payload: {
-          kind: "objection_attributed",
-          entry_id: pair.entry.id,
-          objection_event_ids: pair.objection_event_ids,
-          ...judged,
-          round: "initial",
-          ...(grown ? { decision_log_through } : {}),
-        },
+        actorId: origin === "board" ? BOARD_ACTOR_ID : HUMAN_ACTOR_ID,
+        origin,
+        payload: { kind: "objections_handed_over", objection_event_ids: ofTask.flatMap((pair) => pair.objection_event_ids).sort((a, b) => a - b) },
         at: now,
       });
-    }
-    const registerRepair = (type: "work" | RepairType, titlePrefix: string, rows: string, group: ObjectionPair[]): void => {
-      // ADR 0459 決定1〜3: 異議の修理もほかの書き込む子と同じ担い手を読む。question の修理は人間が取る(ADR 0237 決定3)。
-      const carrier = objected.type === "question" ? undefined : lineageCarrier(db, objected, type);
-      const assignee = objected.type === "question" ? HUMAN_ACTOR_ID : carrier?.kind === "executor" ? carrier.name : undefined;
-      const pending = {
-        title: `${titlePrefix}: ${objected.title}`,
-        purpose: repairPurpose(renderObjectionPairs(`objections raised against ${rows} of "${objected.title}"`, group, { judgments: acceptedJudgments })),
-        completion_criteria: "every objection direction above is addressed",
-      };
-      const opened_on_event_ids = group.flatMap((p) => p.objection_event_ids);
-      const message = whyAssigneeRefused(assigneeDeps, assignee, type);
-      const reason: RecipientReason | undefined = carrier?.kind === "unexecuted" ? { not_executed: true }
-        : message !== undefined && carrier?.kind === "executor" ? { name: carrier.name, message, from_lineage: true } : undefined;
-      if (reason) {
-        raiseRecipientQuestion(db, objected, { ...pending, objection_repair: { type, opened_on_event_ids } }, reason, HUMAN_ACTOR_ID, now, origin);
-        return;
+      const rcaPairs: ObjectionPair[] = [];
+      const acceptedJudgments = new Map<number, GatedJudgment>();
+      for (const pair of ofTask) {
+        // ADR 0437 決定2: 帰責の対象外の行は RCA の門で未帰責として扱わない。
+        if (!isWorkerEvent(pair.entry)) continue;
+        const judgment = judgments.get(pair.entry.id);
+        if (!judgment) {
+          rcaPairs.push(pair);
+          continue;
+        }
+        const { decision_log_through, ...judged } = judgment;
+        acceptedJudgments.set(pair.entry.id, judged);
+        if (RCA_CAUSES.includes(judged.cause)) rcaPairs.push(pair);
+        // 判定の後に log が伸びていなければ、この event の id で切っても判定が読んだ範囲と同じ —— 欄を持たない(#1572)
+        const grown = decision_log_through !== undefined && taskLogRows(db, taskId).at(-1)!.id !== decision_log_through;
+        appendEvent(db, {
+          taskId,
+          actorId: BOARD_ACTOR_ID,
+          origin: "board",
+          payload: {
+            kind: "objection_attributed",
+            entry_id: pair.entry.id,
+            objection_event_ids: pair.objection_event_ids,
+            ...judged,
+            round: "initial",
+            ...(grown ? { decision_log_through } : {}),
+          },
+          at: now,
+        });
       }
-      registerTask(
-        db,
-        {
-          ...pending,
-          type,
-          parent_id: taskId,
-          assignee,
-          assignee_from_lineage: carrier?.kind === "executor" ? { name: carrier.name, ancestor_id: carrier.ancestor_id } : undefined,
-          opened_on_event_ids,
-        },
-        now,
-        HUMAN_ACTOR_ID,
-        origin,
-      );
-    };
-    // 判断の行の成果はブランチに帰り、記憶の書き込みの行の成果は記憶の店に残る(ADR 0272 決定1・2)。meta-review の型つきの判断の行は
-    // 対象を名指すので主題の修理子に束ねる —— memory は書き込みの行と同じ memory_repair 1本、routing は routing_repair(ADR 0279 決定3・4)
-    const judges = (pair: ObjectionPair, kind: MetaReviewSubject) => pair.entry.payload.kind === "decision_logged" && pair.entry.payload.judgment?.kind === kind;
-    const judgesMemory = (pair: ObjectionPair) => judges(pair, "memory");
-    const memoryRows = pairs.filter((pair) => pair.entry.kind === "memory_written" || judgesMemory(pair));
-    const routingRows = pairs.filter((pair) => judges(pair, "routing"));
-    const decisionRows = pairs.filter((pair) => isDecisionRow(pair.entry));
-    // 判断の行の work の修理子は異議された task の子 —— その子に帰り先が無ければ立てない(ADR 0301 決定3)。
-    if (decisionRows.length > 0 && whyNoReturnDestination(db, taskId) === undefined) {
-      registerRepair("work", "repair", "decisions", decisionRows);
-    }
-    if (memoryRows.length > 0) {
-      const kinds = [...(memoryRows.some((pair) => !judgesMemory(pair)) ? ["memory writes"] : []), ...(memoryRows.some(judgesMemory) ? ["memory judgments"] : [])];
-      registerRepair("memory_repair", "memory repair", kinds.join(" and "), memoryRows);
-    }
-    if (routingRows.length > 0) registerRepair("routing_repair", "routing repair", "routing judgments", routingRows);
-    if (rcaPairs.length === 0) continue;
-    const byActor = new Map<string, ObjectionPair[]>();
-    for (const pair of rcaPairs) {
-      byActor.set(pair.entry.actor_id, [...(byActor.get(pair.entry.actor_id) ?? []), pair]);
-    }
-    for (const [actorId, actorPairs] of byActor) {
+      const registerRepair = (type: "work" | RepairType, titlePrefix: string, rows: string, group: ObjectionPair[]): void => {
+        // ADR 0459 決定1〜3: 異議の修理もほかの書き込む子と同じ担い手を読む。question の修理は人間が取る(ADR 0237 決定3)。
+        const carrier = objected.type === "question" ? undefined : lineageCarrier(db, objected, type);
+        const assignee = objected.type === "question" ? HUMAN_ACTOR_ID : carrier?.kind === "executor" ? carrier.name : undefined;
+        const pending = {
+          title: `${titlePrefix}: ${objected.title}`,
+          purpose: repairPurpose(renderObjectionPairs(`objections raised against ${rows} of "${objected.title}"`, group, { judgments: acceptedJudgments })),
+          completion_criteria: "every objection direction above is addressed",
+        };
+        const opened_on_event_ids = group.flatMap((p) => p.objection_event_ids);
+        const message = whyAssigneeRefused(assigneeDeps, assignee, type);
+        const reason: RecipientReason | undefined = carrier?.kind === "unexecuted" ? { not_executed: true }
+          : message !== undefined && carrier?.kind === "executor" ? { name: carrier.name, message, from_lineage: true } : undefined;
+        if (reason) {
+          raiseRecipientQuestion(db, objected, { ...pending, objection_repair: { type, opened_on_event_ids } }, reason, HUMAN_ACTOR_ID, now, origin);
+          return;
+        }
+        registerTask(
+          db,
+          {
+            ...pending,
+            type,
+            parent_id: taskId,
+            assignee,
+            assignee_from_lineage: carrier?.kind === "executor" ? { name: carrier.name, ancestor_id: carrier.ancestor_id } : undefined,
+            opened_on_event_ids,
+          },
+          now,
+          HUMAN_ACTOR_ID,
+          origin,
+        );
+      };
+      // 判断の行の成果はブランチに帰り、記憶の書き込みの行の成果は記憶の店に残る(ADR 0272 決定1・2)。meta-review の型つきの判断の行は
+      // 対象を名指すので主題の修理子に束ねる —— memory は書き込みの行と同じ memory_repair 1本、routing は routing_repair(ADR 0279 決定3・4)
+      const judges = (pair: ObjectionPair, kind: MetaReviewSubject) => pair.entry.payload.kind === "decision_logged" && pair.entry.payload.judgment?.kind === kind;
+      const judgesMemory = (pair: ObjectionPair) => judges(pair, "memory");
+      const memoryRows = ofTask.filter((pair) => pair.entry.kind === "memory_written" || judgesMemory(pair));
+      const routingRows = ofTask.filter((pair) => judges(pair, "routing"));
+      const decisionRows = ofTask.filter((pair) => isDecisionRow(pair.entry));
+      // 判断の行の work の修理子は異議された task の子 —— その子に帰り先が無ければ立てない(ADR 0301 決定3)。
+      if (decisionRows.length > 0 && whyNoReturnDestination(db, taskId) === undefined) {
+        registerRepair("work", "repair", "decisions", decisionRows);
+      }
+      if (memoryRows.length > 0) {
+        const kinds = [...(memoryRows.some((pair) => !judgesMemory(pair)) ? ["memory writes"] : []), ...(memoryRows.some(judgesMemory) ? ["memory judgments"] : [])];
+        registerRepair("memory_repair", "memory repair", kinds.join(" and "), memoryRows);
+      }
+      if (routingRows.length > 0) registerRepair("routing_repair", "routing repair", "routing judgments", routingRows);
+      if (rcaPairs.length === 0) continue;
+      const byActor = new Map<string, ObjectionPair[]>();
+      for (const pair of rcaPairs) {
+        byActor.set(pair.entry.actor_id, [...(byActor.get(pair.entry.actor_id) ?? []), pair]);
+      }
+      for (const [actorId, actorPairs] of byActor) {
+        registerRcaReview(
+          db,
+          taskId,
+          {
+            title: `rca (self): ${objected.title}`,
+            purpose: renderObjectionPairs(`objections raised against decisions ${actorId} made on "${objected.title}"`, actorPairs, { entryIds: true }),
+            opened_on_event_ids: actorPairs.flatMap((p) => p.objection_event_ids),
+            assignee: actorId,
+          },
+          now,
+        );
+      }
       registerRcaReview(
         db,
         taskId,
         {
-          title: `rca (self): ${objected.title}`,
-          purpose: renderObjectionPairs(`objections raised against decisions ${actorId} made on "${objected.title}"`, actorPairs, { entryIds: true }),
-          opened_on_event_ids: actorPairs.flatMap((p) => p.objection_event_ids),
-          assignee: actorId,
+          title: `rca (auditor): ${objected.title}`,
+          purpose: renderObjectionPairs(`objections raised against decisions of "${objected.title}"`, rcaPairs, { entryIds: true }),
+          opened_on_event_ids: rcaPairs.flatMap((p) => p.objection_event_ids),
         },
         now,
       );
     }
-    registerRcaReview(
-      db,
-      taskId,
-      {
-        title: `rca (auditor): ${objected.title}`,
-        purpose: renderObjectionPairs(`objections raised against decisions of "${objected.title}"`, rcaPairs, { entryIds: true }),
-        opened_on_event_ids: rcaPairs.flatMap((p) => p.objection_event_ids),
-      },
-      now,
-    );
-  }
+  })();
 }
 
 export interface ScratchpadLine {
@@ -635,21 +654,11 @@ export function triagePreview(
   return queue.map((task) => ({ ...task, front_inserted: staged.includes(task.id) }));
 }
 
-/** Apply the steering held by one session and record who closed it.
- *  Callers own the transaction so Commit can include scratchpad dispositions.
- *  `judgments` is what the Board call answered per objected entry (gathered
- *  before this transaction); a worker entry without one is bundled unattributed. */
-function closeTriageSession(
-  db: Db,
-  open: TriageSession,
-  now: Date,
-  closedBy: "commit" | "timeout",
-  judgments: Map<number, InitialJudgment>,
-  assigneeDeps: AssigneeDeps,
-): void {
+/** Apply the queue steering held by one session and record who closed it.
+ *  Callers own the transaction so Commit can include scratchpad dispositions. */
+function closeTriageSession(db: Db, open: TriageSession, now: Date, closedBy: "commit" | "timeout"): void {
   // タイムアウトは盤面の watchdog が起こす(ADR 0194 決定4)
   const origin = closedBy === "timeout" ? "board" : "webui";
-  bundleObjections(db, open.id, now, judgments, origin, assigneeDeps);
   // apply in reverse staging order so the first-staged task ends up on top
   for (const taskId of stagedFrontInserts(db, open.id).reverse()) {
     const task = getTask(db, taskId);
@@ -663,59 +672,32 @@ function closeTriageSession(
 }
 
 /** Close a live session without performing the rest of the Triage terminal —
- *  the close-only door and the timeout watchdog. Neither asks the Board call
- *  (spec #563): objections to worker entries are bundled unattributed and get
- *  RCAs (ADR 0168 決定2). Other entries get only the applicable repair (ADR 0437 決定2). */
-export function closeTriageSessionOnly(
-  db: Db,
-  now: Date,
-  closedBy: "commit" | "timeout",
-  assigneeDeps: AssigneeDeps = {},
-): TriageCommitResult {
+ *  the close-only door and the timeout watchdog. */
+export function closeTriageSessionOnly(db: Db, now: Date, closedBy: "commit" | "timeout"): TriageCommitResult {
   const open = activeTriageSession(db);
   if (!open) return { outcome: "no_open_session", closed_at: null, created_tasks: 0 };
-  db.transaction(() => closeTriageSession(db, open, now, closedBy, new Map(), assigneeDeps))();
+  db.transaction(() => closeTriageSession(db, open, now, closedBy))();
   return { outcome: "closed_now", closed_at: now.toISOString(), created_tasks: 0 };
 }
 
-/** End the Triage: apply scratchpad dispositions and close a live session.
- *  When the caller waited for the judge, `sessionId` identifies the session
- *  it asked about even if the Board call returned no judgments. */
+/** End the Triage: apply scratchpad dispositions and close a live session. */
 export function commitTriage(
   db: Db,
   now: Date,
   scratchpad: Array<{ id: number; disposition: ScratchpadDisposition }> = [],
-  judgments: Map<number, InitialJudgment> = new Map(),
-  assigneeDeps: AssigneeDeps = {},
-  sessionId?: number,
 ): TriageCommitResult {
-  const targetTimedOut = sessionId !== undefined && judgments.size > 0 && db.prepare(
-    "SELECT 1 FROM triage_sessions WHERE id = ? AND closed_by = 'timeout'",
-  ).get(sessionId);
-  // ADR 0405 決定3: timeout で判定を捨てた事実は、振り分けや通知が失敗しても残す。
-  if (targetTimedOut) {
-    for (const [entryId, judgment] of judgments) {
-      recordInitialAttributionFailure(db, requireLogEntry(db, entryId), judgment, "Triage session closed by timeout while waiting for the judge", now);
-    }
-  }
-
   return db.transaction((): TriageCommitResult => {
     const open = activeTriageSession(db);
     const created_tasks = applyScratchpad(db, scratchpad, now);
-    if (open && (sessionId === undefined || open.id === sessionId)) {
-      closeTriageSession(db, open, now, "commit", judgments, assigneeDeps);
+    if (open) {
+      closeTriageSession(db, open, now, "commit");
       return { outcome: "closed_now", closed_at: now.toISOString(), created_tasks };
     }
 
-    // ADR 0065 決定3: 待った commit は、別の session の timeout 通知を消費しない(#4101)。
     const timedOut = db.prepare(
-      `SELECT id, committed_at, timeout_notified FROM triage_sessions
-       WHERE closed_by = 'timeout' AND (id = @id OR (@id IS NULL AND timeout_notified = 0))
-       ORDER BY id DESC LIMIT 1`,
-    ).get({ id: sessionId ?? null }) as Pick<TriageSession, "id" | "committed_at" | "timeout_notified"> | undefined;
-    if (!timedOut || timedOut.timeout_notified) {
-      return { outcome: "no_open_session", closed_at: null, created_tasks };
-    }
+      "SELECT id, committed_at FROM triage_sessions WHERE closed_by = 'timeout' AND timeout_notified = 0 ORDER BY id DESC LIMIT 1",
+    ).get() as Pick<TriageSession, "id" | "committed_at"> | undefined;
+    if (!timedOut) return { outcome: "no_open_session", closed_at: null, created_tasks };
     db.prepare("UPDATE triage_sessions SET timeout_notified = 1 WHERE id = ?").run(timedOut.id);
     return { outcome: "already_closed_by_timeout", closed_at: timedOut.committed_at, created_tasks };
   })();
@@ -723,8 +705,8 @@ export function commitTriage(
 
 /** 異議を打てる行に、読む時に導いて添える欄。 */
 export interface EntryAnnotations {
-  /** この行に打たれた異議の全部、古い順(ADR 0085)。`session_id` は、どの triage session で打たれたか。 */
-  objections: { comment: string; session_id: number }[];
+  /** この行に打たれた異議の全部、古い順(ADR 0085)。`id` は異議の event の id。 */
+  objections: { id: number; comment: string }[];
   /** 今の判定(最後の異議群の帰責、ADR 0170)。未帰責は null で、下の2つも null。 */
   cause: Cause | null;
   /** 今の判定(`currentAttributions`)が `memory` のとき名指された entry の id 列(ADR 0166 決定6)。他の cause では null。 */
@@ -744,7 +726,7 @@ export function entryAnnotator(db: Db, sessionEvents: readonly EventRow[], entry
   const objectionsByEntry = new Map<number, EntryAnnotations["objections"]>();
   for (const o of entryObjections(db, entryIds)) {
     const list = objectionsByEntry.get(o.entry_id) ?? [];
-    list.push({ comment: o.comment, session_id: o.session_id });
+    list.push({ id: o.id, comment: o.comment });
     objectionsByEntry.set(o.entry_id, list);
   }
   const attributions = currentAttributions(db, entryIds);

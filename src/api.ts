@@ -5,6 +5,7 @@ import { listTranslationUsage } from "./board-call-usage.js";
 import { quarantineCliAuthFailure } from "./cli-auth.js";
 import { whyInvalidClockTime } from "./clock-time.js";
 import { completionDeclarationOf, prBodyInstructions } from "./completion-declaration.js";
+import { conversationRoots } from "./conversation-roots.js";
 import { listConversations, noConversation, noConversationSession, readConversation, readConversationSession } from "./conversations.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import {
@@ -69,6 +70,7 @@ import {
   readMetaReviewSettings,
   readMetaReviewStatus,
 } from "./meta-review.js";
+import { type HandOverDeps, handOverConversation } from "./objection-hand-over.js";
 import { whyInvalidOffset } from "./pace-offset-rule.js";
 import {
   isKnownPaceOffsetTarget,
@@ -92,7 +94,7 @@ import { registryDoorRefusalOf } from "./registry-door-refusal.js";
 import { RegistryUnreadableError } from "./registry-unreadable.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { listFloorRows } from "./response-budget.js";
-import { attributeObjections, listHaltedRefires, markHaltedRefire, type RetrospectiveCallDeps, refireKeySchema } from "./retrospective.js";
+import { listHaltedRefires, markHaltedRefire, refireKeySchema } from "./retrospective.js";
 import { sendJson } from "./send-json.js";
 import { clearSpendDown, getSpendDown, isKnownSpendDownTarget, setSpendDown } from "./spend-down.js";
 import {
@@ -122,13 +124,11 @@ import {
   closeTriageSessionOnly,
   commitTriage,
   consumePendingDump,
-  listObjectedEntries,
   listPendingDumps,
   listScratchpad,
   raiseObjection,
   recordDisplayedEntries,
   startTriage,
-  type TriageCommitResult,
   TriageError,
   triagePreview,
 } from "./triage.js";
@@ -555,9 +555,8 @@ interface HttpOnlyDeps {
    *  POST /api/translate reports the LLM as unreachable, same 503 posture as
    *  no draftClient configured. */
   translationClient?: TranslationClient;
-  /** The retrospective Board calls: POST /triage/close awaits attribution (ADR 0168);
-   *  drafting and allocation review are fired by the poll sweep (ADR 0169 / ADR 0172). */
-  retrospectiveCalls: RetrospectiveCallDeps;
+  /** What a hand-over to repair needs (ADR 0552 決定13), the one the board's own deadline uses. */
+  handOver: HandOverDeps;
 }
 
 /** registry の扉の失敗の写し(ADR 0538 決定1): class を見分けず、名乗った種類を status と本文に写す。種類を名乗らない失敗は外部の一手
@@ -646,8 +645,6 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     registryCandidates,
     draftClient,
     defaultAgentName,
-    agentRegistered,
-    resolvesToBuiltIn,
     auditorName,
     interviewerName,
     workspaceAdmin,
@@ -655,7 +652,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     profileAdmin,
     issueContent,
   } = deps;
-  const { vapidPublicKey, hostSkills, githubTokenFile, translationClient, retrospectiveCalls } = http;
+  const { vapidPublicKey, hostSkills, githubTokenFile, translationClient, handOver } = http;
   const memoryDoor = humanMemoryDoor(deps, "webui");
   const settingsDoor = humanSettingsDoor(deps, "webui");
   const router = Router();
@@ -1402,6 +1399,21 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     sendJson(res, steps satisfies WireContract["GET /api/conversations/:id/sessions/:session"]);
   });
 
+  // ADR 0552 決定13. The judge is awaited, so the answer can take as long as a Board call does
+  router.post("/conversations/:id/hand-over", async (req, res) => {
+    const root = conversationRoots(db).get(req.params.id);
+    if (root === undefined) {
+      sendJson(res.status(404), { error: noConversation(req.params.id) });
+      return;
+    }
+    try {
+      sendJson(res, { handed: await handOverConversation(handOver, root, "webui") } satisfies WireContract["POST /api/conversations/:id/hand-over"]);
+    } catch (err) {
+      if (!(err instanceof DomainError)) throw err;
+      sendJson(res.status(409), { error: err.message });
+    }
+  });
+
   router.get("/push/vapid-public-key", (_req, res) => {
     sendJson(res, { publicKey: vapidPublicKey ?? null } satisfies WireContract["GET /api/push/vapid-public-key"]);
   });
@@ -1730,7 +1742,6 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       session: session ?? null,
       queue: triagePreview(db, session?.id, defaultAgentName, auditorName, interviewerName),
       scratchpad: listScratchpad(db),
-      objected_entries: session ? listObjectedEntries(db, session.id).map(({ entry }) => ({ entry_id: entry.id, task_id: entry.task_id })) : [],
     } satisfies WireContract["GET /api/triage"]);
   });
 
@@ -1788,28 +1799,17 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
   });
 
   // Commit (ADR 0065 decision 2): apply scratchpad dispositions and close an
-  // open session. It marks nothing as read (ADR 0552 決定2).
-  router.post("/triage/close", async (req, res) => {
+  // open session. It marks nothing as read and hands nothing over to repair (ADR 0552 決定2・13).
+  router.post("/triage/close", (req, res) => {
     const parsed = closeSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       sendJson(res.status(400), { error: formatValidationError(parsed.error) });
       return;
     }
     try {
-      let result: TriageCommitResult;
-      if (parsed.data.close_only) {
-        result = closeTriageSessionOnly(db, clock.now(), "commit", { agentRegistered, resolvesToBuiltIn });
-      } else {
-        // ADR 0115 決定2 / ADR 0437 決定2: the commit asks the Board call for
-        // every objected worker entry first (in parallel, outside any transaction —
-        // the same await the draft endpoint does), then enters the one
-        // transaction that bundles and registers with the judgments in hand
-        const open = activeTriageSession(db);
-        const judgments = open && (await attributeObjections(db, retrospectiveCalls, open.id, () => clock.now()));
-        result = commitTriage(db, clock.now(), parsed.data.scratchpad, judgments, { agentRegistered, resolvesToBuiltIn }, open?.id);
-      }
-      // ADR 0119 決定2: scratchpad の登録は契機だが、別の session が開いていれば pickup の停止は続く(#4101)。
-      if (result.outcome === "closed_now" || (result.created_tasks > 0 && !activeTriageSession(db))) pollNow();
+      const result = parsed.data.close_only ? closeTriageSessionOnly(db, clock.now(), "commit") : commitTriage(db, clock.now(), parsed.data.scratchpad);
+      // ADR 0119 決定2: scratchpad の登録は契機である
+      if (result.outcome === "closed_now" || result.created_tasks > 0) pollNow();
       sendJson(res, result satisfies WireContract["POST /api/triage/close"]);
     } catch (err) {
       if (err instanceof TriageError) {

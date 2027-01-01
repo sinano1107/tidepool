@@ -19,7 +19,7 @@ import { buildMemoryInjection, defineMemoryBranch, HUMAN_AUTHOR, humanEntryInput
 import { attributeObjections, completeRca, type GatedJudgment, listHaltedRefires, markHaltedRefire, type RetrospectiveCallDeps, refireRetrospectiveCalls } from "../src/retrospective.js";
 import { cancelTaskDirectly, completeTask, getTask, listBoard, listChildren, logDecision, moveTask, pickupTask, recordPrOpened, recordTaskLog, registerTask, type Task } from "../src/tasks.js";
 import { reportProviderUsage } from "../src/throttle.js";
-import { closeTriageSessionOnly, commitTriage, raiseObjection, registerRcaReview, startTriage, TRIAGE_TIMEOUT } from "../src/triage.js";
+import { raiseObjection, registerRcaReview } from "../src/triage.js";
 import { stampTaskRecord } from "../src/workspace.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
@@ -35,7 +35,7 @@ import {
   recordPrompt,
   usagePanelText,
 } from "./fakes.js";
-import { api, bootTidepool, bundledObjection, children, commit, completeByKindViaMcp, completeIntegrationReviews, completeViaMcp, conversationEntry, decomposedChild, followedRows, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, haltedRefires, KEEP_FIXTURES, loggedEntry, makeRemoteBackedWorkspace, markPickedUp, mcpClient, memoryEntries, nextPoll, object, objectedForDraft, pickedInterviewRoot, propose, QUIET_EXIT, questions, RCA_ROOT_CAUSE, rcaFindings, registerWork, runNow, settleRcaByWorker, settleReview, skillCall, skillsInit, type Tidepool, toolCall, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
+import { api, bootTidepool, bundledObjection, children, completeByKindViaMcp, completeIntegrationReviews, completeViaMcp, conversationEntry, decomposedChild, followedRows, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, haltedRefires, handOver, handOverAll, handOverForRcas, KEEP_FIXTURES, loggedEntry, makeRemoteBackedWorkspace, markPickedUp, mcpClient, memoryEntries, nextPoll, object, objectedForDraft, pickedInterviewRoot, propose, QUIET_EXIT, questions, RCA_ROOT_CAUSE, rcaFindings, registerWork, runNow, settleRcaByWorker, settleReview, skillCall, skillsInit, type Tidepool, toolCall, unhandedPairs, WORK_COMPLETION, WORKER_SPAWNED, workCompletion } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 let t: Tidepool;
@@ -60,7 +60,6 @@ async function objectedWork(t: Tidepool, title: string, lines: string[]) {
   await t.clock.advance(HOUR);
   const entries = [];
   for (const line of lines) entries.push(await loggedEntry(t, task.id, line));
-  await api(t.baseUrl, "POST", "/api/triage/start");
   return { task, entries };
 }
 
@@ -73,7 +72,7 @@ async function attributions(t: Tidepool, taskId: string) {
 const attributionsFailed = async (t: Tidepool, taskId: string) =>
   (await api(t.baseUrl, "GET", `/api/tasks/${taskId}/events`)).json.filter((e: any) => e.kind === "objection_attribution_failed");
 
-it("好みの異議(preference)だけの commit では修理だけが立ち、帰責は entry ごとの判断種別の event に残る", async () => {
+it("好みの異議(preference)だけを渡すと修理だけが立ち、帰責は entry ごとの判断種別の event に残る", async () => {
   const attributionClient = new FakeAttributionClient();
   t = await bootTidepool({ attributionClient });
   const { task, entries } = await objectedWork(t, "naming", ["named the flag --dry"]);
@@ -83,7 +82,7 @@ it("好みの異議(preference)だけの commit では修理だけが立ち、�
   });
   const objectionId = await object(t, entries[0].id, "call it --dry-run, that's what I'm used to");
 
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
 
   const kids = await children(t, task.id);
   expect(kids.map((x: any) => x.title)).toEqual(["repair: naming"]);
@@ -108,39 +107,6 @@ it("好みの異議(preference)だけの commit では修理だけが立ち、�
   expect(json.entries.filter((e: any) => e.task_id === task.id).map((e: any) => e.kind)).toEqual(["line"]);
 });
 
-it("a delayed commit reports the judged session's timeout without triggering pickup during a replacement session (#4101)", async () => {
-  const attributionClient = new FakeAttributionClient();
-  t = await bootTidepool({ attributionClient });
-  const { task, entries: [entry] } = await objectedWork(t, "naming", ["named the flag --dry"]);
-  const originalObjection = await object(t, entry.id, "use --dry-run");
-  const line = (await api(t.baseUrl, "POST", "/api/triage/scratchpad", { line: "review the docs" })).json;
-  let release!: () => void;
-  attributionClient.scriptJudgment(entry.id, new Promise((resolve) => (release = () => resolve({ cause: "preference", evidence: "spelling" }))));
-  const committing = api(t.baseUrl, "POST", "/api/triage/close", { scratchpad: [{ id: line.id, disposition: "task" }] });
-  await vi.waitFor(() => expect(attributionClient.calls.map(({ input }) => input.steering)).toEqual([["use --dry-run"]]));
-
-  await t.clock.advance(TRIAGE_TIMEOUT);
-  const closedAt = t.clock.now().toISOString();
-  await object(t, entry.id, "keep --dry for CI");
-  // A completed RCA gives the poll's retrospective sweep observable work even while pickup pauses.
-  for (const rca of listChildren(t.db, task.id).filter((child) => child.type === "review")) {
-    settleReview(t.db, rca, rca.assignee ?? "auditor", t.clock.now());
-  }
-  release();
-
-  expect(await committing).toEqual({
-    status: 200,
-    json: { outcome: "already_closed_by_timeout", closed_at: closedAt, created_tasks: 1 },
-  });
-  expect((await attributionsFailed(t, task.id)).map((event: any) => event.payload)).toEqual([
-    { kind: "objection_attribution_failed", entry_id: entry.id, objection_event_id: originalObjection, round: "initial", reason: "Triage session closed by timeout while waiting for the judge" },
-  ]);
-  expect(attributionClient.calls).toHaveLength(1);
-
-  await api(t.baseUrl, "POST", "/api/triage/close", { close_only: true });
-  await vi.waitFor(() => expect(attributionClient.calls.map(({ input }) => input.steering)).toEqual([["use --dry-run"], ["use --dry-run"]]));
-});
-
 it.each(["capability", "task_ambiguity", "missing_information"] as const)(
   "同じタスクに好みと %s の異議が混ざると entry ごとに別の cause が残り、RCA の purpose には RCA を要する entry だけ、修理には全 entry が載る",
   async (rcaCause) => {
@@ -152,7 +118,7 @@ it.each(["capability", "task_ambiguity", "missing_information"] as const)(
   await object(t, entries[0].id, "call it --dry-run");
   await object(t, entries[1].id, "bring the fixtures back");
 
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
 
   const kids = await children(t, task.id);
   expect(kids.map((x: any) => x.title).sort()).toEqual([
@@ -186,7 +152,7 @@ it.each(["capability", "task_ambiguity", "missing_information"] as const)(
   },
 );
 
-it("初回の Board call の失敗は帰責を書かず round initial の失敗 event を残し、commit は止まらず RCA が立つ(他の entry の判定は生きる)", async () => {
+it("初回の Board call の失敗は帰責を書かず round initial の失敗 event を残し、渡すことは止まらず RCA が立つ(他の entry の判定は生きる)", async () => {
   const attributionClient = new FakeAttributionClient();
   t = await bootTidepool({ attributionClient });
   const { task, entries } = await objectedWork(t, "flaky", ["named the flag --dry", "skipped the fixtures"]);
@@ -195,9 +161,8 @@ it("初回の Board call の失敗は帰責を書かず round initial の失敗 
   await object(t, entries[0].id, "call it --dry-run");
   await object(t, entries[1].id, "bring the fixtures back");
 
-  const res = await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
 
-  expect(res.json.outcome).toBe("closed_now");
   expect((await attributions(t, task.id)).map((e: any) => [e.payload.entry_id, e.payload.cause])).toEqual([
     [entries[0].id, "preference"],
   ]);
@@ -220,7 +185,7 @@ const refused = (model = "claude-fable-5-2") => new RowRefusalError("anthropic",
 const rowQuarantines = async (t: Tidepool) =>
   (await questions(t)).filter((q: any) => q.title.startsWith("execution-setting row")).map((q: any) => [q.title, q.purpose.split(". ")[0]]);
 
-it("初回の帰責が行の拒否で断られると、並列の entry がそろって断られても行の Quarantine が1枚だけ立ち、失敗 event は残らず、commit は RCA を立てる(ADR 0202)", async () => {
+it("初回の帰責が行の拒否で断られると、並列の entry がそろって断られても行の Quarantine が1枚だけ立ち、失敗 event は残らず、RCA が立つ(ADR 0202)", async () => {
   const attributionClient = new FakeAttributionClient();
   t = await bootTidepool({ attributionClient });
   const { task, entries } = await objectedWork(t, "refused", ["named the flag --dry", "skipped the fixtures"]);
@@ -228,9 +193,8 @@ it("初回の帰責が行の拒否で断られると、並列の entry がそろ
   await object(t, entries[0].id, "call it --dry-run");
   await object(t, entries[1].id, "bring the fixtures back");
 
-  const res = await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
 
-  expect(res.json.outcome).toBe("closed_now");
   expect(await rowQuarantines(t)).toEqual([
     ["execution-setting row anthropic / claude-fable-5-2 cannot run on this board", `The attribution Board call for task ${task.id} ended with API error 404 for this model id`],
   ]);
@@ -245,16 +209,15 @@ const providerAuthQuarantines = async (t: Tidepool) =>
 
 const PROVIDER_AUTH_TITLE = "anthropic authentication is unavailable — pickup of anthropic-speaking agents is stopped";
 
-it("初回の帰責が 401 で終わると、anthropic の Provider 認証の Quarantine が立ち、失敗 event は残らず、commit は RCA を立てる(ADR 0205)", async () => {
+it("初回の帰責が 401 で終わると、anthropic の Provider 認証の Quarantine が立ち、失敗 event は残らず、RCA が立つ(ADR 0205)", async () => {
   const attributionClient = new FakeAttributionClient();
   t = await bootTidepool({ attributionClient });
   const { task, entries } = await objectedWork(t, "unauthorized", ["named the flag --dry"]);
   attributionClient.scriptJudgment(entries[0].id, new CliAuthError("Invalid API key"));
   await object(t, entries[0].id, "call it --dry-run");
 
-  const res = await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
 
-  expect(res.json.outcome).toBe("closed_now");
   expect(await providerAuthQuarantines(t)).toEqual([
     [PROVIDER_AUTH_TITLE, `The attribution Board call for task ${task.id} ended with an authentication failure`],
   ]);
@@ -274,13 +237,13 @@ it("断られた行が表から消えていれば、行の Quarantine は立た�
   attributionClient.scriptJudgment(entries[0].id, refused("claude-retired-1"));
   await object(t, entries[0].id, "do it properly");
 
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
 
   expect(await rowQuarantines(t)).toEqual([]);
   expect(await attributionsFailed(t, task.id)).toEqual([]);
 });
 
-it("容器の前提が成り立たない間の commit は初回の Board call を撃たず、帰責も失敗 event も書かず、RCA が立つ", async () => {
+it("容器の前提が成り立たない間に渡すと初回の Board call を撃たず、帰責も失敗 event も書かず、RCA が立つ", async () => {
   const attributionClient = new FakeAttributionClient();
   t = await bootTidepool({ attributionClient });
   const { task, entries } = await objectedWork(t, "no containment", ["skipped the fixtures"]);
@@ -289,7 +252,7 @@ it("容器の前提が成り立たない間の commit は初回の Board call �
   await object(t, entries[0].id, "bring the fixtures back");
   t.containers.scriptPreflight("cgroup v2 is not mounted at /sys/fs/cgroup");
 
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
 
   expect(attributionClient.calls).toEqual([]);
   expect(await attributions(t, task.id)).toEqual([]);
@@ -298,28 +261,6 @@ it("容器の前提が成り立たない間の commit は初回の Board call �
     "rca (auditor): no containment",
     "rca (self): no containment",
     "repair: no containment",
-  ]);
-});
-
-it.each([
-  ["close-only", () => api(t.baseUrl, "POST", "/api/triage/close", { close_only: true })],
-  ["the timeout watchdog", () => t.clock.advance(TRIAGE_TIMEOUT)],
-])("%s で閉じる session は Board call を呼ばず帰責の event を1つも書かず、従来どおり RCA が立つ", async (_path, close) => {
-  const attributionClient = new FakeAttributionClient();
-  t = await bootTidepool({ attributionClient });
-  const { task, entries } = await objectedWork(t, "skimmed", ["picked the quick hack"]);
-  attributionClient.scriptJudgment(entries[0].id, { cause: "preference", evidence: "would be ignored" });
-  await object(t, entries[0].id, "do it properly");
-
-  await close();
-
-  expect(attributionClient.calls).toEqual([]);
-  expect(await attributions(t, task.id)).toEqual([]);
-  expect(await attributionsFailed(t, task.id)).toEqual([]);
-  expect((await children(t, task.id)).map((x: any) => x.title).sort()).toEqual([
-    "rca (auditor): skimmed",
-    "rca (self): skimmed",
-    "repair: skimmed",
   ]);
 });
 
@@ -336,11 +277,10 @@ it("Board call は異議されたエントリ本文・steering 列・当時の�
     arguments: workCompletion("shipped plan B", "ran it"),
   });
   await client.close();
-  await api(t.baseUrl, "POST", "/api/triage/start");
   await object(t, first.id, "plan A was the agreed plan");
   await object(t, first.id, "and plan B breaks the fixtures");
 
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
 
   expect(attributionClient.calls).toEqual([
     {
@@ -363,7 +303,7 @@ it("Board call は異議されたエントリ本文・steering 列・当時の�
   ]);
 });
 
-it("Board call の model の窓が閉じている間は client を呼ばず、帰責の event を1つも書かず、commit は RCA を立てる", async () => {
+it("Board call の model の窓が閉じている間は client を呼ばず、帰責の event を1つも書かず、RCA が立つ", async () => {
   const attributionClient = new FakeAttributionClient();
   t = await bootTidepool({ attributionClient });
   const { task, entries } = await objectedWork(t, "throttled", ["picked the quick hack"]);
@@ -371,7 +311,7 @@ it("Board call の model の窓が閉じている間は client を呼ばず、�
   await object(t, entries[0].id, "do it properly");
   reportFableWindow(t, true);
 
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
 
   expect(attributionClient.calls).toEqual([]);
   expect(await attributions(t, task.id)).toEqual([]);
@@ -401,7 +341,7 @@ it("判定の段の最安の行の model 固有の窓だけが閉じていれば
     windows: [{ window: "opus", model: "opus", usedPercent: 100, durationMs: HOUR, resetsAt }],
   });
 
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
 
   expect(attributionClient.calls).toEqual([
     expect.objectContaining({ setting: expect.objectContaining({ model: "claude-fable-5-2", effort: "medium" }) }),
@@ -410,7 +350,7 @@ it("判定の段の最安の行の model 固有の窓だけが閉じていれば
   expect(await attributionsFailed(t, task.id)).toEqual([]);
 });
 
-it("requirement_change / environment だけの commit でも修理だけが立つ", async () => {
+it("requirement_change / environment だけを渡しても修理だけが立つ", async () => {
   const attributionClient = new FakeAttributionClient();
   t = await bootTidepool({ attributionClient });
   const { task, entries } = await objectedWork(t, "shifted", ["kept the v1 endpoint", "retried the flaky mirror"]);
@@ -419,14 +359,14 @@ it("requirement_change / environment だけの commit でも修理だけが立�
   await object(t, entries[0].id, "we moved to v2 yesterday");
   await object(t, entries[1].id, "use the primary mirror");
 
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
 
   expect((await children(t, task.id)).map((x: any) => x.title)).toEqual(["repair: shifted"]);
 });
 
-/** 完了済みの work に異議を打って commit まで進める(`initial` 未指定 = Fake は未スクリプトの
+/** 完了済みの work に異議を打って修理へ渡すまで進める(`initial` 未指定 = Fake は未スクリプトの
  *  まま = 初回は uncertain)。完了時に立った統合 review は残る(slot を使う test が片付ける)。 */
-async function objectedAndCommitted(title: string, initial?: { cause: Cause; evidence: string }) {
+async function objectedAndHandedOver(title: string, initial?: { cause: Cause; evidence: string }) {
   const attributionClient = new FakeAttributionClient();
   const t = await bootTidepool({ attributionClient });
   const task = await registerWork(t, title);
@@ -434,9 +374,8 @@ async function objectedAndCommitted(title: string, initial?: { cause: Cause; evi
   const entry = await loggedEntry(t, task.id, "skipped the fixtures");
   if (initial) attributionClient.scriptJudgment(entry.id, initial);
   await completeViaMcp(t, task.id);
-  await api(t.baseUrl, "POST", "/api/triage/start");
   await object(t, entry.id, "bring the fixtures back");
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
   const kids = await children(t, task.id);
   return {
     t,
@@ -469,7 +408,7 @@ async function settleRca(t: Tidepool, reviewId: string, finding: string, outcome
 }
 
 it("uncertain の entry は RCA 子がすべて決着した後に1度だけ第2回が走り、RCA の findings を証拠にした cause が追記される(初回は消えず、1つでも未決着なら走らない)", async () => {
-  const s = await objectedAndCommitted("uncertain");
+  const s = await objectedAndHandedOver("uncertain");
   t = s.t;
   await lineUpSelfRca(t, s.self.id, s.auditor.id);
   await completeIntegrationReviews(t, s.task.id);
@@ -519,7 +458,7 @@ it("uncertain の entry は RCA 子がすべて決着した後に1度だけ第2�
 });
 
 it("初回で uncertain が無いタスクでは RCA 子がすべて決着しても第2回は走らない", async () => {
-  const s = await objectedAndCommitted("decided", { cause: "capability", evidence: "clear" });
+  const s = await objectedAndHandedOver("decided", { cause: "capability", evidence: "clear" });
   t = s.t;
 
   await settleRcaByWorker(t, s.self.id);
@@ -533,7 +472,7 @@ it("初回で uncertain が無いタスクでは RCA 子がすべて決着して
 });
 
 it("会話の HTTP 読取は異議の隣に最新の cause を返す", async () => {
-  const s = await objectedAndCommitted("read attribution");
+  const s = await objectedAndHandedOver("read attribution");
   t = s.t;
   s.attributionClient.scriptJudgment(s.entry.id, {
     cause: "capability",
@@ -547,7 +486,7 @@ it("会話の HTTP 読取は異議の隣に最新の cause を返す", async () 
     (entry: any) => entry.id === s.entry.id,
   );
   expect(httpEntry).toMatchObject({
-    objections: [{ comment: "bring the fixtures back", session_id: expect.any(Number) }],
+    objections: [{ comment: "bring the fixtures back" }],
     cause: "capability",
   });
 });
@@ -561,7 +500,7 @@ it.each([
   ["worker", (t: Tidepool) => t.worker.id],
   ["all", () => null],
 ] as const)(
-  "初回の帰責が preference のエントリは commit が促す次の poll で Board call が起草し、author board・出所 = 帰責 event・scope = task の workspace・宛先 = Board call の %s の candidate が載る",
+  "初回の帰責が preference のエントリは 渡すことが促す次の poll で Board call が起草し、author board・出所 = 帰責 event・scope = task の workspace・宛先 = Board call の %s の candidate が載る",
   async (addressee, expected) => {
     // 起草の INDEX に charts の定義が載るのは、charts が repo を宣言するとき(ADR 0435 決定1)
     const { workspace: boardWorkspace } = await makeRemoteBackedWorkspace("charts");
@@ -570,7 +509,7 @@ it.each([
     await api(t.baseUrl, "POST", "/api/settings/memory/definitions", { workspace: "charts", path: "testing", text: "how tests are run" });
     s.behaviorDraftClient.scriptDraft(s.entry.id, { path: "testing/fixtures", title: "Keep fixtures", text: "Always keep the fixtures.", addressee });
 
-    await commit(t, s.task.id, "naming");
+    await handOverForRcas(t, s.task.id, "naming");
 
     const [attributionEvent] = await attributions(t, s.task.id);
     expect((await memoryEntries(t)).filter((e: any) => e.kind === "behavior")).toEqual([
@@ -612,7 +551,7 @@ it.each([
 
 
 
-it("選んだティアの anthropic 行が無ければ、帰責も起草も client を呼ばず帰責の event も書かず、commit から例外は出ない(issue #914)", async () => {
+it("選んだティアの anthropic 行が無ければ、帰責も起草も client を呼ばず帰責の event も書かず、渡すことは失敗しない(issue #914)", async () => {
   // preference を scriptJudgment しても、行が無ければ帰責自身の Board call が撃てず判断が無いので
   // 起草の条件(初回は preference のみ)に届かない —— 3用途は同じ欄を共有する(ADR 0111 追記4)
   const s = await objectedForDraft("tiered-draft-fail", { initial: { cause: "preference", evidence: "taste" } });
@@ -620,9 +559,8 @@ it("選んだティアの anthropic 行が無ければ、帰責も起草も clie
   expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "judgement_tier", value: "standard" })).status).toBe(200);
   expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "delete_row", provider: "anthropic", model: "claude-opus-5-6", effort: "medium" })).status).toBe(200);
 
-  const { res } = await commit(t, s.task.id, "tiered-draft-fail");
+  await handOver(t);
 
-  expect(res.json.outcome).toBe("closed_now");
   expect(s.attributionClient.calls).toEqual([]);
   expect(s.behaviorDraftClient.calls).toEqual([]);
   expect(await attributions(t, s.task.id)).toEqual([]);
@@ -636,7 +574,7 @@ it.each(["requirement_change", "environment"] as const)(
   async (cause) => {
     const s = await objectedForDraft("unlearned");
     t = s.t;
-    const { self, auditor } = await commit(t, s.task.id, "unlearned");
+    const { self, auditor } = await handOverForRcas(t, s.task.id, "unlearned");
     s.attributionClient.scriptJudgment(s.entry.id, { cause, evidence: "outside the worker" });
 
     await settleRcaByWorker(t, self.id);
@@ -657,7 +595,7 @@ it.each([
   const s = await objectedForDraft("not yet", { ...source, initial: { cause, evidence: "first look" } });
   t = s.t;
 
-  await commit(t, s.task.id, "not yet");
+  await handOverForRcas(t, s.task.id, "not yet");
   await nextPoll(t);
 
   expect((await attributions(t, s.task.id)).map((e: any) => e.payload)).toEqual([expect.objectContaining({ cause, round: "initial" })]);
@@ -666,47 +604,17 @@ it.each([
   expect(await memoryEntries(t)).toEqual([]);
 });
 
-it("discards an initial judgment when another objection joins the bundle while the judge is reading it (#4101)", async () => {
-  const db = openDb(":memory:");
-  onTestFinished(() => { db.close(); });
-  const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
-  markPickedUp(db, task.id, at);
-  const entry = logDecision(db, task, "named the flag --dry", "deckhand", at, "worker");
-  const session = startTriage(db, at);
-  const first = raiseObjection(db, entry, "use --dry-run", at);
-  const attributionClient = new FakeAttributionClient();
-  let release!: () => void;
-  attributionClient.scriptJudgment(entry, new Promise((resolve) => (release = () => resolve({ cause: "preference", evidence: "spelling" }))));
-  const judging = attributeObjections(db, { ...noRetrospectiveCalls, attributionClient }, session.id, () => at);
-  expect(attributionClient.calls.map(({ input }) => input.steering)).toEqual([["use --dry-run"]]);
-  raiseObjection(db, entry, "keep the flag in CI", at);
-  release();
-
-  commitTriage(db, at, [], await judging);
-
-  expect(attributed(db, task.id)).toEqual([]);
-  expect(listEvents(db, task.id).filter((event) => event.kind === "objection_attribution_failed").map((event) => event.payload)).toEqual([
-    { kind: "objection_attribution_failed", entry_id: entry, objection_event_id: first, round: "initial", reason: "Objection bundle changed after the judge read it" },
-  ]);
-  const kids = listChildren(db, task.id);
-  expect(kids.map((child) => child.title).sort()).toEqual(["rca (auditor): t", "rca (self): t", "repair: t"]);
-  expect(kids.find((child) => child.type === "work")?.purpose).toBe(
-    'objections raised against decisions of "t":\n\n> named the flag --dry\n- use --dry-run\n- keep the flag in CI' + `\n\n${BOARD_TERMS.objection.definition}.`,
-  );
-});
-
 it("人間担当の work の完了への異議は修理子だけを立て、帰責の対象外(ADR 0437 決定2)", async () => {
   const db = openDb(":memory:");
   const task = registerTask(db, { type: "work", title: "approve the invoice", purpose: "p", completion_criteria: "c", assignee: HUMAN_ACTOR_ID }, at, ...HUMAN_WEBUI);
   await completeThroughHumanDoor({ db, pollNow: () => {} }, task.id, { conclusion: "done" }, () => at, "webui");
   const [entry] = taskDecisionLog(db, task.id);
-  const session = startTriage(db, at);
   raiseObjection(db, entry!.id, "require a second signature", at);
   const client = new FakeAttributionClient();
   const drafter = new FakeBehaviorDraftClient();
   const deps = { ...noRetrospectiveCalls, attributionClient: client, behaviorDraftClient: drafter };
 
-  commitTriage(db, at, [], await attributeObjections(db, deps, session.id, () => at));
+  handOverAll(db, at, await attributeObjections(db, deps, unhandedPairs(db), () => at));
   refireRetrospectiveCalls(db, deps, () => at);
   await new Promise((resolve) => setImmediate(resolve));
 
@@ -717,7 +625,7 @@ it("人間担当の work の完了への異議は修理子だけを立て、帰�
   expect(drafter.calls).toEqual([]);
   expect(listHaltedRefires(db)).toEqual([]);
   expect(listEvents(db, task.id).filter((e) => e.kind === "objection_attributed" || e.kind === "objection_attribution_failed")).toEqual([]);
-  expect(conversationEntry(db, entry!.id)).toMatchObject({ cause: null, objections: [{ session_id: session.id, comment: "require a second signature" }] });
+  expect(conversationEntry(db, entry!.id)).toMatchObject({ cause: null, objections: [{ comment: "require a second signature" }] });
 });
 
 it("盤面の行に以前の RCA 子や帰責があっても第2回と起草の対象外(ADR 0437 決定2)", async () => {
@@ -752,11 +660,10 @@ it("着地の根への盤面の告知は worker が走行中でも会話の行�
   writePrOutcome(db, root.id, { kind: "pr_close_observed", pr_number: 42 }, at);
   const notice = logDecision(db, root, "PR #42 is closed", BOARD_ACTOR_ID, at, "board");
   const priorChildren = new Set(listChildren(db, root.id).map((child) => child.id));
-  const session = startTriage(db, at);
   raiseObjection(db, notice, "explain how to reopen it", at);
   const client = new FakeAttributionClient();
 
-  commitTriage(db, at, [], await attributeObjections(db, { ...noRetrospectiveCalls, attributionClient: client }, session.id, () => at));
+  handOverAll(db, at, await attributeObjections(db, { ...noRetrospectiveCalls, attributionClient: client }, unhandedPairs(db), () => at));
 
   expect(taskDecisionLog(db, root.id).map((e) => [e.kind, conversationEntry(db, e.id).worker_spawned_event_id])).toEqual([
     ["completion_reported", spawned],
@@ -769,7 +676,7 @@ it("着地の根への盤面の告知は worker が走行中でも会話の行�
 
 /** 第2回の帰責を `cause` に確定させる(RCA 子は2つとも worker の完了で決着)。 */
 async function settleSecondRound(t: Tidepool, s: { attributionClient: FakeAttributionClient; task: any; entry: any }, title: string, cause: Cause) {
-  const { self, auditor } = await commit(t, s.task.id, title);
+  const { self, auditor } = await handOverForRcas(t, s.task.id, title);
   s.attributionClient.scriptJudgment(s.entry.id, { cause, evidence: "decided after the RCA" });
   await settleRcaByWorker(t, self.id);
   await settleRcaByWorker(t, auditor.id);
@@ -801,13 +708,13 @@ it("人間が登録した task の task_ambiguity は宛先の agent がいな�
 // 起草と第2回の帰責の撃ち直し(ADR 0164 / issue #1065)
 
 // 起草の domain 層: 起草は task の記録が今の宣言と一致する workspace にだけ書く(ADR 0435 決定1)ので、宣言を持たないサーバ境界の盤面から
-// ここへ移した。commit → poll → 起草の配線は「初回の帰責が preference のエントリは commit が促す次の poll で …」が、commit の応答は
+// ここへ移した。渡す → poll → 起草の配線は「初回の帰責が preference のエントリは 渡すことが促す次の poll で …」が、渡す口の応答は
 // 「選んだティアの anthropic 行が無ければ …」が持つ。
 
 const DRAFT_WORKER = "deckhand";
 
 /** charts の work(pickup が今の宣言 `declared("charts")` で記録した)に worker が1行 log → 完了 → 統合レビューの決着 → 異議まで進めた盤面。
- *  `commit` は triage を閉じて初回の帰責を撃ち、その直後の sweep を撃つ(commit が促す poll)。`tick` は時刻を進めて sweep を撃つ。 */
+ *  `commit` は修理へ渡して初回の帰責を撃ち、その直後の sweep を撃つ(渡すことが促す poll)。`tick` は時刻を進めて sweep を撃つ。 */
 async function draftable(
   opts: { title?: string; initial?: { cause: Cause; evidence: string }; registrant?: string; decomposedBy?: string; agentRegistered?: (name: string) => boolean; allocationClient?: FakeAllocationClient } = {},
 ) {
@@ -844,14 +751,13 @@ async function draftable(
   completeTask(db, getTask(db, task.id)!, WORK_COMPLETION, DRAFT_WORKER, now, "worker");
   for (const review of listChildren(db, task.id).filter((c) => c.type === "review")) settleReview(db, review, "auditor", now);
   if (opts.initial) attributionClient.scriptJudgment(entry, opts.initial);
-  const session = startTriage(db, now);
   const objection = raiseObjection(db, entry, "always keep the fixtures", now);
   const sweep = async () => {
     refireRetrospectiveCalls(db, deps, () => now);
     await new Promise((resolve) => setImmediate(resolve));
   };
   const commit = async () => {
-    commitTriage(db, now, [], await attributeObjections(db, deps, session.id, () => now));
+    handOverAll(db, now, await attributeObjections(db, deps, unhandedPairs(db), () => now));
     await sweep();
   };
   const tick = async (ms = HOUR) => {
@@ -963,7 +869,7 @@ it.each([
   },
 );
 
-it("commit が促す poll の起草の Board call が失敗すると memory_draft_failed を残し、初回の帰責の event はそのまま", async () => {
+it("渡すことが促す poll の起草の Board call が失敗すると memory_draft_failed を残し、初回の帰責の event はそのまま", async () => {
   const s = await draftable({ initial: PREFERENCE });
   s.behaviorDraftClient.scriptDraft(s.entry, new Error("claude CLI timed out"));
 
@@ -1189,7 +1095,6 @@ it(
     });
     const { workspace, root } = await pickedInterviewRoot(db, "charts", at);
     const entry = logDecision(db, getTask(db, root.id)!, "measured the parser on two targets", "interviewer", at, "worker");
-    const session = startTriage(db, at);
     raiseObjection(db, entry, "measure three targets", at);
     const attributionClient = new FakeAttributionClient();
     attributionClient.scriptJudgment(entry, PREFERENCE);
@@ -1197,7 +1102,7 @@ it(
     behaviorDraftClient.scriptDraft(entry, KEEP_FIXTURES);
     const deps = { ...noRetrospectiveCalls, attributionClient, behaviorDraftClient, workspace };
 
-    commitTriage(db, at, [], await attributeObjections(db, deps, session.id, () => at));
+    handOverAll(db, at, await attributeObjections(db, deps, unhandedPairs(db), () => at));
     refireRetrospectiveCalls(db, deps, () => at);
     await new Promise((resolve) => setImmediate(resolve));
 
@@ -1275,7 +1180,7 @@ it("解決しない起草を保留にしたまま poll を2回回しても、起
   expect(s.draftsFailed()).toEqual([]);
 });
 
-it("commit 直後の起草が error handling の外で投げても(失敗 event も残らない)、次の tick で拾われて candidate が載る", async () => {
+it("渡した直後の起草が error handling の外で投げても(失敗 event も残らない)、次の tick で拾われて candidate が載る", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const s = await draftable({ initial: PREFERENCE });
   // 失敗の記録そのものが投げる: 1度目の message の読み取りだけが落ちる
@@ -1303,10 +1208,9 @@ it("前の異議群の起草が失敗した後に同じ entry が再異議され
   s.behaviorDraftClient.scriptDraft(s.entry, new Error("claude CLI timed out"));
   await s.commit();
   const [first] = s.attributions();
-  // 同じ entry への2度目の異議を close-only で束ねる —— 後の異議群は未帰責のまま第2回を待つ
-  startTriage(s.db, s.now());
+  // 同じ entry への2度目の異議を判事に訊かずに渡す —— 後の異議群は未帰責のまま第2回を待つ
   raiseObjection(s.db, s.entry, "and name the fixtures in the report", s.now());
-  closeTriageSessionOnly(s.db, s.now(), "commit");
+  handOverAll(s.db, s.now());
   s.behaviorDraftClient.scriptDraft(s.entry, KEEP_FIXTURES);
 
   await s.tick();
@@ -1335,7 +1239,7 @@ it("容器の前提が成り立たない間は起草を撃ち直さず、失敗 
   expect(s.behaviors()).toEqual([expect.objectContaining({ source: { kind: "event", ref: attributionEvent!.id } })]);
 });
 
-it("初回の帰責が失敗した未帰責の entry は、RCA 子がすべて決着すると次の poll で第2回が撃たれ、その session の異議を出所に確定し、学習向きなら candidate まで載る", async () => {
+it("初回の帰責が失敗した未帰責の entry は、RCA 子がすべて決着すると次の poll で第2回が撃たれ、その異議を出所に確定し、学習向きなら candidate まで載る", async () => {
   const s = await draftable();
   s.attributionClient.scriptJudgment(s.entry, new Error("claude CLI timed out"));
   await s.commit();
@@ -1381,7 +1285,7 @@ it("第2回の帰責が行の拒否で断られると行の Quarantine が立ち
   t = s.t;
   const row = { provider: "anthropic", tier: "frontier", model: "claude-opus-5-6", effort: "max", price_in: 50, price_out: 250 };
   expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "row", row })).status).toBe(200);
-  const { self, auditor } = await commit(t, s.task.id, "refused-rca");
+  const { self, auditor } = await handOverForRcas(t, s.task.id, "refused-rca");
   s.attributionClient.scriptJudgment(s.entry.id, refused());
 
   await settleRcaByWorker(t, self.id);
@@ -1405,7 +1309,7 @@ it("第2回の帰責が行の拒否で断られると行の Quarantine が立ち
 it("第2回の帰責が 401 で終わると Provider 認証の Quarantine が立ち、失敗 event は残らない(ADR 0205)", async () => {
   const s = await objectedForDraft("unauthorized-rca");
   t = s.t;
-  const { self, auditor } = await commit(t, s.task.id, "unauthorized-rca");
+  const { self, auditor } = await handOverForRcas(t, s.task.id, "unauthorized-rca");
   s.attributionClient.scriptJudgment(s.entry.id, new CliAuthError("Invalid API key"));
 
   await settleRcaByWorker(t, self.id);
@@ -1458,7 +1362,7 @@ it("第2回の帰責が判断として uncertain を返したら、それが aft
 it("throttle の間は第2回の帰責を撃たず、失敗 event も after_rca も書かない。窓が開けば撃って確定する", async () => {
   const s = await objectedForDraft("throttled rca");
   t = s.t;
-  const { self, auditor } = await commit(t, s.task.id, "throttled rca");
+  const { self, auditor } = await handOverForRcas(t, s.task.id, "throttled rca");
   s.attributionClient.scriptJudgment(s.entry.id, { cause: "capability", evidence: "the RCA decided it" });
   reportFableWindow(t, true);
   // RCA を拾う pickup は usage を観測し直すので、worker の観測も同じ窓を返す
@@ -1486,7 +1390,7 @@ it("throttle の間は第2回の帰責を撃たず、失敗 event も after_rca 
 
 
 it("第2回の帰責が確定した entry は、同じタスクに新しい RCA 群が決着しても問い直されず、新しい entry だけが問われる", async () => {
-  const s = await objectedAndCommitted("settled-rca");
+  const s = await objectedAndHandedOver("settled-rca");
   t = s.t;
   s.attributionClient.scriptJudgment(s.entry.id, { cause: "capability", evidence: "the RCA decided it" });
   await settleRcaByWorker(t, s.self.id);
@@ -1498,9 +1402,8 @@ it("第2回の帰責が確定した entry は、同じタスクに新しい RCA 
   const second = (await api(t.baseUrl, "GET", `/api/tasks/${s.task.id}/events`)).json.find(
     (e: any) => e.kind === "completion_reported",
   );
-  await api(t.baseUrl, "POST", "/api/triage/start");
   await object(t, second.id, "the report should name the fixtures");
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
   const fresh = (await children(t, s.task.id)).filter(
     (x: any) => x.title.startsWith("rca (") && x.status === "todo",
   );
@@ -1513,16 +1416,15 @@ it("第2回の帰責が確定した entry は、同じタスクに新しい RCA 
 // 初回の帰責の失敗は未帰責のまま RCA に倒れ、第2回が拾う(ADR 0168 / issue #1082)
 
 
-it("open session の未帰責の異議は、同じタスクの RCA 子がすべて決着しても第2回の対象にならない", async () => {
+it("まだ渡していない異議は、同じタスクの RCA 子がすべて決着しても第2回の対象にならない", async () => {
   const s = await objectedForDraft("still open");
   t = s.t;
   s.attributionClient.scriptJudgment(s.entry.id, new Error("claude CLI timed out"));
-  const { self, auditor } = await commit(t, s.task.id, "still open");
+  const { self, auditor } = await handOverForRcas(t, s.task.id, "still open");
   const completion = (await api(t.baseUrl, "GET", `/api/tasks/${s.task.id}/events`)).json.find((e: any) => e.kind === "completion_reported");
-  // session の間は pickup が止まるので、最後の RCA は開く前に slot へ入れておき、開いている間に完了させる
+  // 最後の RCA を slot へ入れておき、異議を打った後に完了させる
   await settleRcaByWorker(t, self.id);
   await runNow(t, auditor.id);
-  await api(t.baseUrl, "POST", "/api/triage/start");
   await object(t, completion.id, "the report should name the fixtures");
   s.attributionClient.scriptJudgment(s.entry.id, { cause: "capability", evidence: "the RCA decided it" });
 
@@ -1533,20 +1435,21 @@ it("open session の未帰責の異議は、同じタスクの RCA 子がすべ�
   expect((await attributions(t, s.task.id)).map((e: any) => e.payload.entry_id)).toEqual([s.entry.id]);
 });
 
-it("前の RCA 群の第2回が次の session の開いている間に確定しても、その session が close-only で閉じた未帰責の異議は、新しい RCA 群の決着で第2回が撃たれる", async () => {
+it("前の RCA 群の第2回が次の異議を渡す前に確定しても、判事に訊けずに渡したその異議は、新しい RCA 群の決着で第2回が撃たれる", async () => {
   const s = await objectedForDraft("reobjected");
   t = s.t;
   s.attributionClient.scriptJudgment(s.entry.id, new Error("claude CLI timed out"));
-  const first = await commit(t, s.task.id, "reobjected");
-  // session の間は pickup が止まるので、最後の RCA は開く前に slot へ入れておき、開いている間に完了させる
+  const first = await handOverForRcas(t, s.task.id, "reobjected");
+  // 最後の RCA を slot へ入れておき、異議を打った後に完了させる
   await settleRcaByWorker(t, first.self.id);
   await runNow(t, first.auditor.id);
-  await api(t.baseUrl, "POST", "/api/triage/start");
   const again = await object(t, s.entry.id, "the fixtures, again");
   s.attributionClient.scriptJudgment(s.entry.id, { cause: "capability", evidence: "the first RCA decided it" });
   await completeByKindViaMcp(t, first.auditor);
   await nextPoll(t);
-  await api(t.baseUrl, "POST", "/api/triage/close", { close_only: true });
+  t.containers.scriptPreflight("cgroup v2 is not mounted at /sys/fs/cgroup");
+  await handOver(t);
+  t.containers.scriptPreflight();
   s.attributionClient.scriptJudgment(s.entry.id, { cause: "task_ambiguity", evidence: "the second RCA decided it" });
 
   const fresh = (await children(t, s.task.id)).filter((x: any) => x.title.startsWith("rca (") && x.status === "todo");
@@ -1564,15 +1467,14 @@ it("初回の帰責の失敗は poll で撃ち直されず、round initial の�
   const s = await objectedForDraft("failing first");
   t = s.t;
   s.attributionClient.scriptJudgment(s.entry.id, new Error("claude CLI timed out"));
-  await commit(t, s.task.id, "failing first");
+  await handOverForRcas(t, s.task.id, "failing first");
   await t.clock.advance(HOUR);
   await t.clock.advance(HOUR);
   expect(s.attributionClient.calls).toHaveLength(1);
   const bundles = [s.objection];
   for (const comment of ["still no fixtures", "the fixtures, please"]) {
-    await api(t.baseUrl, "POST", "/api/triage/start");
     bundles.push(await object(t, s.entry.id, comment));
-    await commit(t, s.task.id, "failing first");
+    await handOverForRcas(t, s.task.id, "failing first");
   }
   expect((await attributionsFailed(t, s.task.id)).map((e: any) => e.payload.round)).toEqual(["initial", "initial", "initial"]);
   s.attributionClient.scriptJudgment(s.entry.id, { cause: "capability", evidence: "the RCA decided it" });
@@ -1589,11 +1491,12 @@ it("初回の帰責の失敗は poll で撃ち直されず、round initial の�
 
 // 帰責の単位は異議群(ADR 0170 / issue #1129)
 
-/** 同じ entry に後の triage session で異議を打って閉じ、後の異議群の名前(その異議 event の id)を返す。 */
-async function reobject(t: Tidepool, entryId: number, comment: string, closeOnly = false) {
-  await api(t.baseUrl, "POST", "/api/triage/start");
+/** 同じ entry に後から異議を打って修理へ渡し、後の異議群の名前(その異議 event の id)を返す。`unasked` は判事に訊けない間に渡す。 */
+async function reobject(t: Tidepool, entryId: number, comment: string, unasked = false) {
   const id = await object(t, entryId, comment);
-  await api(t.baseUrl, "POST", "/api/triage/close", closeOnly ? { close_only: true } : undefined);
+  if (unasked) t.containers.scriptPreflight("cgroup v2 is not mounted at /sys/fs/cgroup");
+  await handOver(t);
+  t.containers.scriptPreflight();
   return id;
 }
 
@@ -1613,7 +1516,7 @@ it("初回と第2回の失敗 event は異議群の名前を持ち、第2回の�
   const s = await objectedForDraft("per bundle");
   t = s.t;
   s.attributionClient.scriptJudgment(s.entry.id, new Error("claude CLI timed out"));
-  await commit(t, s.task.id, "per bundle");
+  await handOverForRcas(t, s.task.id, "per bundle");
   await settleRcasThenTick(t, s.task.id);
   await t.clock.advance(HOUR);
   const again = await reobject(t, s.entry.id, "and name the fixtures in the report");
@@ -1637,10 +1540,10 @@ it("初回と第2回の失敗 event は異議群の名前を持ち、第2回の�
 const logCause = async (t: Tidepool, { id, task_id }: { id: number; task_id: string }) =>
   (await api(t.baseUrl, "GET", `/api/conversations/${task_id}`)).json.entries.find((e: any) => e.id === id).cause;
 
-it("前の異議群で capability と判定された entry を後の session が再異議して close-only で閉じると、一覧の cause は空になり起草 verb は uncertain と同じ文言で拒む。RCA 群の決着後の tick で後の異議だけを steering に第2回が撃たれ、着地後の cause は後の判定", async () => {
+it("前の異議群で capability と判定された entry が再び異議され、判事に訊けずに渡されると、一覧の cause は空になり起草 verb は uncertain と同じ文言で拒む。RCA 群の決着後の tick で後の異議だけを steering に第2回が撃たれ、着地後の cause は後の判定", async () => {
   const s = await objectedForDraft("reobjected capability", { initial: { cause: "capability", evidence: "skipped a named criterion" } });
   t = s.t;
-  const { self: firstSelf } = await commit(t, s.task.id, "reobjected capability");
+  const { self: firstSelf } = await handOverForRcas(t, s.task.id, "reobjected capability");
   expect(await logCause(t, s.entry)).toBe("capability");
 
   await reobject(t, s.entry.id, "and name the fixtures in the report", true);
@@ -1664,7 +1567,7 @@ it("前の異議群の第2回が打ち切られていても後の異議群の第
   const s = await objectedForDraft("halted bundles");
   t = s.t;
   s.attributionClient.scriptJudgment(s.entry.id, new Error("claude CLI timed out"));
-  await commit(t, s.task.id, "halted bundles");
+  await handOverForRcas(t, s.task.id, "halted bundles");
   await settleRcasThenTick(t, s.task.id);
   await t.clock.advance(HOUR);
   await t.clock.advance(HOUR);
@@ -1700,7 +1603,7 @@ it("後の異議群の第2回が確定した後に前の異議群の第2回が�
   const s = await objectedForDraft("late landing");
   t = s.t;
   s.attributionClient.scriptJudgment(s.entry.id, new Error("claude CLI timed out"));
-  await commit(t, s.task.id, "late landing");
+  await handOverForRcas(t, s.task.id, "late landing");
   await settleRcasThenTick(t, s.task.id);
   const again = await reobject(t, s.entry.id, "and name the fixtures in the report", true);
   s.attributionClient.scriptJudgment(s.entry.id, { cause: "capability", evidence: "the second RCA decided it" });
@@ -1749,9 +1652,8 @@ function memoryBoard(declaration: Declaration = declared("charts")) {
   const read = (id: number) => readMemory(db, declared, reader, { ids: [id] }, at);
   const decide = (line: string) => logDecision(db, task, line, "deckhand", at, "worker");
   const objectTo = (entryId: number) => {
-    const session = startTriage(db, at);
     raiseObjection(db, entryId, "the note was wrong", at);
-    return session.id;
+    return unhandedPairs(db);
   };
   return { db, task, reader, spawn, knowledge, read, decide, objectTo };
 }
@@ -1857,7 +1759,7 @@ const ATTRIBUTION_ROW = { use: "attribution", provider: "anthropic", model: "cla
 it("初回の帰責は、撃った行の Provider / model / effort で attribution の行を1つ残す(ADR 0299 決定1)", async () => {
   const b = objectedAfterReading();
 
-  await attributeObjections(b.db, { ...noRetrospectiveCalls, attributionClient: new FakeAttributionClient() }, b.sessionId, () => at);
+  await attributeObjections(b.db, { ...noRetrospectiveCalls, attributionClient: new FakeAttributionClient() }, unhandedPairs(b.db), () => at);
 
   expect(listBoardCalls(b.db)).toEqual([ATTRIBUTION_ROW]);
 });
@@ -1870,7 +1772,7 @@ it("初回の帰責の答えが schema に合わなくても attribution の行�
   const client = new FakeAttributionClient();
   client.scriptJudgment(b.decision, schemaMismatch());
 
-  await attributeObjections(b.db, { ...noRetrospectiveCalls, attributionClient: client }, b.sessionId, () => at);
+  await attributeObjections(b.db, { ...noRetrospectiveCalls, attributionClient: client }, unhandedPairs(b.db), () => at);
 
   expect(listBoardCalls(b.db)).toEqual([ATTRIBUTION_ROW]);
   expect(listEvents(b.db, b.task.id).filter((e) => e.payload.kind === "objection_attribution_failed").map((e) => e.payload)).toEqual([
@@ -1878,10 +1780,10 @@ it("初回の帰責の答えが schema に合わなくても attribution の行�
   ]);
 });
 
-/** 初回を撃たずに(未帰責で)commit し、覆う RCA 子を決着させて、第2回が撃てる盤面にする。 */
+/** 初回を撃たずに(未帰責で)渡し、覆う RCA 子を決着させて、第2回が撃てる盤面にする。 */
 function awaitingSecondRound() {
   const b = objectedAfterReading();
-  commitTriage(b.db, at, [], new Map());
+  handOverAll(b.db, at);
   for (const r of listChildren(b.db, b.task.id).filter((c) => c.title.startsWith("rca ("))) settleReview(b.db, r, "auditor", at);
   return b;
 }
@@ -1929,7 +1831,7 @@ async function draftAfterPreference(
       return workspace();
     },
   };
-  commitTriage(b.db, at, [], await attributeObjections(b.db, deps, b.sessionId, () => at));
+  handOverAll(b.db, at, await attributeObjections(b.db, deps, unhandedPairs(b.db), () => at));
   refireRetrospectiveCalls(b.db, deps, () => at);
   await new Promise((resolve) => setImmediate(resolve));
   return b;
@@ -1944,13 +1846,12 @@ it("異議の起草は、判事が読んだ作業記録を、メモも commit �
   const record = { decision: "Skipped the fixtures.", why: "They are slow." };
   recordTaskLog(db, task, { decisions: [{ ...record, notes: [note] }] }, "deckhand", at, "worker");
   const id = listEvents(db, task.id).at(-1)!.id;
-  const session = startTriage(db, at);
   raiseObjection(db, id, "keep the fixtures", at);
   const client = new FakeAttributionClient();
   client.scriptJudgment(id, { cause: "preference", evidence: "taste" });
   const drafter = new FakeBehaviorDraftClient();
   const deps = { ...noRetrospectiveCalls, attributionClient: client, behaviorDraftClient: drafter, workspace: declared("charts") };
-  commitTriage(db, at, [], await attributeObjections(db, deps, session.id, () => at));
+  handOverAll(db, at, await attributeObjections(db, deps, unhandedPairs(db), () => at));
   refireRetrospectiveCalls(db, deps, () => at);
   await new Promise((resolve) => setImmediate(resolve));
 
@@ -2060,7 +1961,7 @@ it.each(["capability", "environment", "uncertain"] as const)("初回: %s に空�
   const client = new FakeAttributionClient();
   client.scriptJudgment(b.decision, { cause, evidence: "the judge's observations", wrong_memory_entries: [] });
 
-  commitTriage(b.db, at, [], await attributeObjections(b.db, { ...noRetrospectiveCalls, attributionClient: client }, b.sessionId, () => at));
+  handOverAll(b.db, at, await attributeObjections(b.db, { ...noRetrospectiveCalls, attributionClient: client }, unhandedPairs(b.db), () => at));
 
   expect(attributed(b.db, b.task.id)).toEqual([
     expect.objectContaining({ cause, evidence: "the judge's observations", wrong_memory_entries: null, round: "initial" }),
@@ -2080,7 +1981,7 @@ it.each<[string, (ids: { read: number; unread: number }) => { cause: Cause; wron
   const client = new FakeAttributionClient();
   client.scriptJudgment(b.decision, { ...judgment(b), evidence: "followed the note" });
 
-  commitTriage(b.db, at, [], await attributeObjections(b.db, { ...noRetrospectiveCalls, attributionClient: client }, b.sessionId, () => at));
+  handOverAll(b.db, at, await attributeObjections(b.db, { ...noRetrospectiveCalls, attributionClient: client }, unhandedPairs(b.db), () => at));
 
   expect(attributed(b.db, b.task.id)).toEqual([
     expect.objectContaining({
@@ -2092,12 +1993,12 @@ it.each<[string, (ids: { read: number; unread: number }) => { cause: Cause; wron
   ]);
 });
 
-it("初回: 読んだ集合の中の entry を名指す memory は entries ごと帰責に載り、memory だけの commit は修理だけが立つ(RCA も candidate も立たない)", async () => {
+it("初回: 読んだ集合の中の entry を名指す memory は entries ごと帰責に載り、memory だけを渡すと修理だけが立つ(RCA も candidate も立たない)", async () => {
   const b = objectedAfterReading();
   const client = new FakeAttributionClient();
   client.scriptJudgment(b.decision, { cause: "memory", evidence: "followed the squash note", wrong_memory_entries: [b.read] });
 
-  commitTriage(b.db, at, [], await attributeObjections(b.db, { ...noRetrospectiveCalls, attributionClient: client }, b.sessionId, () => at));
+  handOverAll(b.db, at, await attributeObjections(b.db, { ...noRetrospectiveCalls, attributionClient: client }, unhandedPairs(b.db), () => at));
 
   expect(attributed(b.db, b.task.id)).toEqual([
     { kind: "objection_attributed", entry_id: b.decision, objection_event_ids: [expect.any(Number)], cause: "memory", evidence: "followed the squash note", wrong_memory_entries: [b.read], round: "initial" },
@@ -2109,7 +2010,7 @@ it("門が退けた判事の答えは、会話の行・Precedent・第2回の判
   const b = objectedAfterReading();
   const client = new FakeAttributionClient();
   client.scriptJudgment(b.decision, { cause: "capability", evidence: "REFUSED ANSWER", wrong_memory_entries: [b.read] });
-  commitTriage(b.db, at, [], await attributeObjections(b.db, { ...noRetrospectiveCalls, attributionClient: client }, b.sessionId, () => at));
+  handOverAll(b.db, at, await attributeObjections(b.db, { ...noRetrospectiveCalls, attributionClient: client }, unhandedPairs(b.db), () => at));
   const reads = [readConversation({ db: b.db }, b.task.id), listPrecedents(b.db, { taskId: b.task.id, agent: "deckhand" }, {}, at)];
   client.scriptJudgment(b.decision, { cause: "preference", evidence: "taste" });
   const drafter = new FakeBehaviorDraftClient();
@@ -2132,7 +2033,7 @@ it.each<[string, (ids: { read: number; unread: number }) => number[], Partial<Ga
 ])("第2回: %s", async (_, entries, expected) => {
   const b = objectedAfterReading();
   const client = new FakeAttributionClient();
-  commitTriage(b.db, at, [], await attributeObjections(b.db, { ...noRetrospectiveCalls, attributionClient: client }, b.sessionId, () => at));
+  handOverAll(b.db, at, await attributeObjections(b.db, { ...noRetrospectiveCalls, attributionClient: client }, unhandedPairs(b.db), () => at));
   client.scriptJudgment(b.decision, { cause: "memory", evidence: "the RCA traced it to the note", wrong_memory_entries: entries(b) });
   const drafter = new FakeBehaviorDraftClient();
   const rca = listChildren(b.db, b.task.id).filter((c) => c.title.startsWith("rca ("));
@@ -2173,14 +2074,13 @@ async function draftOnMetaReviewRow(draftPath: string, onRepair = false) {
   const parent = onRepair ? registerTask(db, { type: "memory_repair", title: "memory repair", purpose: "p", completion_criteria: "c", parent_id: registered.id }, at, ...HUMAN_WEBUI) : registered;
   const review = pickupTask(db, parent, "deckhand", at)!;
   const entry = logDecision(db, review, "kept candidate 12", "deckhand", at, "worker");
-  const session = startTriage(db, at);
   raiseObjection(db, entry, "fold it into 5", at);
   const client = new FakeAttributionClient();
   client.scriptJudgment(entry, { cause: "preference", evidence: "taste" });
   const drafter = new FakeBehaviorDraftClient();
   drafter.scriptDraft(entry, { path: draftPath, title: "Fold near-duplicates", text: "Fold near-duplicate candidates.", addressee: "worker" });
   const deps = { ...noRetrospectiveCalls, attributionClient: client, behaviorDraftClient: drafter, workspace: declared("charts") };
-  commitTriage(db, at, [], await attributeObjections(db, deps, session.id, () => at));
+  handOverAll(db, at, await attributeObjections(db, deps, unhandedPairs(db), () => at));
   refireRetrospectiveCalls(db, deps, () => at);
   await new Promise((resolve) => setImmediate(resolve));
   return { db, review, drafter };
@@ -2211,19 +2111,18 @@ it("盤面全体で起草した candidate が一木の門に当たると、例�
 
 // 異議群を覆う RCA 子(ADR 0171 / issue #1124)—— ドメイン層
 
-it("2人の actor の行が同じ session で異議されると、第2回の rca_findings は RCA ごとに1要素で、self は RCA の assignee を actor に持ち、auditor は actor を持たない(ADR 0322 決定5 / 追記、#3937)", async () => {
+it("2人の actor の行への異議を一緒に渡すと、第2回の rca_findings は RCA ごとに1要素で、self は RCA の assignee を actor に持ち、auditor は actor を持たない(ADR 0322 決定5 / 追記、#3937)", async () => {
   const db = openDb(":memory:");
   try {
     const registered = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
     const task = pickupTask(db, registered, "deckhand", at)!;
     const deckhands = logDecision(db, task, "skipped the fixtures", "deckhand", at, "worker");
     const bosuns = logDecision(db, task, "dropped the cache", "bosun", at, "worker");
-    startTriage(db, at);
     raiseObjection(db, deckhands, "keep the fixtures", at);
     raiseObjection(db, bosuns, "keep the cache", at);
     const client = new FakeAttributionClient();
     const deps = { ...noRetrospectiveCalls, attributionClient: client };
-    commitTriage(db, at, [], new Map());
+    handOverAll(db, at);
     const rcas = listChildren(db, task.id).filter((c) => c.type === "review");
     expect(rcas.map((r) => r.assignee)).toEqual(["deckhand", "bosun", null]);
     for (const rca of rcas) completeRca(db, rca, rcaFindings(db, rca.id, `finding from ${rca.assignee ?? "auditor"}`), "auditor", at, "worker");
@@ -2263,20 +2162,19 @@ it.each([
   ["未帰責", false, false],
   ["初回 uncertain の起草の撃ち直し", true, true],
   ["未帰責の起草の撃ち直し", false, true],
-] as const)("%s の異議群は、第2回の判定と起草の両方が commit 後の判断と完了報告を当時の作業記録 に含めない", async (_, initial, retry) => {
+] as const)("%s の異議群は、第2回の判定と起草の両方が渡した後の判断と完了報告を当時の作業記録 に含めない", async (_, initial, retry) => {
   const db = openDb(":memory:");
   try {
     const registered = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
     const task = pickupTask(db, registered, "deckhand", at)!;
     stampTaskRecord(db, task.id, declared("charts"));
     const entry = logDecision(db, task, "skipped the fixtures", "deckhand", at, "worker");
-    const session = startTriage(db, at);
     const objection = raiseObjection(db, entry, "keep the fixtures", at);
     const client = new FakeAttributionClient();
     const drafter = new FakeBehaviorDraftClient();
     const deps = { ...noRetrospectiveCalls, attributionClient: client, behaviorDraftClient: drafter, workspace: declared("charts") };
-    commitTriage(db, at, [], initial ? await attributeObjections(db, deps, session.id, () => at) : new Map());
-    logDecision(db, task, "decided after the commit", "deckhand", at, "worker");
+    handOverAll(db, at, initial ? await attributeObjections(db, deps, unhandedPairs(db), () => at) : new Map());
+    logDecision(db, task, "decided after the hand-over", "deckhand", at, "worker");
     completeTask(db, task, WORK_COMPLETION, "deckhand", at, "worker");
     for (const rca of listChildren(db, task.id).filter((c) => c.type === "review" && listEvents(db, c.id).some((e) => e.payload.kind === "task_registered" && e.payload.opened_on_event_ids?.includes(objection)))) {
       completeRca(db, rca, rcaFindings(db, rca.id, `finding from ${rca.title}`), "auditor", at, "worker");
@@ -2316,7 +2214,7 @@ it.each([
   ["初回 uncertain の第2回とそこからの起草", "uncertain", false, "await"],
   ["初回 preference の起草の撃ち直し", "preference", true, "await"],
   ["初回 uncertain の第2回からの起草の撃ち直し", "uncertain", true, "await"],
-  ["判定が返った後・commit の前に判断が書かれた初回 preference の起草", "preference", false, "after"],
+  ["判定が返った後・渡す前に判断が書かれた初回 preference の起草", "preference", false, "after"],
 ] as const)("%s は、初回の判定の後に書かれた判断を、初回の判定と同じく当時の作業記録 に含めない(#1572)", async (_, cause, retry, when) => {
   const db = openDb(":memory:");
   try {
@@ -2324,20 +2222,19 @@ it.each([
     const task = pickupTask(db, registered, "deckhand", at)!;
     stampTaskRecord(db, task.id, declared("charts"));
     const entry = logDecision(db, task, "skipped the fixtures", "deckhand", at, "worker");
-    const session = startTriage(db, at);
     raiseObjection(db, entry, "keep the fixtures", at);
     const client = new FakeAttributionClient();
     const drafter = new FakeBehaviorDraftClient();
     const deps = { ...noRetrospectiveCalls, attributionClient: client, behaviorDraftClient: drafter, workspace: declared("charts") };
     let release!: () => void;
     client.scriptJudgment(entry, new Promise((resolve) => (release = () => resolve({ cause, evidence: "taste" }))));
-    const attributing = attributeObjections(db, deps, session.id, () => at);
+    const attributing = attributeObjections(db, deps, unhandedPairs(db), () => at);
     const decideLater = () => logDecision(db, task, "decided after the judgment read the log", "deckhand", at, "worker");
     if (when === "await") decideLater();
     release();
     const judgments = await attributing;
     if (when === "after") decideLater();
-    commitTriage(db, at, [], judgments);
+    handOverAll(db, at, judgments);
     for (const rca of listChildren(db, task.id).filter((c) => c.type === "review")) settleReview(db, rca, "auditor", at);
     client.scriptJudgment(entry, { cause: "capability", evidence: "the RCA explained it" });
     const draft = { path: "build", title: "Keep fixtures", text: "Keep the fixtures.", addressee: "worker" as const };
@@ -2360,15 +2257,14 @@ it.each([
   }
 });
 
-it("修理子の無い未帰責の異議群(cancelled の task への異議)も、第2回の当時の作業記録 を commit の登録で切る(ADR 0268 決定3)", async () => {
+it("修理子の無い未帰責の異議群(cancelled の task への異議)も、第2回の当時の作業記録 を渡した時の登録で切る(ADR 0268 決定3)", async () => {
   const db = openDb(":memory:");
   try {
     const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
     const entry = logDecision(db, task, "skipped the fixtures", "deckhand", at, "worker");
     cancelTaskDirectly(db, task, null, at, {}, "webui");
-    startTriage(db, at);
     raiseObjection(db, entry, "keep the fixtures", at);
-    commitTriage(db, at, [], new Map());
+    handOverAll(db, at);
     const rcas = listChildren(db, task.id);
     expect(rcas.map((c) => c.type)).toEqual(["review", "review"]);
     for (const rca of rcas) settleReview(db, rca, "auditor", at);
@@ -2384,7 +2280,7 @@ it("修理子の無い未帰責の異議群(cancelled の task への異議)も�
   }
 });
 
-it("判断の行と記憶の行が混在した task の未帰責の異議群は、commit が修理子を2本(work / memory_repair)立てても、どちらの第2回も当時の作業記録 を commit の登録で切る(ADR 0272 決定2 / #1572)", async () => {
+it("判断の行と記憶の行が混在した task の未帰責の異議群は、渡すと修理子が2本(work / memory_repair)立っても、どちらの第2回も当時の作業記録 を渡した時の登録で切る(ADR 0272 決定2 / #1572)", async () => {
   const db = openDb(":memory:");
   try {
     const registered = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
@@ -2398,12 +2294,11 @@ it("判断の行と記憶の行が混在した task の未帰責の異議群は�
       at,
       task.id,
     ).event_id;
-    startTriage(db, at);
     raiseObjection(db, decision, "keep the fixtures", at);
     raiseObjection(db, wrote, "drop the note", at);
-    commitTriage(db, at, [], new Map());
+    handOverAll(db, at);
     expect(listChildren(db, task.id).map((c) => c.type)).toEqual(["work", "memory_repair", "review", "review"]);
-    logDecision(db, task, "decided after the commit", "deckhand", at, "worker");
+    logDecision(db, task, "decided after the hand-over", "deckhand", at, "worker");
     for (const rca of listChildren(db, task.id).filter((c) => c.type === "review")) settleReview(db, rca, "auditor", at);
     const client = new FakeAttributionClient();
     for (const entry of [decision, wrote]) client.scriptJudgment(entry, { cause: "capability", evidence: "the RCA explained it" });
@@ -2418,8 +2313,8 @@ it("判断の行と記憶の行が混在した task の未帰責の異議群は�
   }
 });
 
-/** 同じ task に2つの異議群を並べる: session A が entry X を異議して commit し、A の RCA が未決着のうちに session B が
- *  `same` なら同じ X を、でなければ entry Y を異議して commit する。どちらも初回は未帰責(第2回を待つ)。
+/** 同じ task に2つの異議群を並べる: A が entry X への異議を渡し、A の RCA が未決着のうちに B が
+ *  `same` なら同じ X を、でなければ entry Y への異議を渡す。どちらも初回は未帰責(第2回を待つ)。
  *  各 RCA 子には異議群ごとに見分けのつく decision を書く。子は題でなく登録の異議 id 列で見分ける。 */
 function twoBundles(same: boolean) {
   const db = openDb(":memory:");
@@ -2427,9 +2322,8 @@ function twoBundles(same: boolean) {
   const x = logDecision(db, task, "picked X", "deckhand", at, "worker");
   const y = same ? x : logDecision(db, task, "picked Y", "deckhand", at, "worker");
   const objectAndCommit = (entry: number, comment: string) => {
-    startTriage(db, at);
     const objection = raiseObjection(db, entry, comment, at);
-    commitTriage(db, at, [], new Map());
+    handOverAll(db, at);
     return objection;
   };
   const rcasOf = (objection: number) =>
@@ -2547,7 +2441,7 @@ it.each(["claude-code", "codex"] as const)("%s: 帰責の当時版とboard_text�
   const b = await definitionBoard({ harness, system: [...DECKHAND_RECORD, { part: "instruction_files", text: instructionFiles }] });
   const client = new FakeAttributionClient();
 
-  await attributeObjections(b.db, { ...b.deps, attributionClient: client }, b.sessionId, () => at);
+  await attributeObjections(b.db, { ...b.deps, attributionClient: client }, unhandedPairs(b.db), () => at);
 
   expect(client.calls.map((c) => [c.input.agent_definition, c.input.board_text])).toEqual([
     [DECKHAND_THEN, ["\n\n## Board doctrine\n\nStay on the board.", "\n\n## Rules of the road\n\nLog every decision.", instructionFiles]],
@@ -2563,8 +2457,8 @@ it.each(["claude-code", "codex"] as const)("%s: 異議の帰責のtaskは記録�
   rmSync(join(lost.recordDir, `${lost.task.id}.${lost.spawned}.prompt.json`));
   const client = new FakeAttributionClient();
 
-  await attributeObjections(b.db, { ...b.deps, attributionClient: client }, b.sessionId, () => at);
-  await attributeObjections(lost.db, { ...lost.deps, attributionClient: client }, lost.sessionId, () => at);
+  await attributeObjections(b.db, { ...b.deps, attributionClient: client }, unhandedPairs(b.db), () => at);
+  await attributeObjections(lost.db, { ...lost.deps, attributionClient: client }, unhandedPairs(lost.db), () => at);
 
   expect(client.calls.map((c) => c.input.task)).toEqual([user, null]);
 });
@@ -2578,7 +2472,7 @@ it("異議の判事はその Codex session の workspace の指示を独立し�
   recordPrompt(b.recordDir, b.task.id, later, DECKHAND_RECORD, user, "codex", "Keep the latest endpoint.");
   const client = new FakeAttributionClient();
 
-  await attributeObjections(b.db, { ...b.deps, attributionClient: client }, b.sessionId, () => at);
+  await attributeObjections(b.db, { ...b.deps, attributionClient: client }, unhandedPairs(b.db), () => at);
 
   expect(client.calls.map(({ input }) => input)).toEqual([expect.objectContaining({
     workspace_instructions: text,
@@ -2593,8 +2487,8 @@ it("記録が読めない session(記録の器を持たない呼び手・記録�
   const noRecordDir = await definitionBoard();
   const client = new FakeAttributionClient();
 
-  await attributeObjections(lost.db, { ...lost.deps, attributionClient: client }, lost.sessionId, () => at);
-  await attributeObjections(noRecordDir.db, { ...noRetrospectiveCalls, attributionClient: client }, noRecordDir.sessionId, () => at);
+  await attributeObjections(lost.db, { ...lost.deps, attributionClient: client }, unhandedPairs(lost.db), () => at);
+  await attributeObjections(noRecordDir.db, { ...noRetrospectiveCalls, attributionClient: client }, unhandedPairs(noRecordDir.db), () => at);
 
   expect(client.calls.map((c) => [c.input.agent_definition, c.input.board_text])).toEqual([
     [null, []],
@@ -2607,7 +2501,7 @@ it.each(["reviewer", "repair"] as const)("Authority の部分が盤面の文(%s)
   const b = await definitionBoard({ system: DECKHAND_RECORD.map((part) => (part.part === "authority" ? authority : part)) });
   const client = new FakeAttributionClient();
 
-  await attributeObjections(b.db, { ...b.deps, attributionClient: client }, b.sessionId, () => at);
+  await attributeObjections(b.db, { ...b.deps, attributionClient: client }, unhandedPairs(b.db), () => at);
 
   expect(client.calls.map((c) => c.input.agent_definition?.authority)).toEqual([{ source, text: authority.text }]);
 });
@@ -2616,7 +2510,7 @@ it("組み込みの agent の spawn の記録なら、帰責の入力の当時�
   const b = await definitionBoard({ system: [definitionPart("", true)] });
   const client = new FakeAttributionClient();
 
-  await attributeObjections(b.db, { ...b.deps, attributionClient: client }, b.sessionId, () => at);
+  await attributeObjections(b.db, { ...b.deps, attributionClient: client }, unhandedPairs(b.db), () => at);
 
   expect(client.calls.map((c) => c.input.agent_definition?.builtin)).toEqual([true]);
 });
@@ -2626,7 +2520,7 @@ it("異議された entry の後で同じ task が再 spawn されても、帰�
   b.spawn(DECKHAND_RECORD);
   const client = new FakeAttributionClient();
 
-  await attributeObjections(b.db, { ...b.deps, attributionClient: client }, b.sessionId, () => at);
+  await attributeObjections(b.db, { ...b.deps, attributionClient: client }, unhandedPairs(b.db), () => at);
 
   expect(client.calls.map((c) => c.input.agent_definition?.roster)).toEqual([null]);
 });
@@ -2661,7 +2555,7 @@ it("初回: memory で注入された Definition を名指すと門を通って 
   const client = new FakeAttributionClient();
   client.scriptJudgment(decision, { cause: "memory", evidence: "followed the build notes", wrong_memory_entries: [definition] });
 
-  commitTriage(b.db, at, [], await attributeObjections(b.db, { ...noRetrospectiveCalls, attributionClient: client }, b.objectTo(decision), () => at));
+  handOverAll(b.db, at, await attributeObjections(b.db, { ...noRetrospectiveCalls, attributionClient: client }, b.objectTo(decision), () => at));
 
   expect(attributed(b.db, b.task.id)).toEqual([expect.objectContaining({ cause: "memory", wrong_memory_entries: [definition] })]);
 });
@@ -2672,8 +2566,8 @@ it("初回: agent_definition は当時版の欄が null なら uncertain に倒�
   const client = new FakeAttributionClient();
   for (const decision of [resolved.decision, unresolved.decision]) client.scriptJudgment(decision, { cause: "agent_definition", evidence: "the body said to keep v1" });
 
-  commitTriage(resolved.db, at, [], await attributeObjections(resolved.db, { ...resolved.deps, attributionClient: client }, resolved.sessionId, () => at));
-  commitTriage(unresolved.db, at, [], await attributeObjections(unresolved.db, { ...noRetrospectiveCalls, attributionClient: client }, unresolved.sessionId, () => at));
+  handOverAll(resolved.db, at, await attributeObjections(resolved.db, { ...resolved.deps, attributionClient: client }, unhandedPairs(resolved.db), () => at));
+  handOverAll(unresolved.db, at, await attributeObjections(unresolved.db, { ...noRetrospectiveCalls, attributionClient: client }, unhandedPairs(unresolved.db), () => at));
 
   expect(attributed(resolved.db, resolved.task.id)).toEqual([expect.objectContaining({ cause: "agent_definition", evidence: "the body said to keep v1", wrong_memory_entries: null })]);
   expect(attributed(unresolved.db, unresolved.task.id)).toEqual([
@@ -2686,7 +2580,7 @@ it("初回: agent_definition は当時版の欄が null なら uncertain に倒�
   ]);
 });
 
-it("agent_definition / workspace_document だけの異議群の commit では修理子だけが立ち、RCA も candidate の起草も無い", async () => {
+it("agent_definition / workspace_document だけの異議群を渡すと修理子だけが立ち、RCA も candidate の起草も無い", async () => {
   const b = await definitionBoard();
   const second = logDecision(b.db, b.task, "followed the README's deploy steps", "deckhand", at, "worker");
   raiseObjection(b.db, second, "the README is stale", at);
@@ -2696,7 +2590,7 @@ it("agent_definition / workspace_document だけの異議群の commit では修
   const drafter = new FakeBehaviorDraftClient();
   const deps = { ...b.deps, attributionClient: client, behaviorDraftClient: drafter, workspace: declared("charts") };
 
-  commitTriage(b.db, at, [], await attributeObjections(b.db, deps, b.sessionId, () => at));
+  handOverAll(b.db, at, await attributeObjections(b.db, deps, unhandedPairs(b.db), () => at));
   refireRetrospectiveCalls(b.db, deps, () => at);
   await new Promise((resolve) => setImmediate(resolve));
 
@@ -2711,7 +2605,7 @@ it("第2回の入力にも当時版と workspace の指示が組まれる(ADR 03
   recordPrompt(b.recordDir, b.task.id, b.spawned, DECKHAND_RECORD, "", "codex", instructions);
   const client = new FakeAttributionClient();
   const deps = { ...b.deps, attributionClient: client };
-  commitTriage(b.db, at, [], await attributeObjections(b.db, deps, b.sessionId, () => at));
+  handOverAll(b.db, at, await attributeObjections(b.db, deps, unhandedPairs(b.db), () => at));
   for (const r of listChildren(b.db, b.task.id).filter((c) => c.title.startsWith("rca ("))) settleReview(b.db, r, "auditor", at);
 
   refireRetrospectiveCalls(b.db, deps, () => at);
@@ -2727,7 +2621,7 @@ it.each(["agent_definition", "workspace_document"] as const)("第2回: 初回 un
   const b = await definitionBoard();
   const client = new FakeAttributionClient();
   const deps = { ...b.deps, attributionClient: client };
-  commitTriage(b.db, at, [], await attributeObjections(b.db, deps, b.sessionId, () => at));
+  handOverAll(b.db, at, await attributeObjections(b.db, deps, unhandedPairs(b.db), () => at));
   client.scriptJudgment(b.decision, { cause, evidence: "the RCA traced it" });
   for (const r of listChildren(b.db, b.task.id).filter((c) => c.title.startsWith("rca ("))) settleReview(b.db, r, "auditor", at);
 
@@ -2813,7 +2707,7 @@ it.each<[string, string[], object]>([
 /** 読むと EISDIR の transcript から入力を組めなかった失敗の reason(ADR 0336 決定4)。 */
 const UNBUILT_EISDIR = expect.stringMatching(/^Input could not be built: .*EISDIR/);
 
-it("transcript の読み出しが ENOENT 以外で落ちても commit の帰責は投げず、round initial の失敗 event を残す(ADR 0168 決定1)", async () => {
+it("transcript の読み出しが ENOENT 以外で落ちても渡す時の帰責は投げず、round initial の失敗 event を残す(ADR 0168 決定1)", async () => {
   const b = await skillBoard();
   b.unreadable();
   const client = new FakeAttributionClient();
@@ -2838,7 +2732,7 @@ it("第2回の入力の transcript が ENOENT 以外で読めないと、判事�
   const b = await skillBoard();
   const client = new FakeAttributionClient();
   const deps = { ...b.deps, attributionClient: client };
-  commitTriage(b.db, at, [], await attributeObjections(b.db, deps, b.objectTo(b.decision), () => at));
+  handOverAll(b.db, at, await attributeObjections(b.db, deps, b.objectTo(b.decision), () => at));
   b.unreadable();
   for (const r of listChildren(b.db, b.task.id).filter((c) => c.title.startsWith("rca ("))) settleReview(b.db, r, "auditor", at);
 
@@ -2857,7 +2751,7 @@ it("異議の帰責からの起草の入力の transcript が ENOENT 以外で�
   const b = await skillBoard();
   const client = new FakeAttributionClient();
   client.scriptJudgment(b.decision, { cause: "preference", evidence: "taste" });
-  commitTriage(b.db, at, [], await attributeObjections(b.db, { ...b.deps, attributionClient: client }, b.objectTo(b.decision), () => at));
+  handOverAll(b.db, at, await attributeObjections(b.db, { ...b.deps, attributionClient: client }, b.objectTo(b.decision), () => at));
   const [judged] = listEvents(b.db, b.task.id).filter((e) => e.kind === "objection_attributed");
   b.unreadable();
   const drafter = new FakeBehaviorDraftClient();
@@ -2901,7 +2795,7 @@ it("第2回の帰責と Behavior candidate の起草の入力も、初回と同�
   const client = new FakeAttributionClient();
   const drafter = new FakeBehaviorDraftClient();
   const deps = { ...b.deps, attributionClient: client, behaviorDraftClient: drafter, workspace: declared("charts") };
-  commitTriage(b.db, at, [], await attributeObjections(b.db, deps, b.objectTo(b.decision), () => at));
+  handOverAll(b.db, at, await attributeObjections(b.db, deps, b.objectTo(b.decision), () => at));
   client.scriptJudgment(b.decision, { cause: "capability", evidence: "misread the deploy skill" });
   for (const r of listChildren(b.db, b.task.id).filter((c) => c.title.startsWith("rca ("))) settleReview(b.db, r, "auditor", at);
 

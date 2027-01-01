@@ -24,7 +24,7 @@ import { Slot } from "../src/slot.js";
 import { cancelTaskDirectly, getTask, interviewRoomPath, listBoard, listChildren, logDecision, pickupTask, poseProbe, registerResolver, registerTask, retryInterviewRoot, sessionReadCheckoutOf, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
 import { getProviderUsage } from "../src/throttle.js";
 import { RecordContainerError, TranscriptStore } from "../src/transcript-store.js";
-import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import type { WorkerExitClassification } from "../src/worker.js";
@@ -70,6 +70,7 @@ import {
   git,
   HOUR,
   HUMAN_WEBUI,
+  handOverAll,
   humanDecomposeTaskViaWebui,
   judgmentRepairTask,
   leaveBaseline,
@@ -596,12 +597,12 @@ function writeRepairTask(db: ReturnType<typeof openDb>) {
   const author = { activity: "worker_verb" as const, name: "codex-agent" };
   const { event_id } = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "work", path: "build", title: "t", text: "x.", source: { commit: "0a46a46" }, author }, "worker", at, objected.id);
   raiseObjection(db, event_id, "undo it", at);
-  commitTriage(db, at);
-  // 束ねが立てた memory_repair(assignee は異議された task の列 codex-agent を写す)
+  handOverAll(db, at);
+  // 渡した異議から立った memory_repair(assignee は異議された task の列 codex-agent を写す)
   return listChildren(db, objected.id).find((child) => child.type === "memory_repair")!;
 }
 
-/** routing meta-review の判断の行への異議の修理 task(routing_repair、ADR 0279 決定4)。束ねは後続の ticket なので、束ねと同じ人間の名義で立てる。 */
+/** routing meta-review の判断の行への異議の修理 task(routing_repair、ADR 0279 決定4)。渡した異議から立つのと同じ人間の名義で直に立てる。 */
 function routingRepairTask(db: ReturnType<typeof openDb>) {
   const at = new Date("2026-08-24T00:00:00.000Z");
   const objected = task(db, "judged the routing table");
@@ -615,23 +616,21 @@ function discardedRca(db: ReturnType<typeof openDb>) {
   const [child] = decomposeTaskViaWorker(db, root, { reason: "split", children: [{ title: "c", purpose: "p", completion_criteria: "c" }] }, "codex-agent", at);
   const entry = logDecision(db, child!, "codex-agent's call", "codex-agent", at, "worker");
   completeOnTaskBranch(db, child!, "codex-agent", at);
-  startTriage(db, at);
   raiseObjection(db, entry, "redo it", at);
-  commitTriage(db, at);
+  handOverAll(db, at);
   cancelTaskDirectly(db, getTask(db, root.id)!, null, at, {}, "webui");
   return listChildren(db, child!.id).find((c) => c.title.startsWith("rca (self)"))!;
 }
 
-/** 異議の commit が立てた RCA(self は異議された行の書き手 codex-agent、auditor は Auditor の pointer)—— complete_task の代わりに
+/** 渡した異議から立った RCA(self は異議された行の書き手 codex-agent、auditor は Auditor の pointer)—— complete_task の代わりに
  *  complete_rca を持つ(ADR 0278 決定1)。異議された task が meta-review なら行の主題を持つ RCA(ADR 0283 追記1)。 */
 function rca(kind: "self" | "auditor", objectedTask: (db: ReturnType<typeof openDb>) => Task = (db) => task(db, `objected for ${kind}`)) {
   return (db: ReturnType<typeof openDb>) => {
     const at = new Date("2026-08-24T00:00:00.000Z");
     const objected = objectedTask(db);
     const entry = logDecision(db, objected, "codex-agent's call", "codex-agent", at, "worker");
-    startTriage(db, at);
     raiseObjection(db, entry, "redo it", at);
-    commitTriage(db, at);
+    handOverAll(db, at);
     return listChildren(db, objected.id).find((c) => c.title.startsWith(`rca (${kind})`))!;
   };
 }
@@ -2413,7 +2412,7 @@ describe("CodexWorker (ADR 0098)", () => {
       taskId: objected.id,
       actorId: "human",
       origin: "webui",
-      payload: { kind: "objection_raised", entry_id: decision, comment: "reconsider X", session_id: 1 },
+      payload: { kind: "objection_raised", entry_id: decision, comment: "reconsider X" },
       at,
     });
     recordKnowledge(
@@ -2477,7 +2476,7 @@ describe("CodexWorker (ADR 0098)", () => {
       taskId: objected.id,
       actorId: "human",
       origin: "webui",
-      payload: { kind: "objection_raised", entry_id: decision, comment: "reconsider X", session_id: 1 },
+      payload: { kind: "objection_raised", entry_id: decision, comment: "reconsider X" },
       at,
     });
     await f.start(registerTask(

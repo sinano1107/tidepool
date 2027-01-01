@@ -82,7 +82,7 @@ import {
   promotionFailures,
   pushPrHead,
   queueAutoMerge,
-  raiseUnbundledObjection,
+  raiseUnhandedObjection,
   recordPrOpenedOutsideConvergence,
   recordPushedHeadRepo,
   rootWithOpenedPr,
@@ -164,7 +164,7 @@ async function landingBeforePush(path: (typeof PUSH_PATHS)[number], resolveAutho
 
 it.each(PUSH_PATHS)("%s の push の準備の await 中に異議が出たら、push と PR の作成をせず deferred を刻む", async (path) => {
   const { db, clock, github, work, converging, open } = await landingBeforePush(path);
-  raiseUnbundledObjection(db, clock, work.id);
+  raiseUnhandedObjection(db, clock, work.id);
   open();
 
   await expect(converging).resolves.toEqual({ kind: "deferred", reason: "objections", count: 1 });
@@ -1391,7 +1391,7 @@ it("retry の時点で運ぶ内容が無ければ回答を受理し、着地対�
   expect(github.requests).toHaveLength(1);
 });
 
-it("未束ねの異議がある work は同じ門で理由と数を返す", async () => {
+it("まだ渡していない異議がある work は同じ門で理由と数を返す", async () => {
   const workspace = await makeWorkspace("landing-objection");
   const { db, clock } = await openBoard();
   const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github: null });
@@ -1409,7 +1409,7 @@ it("未束ねの異議がある work は同じ門で理由と数を返す", asyn
   checkoutTaskBranch(db, workspace, task.id);
   commitWork(workspace.path, "feature.txt", "ready\n");
   finish(db, clock, task);
-  raiseUnbundledObjection(db, clock, task.id);
+  raiseUnhandedObjection(db, clock, task.id);
 
   await expect(convergeOn(landing, task.id)).resolves.toEqual({
     kind: "deferred",

@@ -7,10 +7,10 @@ import { registerMetaReview } from "../src/meta-review.js";
 import { proposeRoutingChange } from "../src/routing-review.js";
 import { fillEmptyWorkspace, getTask, listBoard, listChildren, registerTask } from "../src/tasks.js";
 import { readTiers, tierIdOf } from "../src/tier.js";
-import { commitTriage, raiseObjection } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import { stampTaskRecord } from "../src/workspace.js";
 import { declared } from "./declared.js";
-import { DECKHAND_AGENT, deckhandOnTier, decomposedChild, examineeRootId, HUMAN_WEBUI, interviewExaminee, judgedRoutingReview, OPUS_ROW, routedOpusSessions, rowSession, WORKER_SPAWNED } from "./harness.js";
+import { DECKHAND_AGENT, deckhandOnTier, decomposedChild, examineeRootId, HUMAN_WEBUI, handOverAll, interviewExaminee, judgedRoutingReview, OPUS_ROW, routedOpusSessions, rowSession, WORKER_SPAWNED } from "./harness.js";
 
 /** routing の提案の根拠は op の対象が決める母集団の部分集合で、検査・組・引用の外は盤面が母集団から組む(ADR 0302、issue #2485)の
  *  ドメイン層。昇格 / 降格の detail は tests/learner-promotion-evidence.test.ts、MCP の inputSchema はサーバ境界の各テストが言う。 */
@@ -279,7 +279,7 @@ it("routing repair の行の提案も根拠を要し、同じ母集団の検査�
   let evidence: number[] = [];
   const { review, row } = judgedRoutingReview(db, at, () => (evidence = routedOpusSessions(db, at)));
   raiseObjection(db, row({ row: OPUS_ROW }), "move it to frontier", at);
-  commitTriage(db, at);
+  handOverAll(db, at);
   const repair = listChildren(db, review.id).find((child) => child.type === "routing_repair")!.id;
   const examinee = spawnOn(db, interviewExaminee(db, at).id);
   const propose = (cited?: number[]) => proposeRoutingChange(db, repair, { op: "row", row: OPUS_ROW, change: { tier: "frontier" }, evidence: cited, rationale: "r" }, "auditor", at, declared);

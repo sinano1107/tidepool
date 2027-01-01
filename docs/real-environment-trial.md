@@ -509,7 +509,7 @@ UUID=68A9-671B /mnt/ssd exfat defaults,nofail,uid=1000,gid=1000,fmask=0022,dmask
 
 2. ~~**pickup はタスク登録では発火しない。**~~ —— **#536 と #299 の修正で消えた**。タスクの登録・分解、走行の後始末で slot が空いたとき、起動完了のときに pickup が即時に走るので、登録後に queue で ↑ を押す必要はもうない。↑ が即時に発火するのは今も「pick 可能な先頭に居るタスクを、もう一度先頭へ動かしたとき」だけだが、先頭は pick 可能性で判定するので、blocked な親・question・held・quarantine されたタスクが上に居ても1回目が空振りすることはない。
 
-3. **triage セッションは pickup を止める。** 会話を読むだけではセッションは開かない。回答か異議を打つとサーバ側で開き、**タブを離れても閉じない**。commit するか、バナーの「close triage session」を押すか、30分の無活動タイムアウトで閉じる(#225 / ADR 0059)。
+3. **triage セッションは pickup を止める。** 会話を読んだり異議を打ったりしてもセッションは開かない。回答するとサーバ側で開き、**タブを離れても閉じない**。commit するか、バナーの「close triage session」を押すか、30分の無活動タイムアウトで閉じる(#225 / ADR 0059)。
 
 4. ~~purely-local workspace では完了ごとに偽の `PR promotion failed` question が立つ~~ —— **#220 の修正で消えた**(1-C で確認、work 3本の完了で1本も立たなかった)。「abandon promotion」で流す運用はもう要らない。
 

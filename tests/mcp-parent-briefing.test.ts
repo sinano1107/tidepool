@@ -36,7 +36,7 @@ async function context(taskId: string) {
 }
 
 function objection(parent: Task, entry: number) {
-  return appendEvent(t.db, { taskId: parent.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: t.clock.now(), payload: { kind: "objection_raised", entry_id: entry, comment: "why?", session_id: 0 } });
+  return appendEvent(t.db, { taskId: parent.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: t.clock.now(), payload: { kind: "objection_raised", entry_id: entry, comment: "why?" } });
 }
 
 function session(parent: Task, user: string, lines: string[]) {

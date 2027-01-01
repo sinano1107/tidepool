@@ -78,7 +78,7 @@ export async function objectInConversation(page: Page, open: Locator, entry: str
   await page.getByRole("button", { name: entry }).click();
   await page.getByRole("textbox", { name: "異議" }).fill(comment);
   await page.getByRole("button", { name: "異議を送る" }).click();
-  await expect(page.getByText(`コミット待ち · ${comment}`)).toBeVisible();
+  await expect(page.getByText(`修理へ渡す前 · ${comment}`)).toBeVisible();
   await page.getByRole("button", { name: "会話を閉じる" }).click();
 }
 

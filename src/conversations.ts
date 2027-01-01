@@ -1,16 +1,16 @@
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import { allowlistRefusalSummary } from "./allowlist-refusals.js";
 import type { InstructionFilesReverted } from "./completion-records.js";
+import { conversationRoots } from "./conversation-roots.js";
 import type { Db } from "./db.js";
-import { type EventKind, type EventOrigin, type EventRow, type EventRowOf, getEvent, hideCheckoutLocationsIn, isObjectableEntry, isSpawn, isWorkerEvent, latestEventOfTask, listEvents, OBJECTABLE_KINDS, type ObjectableEntry, passedCompletionId, SESSION_WINDOW_KINDS, sessionSpawnOf, sessionWindow } from "./events.js";
+import { type EventKind, type EventOrigin, type EventRow, type EventRowOf, getEvent, hideCheckoutLocationsIn, isObjectableEntry, isSpawn, isWorkerEvent, latestEventOfTask, listEvents, OBJECTABLE_KINDS, type ObjectableEntry, passedCompletionId, SESSION_WINDOW_KINDS, sessionSpawnOf, sessionWindow, taskLogEntries } from "./events.js";
 import { settledByObservation, stillToLand } from "./landing.js";
 import { episodeActionCount, episodeActionsAndNotes, projectionPending } from "./precedent.js";
-import { questionKindOf } from "./question-kind.js";
-import type { CompletionRecord, DecisionRecord, FactRecord, FindingRecord } from "./task-log.js";
+import { type CompletionRecord, type DecisionRecord, type FactRecord, type FindingRecord, objectionItemName } from "./task-log.js";
 import { logRow, sessionNoteRows } from "./task-log-rows.js";
 import { isSettled } from "./task-status.js";
-import { type CommitSubjects, carriesOwnWork, getTask, isLandingQuestion, latestPosedProbe, namedTaskOf, prTitleOf, type QuestionItem, revertedAfter, type SessionCutBy, sessionCutShort, type Task } from "./tasks.js";
-import { activeTriageSession, type EntryAnnotations, entryAnnotator } from "./triage.js";
+import { type CommitSubjects, carriesOwnWork, getTask, isLandingQuestion, latestPosedProbe, prTitleOf, type QuestionItem, revertedAfter, type SessionCutBy, sessionCutShort, type Task } from "./tasks.js";
+import { type EntryAnnotations, entryAnnotator, unhandedObjections } from "./triage.js";
 import type { AllowlistRefusalSummary, ConversationNote, ConversationSession, ConversationStep, ObjectionStatus, SettledMark } from "./wire-contract.js";
 import { buildWorkspaceResolver, commitSubjects, type WorkspaceConfig } from "./workspace.js";
 
@@ -25,7 +25,7 @@ type CompletionMarks = { passed_completion: boolean; allowlist_refusals: Allowli
 
 /** 異議を打てる1件(ADR 0552 決定12): 作業記録の決定・指摘・完了と、1行のまま残る行。`line` は盤面の告知・続行の判断・人間が分解した理由・まだ移って
  *  いない種類の行。 */
-type ObjectableContent = Omit<EntryAnnotations, "objections"> & { objections: Array<EntryAnnotations["objections"][number] & { status: ObjectionStatus }> } &
+type ObjectableContent = Omit<EntryAnnotations, "objections"> & { objections: Array<EntryAnnotations["objections"][number] & ObjectionProgress> } &
   (
     | ({ kind: "decision" } & DecisionRecord)
     | ({ kind: "finding" } & FindingRecord)
@@ -70,30 +70,6 @@ export interface ConversationSummary {
   /** 未読の件数。`entries` が全部で、残りはその内訳 —— 0件の種類は欄が無い(「無かった」と読ませない、決定3)。 */
   unread: { entries: number; decisions?: number; findings?: number; cautions?: number };
   last_activity_at: string;
-}
-
-/** 会話に居る task → その会話の根(ADR 0552 決定1)。親をたどり、受験者は Interview の root へ、親を持たずに task を名指す question は名指す task へ上がる。
- *  上がった先が question で終わるものは、どの根にも属さないので入らない(決定9)。task の登録順。 */
-export function conversationRoots(db: Db): Map<string, string> {
-  const rows = db
-    .prepare("SELECT id, type, COALESCE(parent_id, (SELECT task_id FROM interview_targets WHERE interview_targets.id = tasks.interview_target_id)) AS above FROM tasks ORDER BY rowid")
-    .all() as Array<{ id: string; type: string; above: string | null }>;
-  const byId = new Map(rows.map((row) => [row.id, row]));
-  const known = new Map<string, string | undefined>();
-  const rootOf = (id: string): string | undefined => {
-    if (known.has(id)) return known.get(id);
-    const { type, above } = byId.get(id)!;
-    const up = above ?? (type === "question" ? namedTaskOf(questionKindOf(getTask(db, id)!)) : undefined);
-    const root = up !== undefined ? rootOf(up) : type === "question" ? undefined : id;
-    known.set(id, root);
-    return root;
-  };
-  const roots = new Map<string, string>();
-  for (const { id } of rows) {
-    const root = rootOf(id);
-    if (root !== undefined) roots.set(id, root);
-  }
-  return roots;
 }
 
 /** 会話に行を出す task。`tasks` を join した SQL に置く —— 受験者の行は出さない(ADR 0268 決定1)。 */
@@ -289,19 +265,26 @@ function readOnlyContent(db: Db, task: Task, event: EventRow, events: () => read
   }
 }
 
-/** 会話の異議の状態。修理が立ったかは、修理の task の登録か、その担い手を訊いている開いた question が異議を名指すかで読む —— `no_work_repair` は今打てば立つかで、
+/** 異議の状態と、それに答えた記録の id(書かれた順、ADR 0552 決定8)。答えは、前の決定を改めなかったものも入る。 */
+type ObjectionProgress = { status: ObjectionStatus; answers: number[] };
+
+/** 会話の異議の状態と答え。修理が立ったかは、修理の task の登録か、その担い手を訊いている開いた question が異議を名指すかで読む —— `no_work_repair` は今打てば立つかで、
  *  打った後の取りやめで変わり、帰責の原因(memory など)はどの修理が立つかを決めない。 */
-function objectionStatuses(db: Db, tasks: readonly Task[], events: readonly EventRow[]) {
-  const open = activeTriageSession(db)?.id;
-  const handed = new Set([
+function objectionProgress(db: Db, tasks: readonly Task[], events: readonly EventRow[]): (objectionId: number) => ObjectionProgress {
+  const unhanded = new Set(unhandedObjections(db).map(({ id }) => id));
+  const repaired = new Set([
     ...events.flatMap(({ payload }) => (payload.kind === "task_registered" && payload.type !== "review" ? payload.opened_on_event_ids ?? [] : [])),
     ...tasks.flatMap(({ status, question_pending_child }) => (isSettled(status) ? [] : question_pending_child?.objection_repair?.opened_on_event_ids ?? [])),
   ]);
-  // 束ねは行と session ごとなので、その組の異議は全部同じ状態になる
-  const bundle = (entryId: number, sessionId: number) => `${entryId} ${sessionId}`;
-  const repaired = new Set(events.flatMap(({ id, payload }) => (payload.kind === "objection_raised" && handed.has(id) ? [bundle(payload.entry_id, payload.session_id)] : [])));
-  return (entryId: number, sessionId: number): ObjectionStatus =>
-    sessionId === open ? "awaiting_commit" : repaired.has(bundle(entryId, sessionId)) ? "handed_to_repair" : "no_repair";
+  const answers = new Map<string, number[]>();
+  for (const entry of taskLogEntries(events)) {
+    const row = logRow(entry);
+    for (const item of ("answers" in row && row.answers) || []) pushTo(answers, item, row.id);
+  }
+  return (id) => ({
+    status: unhanded.has(id) ? "awaiting_hand_over" : repaired.has(id) ? "handed_to_repair" : "no_repair",
+    answers: (answers.get(objectionItemName(id)) ?? []).sort((a, b) => a - b),
+  });
 }
 
 /** session 1つと、そのメモ。`events` は同じ task の event。 */
@@ -338,14 +321,14 @@ function interleave(db: Db, session: ConversationSession, notes: readonly Conver
 }
 
 /** task 1つの記録 `events` のうち、会話に出るもの。 */
-function taskEntries(db: Db, task: Task, events: readonly EventRow[], annotate: ReturnType<typeof entryAnnotator>, subjects: CommitSubjects, statusOf: ReturnType<typeof objectionStatuses>, unread: ReadonlySet<number>, noteOf: ReadonlyMap<number, ConversationNote>): ConversationEntry[] {
+function taskEntries(db: Db, task: Task, events: readonly EventRow[], annotate: ReturnType<typeof entryAnnotator>, subjects: CommitSubjects, progressOf: ReturnType<typeof objectionProgress>, unread: ReadonlySet<number>, noteOf: ReadonlyMap<number, ConversationNote>): ConversationEntry[] {
   const passed = passedCompletionId(db, task);
 
   const objectable = (entry: ObjectableEntry): ObjectableContent => {
     const { payload } = entry;
     const { id: _, ...row } = logRow(entry);
     const annotated = annotate(entry);
-    const annotations = { ...annotated, objections: annotated.objections.map((objection) => ({ ...objection, status: statusOf(entry.id, objection.session_id) })) };
+    const annotations = { ...annotated, objections: annotated.objections.map((objection) => ({ ...objection, ...progressOf(objection.id) })) };
     if (payload.kind === "completion_reported") {
       const reverted = revertedAfter(events, entry);
       return {
@@ -397,7 +380,7 @@ export function readConversation(deps: ConversationReadDeps, taskId: string) {
   const logs = tasks.filter(({ interview_target_id }) => interview_target_id === null).map((task) => ({ task, events: listEvents(db, task.id) }));
   const all = logs.flatMap(({ events }) => events);
   const annotate = entryAnnotator(db, all.filter(({ kind }) => SESSION_WINDOW_KINDS.includes(kind)), all.filter(isObjectableEntry).map(({ id }) => id));
-  const statusOf = objectionStatuses(db, tasks, all);
+  const progressOf = objectionProgress(db, tasks, all);
   const sessions = logs.flatMap(({ events }) => events.filter(isSpawn).map((spawned) => sessionWithNotes(db, events, spawned))).sort((a, b) => a.session.id - b.session.id);
   const noteOf = new Map(sessions.flatMap(({ notes }) => notes.map((note) => [note.id, note])));
   const placed = db.prepare("SELECT id, origin_task_id FROM tasks WHERE origin_task_id IS NOT NULL ORDER BY rowid").all() as Array<{ id: string; origin_task_id: string }>;
@@ -411,7 +394,7 @@ export function readConversation(deps: ConversationReadDeps, taskId: string) {
     tasks: tasks.flatMap((task) => (task.type === "question" || task.interview_target_id !== null ? [] : [{ id: task.id, title: prTitleOf(db, task), type: task.type, status: task.status }])),
     /** 走り始めた順。1度も走らなかった session も入る —— 後から抜ければ、並びで決まる画面の色が変わる。 */
     sessions: sessions.map(({ session }) => session),
-    entries: logs.flatMap(({ task, events }) => taskEntries(db, task, events, annotate, subjects, statusOf, unread, noteOf)).sort((a, b) => a.id - b.id),
+    entries: logs.flatMap(({ task, events }) => taskEntries(db, task, events, annotate, subjects, progressOf, unread, noteOf)).sort((a, b) => a.id - b.id),
   });
 }
 

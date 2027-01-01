@@ -9,6 +9,7 @@ import {
   defaultingTo,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
+  handOver,
   makeLandingWorkspace,
   makeWorkspace,
   mcpClient,
@@ -116,7 +117,7 @@ it("CI を読んでいる間に付帯子が付いたら merge 直前の門で止
   expect(t.github.merged).toEqual([{ path: workspace.path, number: 1 }]);
 });
 
-it("PR open 後の未束ね異議は CI を読まず行を残し、commit された修理の決着後に merge する", async () => {
+it("PR open 後のまだ渡していない異議は CI を読まず行を残し、渡して立った修理の決着後に merge する", async () => {
   const { workspace } = await makeLandingWorkspace("objection-gate");
   t = await bootTidepool({
     workspace,
@@ -142,7 +143,7 @@ it("PR open 後の未束ね異議は CI を読まず行を残し、commit され
   expect(t.github.merged).toEqual([]);
 
   await api(t.baseUrl, "POST", "/api/pause", { paused: true });
-  await api(t.baseUrl, "POST", "/api/triage/close");
+  await handOver(t);
   const attached = (await api(t.baseUrl, "GET", "/api/tasks")).json.filter(
     (candidate: any) => candidate.parent_id === task.id && candidate.status !== "done",
   );

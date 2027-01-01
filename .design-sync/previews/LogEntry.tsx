@@ -9,7 +9,7 @@ export const Kinds = () => (
   </div>
 );
 
-// Objected to: before the commit, and after it with the attribution.
+// Objected to: before the objection is handed over to repair, and after it with the attribution.
 export const Objected = () => (
   <div style={column}>
     <LogEntry entry={{ objection: 'the fallback path still throws on empty input' }} onObject={() => {}}>kept the fallback path</LogEntry>

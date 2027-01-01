@@ -142,7 +142,7 @@ async function renderWorkerProse() {
         { part: "roster", text: "\n\n## Roster\n\nreef-crab — crab" },
       ]);
     const entry = logDecision(db, objected, "kept the old index", "deckhand", AT, "worker");
-    const objection = appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: AT, payload: { kind: "objection_raised", entry_id: entry, comment: "why?", session_id: 0 } });
+    const objection = appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: AT, payload: { kind: "objection_raised", entry_id: entry, comment: "why?" } });
     return registerTask(db, { type: "review", title: "rca", purpose: "p", completion_criteria: "c", parent_id: objected.id, assignee: "deckhand", opened_on_event_ids: [objection] }, AT, ...HUMAN_WEBUI);
   };
   const readers: Array<[string, Task]> = [...boardReaders(db, AT), ["recorded self rca", selfRca(true)], ["unrecorded self rca", selfRca(false)], ...stagedReviews(db)];

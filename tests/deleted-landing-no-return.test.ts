@@ -12,12 +12,12 @@ import { startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
 import { fillEmptyWorkspace, getTask, hasTaskBranch, listBoard, listChildren, logDecision, registerTask, type Task } from "../src/tasks.js";
-import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import { raiseObjection } from "../src/triage.js";
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { refreshProtectedBranch, resolveTaskBranchLineage, type WorkspaceConfig } from "../src/workspace.js";
 import { createWorkspace, deleteWorkspace } from "../src/workspace-create.js";
 import { FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { completeOnTaskBranch, conversationEntry, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace } from "./harness.js";
+import { completeOnTaskBranch, conversationEntry, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, handOverAll, makeRemoteBackedWorkspace, makeWorkspace } from "./harness.js";
 import {
   answerWorkspaceQuarantine,
   attachUnsettledChild,
@@ -137,10 +137,9 @@ it.each([
 
   // 判断の行への異議: work の修理子は立たず、帰責の RCA は立つ(ADR 0301 決定3)
   const entry = logDecision(c.db, c.root, "ship this implementation", "worker", c.clock.now(), "worker");
-  startTriage(c.db, c.clock.now());
   raiseObjection(c.db, entry, "redo it", c.clock.now());
   const before = listChildren(c.db, c.root.id).map(({ id }) => id);
-  commitTriage(c.db, c.clock.now());
+  handOverAll(c.db, c.clock.now());
   expect(conversationEntry(c.db, entry).no_work_repair).toBe(true);
   const grown = listChildren(c.db, c.root.id).filter(({ id }) => !before.includes(id));
   expect(grown.map(({ type, title }) => [type, title.split(":")[0]])).toEqual([
