@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import { tempDir } from "./temp-dir.js";
 
 /** 盤面の sandbox が要る OS の道具の導入(ADR 0556 決定4)。host に在る道具だけを PATH に置き、apt-get は撃たれた引数を記録する偽物にする。 */
-const SCRIPT = join(import.meta.dirname, "..", "scripts", "install-sandbox-tools.sh");
+const SCRIPT = join(import.meta.dirname, "..", "scripts", "install-board-sandbox-tools.sh");
 
 async function install(present: readonly string[]) {
   const dir = await tempDir("tidepool-sandbox-tools-");

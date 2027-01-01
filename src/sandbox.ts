@@ -186,6 +186,11 @@ export const PROJECT_SETTINGS_PATHS = PROJECT_SETTINGS_FILES.map((name) => `.cla
  *  settings があっても無くても bind する2 path(ADR 0360 Status 追記、#3111)。 */
 export const SANDBOX_STUB_PATHS = [...SANDBOX_SHADOW_PATHS, ...PROJECT_SETTINGS_PATHS];
 
+/** そのうち、道具が dir として使うもの。前もって置くときは空の dir にする —— ファイルで塞ぐと、worker がその下にファイルを作れない。 */
+export const SANDBOX_STUB_DIRS: ReadonlySet<string> = new Set<(typeof SANDBOX_SHADOW_PATHS)[number]>([
+  ".idea", ".vscode", ".claude/agents", ".claude/commands", ".claude/hooks", ".claude/output-styles", ".claude/routines", ".claude/workflows",
+]);
+
 /** ADR 0293 追記: the Git config that keeps a sparse S bit when a file sits at a path outside the patterns. */
 export const EXPECT_FILES_OUTSIDE_OF_PATTERNS = { key: "sparse.expectFilesOutsideOfPatterns", value: "true" } as const;
 
@@ -406,6 +411,13 @@ export function floorRange(input: { taskType: Task["type"]; workspacePath: strin
     denyWrite: settingsDenyWrite(workspacePath),
   };
 }
+
+/** The board sandbox's range (ADR 0556 決定2). sandbox-runtime denies fewer of the stub paths by itself than the CLI's own sandbox does, so the
+ *  board names them all. */
+export const boardSandboxRange = (input: Parameters<typeof floorRange>[0]) => ({
+  ...floorRange(input),
+  denyWrite: SANDBOX_STUB_PATHS.map((path) => join(input.workspacePath, path)),
+});
 
 /** ADR 0033's two profiles as one code constant (ADR 0013: the floor lives in
  *  code, never in registry data).

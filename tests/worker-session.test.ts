@@ -113,7 +113,7 @@ describe("盤面の sandbox の許可(ADR 0556 決定6)", () => {
   it.each([
     ["work", "board_sandbox: true\n", ["program_start", "program_output", "program_stop"]],
     ["work", "", []],
-    ["review", "board_sandbox: true\n", []],
+    ["review", "board_sandbox: true\n", []], // 役が許さない側。ほかの役の表は board-sandbox-domain.test.ts
   ] as const)("%s を拾った agent の定義が %j なら Harness に渡る verb は %j で、verb があるときだけ sandbox の stub を先に置く", async (type, field, programs) => {
     const { t, proc, claude } = await bootScriptedHarnesses({ auditorName: "keeper", registryFiles: { "agents/keeper.md": agentMd("keeper", "1.0.0", field), "agents/deckhand.md": agentMd("deckhand", "1.0.0", field) } });
     const task = registerTask(t.db, { type, title: "t", purpose: "p", completion_criteria: "c" }, t.clock.now(), ...HUMAN_WEBUI);

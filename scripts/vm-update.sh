@@ -24,7 +24,7 @@ main() {
   local board_node_dir="${TIDEPOOL_BOARD_NODE:-/usr/local/lib/tidepool/board-node}"
   if ! sudo "$HOME/tidepool/scripts/install-node.sh" "$HOME/tidepool/board-node-version" "$board_node_dir" "$HOME/tidepool/.nvmrc" ||
     ! sudo "$HOME/tidepool/scripts/install-toolchain-node.sh" ||
-    ! sudo "$HOME/tidepool/scripts/install-sandbox-tools.sh"; then
+    ! sudo "$HOME/tidepool/scripts/install-board-sandbox-tools.sh"; then
     echo "Installing the board's node, the toolchain's or the board sandbox's tools failed, so the dependencies were not installed." >&2
     echo "The pull is done; run ~/tidepool/scripts/vm-update.sh again (the same update line) to finish." >&2
     return 1

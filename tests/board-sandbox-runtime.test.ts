@@ -1,0 +1,179 @@
+import { type ChildProcessByStdio, spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { PassThrough, type Readable, type Writable } from "node:stream";
+import { expect, it, onTestFinished } from "vitest";
+import { sandboxRuntimeBoardSandbox } from "../src/board-sandbox-runtime.js";
+import type { ContainedProcess, ProcessContainer } from "../src/process-container.js";
+import { boardSandboxRange } from "../src/sandbox.js";
+import { socketFilter } from "../src/socket-filter.js";
+import { tempDir } from "./temp-dir.js";
+
+// 盤面の sandbox の口の実物(ADR 0556)のうち、隔離を要しない部分: 中に残る process(runner)を素の node で、盤面の側の読みを偽の process で言う。
+// 隔離そのものは scripts/board-sandbox-conformance.ts が実機で言う。
+
+const RUNNER = readFileSync(new URL("../src/board-sandbox-runner.cjs", import.meta.url), "utf8");
+
+/** 素の node で起こした runner。`ask` は要求を1つ送って答えを待つ。 */
+function runner({ kept = 200_000, graceMs = 5_000 } = {}) {
+  const child: ChildProcessByStdio<Writable, Readable, null> = spawn(process.execPath, ["-e", RUNNER, String(kept), String(graceMs)], { stdio: ["pipe", "pipe", "inherit"] });
+  onTestFinished(() => void child.stdin.end());
+  const waiting = new Map<number, (line: any) => void>();
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    const message = JSON.parse(line);
+    waiting.get(message.id)?.(message);
+  });
+  let last = 0;
+  const ask = (request: object): Promise<any> =>
+    new Promise((resolve) => {
+      waiting.set(++last, ({ answer, error }) => resolve(error === undefined ? answer : { error }));
+      child.stdin.write(`${JSON.stringify({ id: last, ...request })}\n`);
+    });
+  const output = (from = 0) => ask({ op: "output", program: 1, from });
+  /** `text` が出力に現れるまで待つ。 */
+  const showing = async (text: string) => {
+    while (!(await output()).text.includes(text)) await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  return { start: (command: string) => ask({ op: "start", program: 1, command }), output, showing, stop: () => ask({ op: "stop", program: 1 }) };
+}
+
+const alive = (pid: number) => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
+const node = (script: string) => `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script)}`;
+
+it("runner: 起こしたプログラムは次の要求でも動いていて、出力と終わり方を答える", async () => {
+  const { start, output, showing } = runner();
+  await start("echo up; sleep 0.3; echo down >&2; exit 3");
+  await showing("up");
+  expect((await output()).exit).toBeNull();
+  await showing("down");
+  await expect.poll(async () => await output()).toEqual({ text: "up\ndown\n", from: 0, end: 8, exit: { code: 3, signal: null } });
+});
+
+// 先頭の shell は SIGTERM ですぐ終わる —— その終わりだけを待つと、後ろのサーバーは片付けの途中で殺される
+it("runner: 複合コマンドを止めると、起こした子が自分の片付けを終えるまで待つ", async () => {
+  const { start, output, showing, stop } = runner();
+  await start(`true && ${node("process.on('SIGTERM', () => setTimeout(() => { console.log('closed'); process.exit(); }, 300)); setInterval(() => {}, 1000); console.log('up')")}`);
+  await showing("up");
+
+  expect(await stop()).toEqual({ code: null, signal: "SIGTERM" });
+  expect((await output()).text).toBe("up\nclosed\n");
+});
+
+it("runner: SIGTERM を無視する子は、猶予の後に殺す", async () => {
+  const { start, output, showing, stop } = runner({ graceMs: 200 });
+  await start(`true && ${node("process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); console.log(process.pid)")}`);
+  await showing("\n");
+  const pid = Number((await output()).text);
+
+  await stop();
+
+  await expect.poll(() => alive(pid)).toBe(false);
+});
+
+it("runner: 残した分より前の出力は落ち、複数 byte の文字を割らずに、残っている所から続きを読める", async () => {
+  const { start, output } = runner({ kept: 101 });
+  const written = "🐙潮".repeat(200);
+  await start(`printf %s ${JSON.stringify(written)}`);
+  await expect.poll(async () => (await output()).end).toBe(written.length);
+
+  const first = await output();
+  expect(first.from).toBeGreaterThan(0);
+  expect(first.text).toBe(written.slice(first.from));
+  expect(first.text.isWellFormed()).toBe(true);
+  expect((await output(first.from + 3)).text).toBe(written.slice(first.from + 3));
+  expect(await output(written.length)).toMatchObject({ text: "", from: written.length });
+});
+
+/** 偽の process の上の盤面の sandbox。`says` は中からの1行。 */
+async function sandboxOnFake() {
+  const temp = await tempDir("tidepool-board-sandbox-");
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), kill: () => true });
+  const container = { openInner: () => ({ spawn: () => child as unknown as ContainedProcess, forceReclaim: () => {}, reclaimed: Promise.resolve() }) };
+  const range = boardSandboxRange({ taskType: "work", workspacePath: temp, temp, lib64: false, readPaths: [] });
+  const box = sandboxRuntimeBoardSandbox(container as unknown as ProcessContainer, { checkout: temp, temp, range, allowedDomains: [] });
+  return { box, child, says: (line: string) => child.stdout.write(`${line}\n`) };
+}
+const NOT_AN_ANSWER = "something in it wrote to the channel the board reads its answers from";
+
+it("盤面は、起き終えた合図の後、待っている要求への答えを読む", async () => {
+  const { box, child, says } = await sandboxOnFake();
+  says('{"ready":true}');
+  await box.ready;
+  const read = box.output(1, 0);
+  const { id } = JSON.parse(String(child.stdin.read()));
+  says(JSON.stringify({ id, answer: { text: "hi", from: 0, end: 2, exit: null } }));
+  expect(await read).toEqual({ text: "hi", from: 0, end: 2, exit: null });
+
+  const refused = box.start(2, "true");
+  says(JSON.stringify({ id: JSON.parse(String(child.stdin.read())).id, error: "spawn E2BIG" }));
+  await expect(refused).rejects.toThrow("the program could not be handled: spawn E2BIG");
+  const malformed = box.stop(1);
+  says(JSON.stringify({ id: JSON.parse(String(child.stdin.read())).id, answer: "gone" }));
+  await expect(malformed).rejects.toThrow("gave an answer the board cannot read");
+});
+
+// 中のプログラムも同じ stdout に書ける(ADR 0556)—— 読み続けると、流し込みが盤面の event loop を塞ぐ
+it.each<[string, string]>([
+  ["JSON でない行", "junk\n"],
+  ["待っていない要求への答え", '{"id":7,"answer":null}\n'],
+  ["2度目の起き終えた合図", '{"ready":true}\n'],
+  ["終わらない長い行", "x".repeat(1_000_001)],
+])("盤面は、答えの通り道に%sが来たら、盤面の sandbox を終わりにする", async (_, written) => {
+  const { box, child, says } = await sandboxOnFake();
+  says('{"ready":true}');
+  await box.ready;
+
+  child.stdout.write(written);
+
+  expect(await box.ended).toBe(NOT_AN_ANSWER);
+});
+
+it("起きる前に落ちれば、終わり方と stderr の末尾が終わった理由になる", async () => {
+  const { box, child } = await sandboxOnFake();
+  child.stderr.write("setpriv: unrecognized option '--seccomp-filter'\n");
+  await new Promise((resolve) => setImmediate(resolve));
+  child.emit("exit", 1, null);
+  expect(await box.ended).toBe("its process exited with code 1: setpriv: unrecognized option '--seccomp-filter'");
+});
+
+/** kernel が filter を1つの呼び出しに当てた答え。filter が使う4つの命令だけを解く。 */
+function verdictOf(filter: Buffer, call: { arch: number; nr: number; arg0?: number }): number {
+  const loaded: Record<number, number> = { 0: call.nr, 4: call.arch, 16: call.arg0 ?? 0 };
+  let value = 0;
+  for (let at = 0; ; at++) {
+    const [code, jt, jf, k] = [filter.readUInt16LE(at * 8), filter.readUInt8(at * 8 + 2), filter.readUInt8(at * 8 + 3), filter.readUInt32LE(at * 8 + 4)];
+    if (code === 0x06) return k;
+    else if (code === 0x20) value = loaded[k]!;
+    else if (code === 0x15) at += value === k ? jt : jf;
+    else if (code === 0x35) at += value >= k ? jt : jf;
+    else throw new Error(`unknown instruction ${code}`);
+  }
+}
+
+// 期待値は linux の uapi の値: AUDIT_ARCH_*、socket(2) と io_uring_* の番号、SECCOMP_RET_*、errno
+it.each([
+  ["arm64", { arch: 0xc00000b7, socket: 198, otherAbi: { arch: 0x40000028, nr: 281 } }],
+  ["x64", { arch: 0xc000003e, socket: 41, otherAbi: { arch: 0x40000003, nr: 102 } }],
+] as const)("socket の filter(%s): unix・inet・netlink だけを通し、vsock と io_uring を断り、別の ABI の呼び出しは殺す", (architecture, { arch, socket, otherAbi }) => {
+  const filter = socketFilter(architecture);
+  const [allow, kill] = [0x7fff0000, 0x80000000];
+  for (const family of [1, 2, 10, 16]) expect(verdictOf(filter, { arch, nr: socket, arg0: family })).toBe(allow);
+  // AF_ALG・AF_VSOCK・AF_QIPCRTR
+  for (const family of [38, 40, 42]) expect(verdictOf(filter, { arch, nr: socket, arg0: family })).toBe(0x00050000 + 97);
+  for (const nr of [425, 426, 427]) expect(verdictOf(filter, { arch, nr })).toBe(0x00050000 + 38);
+  for (const nr of [0, 59, 221, 424, 428]) expect(verdictOf(filter, { arch, nr, arg0: 40 })).toBe(allow);
+  expect(verdictOf(filter, otherAbi)).toBe(kill);
+  // x32 は x86_64 と同じ arch を名乗り、番号に bit を立てる
+  expect(verdictOf(filter, { arch, nr: 0x40000000 + 41, arg0: 40 })).toBe(kill);
+});
+
+it("番号を知らない arch では、filter の無いまま進まずに投げる", () => {
+  expect(() => socketFilter("riscv64")).toThrow("no socket filter for riscv64");
+});

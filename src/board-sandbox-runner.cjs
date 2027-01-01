@@ -4,12 +4,10 @@
 const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 
-/** How many characters of a program's output are kept, counted from its end. */
-const KEPT_OUTPUT = 200_000;
-/** How much of it one answer carries. More than a verb's response takes. */
+/** How many characters of a program's output are kept, counted from its end, and how long its processes may take to end after SIGTERM. */
+const [keptOutput, stopGraceMs] = process.argv.slice(1).map(Number);
+/** How much of a program's output one answer carries. More than a verb's response takes. */
 const PIECE = 40_000;
-/** How long a program may take to end after SIGTERM. */
-const STOP_GRACE_MS = 5_000;
 
 const programs = new Map();
 const say = (answer) => process.stdout.write(`${JSON.stringify(answer)}\n`);
@@ -17,18 +15,20 @@ const splitsPair = (code) => code >= 0xdc00 && code <= 0xdfff;
 
 function keep(program, text) {
   program.output += text;
-  if (program.output.length <= 2 * KEPT_OUTPUT) return;
-  let drop = program.output.length - KEPT_OUTPUT;
+  if (program.output.length <= 2 * keptOutput) return;
+  let drop = program.output.length - keptOutput;
   if (splitsPair(program.output.charCodeAt(drop))) drop++;
   program.output = program.output.slice(drop);
   program.dropped += drop;
 }
 
+/** False when no process is left in the program's group. */
 function signalGroup({ child }, signal) {
   try {
-    process.kill(-child.pid, signal);
+    return process.kill(-child.pid, signal);
   } catch (err) {
-    if (err.code !== "ESRCH") throw err; // the whole group has ended
+    if (err.code === "ESRCH") return false;
+    throw err;
   }
 }
 
@@ -52,11 +52,14 @@ const requests = {
   },
   stop: async ({ program: id }) => {
     const program = programs.get(id);
-    if (!program.exit) {
-      signalGroup(program, "SIGTERM");
-      await Promise.race([program.ended, new Promise((resolve) => setTimeout(resolve, STOP_GRACE_MS))]);
+    // the whole group, not the shell that leads it: the shell ends first, while what it started is still shutting down
+    const until = Date.now() + stopGraceMs;
+    let left = signalGroup(program, "SIGTERM");
+    while (left && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      left = signalGroup(program, 0);
     }
-    signalGroup(program, "SIGKILL"); // what ignored SIGTERM, and what the program left in its group
+    if (left) signalGroup(program, "SIGKILL");
     return program.ended;
   },
 };

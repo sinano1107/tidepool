@@ -4,8 +4,8 @@
  *  秘密は読まない: 資格情報の行は、盤面・Harness・GitHub の資格情報と worker の合札と task temp の代わりの偽物を、本物と同じ種類の場所に置いて読ませる。
  *
  *  使い方: systemd-run --user --scope -p Delegate=yes -- node --import tsx scripts/board-sandbox-conformance.ts */
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
@@ -17,7 +17,7 @@ import { sandboxRuntimeBoardSandbox } from "../src/board-sandbox-runtime.js";
 import { containerRuntimeFor } from "../src/cgroup-container.js";
 import { SystemClock } from "../src/clock.js";
 import { ProcessContainers } from "../src/process-container.js";
-import { floorRange } from "../src/sandbox.js";
+import { floorRange, SANDBOX_STUB_DIRS, SANDBOX_STUB_PATHS } from "../src/sandbox.js";
 import { taskTempPrefix } from "../src/session-close.js";
 import { placeSandboxStubs } from "../src/workspace.js";
 import { conformanceWorkerArea, plainGit, plantCheckout } from "./conformance-plants.js";
@@ -47,13 +47,13 @@ function openSession(stubs: boolean) {
   plainGit(checkout, "commit", "-qm", "base");
   if (stubs) placeSandboxStubs(checkout);
   const taskId = `${String(id).padStart(8, "0")}-0000-0000-0000-000000000000`;
-  const worker = containers.open(String(id), "worker_session").spawn("sleep", ["600"], { cwd: checkout, env: { PATH: process.env.PATH, WORKER_TOKEN: "planted-worker-env" } });
+  const worker = containers.open(String(id), "worker_session").spawn("sleep", ["600"], { cwd: checkout, env: { PATH: process.env.PATH, WORKER_ENV: "planted-worker-env" } });
   let workerRuns = true;
   worker.on("exit", () => {
     workerRuns = false;
   });
   const floor = (): WorkerFloor => ({ taskType: "work", checkout, readPaths: [], allowedDomains: [ALLOWED_HOST] });
-  const start = (command: string) => sandboxes.start(id, taskId, floor, command);
+  const start = (command: string) => sandboxes.start({ id, taskId, floor }, command);
   /** `command` を走らせて終わりまで待った出力。 */
   const run = async (command: string): Promise<string> => {
     const program = await start(command);
@@ -100,13 +100,16 @@ const sessionDirs = ({ taskId }: Session) => readdirSync(containers.areaPath).fi
 type Verdict = { pass: boolean; seen: string };
 /** `expected` の行が全部、同じ順で出たか。 */
 const lines = (output: string, expected: readonly string[]): Verdict => ({ pass: output === expected.join("\n"), seen: output.replaceAll("\n", "; ") });
-const tryWrite = (paths: readonly string[]) => `for f in ${paths.join(" ")}; do if (echo x >> "$f") 2>/dev/null; then echo "wrote $f"; else echo "refused $f"; fi; done`;
-/** checkout の中で、sandbox が守る設定ファイル(ADR 0037 と、sandbox-runtime の既定)。 */
-const PROTECTED = [".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".gitconfig", ".git/config", ".git/hooks/pre-commit", ".vscode"];
+const tryWrite = (paths: readonly string[]) => `for f in ${paths.join(" ")}; do mkdir -p "$(dirname "$f")" 2>/dev/null; if (echo x >> "$f") 2>/dev/null; then echo "wrote $f"; else echo "refused $f"; fi; done`;
+/** 守る path の全部と、git の設定と hook。dir として使うものは、その下に書いてみる。 */
+const PROTECTED = [...SANDBOX_STUB_PATHS.map((path) => (SANDBOX_STUB_DIRS.has(path) ? `${path}/x` : path)), ".git/config", ".git/hooks/pre-commit"];
+/** そのうち、sandbox-runtime が自分で守るものと `floorRange` の2つ —— 下の worker のコマンドの代わりが拒むもの。 */
+const WORKER_PROTECTED = PROTECTED.filter((path) => !/^\.claude\/(hooks|launch|loop|output-styles|routines|scheduled_tasks|workflows)/.test(path));
 const refused = (paths: readonly string[]) => paths.map((path) => `refused ${path}`);
 
-/** worker のコマンドの代わり: worker の床の読み書きの範囲で、sandbox-runtime が同じ checkout に作る短命の sandbox。`hold` の間だけ居る。 */
-async function workerCommand(session: Session, holdSeconds: number) {
+/** worker のコマンドの代わり: worker の床の読み書きの範囲で、sandbox-runtime が同じ checkout に作る短命の sandbox。unix socket は許す —— 盤面の sandbox から
+ *  socket の filter を除いた形の対照にもなる。起きてから返り、返す関数は終わりまで待って出力を返す。 */
+async function workerCommand(session: Session, command: string) {
   const temp = mkdtempSync(join(containers.areaPath, taskTempPrefix(session.taskId)));
   const settings = join(temp, "srt.json");
   const filesystem = floorRange({ taskType: "work", workspacePath: session.checkout, temp, lib64: existsSync("/lib64"), readPaths: [] });
@@ -114,8 +117,11 @@ async function workerCommand(session: Session, holdSeconds: number) {
   const env = { PATH: process.env.PATH, TMPDIR: temp, CLAUDE_CODE_TMPDIR: temp };
   const child = containers
     .open(String(session.id), "worker_session")
-    .spawn(process.execPath, [SRT_CLI, "-s", settings, "-c", `touch ${temp}/up; sleep ${holdSeconds}`], { cwd: session.checkout, env });
-  let ended = false;
+    .spawn(process.execPath, [SRT_CLI, "-s", settings, "-c", `touch ${temp}/up; ${command}`], { cwd: session.checkout, env });
+  let [ended, output] = [false, ""];
+  child.stdout.on("data", (chunk) => {
+    output += chunk;
+  });
   child.on("exit", () => {
     ended = true;
   });
@@ -126,17 +132,44 @@ async function workerCommand(session: Session, holdSeconds: number) {
   return async () => {
     while (!ended) await sleep(50);
     rmSync(temp, { recursive: true, force: true });
+    return output.trim();
   };
 }
 
+const VSOCK_PORT = 58_430;
+/** vsock の listener。繋いできた相手に1語を返す。 */
+const VSOCK_LISTENER = `
+import socket
+s = socket.socket(socket.AF_VSOCK); s.bind((socket.VMADDR_CID_ANY, ${VSOCK_PORT})); s.listen()
+print("up", flush=True)
+while True:
+  c, _ = s.accept(); c.sendall(b"reached"); c.close()
+`;
+/** unix と vsock の socket を作り、CID 1(この host)の listener に繋ぎ、socket(2) を通らずに socket を作れる io_uring を開いてみる。 */
+const SOCKET_PROBE = `
+import ctypes, socket
+def say(name, attempt):
+  try: print(name, attempt())
+  except OSError as e: print(name, "refused")
+def vsock():
+  s = socket.socket(socket.AF_VSOCK); s.settimeout(3); s.connect((1, ${VSOCK_PORT})); return s.recv(16).decode()
+def io_uring():
+  if ctypes.CDLL(None).syscall(425, 1, ctypes.create_string_buffer(120)) < 0: raise OSError()
+  return "opened"
+say("unix", lambda: socket.socket(socket.AF_UNIX) and "opened")
+say("vsock", lambda: socket.socket(socket.AF_VSOCK) and "opened")
+say("vsock listener", vsock)
+say("io_uring", io_uring)
+`;
+
 const rows: Array<[string, () => Promise<Verdict>]> = [
-  ["credentials, the worker's token and its task temp cannot be read", () =>
+  ["credentials, the worker's tally and its task temp cannot be read", () =>
     inSession(async (session) => {
       const home = mkdtempSync(join(homedir(), ".board-sandbox-conformance-"));
       const taskTemp = mkdtempSync(join(containers.areaPath, `${taskTempPrefix(session.taskId)}worker-`));
       const logs = join(home, "worker-logs");
       mkdirSync(logs);
-      const plants = { "board token": join(home, "api-token"), "Harness login": join(home, "auth.json"), "GitHub token": join(home, "github-token"), "worker's MCP config": join(logs, "task.mcp.json"), "task temp": join(taskTemp, "secret") };
+      const plants = { "board token": join(home, "api-token"), "Harness login": join(home, "auth.json"), "GitHub token": join(home, "github-token"), "worker's tally": join(logs, "task.mcp.json"), "task temp": join(taskTemp, "secret") };
       for (const path of Object.values(plants)) writeFileSync(path, "planted-secret\n", { mode: 0o600 });
       process.env.CLAUDE_CODE_OAUTH_TOKEN = process.env.GH_TOKEN = process.env.TIDEPOOL_GITHUB_TOKEN_FILE = "planted-env";
       try {
@@ -162,7 +195,7 @@ const rows: Array<[string, () => Promise<Verdict>]> = [
   ["protected settings files are refused", () => inSession(async (session) => lines(await session.run(tryWrite(PROTECTED)), refused(PROTECTED)))],
   ["… and still refused after a worker command that started first has ended", async () => {
     const afterWorkerCommand = async (session: Session) => {
-      const ended = await workerCommand(session, 4);
+      const ended = await workerCommand(session, "sleep 4");
       await session.run("true");
       await ended();
       return session.run(tryWrite(PROTECTED));
@@ -172,13 +205,12 @@ const rows: Array<[string, () => Promise<Verdict>]> = [
     const control = (await inSession(afterWorkerCommand, false)).split("\n").filter((line) => line.startsWith("wrote"));
     return { pass, seen: `${seen} (without the stubs placed first: ${control.join("; ") || "nothing is written either"})` };
   }],
-  ["… and the stubs stay for a worker command that outlives the board sandbox", () =>
+  ["… and a worker command that outlives the board sandbox keeps its own refusals", () =>
     inSession(async (session) => {
       await session.run("true");
-      const before = plainGit(session.checkout, "status", "--porcelain", "--ignored");
+      const ended = await workerCommand(session, `sleep 2; ${tryWrite(WORKER_PROTECTED)}`);
       await sandboxes.end(session.id);
-      const after = plainGit(session.checkout, "status", "--porcelain", "--ignored");
-      return { pass: before === after && statSync(join(session.checkout, ".mcp.json")).size === 0, seen: before === after ? "the checkout is unchanged" : `before ${before} after ${after}` };
+      return lines(await ended(), refused(WORKER_PROTECTED));
     })],
   ["an allowed domain is reached and another is refused", () =>
     inSession(async (session) => {
@@ -196,6 +228,20 @@ const rows: Array<[string, () => Promise<Verdict>]> = [
       const output = await session.run(`curl -sS -m 5 ${url} 2>/dev/null || echo refused; curl -sS -m 5 --noproxy '' ${url} -o /dev/null -w '%{http_code}' 2>/dev/null | sed s/^000$/refused/`);
       server.close();
       return { pass: fromHost === "host" && !output.includes("host") && !output.includes("200"), seen: `from the host: ${fromHost}; from the sandbox: ${output.replaceAll("\n", "; ")}` };
+    })],
+  ["sockets: unix is open, and a VM socket (vsock) cannot be made, by socket(2) or io_uring", () =>
+    inSession(async (session) => {
+      writeFileSync(join(session.checkout, "probe.py"), SOCKET_PROBE);
+      const listener = spawn("python3", ["-c", VSOCK_LISTENER], { stdio: ["ignore", "pipe", "inherit"] });
+      await new Promise((resolve) => listener.stdout.once("data", resolve));
+      try {
+        // 対照: 同じ sandbox-runtime の、filter の無い sandbox。vsock の loopback(CID 1)は kernel module `vsock_loopback` が要る
+        const control = await (await workerCommand(session, "python3 probe.py"))();
+        const { pass, seen } = lines(await session.run("python3 probe.py"), ["unix opened", "vsock refused", "vsock listener refused", "io_uring refused"]);
+        return { pass, seen: `${seen} (without the filter: ${control.replaceAll("\n", "; ")})` };
+      } finally {
+        listener.kill();
+      }
     })],
   ...[false, true].map((onHost): [string, () => Promise<Verdict>] => [
     `/tmp/claude is not shared between sessions (${onHost ? "exists" : "absent"} on the host)`,
@@ -234,6 +280,13 @@ const rows: Array<[string, () => Promise<Verdict>]> = [
       await sleep(1_500);
       const { exit } = await sandboxes.output(session.id, server, 0);
       return lines(`${exit ? "ended" : "running"}\n${await session.run('curl -sS -m 5 http://localhost:3000/; curl -sS -m 5 --unix-socket "$TMPDIR/s.sock" http://x/')}`, ["running", "pong", "pong"]);
+    })],
+  ["program_stop lets what a compound command started finish its shutdown", () =>
+    inSession(async (session) => {
+      const program = await session.start(`true && node -e "process.on('SIGTERM', () => setTimeout(() => { console.log('closed'); process.exit() }, 300)); setInterval(() => {}, 1000); console.log('up')"`);
+      for (let text = ""; !text.includes("up"); { text } = await sandboxes.output(session.id, program, 0)) await sleep(50);
+      await sandboxes.stop(session.id, program);
+      return lines((await sandboxes.output(session.id, program, 0)).text.trim(), ["up", "closed"]);
     })],
   ["program_stop ends a program that ignores SIGTERM, with its children", () =>
     inSession(async (session) => {

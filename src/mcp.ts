@@ -7,7 +7,7 @@ import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { AgentAdmin, AgentView } from "./agent-create.js";
 import { assertAssigneeCanTake } from "./assignee.js";
 import { ON_TASK_BRANCH, rosterOf } from "./board-prose.js";
-import { type BoardSandboxes, isProgramVerb, type ProgramVerb, type ProgramVerbInput, programVerbsOf, runProgramVerb, type WorkerFloor } from "./board-sandbox.js";
+import { type BoardSandboxes, isProgramVerb, KEPT_OUTPUT_CHARS, type ProgramVerb, type ProgramVerbInput, programVerbsOf, runProgramVerb, STOP_GRACE_MS, type WorkerFloor } from "./board-sandbox.js";
 import { authorityScope, BOARD_TERMS, type BoardTerm, withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
 import { commitIdOf, taskLogOfCommit } from "./commit-task-log.js";
@@ -391,17 +391,31 @@ function attributedProfile(deps: ProfileDeps, task: Task): AuthorityProfile | un
   return deps.resolveAuthority?.(attributedActorId(deps, task), task.type) ?? deps.authority;
 }
 
+/** 帰属する agent の、registry の今の定義。registry の無い盤面には無い。 */
+const attributedAgent = (deps: ActorDeps & Pick<McpDeps, "agentAdmin">, task: Task) => {
+  const attributed = attributedActorId(deps, task);
+  return deps.agentAdmin?.list?.().find((view) => view.name === attributed);
+};
+
 /** GitHub の verb の面の材料: 帰属する agent の定義の要求と profile(ADR 0450 決定4)、task の workspace の宣言と盤面の GitHub 身元 —— client の有無で、
  *  本番は身元があるときだけ client を組む(ADR 0450 決定2)。書き込みの帰属に名指す、session が帰属する agent の名前と icon も同じ読みから取る。 */
 function githubVerbInputs(deps: GitHubVerbDeps, task: Task, profile: AuthorityProfile | undefined): GitHubVerbCallInputs {
-  const attributed = attributedActorId(deps, task);
-  const agent = deps.agentAdmin?.list?.().find((view) => view.name === attributed);
+  const agent = attributedAgent(deps, task);
   return {
     requested: agent?.githubOperations,
-    author: { name: attributed, ...(agent?.icon !== undefined && { icon: agent.icon }) },
+    author: { name: attributedActorId(deps, task), ...(agent?.icon !== undefined && { icon: agent.icon }) },
     profile,
     workspace: buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(task.workspace),
     identity: deps.github !== undefined,
+  };
+}
+
+/** MCP の要求の body が、tool の一覧を求めるかと、名指して呼ぶ tool の名前。 */
+function requestedTools(body: unknown): { lists: boolean; called: unknown[] } {
+  const messages = [body].flat() as Array<{ method?: unknown; params?: { name?: unknown } } | null | undefined>;
+  return {
+    lists: messages.some((message) => message?.method === "tools/list"),
+    called: messages.flatMap((message) => (message?.method === "tools/call" ? [message.params?.name] : [])),
   };
 }
 
@@ -409,34 +423,32 @@ function githubVerbInputs(deps: GitHubVerbDeps, task: Task, profile: AuthorityPr
  *  `tools/call` は名指された verb の操作を面に依らず
  *  すべて登録し、handler の床が拒否・記録・回収を決める —— 「知らない tool」で落とさない。他の verb の要求では材料を読まない。 */
 function registeredGitHubOperations(deps: McpDeps, taskId: string, body: unknown): GitHubOperation[] {
-  const messages = [body].flat() as Array<{ method?: unknown; params?: { name?: unknown } } | null | undefined>;
-  const called = messages.flatMap((message) => (message?.method === "tools/call" && isGitHubVerb(message.params?.name) ? GITHUB_VERB_OPERATIONS[message.params.name] : []));
-  const listed = messages.some((message) => message?.method === "tools/list") ? surfacedGitHubOperations(deps, getTask(deps.db, taskId)) : [];
-  return [...new Set([...listed, ...called])];
+  const { lists, called } = requestedTools(body);
+  const listed = lists ? surfacedGitHubOperations(deps, getTask(deps.db, taskId)) : [];
+  return [...new Set([...listed, ...called.filter(isGitHubVerb).flatMap((verb) => GITHUB_VERB_OPERATIONS[verb])])];
 }
 
 /** 帰属する agent の定義が盤面の sandbox を許すか(ADR 0556 決定6)。 */
-const permitsBoardSandbox = (deps: McpDeps, task: Task): true | undefined => {
-  const attributed = attributedActorId(deps, task);
-  return deps.agentAdmin?.list?.().find((view) => view.name === attributed)?.boardSandbox;
-};
+const permitsBoardSandbox = (deps: McpDeps, task: Task): true | undefined => attributedAgent(deps, task)?.boardSandbox;
 
 /** 要求に応じて登録するプログラムの verb。`registeredGitHubOperations` と同じ分け方: `tools/list` は面に出るものだけを、`tools/call` は名指された
  *  verb を面に依らず登録し、拒否と記録は handler の床が決める。 */
 function registeredProgramVerbs(deps: McpDeps, taskId: string, body: unknown): ReadonlySet<ProgramVerb> {
-  const messages = [body].flat() as Array<{ method?: unknown; params?: { name?: unknown } } | null | undefined>;
-  const called = messages.flatMap((message) => (message?.method === "tools/call" && isProgramVerb(message.params?.name) ? [message.params.name] : []));
-  const task = messages.some((message) => message?.method === "tools/list") ? getTask(deps.db, taskId) : undefined;
-  const listed = tryRead("githubOperationSurface", () => (!task || task.type === "question" ? [] : programVerbsOf(deps.db, task, permitsBoardSandbox(deps, task))));
-  return new Set([...(listed.ok ? listed.value : []), ...called]);
+  const { lists, called } = requestedTools(body);
+  const task = lists ? getTask(deps.db, taskId) : undefined;
+  const listed = tryRead("verbSurface", () => (!task || task.type === "question" ? [] : programVerbsOf(deps.db, task, permitsBoardSandbox(deps, task))));
+  return new Set([...(listed.ok ? listed.value : []), ...called.filter(isProgramVerb)]);
 }
 
-/** その task の worker の床のうち、盤面の sandbox の材料になるもの(ADR 0556 決定2)—— 走る場所・読む場所・許可リストは spawn と同じ引き方。 */
+/** その task の worker の床のうち、盤面の sandbox の材料になるもの(ADR 0556 決定2)—— 走る場所と読む場所は spawn と同じ引き方。許可リストは、worker の床と
+ *  同じく spawn の時点のもの(記録した registry の commit のエントリ)—— 今の registry を読むと、走っている間に足したドメインが worker の床を越えて届く。 */
 function workerFloorOf(deps: McpDeps, task: Task): WorkerFloor {
   const workspace = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(task.workspace);
   if (!workspace) throw new DomainError("this board has no workspace, so it cannot make a board sandbox");
   const place = taskRunPlace(deps.db, task, workspace);
-  return { taskType: task.type, checkout: realpathSync(place.path), readPaths: runPlaceReadPaths(place), allowedDomains: workspace.allowed_domains ?? [] };
+  const commit = pickupSpawn(deps.db, task.id)?.payload.registry_commit;
+  const declared = commit !== undefined && deps.workspaceEntryAt ? deps.workspaceEntryAt(commit, workspace.name) : workspace;
+  return { taskType: task.type, checkout: realpathSync(place.path), readPaths: runPlaceReadPaths(place), allowedDomains: declared?.allowed_domains ?? [] };
 }
 
 /** union の全員を満たす型。 */
@@ -459,7 +471,7 @@ const EDIT_SCOPE_WRITERS = { session: "this session", task: "this task", agent: 
 /** ADR 0451 決定4: pickup uses the same surface as tools/list, limited to the repo of the issue it is showing. */
 export function surfacedGitHubOperations(deps: GitHubVerbDeps, task: Task | undefined, issueRepo?: string): GitHubOperation[] {
   if (!task || task.type === "question") return [];
-  const surface = tryRead("githubOperationSurface", () => {
+  const surface = tryRead("verbSurface", () => {
     const inputs = githubVerbInputs(deps, task, attributedProfile(deps, task));
     if (issueRepo !== undefined && (!inputs.workspace || issueRepoOf(inputs.workspace) !== issueRepo)) return [];
     return githubVerbSurface(deps.db, task, inputs).operations;
@@ -1899,9 +1911,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         db: deps.db,
         sandboxes: deps.boardSandboxes,
         task,
-        sessionId: deps.slot.currentSessionId!,
-        permitted: permitsBoardSandbox(deps, task),
-        floor: () => workerFloorOf(deps, task),
+        caller: { id: deps.slot.currentSessionId!, taskId: task.id, floor: () => workerFloorOf(deps, task) },
+        permitted: () => permitsBoardSandbox(deps, task),
         call,
         now: () => deps.clock.now(),
       }),
@@ -1916,6 +1927,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             "Programs started here reach each other over loopback, and your own shell commands do not reach them: to call a server you started, start a second program that calls it. " +
             "Outside hosts are limited to the workspace's allowed domains. " +
             "A program keeps running until it exits, program_stop stops it, or the session ends. " +
+            "It counts as ended once the shell that runs command exits, so a server that command puts in the background with `&` reads as ended while it still runs. " +
             "A call to a verb that ends the session removes the board sandbox with every program in it, and if the board then refuses that call, the programs are gone and the next program_start makes a new board sandbox.",
           "boardSandbox",
         ),
@@ -1932,7 +1944,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "Read what a program started with program_start has written to stdout and stderr, in the order it arrived, and whether it is still running; once it has ended, exit_code and signal say how. " +
           "Output that does not fit in one response comes in pieces: `remaining` is how many characters are not returned yet, and program_output with only `next` returns what follows. " +
           "While the program runs, a response carries `next` even when nothing remains, and that `next` returns what the program writes afterwards. " +
-          "The board keeps the last 200,000 characters of a program's output; `skipped` is how many characters before this piece are no longer kept.",
+          `The board keeps at least the last ${KEPT_OUTPUT_CHARS} characters of a program's output; \`skipped\` is how many characters before this piece are no longer kept.`,
         inputSchema: { program_id: program_id.optional(), next },
       },
       async (args) => programVerb({ verb: "program_output", args }),
@@ -1943,7 +1955,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       "program_stop",
       {
         description:
-          "Stop a program started with program_start, with every process it started in its process group: SIGTERM, then SIGKILL 5 seconds later. Returns its exit_code and signal. Its output stays readable with program_output.",
+          `Stop a program started with program_start and every process in its process group: SIGTERM, then SIGKILL to what is still running ${STOP_GRACE_MS / 1000} seconds later. ` +
+          "Returns its exit_code and signal. Its output stays readable with program_output.",
         inputSchema: { program_id },
       },
       async (args) => programVerb({ verb: "program_stop", args }),

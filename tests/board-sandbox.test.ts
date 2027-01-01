@@ -19,10 +19,11 @@ afterEach(() => t?.stop());
 const MIN = 60 * 1000;
 const PROGRAM_VERBS = ["program_start", "program_output", "program_stop"];
 
-async function boot({ permitted = true, allowed_domains }: { permitted?: boolean } & Pick<WorkspaceConfig, "allowed_domains"> = {}) {
+async function boot({ permitted = true, allowed_domains, atSpawn }: { permitted?: boolean; atSpawn?: string[] } & Pick<WorkspaceConfig, "allowed_domains"> = {}) {
   const workspace = { ...(await makeWorkspace("sandbox")), ...(allowed_domains && { allowed_domains }) };
   t = await bootTidepool({
     workspace,
+    ...(atSpawn && { workspaceEntryAt: () => ({ path: workspace.path, allowed_domains: atSpawn }) }),
     watchdog: { timeLimits: { work: 90 * MIN }, grace: MIN, reclaimTimeout: 5 * MIN },
     agentAdmin: { list: () => [{ name: "fake-worker", ...(permitted && { boardSandbox: true }) } as AgentView] },
   });
@@ -89,6 +90,15 @@ it("許可があれば program_* が面に出て、盤面の sandbox は最初�
   expect(spec.temp.startsWith(join(realpathSync(t.areaPath), `${task.id}-`))).toBe(true);
 });
 
+// worker の床は spawn の時点の宣言で決まる —— 今の registry を読むと、走っている間に足したドメインが worker の床を越えて届く(ADR 0556 決定2)
+it("通信先は、今の宣言でなく session の spawn が記録した registry の commit の許可リスト", async () => {
+  await boot({ allowed_domains: ["example.com", "added.example"], atSpawn: ["example.com"] });
+  const task = await pickUp();
+  appendEvent(t.db, { taskId: task.id, actorId: t.worker.id, origin: "board", at: t.clock.now(), payload: WORKER_SPAWNED });
+  await start(task);
+  expect(made()[0]!.spec.allowedDomains).toEqual(["example.com"]);
+});
+
 it("起こしたプログラムは次の呼び出しでも動いていて、続きの出力を next で読め、止めると終わり方が返る", async () => {
   await boot();
   const task = await pickUp();
@@ -111,39 +121,6 @@ it("起こしたプログラムは次の呼び出しでも動いていて、続�
   expect(await ok(task, "program_stop", { program_id })).toEqual({ program_id, running: false, exit_code: null, signal: "SIGTERM" });
   expect(made()).toHaveLength(1);
   expect(text(await call(task, "program_stop", { program_id: 9 }))).toBe("no program in this session has the program_id 9");
-});
-
-it("盤面の sandbox が落ちた後の呼び出しは作り直し、前の sandbox のプログラムは終わった理由とともに無いと言う", async () => {
-  await boot();
-  const task = await pickUp();
-  const before = await start(task);
-  made()[0]!.end("its process exited with SIGKILL");
-  await reached(() => expect(made()[0]!.removed).toBe(true));
-
-  expect(text(await call(task, "program_output", { program_id: before }))).toContain(`program ${before} no longer exists: the board sandbox it ran in has ended (its process exited with SIGKILL)`);
-  const after = await start(task);
-
-  expect(after).not.toBe(before);
-  expect(made()).toHaveLength(2);
-  expect(made()[1]!.spec.temp).not.toBe(made()[0]!.spec.temp);
-  expect(existsSync(made()[0]!.spec.temp)).toBe(false);
-});
-
-it("起き終えない盤面の sandbox は上限で消されて理由が返り、待つ間も盤面はほかの要求に答え、次の呼び出しは作り直す", async () => {
-  await boot();
-  const task = await pickUp();
-  t.boardSandboxes.slowToStart = true;
-  const pending = call(task, "program_start", { command: "npm run dev" });
-  await reached(() => expect(made()).toHaveLength(1));
-  expect(await statusOf(task)).toBe("in_progress");
-  await t.clock.advance(MIN);
-
-  expect(text(await pending)).toContain("did not answer within 30 seconds, so the board removed it");
-  expect(made()[0]!.removed).toBe(true);
-  expect(await calls(task)).toMatchObject([{ outcome: "failed", duration_ms: expect.any(Number) }]);
-  t.boardSandboxes.slowToStart = false;
-  await start(task);
-  expect(made()).toHaveLength(2);
 });
 
 // 完了の門が読む木に、プログラムの最後の書き込みまで入っている —— 消すのが門の後なら、この書き込みは門を通って残る
@@ -270,24 +247,6 @@ it.each<[string, (task: Task) => Promise<unknown>]>([
   } finally {
     await client.close();
   }
-});
-
-// 容器に入る前の process には cgroup.kill が届かない —— 起きかけの間に届いた強制回収は、起き終えた時に撃ち直す
-it("盤面の sandbox が起きる間に session の強制回収が届いたら、起き終えた時にもう一度回収する", async () => {
-  await boot();
-  const task = await pickUp();
-  t.boardSandboxes.slowToStart = true;
-  const pending = call(task, "program_start", { command: "true" });
-  await reached(() => expect(made()).toHaveLength(1));
-  t.containers.hold(task.id);
-  t.worker.exit(task.id);
-  const sent = t.containers.forceReclaims.length;
-
-  made()[0]!.becomeReady();
-
-  await reached(() => expect(t.containers.forceReclaims.length).toBeGreaterThan(sent));
-  made()[0]!.end("killed");
-  await pending;
 });
 
 it("program_* の1呼び出しごとに、session・引数・結果・かかった時間の1行が残る", async () => {

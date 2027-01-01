@@ -1,13 +1,14 @@
 /** 盤面の sandbox の口の実物(ADR 0556 決定4): sandbox-runtime の設定と、中に残る1つの process とのやりとり。 */
 
-import { readFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { TOOLCHAIN_NODE } from "./board-node.js";
-import { BoardSandboxError, type BoardSandboxSpec, type MakeBoardSandbox } from "./board-sandbox.js";
+import { BoardSandboxError, type BoardSandboxSpec, KEPT_OUTPUT_CHARS, type MakeBoardSandbox, STOP_GRACE_MS } from "./board-sandbox.js";
 import { readLines, readStderrTail } from "./child-stream.js";
 import { boardNodeCommand } from "./shell-command.js";
+import { socketFilter } from "./socket-filter.js";
 import { parseStreamLine } from "./stream-json.js";
 import { makeCommandHome, workerBaseEnv } from "./worker.js";
 
@@ -28,7 +29,7 @@ const lineSchema = z.union([
 ]);
 
 /** ADR 0556 決定2: 読み書きは床から導いた範囲、通信先は workspace の許可リストだけ。allowNestedUserNamespaces は付けない —— 書き込みの拒否を弱める
- *  (#5842 の実測3)。 */
+ *  (#5842 の実測3)。allowAllUnixSockets が外す sandbox-runtime の filter の代わりは `socketFilter`。 */
 const sandboxRuntimeConfig = ({ range, allowedDomains }: BoardSandboxSpec) => ({
   network: { allowedDomains, deniedDomains: [], allowLocalBinding: true, allowAllUnixSockets: true },
   filesystem: range,
@@ -50,14 +51,19 @@ function sandboxEnv({ temp }: BoardSandboxSpec): NodeJS.ProcessEnv {
 
 /** sandbox-runtime で盤面の sandbox を作る。中の1つの process が、プログラムを起こして持ち続ける。 */
 export const sandboxRuntimeBoardSandbox: MakeBoardSandbox = (container, spec) => {
+  // 中のプログラムが起きる前に1度だけ読まれる
+  const filter = join(spec.temp, "socket-filter.bpf");
+  writeFileSync(filter, socketFilter(process.arch));
   const inner = container.openInner();
+  const command = boardNodeCommand("-e", RUNNER, String(KEPT_OUTPUT_CHARS), String(STOP_GRACE_MS));
   const child = inner.spawn(
     process.execPath,
-    [HELPER, JSON.stringify({ config: sandboxRuntimeConfig(spec), command: boardNodeCommand("-e", RUNNER) })],
+    [HELPER, JSON.stringify({ config: sandboxRuntimeConfig(spec), command, filter })],
     { cwd: spec.checkout, env: sandboxEnv(spec), stdin: "pipe" },
   );
   const waiting = new Map<number, { resolve(answer: unknown): void; reject(err: Error): void }>();
   let lastRequest = 0;
+  let isReady = false;
   let markReady!: () => void;
   let markEnded!: (reason: string) => void;
   const ready = new Promise<void>((resolve) => {
@@ -86,8 +92,11 @@ export const sandboxRuntimeBoardSandbox: MakeBoardSandbox = (container, spec) =>
   });
   readLines(child.stdout, (line) => {
     const message = lineSchema.safeParse(parseStreamLine(line)).data;
-    if (message && "ready" in message) return markReady();
-    const call = message && waiting.get(message.id);
+    if (message && "ready" in message && !isReady) {
+      isReady = true;
+      return markReady();
+    }
+    const call = message && "id" in message && waiting.get(message.id);
     if (!call) return markEnded(NOT_AN_ANSWER);
     waiting.delete(message.id);
     if ("error" in message) call.reject(new BoardSandboxError(`the program could not be handled: ${message.error}`));

@@ -9,7 +9,7 @@ import { DomainError } from "./domain-error.js";
 import type { ProcessContainer, ProcessContainers } from "./process-container.js";
 import { nextInText, packText, readPosition } from "./response-budget.js";
 import { roleOfTask, roleOpensPrograms } from "./role.js";
-import { floorRange } from "./sandbox.js";
+import { boardSandboxRange } from "./sandbox.js";
 import { removeSessionDir, taskTempPrefix } from "./session-close.js";
 import type { Task } from "./tasks.js";
 
@@ -20,6 +20,18 @@ export const isProgramVerb = (name: unknown): name is ProgramVerb => (PROGRAM_VE
 /** task の面に出るプログラムの verb(ADR 0556 決定6): agent 定義の許可と、役が許すこと。MCP の登録と床、両 Harness の spawn が同じこれを読む。 */
 export const programVerbsOf = (db: Db, task: Task, permitted: true | undefined): readonly ProgramVerb[] =>
   permitted && roleOpensPrograms(roleOfTask(db, task)) ? PROGRAM_VERBS : [];
+
+/** プログラムの出力のうち、終わりから数えて残しておく文字数。 */
+export const KEPT_OUTPUT_CHARS = 200_000;
+/** 止めるとき、SIGTERM の後にプログラムの process が終わるのを待つ上限。 */
+export const STOP_GRACE_MS = 5_000;
+
+/** 呼び出しが帰属する session。`floor` は sandbox を作るときだけ読む。 */
+export interface ProgramSession {
+  id: number;
+  taskId: string;
+  floor(): WorkerFloor;
+}
 
 /** 盤面の sandbox の材料になる、その session の worker の床(ADR 0556 決定2)。path は実体の綴り。 */
 export interface WorkerFloor {
@@ -35,7 +47,7 @@ export interface BoardSandboxSpec {
   checkout: string;
   /** この sandbox だけの一時領域。worker の task temp は見せない(ADR 0556 決定2)。 */
   temp: string;
-  range: ReturnType<typeof floorRange>;
+  range: ReturnType<typeof boardSandboxRange>;
   allowedDomains: readonly string[];
 }
 
@@ -69,8 +81,8 @@ export class BoardSandboxError extends DomainError {}
 
 /** 起きるのを待つ上限。大きい checkout では sandbox-runtime の走査に数秒かかる。 */
 const MAKE_LIMIT_MS = 30_000;
-/** 中の1つの答えを待つ上限。`program_stop` が SIGTERM の後に待つ5秒より長い。 */
-const ANSWER_LIMIT_MS = 15_000;
+/** 中の1つの答えを待つ上限。`program_stop` の答えは `STOP_GRACE_MS` を待ってから来る。 */
+const ANSWER_LIMIT_MS = STOP_GRACE_MS + 10_000;
 /** 消して空になるのを待つ上限。 */
 const REMOVE_LIMIT_MS = 20_000;
 
@@ -108,9 +120,9 @@ export class BoardSandboxes {
     private readonly clock: Clock,
   ) {}
 
-  async start(sessionId: number, taskId: string, floor: () => WorkerFloor, command: string): Promise<number> {
-    const session = this.sessionOf(sessionId);
-    const held = await this.open(session, sessionId, taskId, floor);
+  async start(caller: ProgramSession, command: string): Promise<number> {
+    const session = this.sessionOf(caller.id);
+    const held = await this.open(session, caller);
     const program = ++session.lastProgram;
     await this.answer(session, held, ANSWER_LIMIT_MS, held.box.start(program, command));
     held.programs.add(program);
@@ -156,28 +168,30 @@ export class BoardSandboxes {
   }
 
   /** 今の sandbox。無ければ作る —— 同時の最初の呼び出しも、最初の1つが起こしたものを待つ。 */
-  private async open(session: Session, sessionId: number, taskId: string, floor: () => WorkerFloor): Promise<Held> {
+  private async open(session: Session, caller: ProgramSession): Promise<Held> {
     // 待つ間に session が終わりうるので、読み直してから作る。読みから spawn までは await を挟まない
     while (!session.held && session.removing && !session.ending) {
       if (!(await session.removing)) throw new BoardSandboxError(NOT_EMPTY);
     }
     // 強制回収を撃った後の容器には、空になるまでの間も何も起こさない
-    const container = this.containers.running(String(sessionId));
+    const container = this.containers.running(String(caller.id));
     if (session.ending || !container) throw new DomainError(SESSION_ENDING);
-    session.held ??= this.makeIn(container, session, sessionId, taskId, floor());
+    session.held ??= this.makeIn(container, session, caller);
     const { held } = session;
     await this.answer(session, held, MAKE_LIMIT_MS, held.box.ready);
     return held;
   }
 
-  private makeIn(container: ProcessContainer, session: Session, sessionId: number, taskId: string, floor: WorkerFloor): Held {
+  private makeIn(container: ProcessContainer, session: Session, caller: ProgramSession): Held {
+    const floor = caller.floor();
+    const containerId = String(caller.id);
     // 名前は task temp と同じ —— 盤面が落ちた後は起動時の復旧が掃き、path の長さも unix socket の上限に収まる(`taskTempPrefix`)
-    const temp = realpathSync(mkdtempSync(join(this.containers.areaPath, taskTempPrefix(taskId))));
+    const temp = realpathSync(mkdtempSync(join(this.containers.areaPath, taskTempPrefix(caller.taskId))));
     void container.reclaimed.then(() => {
-      this.sessions.delete(sessionId);
+      this.sessions.delete(caller.id);
       removeSessionDir(temp);
     });
-    const range = floorRange({ taskType: floor.taskType, workspacePath: floor.checkout, temp, lib64: existsSync("/lib64"), readPaths: floor.readPaths });
+    const range = boardSandboxRange({ taskType: floor.taskType, workspacePath: floor.checkout, temp, lib64: existsSync("/lib64"), readPaths: floor.readPaths });
     const box = this.make(container, { checkout: floor.checkout, temp, range, allowedDomains: floor.allowedDomains });
     let markGone!: (reason: string) => void;
     const gone = new Promise<string>((resolve) => {
@@ -187,7 +201,7 @@ export class BoardSandboxes {
     void box.ended.then((reason) => this.discard(session, held, reason));
     // 容器に入る前の process は、その時に届いた強制回収をすり抜ける —— 起き終えた時に撃ち直す
     void box.ready.then(() => {
-      if (!this.containers.running(String(sessionId))) this.containers.forceReclaim(String(sessionId));
+      if (!this.containers.running(containerId)) this.containers.forceReclaim(containerId);
     });
     return held;
   }
@@ -238,14 +252,14 @@ export type ProgramVerbInput =
 
 const exitFields = (exit: ProgramExit | null) => ({ running: exit === null, ...(exit && { exit_code: exit.code, signal: exit.signal }) });
 
-async function answerProgramVerb(sandboxes: BoardSandboxes, sessionId: number, taskId: string, floor: () => WorkerFloor, { verb, args }: ProgramVerbInput): Promise<object> {
-  if (verb === "program_start") return { program_id: await sandboxes.start(sessionId, taskId, floor, args.command) };
-  if (verb === "program_stop") return { program_id: args.program_id, ...exitFields(await sandboxes.stop(sessionId, args.program_id)) };
+async function answerProgramVerb(sandboxes: BoardSandboxes, caller: ProgramSession, { verb, args }: ProgramVerbInput): Promise<object> {
+  if (verb === "program_start") return { program_id: await sandboxes.start(caller, args.command) };
+  if (verb === "program_stop") return { program_id: args.program_id, ...exitFields(await sandboxes.stop(caller.id, args.program_id)) };
   const read = readPosition<{ program_id?: number }>(verb, args);
   const program = read.args.program_id;
   if (program === undefined) throw new DomainError("pass program_id, or next alone");
   const from = typeof read.at === "number" ? read.at : 0;
-  const piece = await sandboxes.output(sessionId, program, from);
+  const piece = await sandboxes.output(caller.id, program, from);
   return packText(piece.text, (output) => {
     const end = piece.from + output.length;
     const remaining = piece.end - end;
@@ -261,26 +275,25 @@ async function answerProgramVerb(sandboxes: BoardSandboxes, sessionId: number, t
 }
 
 /** プログラムの verb の1呼び出し。記録の1行は、起きたことの記録で盤面の状態の変化に依らず真なので、他の記録の transaction に入れない
- *  (ADR 0405 決定3(a))。許可は呼ぶたびに読み直す(床)。 */
+ *  (ADR 0405 決定3(a))。許可は呼ぶたびに読み直す(床)—— 読めなかった呼び出しも1行を残す。 */
 export async function runProgramVerb({
-  db, sandboxes, task, sessionId, permitted, floor, call, now,
+  db, sandboxes, task, caller, permitted, call, now,
 }: {
   db: Db;
   sandboxes: BoardSandboxes;
   task: Task;
-  sessionId: number;
-  permitted: true | undefined;
-  floor: () => WorkerFloor;
+  caller: ProgramSession;
+  permitted: () => true | undefined;
   call: ProgramVerbInput;
   now: () => Date;
 }): Promise<object> {
   const startedAt = now();
   const record = (outcome: "ok" | "refused" | "failed", detail: string | null) =>
     db.prepare("INSERT INTO board_sandbox_calls (task_id, session_id, verb, arguments, outcome, detail, duration_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(task.id, sessionId, call.verb, JSON.stringify(call.args), outcome, detail, now().getTime() - startedAt.getTime(), startedAt.toISOString());
+      .run(task.id, caller.id, call.verb, JSON.stringify(call.args), outcome, detail, now().getTime() - startedAt.getTime(), startedAt.toISOString());
   try {
-    if (!programVerbsOf(db, task, permitted).includes(call.verb)) throw new DomainError(`${call.verb} is not available in this session`);
-    const result = await answerProgramVerb(sandboxes, sessionId, task.id, floor, call);
+    if (!programVerbsOf(db, task, permitted()).includes(call.verb)) throw new DomainError(`${call.verb} is not available in this session`);
+    const result = await answerProgramVerb(sandboxes, caller, call);
     record("ok", null);
     return result;
   } catch (err) {

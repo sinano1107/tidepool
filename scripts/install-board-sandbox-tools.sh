@@ -3,7 +3,7 @@
 # a dependency of the checkout, so `npm ci` brings it. The Lima provision runs this on every boot and scripts/vm-update.sh on every update, so a
 # host that has them all is left alone, without the network.
 #
-# Usage: sudo install-sandbox-tools.sh
+# Usage: sudo install-board-sandbox-tools.sh
 set -euo pipefail
 
 missing=()

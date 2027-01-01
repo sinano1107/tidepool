@@ -4,10 +4,14 @@
 import { spawn } from "node:child_process";
 import { SandboxManager } from "@anthropic-ai/sandbox-runtime";
 
-const { config, command } = JSON.parse(process.argv[2]);
+const { config, command, filter } = JSON.parse(process.argv[2]);
 await SandboxManager.initialize(config);
-// shell: wrapWithSandbox answers a shell command line. The runner inside talks to the board over this process's stdin and stdout
-const child = spawn(await SandboxManager.wrapWithSandbox(command), { shell: true, stdio: ["inherit", "inherit", "pipe"] });
+// setpriv puts the socket filter on before bubblewrap starts, so everything in the sandbox inherits it; a host whose setpriv cannot load one
+// (util-linux before 2.41) makes no sandbox. `sh -c`: wrapWithSandbox answers a shell command line. The runner inside talks to the board over
+// this process's stdin and stdout
+const child = spawn("setpriv", ["--no-new-privs", "--seccomp-filter", filter, "/bin/sh", "-c", await SandboxManager.wrapWithSandbox(command)], {
+  stdio: ["inherit", "inherit", "pipe"],
+});
 // Why it did not start reaches the board; what a program writes there afterwards must not flood the board's log
 let room = 10_000;
 child.stderr.on("data", (chunk) => {

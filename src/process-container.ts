@@ -111,11 +111,8 @@ export interface ProcessContainer {
   checkAllotment(): void;
   /** 盤面の sandbox だけが入る、この容器の中の容器(ADR 0556 決定1)。これだけを回収でき、この容器の強制回収はこれも回収し、空はこれも空に
    *  なってから観測される。中の process は `processes` に出ない —— 門が数えるのは worker の仕事だけである。作り直すのは前のものの `reclaimed` の後。 */
-  openInner(): InnerContainer;
+  openInner(): Pick<ProcessContainer, "spawn" | "forceReclaim" | "reclaimed">;
 }
-
-/** `ProcessContainer.openInner` が返すもの。意味は `ProcessContainer` の同じ名前のもの。 */
-export type InnerContainer = Pick<ProcessContainer, "spawn" | "forceReclaim" | "reclaimed">;
 
 /** 容器機構(container runtime)— ADR 0099 決定2 が立てる唯一の新しい seam。
  *  platform ごとに実装が違ってよい(cgroup v2 / process group)が、force と
