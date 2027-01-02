@@ -7,7 +7,7 @@ import { getTask, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { CLAUDE_BASELINE, claudeCommand } from "./container-listings.js";
 import type { FakeBoardSandbox } from "./fakes.js";
-import { api, bootTidepool, callAsTask, checkoutOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeWorkspace, mcpClient, questions, queueWork, RESPONSE_BUDGET_BYTES, rawMcpClient, sessionId, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { api, bootTidepool, callAsTask, checkoutOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeWorkspace, mcpClient, PROGRAM_VERBS, questions, queueWork, RESPONSE_BUDGET_BYTES, rawMcpClient, sessionId, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 // 盤面の sandbox(ADR 0556、spec #5841)の盤面境界: 許可に応じた面、いつ作りいつ消すか、1呼び出し1行の記録。sandbox の口は偽物で、本物の隔離と
 // 回収は scripts/board-sandbox-conformance.ts が実機で言う。役ごとの面は board-sandbox-domain.test.ts。
@@ -17,7 +17,6 @@ let t: Tidepool;
 afterEach(() => t?.stop());
 
 const MIN = 60 * 1000;
-const PROGRAM_VERBS = ["program_start", "program_output", "program_stop"];
 
 async function boot({ permitted = true, allowed_domains, atSpawn }: { permitted?: boolean; atSpawn?: string[] } & Pick<WorkspaceConfig, "allowed_domains"> = {}) {
   const workspace = { ...(await makeWorkspace("sandbox")), ...(allowed_domains && { allowed_domains }) };
@@ -33,8 +32,13 @@ async function pickUp(title = "build the page"): Promise<Task> {
   const task = queueWork(t, title);
   await t.clock.advance(HOUR);
   expect(t.worker.started.map(({ id }) => id)).toContain(task.id);
+  // 台本の worker は spawn を記録しない —— pickup の検査に合格した spawn の記録を置く。検査そのものは worker-session.test.ts が言う
+  spawned(task);
   return task;
 }
+
+const spawned = (task: Task, over: Partial<typeof WORKER_SPAWNED> = {}) =>
+  appendEvent(t.db, { taskId: task.id, actorId: t.worker.id, origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, board_sandbox_verbs: PROGRAM_VERBS, ...over } });
 
 const call = (task: Task, verb: string, args: Record<string, unknown> = {}): Promise<any> => callAsTask(t, task.id, verb, args);
 const text = (result: any): string => result.content[0].text;
@@ -72,6 +76,17 @@ it("agent 定義の許可が無ければ program_* は面に出ず、呼んで�
   expect(await calls(task)).toMatchObject([{ verb: "program_start", outcome: "refused", detail: "program_start is not available in this session" }]);
 });
 
+// 走っている間に定義が許可に変わった session など —— 盤面の sandbox を確かめていない(ADR 0556 決定3)
+it("spawn が盤面の sandbox の verb を記録しなかった session では、定義が許していても面に出ず、名指して呼んでも拒まれる", async () => {
+  await boot();
+  const task = await pickUp();
+  spawned(task, { board_sandbox_verbs: undefined });
+
+  expect((await toolNames(task)).filter((name) => name.startsWith("program_"))).toEqual([]);
+  expect(text(await call(task, "program_start", { command: "true" }))).toBe("program_start is not available in this session");
+  expect(made()).toEqual([]);
+});
+
 it("許可があれば program_* が面に出て、盤面の sandbox は最初の呼び出しまで作られず、重なった最初の呼び出しも1つにまとまる", async () => {
   await boot({ allowed_domains: ["example.com"] });
   const task = await pickUp();
@@ -94,7 +109,6 @@ it("許可があれば program_* が面に出て、盤面の sandbox は最初�
 it("通信先は、今の宣言でなく session の spawn が記録した registry の commit の許可リスト", async () => {
   await boot({ allowed_domains: ["example.com", "added.example"], atSpawn: ["example.com"] });
   const task = await pickUp();
-  appendEvent(t.db, { taskId: task.id, actorId: t.worker.id, origin: "board", at: t.clock.now(), payload: WORKER_SPAWNED });
   await start(task);
   expect(made()[0]!.spec.allowedDomains).toEqual(["example.com"]);
 });
@@ -216,7 +230,6 @@ it("session を終えない1回目の呼び出しと、走っている作業の�
     expect((await client.callTool({ name: "complete_task", arguments: {} })).isError).not.toBe(true);
     expect(made()[0]!.removed).toBe(false);
 
-    appendEvent(t.db, { taskId: task.id, actorId: t.worker.id, origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, harness: "claude-code" } });
     t.containers.scriptProcesses(claudeCommand(["npm", "test"]));
     const reads = t.containers.processReads;
     const pending = client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });

@@ -80,6 +80,7 @@ import {
   openTestInterviewCheckout,
   openTestInterviewRoom,
   POSED_HEAD,
+  PROGRAM_VERBS,
   poseAccepted,
   poseThroughAudit,
   quarantineQuestion,
@@ -747,7 +748,10 @@ async function fixture(
     repo,
     githubIdentity,
     proxiedEndpoints,
+    checkBoardSandbox,
   }: {
+    /** 盤面の sandbox が閉じているか(ADR 0556 決定3)。既定は閉じている。 */
+    checkBoardSandbox?: CodexSessionOptions["checkBoardSandbox"];
     /** 代理 MCP の上流(ADR 0327 決定4)。 */
     proxiedEndpoints?: CodexSessionOptions["proxiedEndpoints"];
     /** 盤面に GitHub 身元があるか(ADR 0450 決定2)。 */
@@ -809,6 +813,7 @@ You are the Codex worker.`,
     clock,
     githubIdentity,
     proxiedEndpoints,
+    checkBoardSandbox,
     registry: { dir: registry, mode: "purely-local", homeId: TEST_BOARD_HOME },
     agent: "codex-agent",
     workspace: "work",
@@ -2165,18 +2170,28 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(boardText(f.process.calls[0]!.args)).not.toContain("gh_*");
   });
 
+  const SANDBOX_AGENT = { "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: []\nboard_sandbox: true\n---\nYou are the Codex worker." };
+
   // ADR 0556 決定6: 盤面の sandbox の verb も、MCP の面と同じ材料で宣言する
   it("盤面の sandbox を許す agent の work task でも、spawn が Codex に宣言する enabled_tools と盤面の server が出す verb が集合として一致する(ADR 0125 決定2)", async () => {
-    const f = await fixture(undefined, undefined, undefined, { registryFiles: { "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: []\nboard_sandbox: true\n---\nYou are the Codex worker." } });
+    const f = await fixture(undefined, undefined, undefined, { registryFiles: SANDBOX_AGENT });
     await f.start(task(f.db));
     t = await bootTidepool({ agentAdmin: { list: () => [{ name: "codex-agent", boardSandbox: true } as AgentView] }, workerId: "codex-agent" });
-    const client = await mcpClient(t.mcpBaseUrl, task(t.db).id);
+    const served = task(t.db);
+    appendEvent(t.db, { taskId: served.id, actorId: "codex-agent", origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, board_sandbox_verbs: PROGRAM_VERBS } });
+    const client = await mcpClient(t.mcpBaseUrl, served.id);
     try {
       expect(enabledTools(f.process.calls[0]!.args)).toEqual(expect.arrayContaining(["program_start", "program_output", "program_stop"]));
       expect(enabledTools(f.process.calls[0]!.args).sort()).toEqual((await client.listTools()).tools.map((tool) => tool.name).sort());
     } finally {
       await client.close();
     }
+  });
+
+  it("盤面の sandbox が閉じていると言えなければ、Codex に program_* を宣言しない(ADR 0556 決定3)", async () => {
+    const f = await fixture(undefined, undefined, undefined, { registryFiles: SANDBOX_AGENT, checkBoardSandbox: async () => ({ available: false, reason: "open" }) });
+    await f.start(task(f.db));
+    expect(enabledTools(f.process.calls[0]!.args).filter((verb) => verb.startsWith("program_"))).toEqual([]);
   });
 
   it("GitHub の verb が面に出る agent の盤面の文は、gh_* を名指す(ADR 0455 決定7 / issue #4255)", async () => {

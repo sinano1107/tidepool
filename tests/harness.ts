@@ -24,6 +24,7 @@ import {
 } from "../src/auth.js";
 import type { BoardCall } from "../src/board-call.js";
 import { createBoardHome, openBoardHome, resolveBoardPlaces, startBoardOnHome } from "../src/board-home.js";
+import type { ProgramVerb } from "../src/board-sandbox.js";
 import type { BoardStatePath } from "../src/board-state.js";
 import type { Cause } from "../src/cause.js";
 import { ClaudeCodeWorker, type ClaudeWorkerOptions, moonshotKeyAbsence } from "../src/claude-worker.js";
@@ -440,6 +441,8 @@ export interface BootOptions {
   cliAuthExpiresAt?: Date;
   /** ADR 0542 決定2: when the CLI's `/login` expires. Absent → never asked. */
   claudeLoginExpiry?: ServerOptions["claudeLoginExpiry"];
+  /** 起動時の検査(ADR 0556 決定3)から台本どおりに答える、盤面の sandbox の口。省略 → 閉じた盤面の sandbox。 */
+  boardSandboxes?: FakeBoardSandboxes;
   /** 盤面自身の状態パスと、boot 一斉検査の対象(ADR 0040 / issue #149)。
    *  Absent → 守る状態パスを持たない盤面(既定): テスト盤面は実プロセスの env を
    *  持たないので、重なりガードそのものを駆動するテストだけが渡す。 */
@@ -472,7 +475,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
   createBoardHome(dir);
   const clock = new FakeClock();
   const area = options.workerArea ?? new FakeWorkerArea(join(dir, "area"));
-  const boardSandboxes = new FakeBoardSandboxes();
+  const boardSandboxes = options.boardSandboxes ?? new FakeBoardSandboxes();
   const worker = new ScriptedWorker(clock, options.workerId);
   const containers =
     options.containerRuntime instanceof FakeContainerRuntime ? options.containerRuntime : new FakeContainerRuntime();
@@ -510,6 +513,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     containerRuntime: options.containerRuntime ?? containers,
     workerArea: area,
     boardSandbox: boardSandboxes.make,
+    credentialFiles: {},
     transcripts,
     workspace: options.workspace,
     resolveWorkspace: options.resolveWorkspace,
@@ -578,6 +582,10 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
   // 起動完了の poll は起動の収束の後に走る(ADR 0241 決定5)。GitHub を待たない起動の収束と poll はここで終わる ——
   // テストが盤面に何かを足す前に、起動完了の poll が空の queue を読み終えている(待つ GitHub の fake を渡した盤面は別)
   await new Promise((resolve) => setImmediate(resolve));
+  // 起動は盤面の sandbox の検査を待たない。ここで待つのは、時計を進めるテストが途中の検査を時間切れにしないため —— 検査が何も作らない盤面と、
+  // 答えない台本の盤面は、上限で先へ進む
+  for (let waited = 0; waited < 100 && !boardSandboxes.checked[0]?.removed; waited++) await new Promise((resolve) => setTimeout(resolve, 1));
+  await new Promise((resolve) => setImmediate(resolve));
   const mcpBaseUrl = `http://127.0.0.1:${server.mcpPort}`;
   boards.set(mcpBaseUrl, worker);
   // 走っている停止の Promise を覚える(issue #775) —— ブールでは、中断された1度目の
@@ -641,8 +649,8 @@ function apiRouterForRoutes(db: Db): ReturnType<typeof createApiRouter> {
   );
 }
 
-/** module が盤面へ戻す5つの口(#5446)。 */
-type BoardCallbacks = Pick<WorkerSessionOptions, "onSpawnFailed" | "onRecordContainerFailed" | "onPickupStopped" | "onWorkerExited" | "onSessionCloseStep">;
+/** module が盤面へ戻す5つの口(#5446)と、盤面の sandbox の検査。 */
+type BoardCallbacks = Pick<WorkerSessionOptions, "onSpawnFailed" | "onRecordContainerFailed" | "onPickupStopped" | "onWorkerExited" | "onSessionCloseStep" | "checkBoardSandbox">;
 type WithoutBoard<Options> = Omit<Options, keyof BoardCallbacks> & Partial<BoardCallbacks>;
 type BoardDeps = Parameters<WorkerFactory>[0];
 type OnBoard<Options> = Omit<Options, keyof BoardDeps> & { boardCall?: BoardCall };
@@ -652,13 +660,14 @@ export type ClaudeSessionOptions = SessionOptions<ClaudeWorkerOptions>;
 export type CodexSessionOptions = SessionOptions<CodexWorkerOptions>;
 
 /** 盤面の無いテストが渡さなかった口の代わり: 記録の手と step はその場で撃ち、exit の `writes` は分類が Promise なら解決を待って撃つ。
- *  撃つものを渡されない2つ(記録の器の失敗・pickup の停止)は何もしない。明示の `undefined` も渡さなかったものに数える。 */
+ *  撃つものを渡されない2つ(記録の器の失敗・pickup の停止)は何もせず、盤面の sandbox は閉じていると答える。明示の `undefined` も渡さなかったものに数える。 */
 const boardCallbacks = (given: Partial<BoardCallbacks>): BoardCallbacks => ({
   onSpawnFailed: given.onSpawnFailed ?? ((_taskId, _sessionId, _failure, record) => record()),
   onRecordContainerFailed: given.onRecordContainerFailed ?? (() => {}),
   onPickupStopped: given.onPickupStopped ?? (() => {}),
   onWorkerExited: given.onWorkerExited ?? ((_taskId, _exit, facts) => fireWrites(facts)),
   onSessionCloseStep: given.onSessionCloseStep ?? ((_taskId, _spawnId, step) => step()),
+  checkBoardSandbox: given.checkBoardSandbox ?? (async () => ({ available: true })),
 });
 
 /** worker session の module に `harnesses` を差す。テストが module を作る場所はここだけ(#5446)で、例外は合成の option を検査する
@@ -2764,6 +2773,9 @@ export const WORKER_SPAWNED: Extract<EventPayload, { kind: "worker_spawned" }> =
   cli_version: "1",
   skills: { workspace: [], host: [], permitted: [] },
 };
+
+/** 盤面の sandbox でプログラムを起こす verb の全部。 */
+export const PROGRAM_VERBS: readonly ProgramVerb[] = ["program_start", "program_output", "program_stop"];
 
 /** transcript の tool 呼び出し1回 = tool_use と、event_id を返した tool_result の2行(投影器のテストの setup)。 */
 export const toolCall = (n: number, name: string, eventId: number | null) => [

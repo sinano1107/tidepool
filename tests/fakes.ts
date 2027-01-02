@@ -572,15 +572,47 @@ export class FakeBoardSandbox implements BoardSandbox {
   }
 }
 
+/** 盤面の sandbox が閉じているかの検査(ADR 0556 決定3)が中から試すこと1つ —— コマンドに載る JSON のうち、台本が読む欄。`opens` の無いものは対照。 */
+export interface CheckAttempt {
+  what: string;
+  how: string;
+  opens?: string;
+  path?: string;
+  host?: string;
+}
+
+/** 検査が中で起こすプログラムの台本。 */
+export type ScriptedCheck = (box: FakeBoardSandbox, program: number, attempts: readonly CheckAttempt[]) => void;
+
+/** 答えを返す検査の台本: 対照は通り、閉じているはずのものは断られる。`ends` が答えたものだけ、その終わり方にする。書き込みは本物と同じく host に着く。 */
+export const checkAnswer = (ends: (attempt: CheckAttempt) => "through" | "refused" | "unclear" | undefined = () => undefined): ScriptedCheck => (box, program, attempts) => {
+  const results = attempts.map((attempt) => ends(attempt) ?? (attempt.opens === undefined ? "through" : "refused"));
+  for (const [i, { how, path }] of attempts.entries()) if (how === "write" && results[i] === "through") writeFileSync(path!, "");
+  box.scripted.set(program, { output: `${JSON.stringify(results)}\n`, exit: { code: 0, signal: null } });
+};
+/** 閉じているはずのもののうち、`opened` が選んだものだけが開いている盤面の sandbox。 */
+export const openedCheck = (opened: (attempt: CheckAttempt) => boolean): ScriptedCheck =>
+  checkAnswer((attempt) => (attempt.opens !== undefined && opened(attempt) ? "through" : undefined));
+/** 検査の容器と置き場の名前の頭。 */
+const BOARD_SANDBOX_CHECK = "board-sandbox-check-";
+
 /** 盤面の sandbox の口の偽物(ADR 0556、spec #5841)。作ったものを作った順に持つ。本物と同じく、session の容器が空になれば中のものも終わる。 */
 export class FakeBoardSandboxes {
+  /** session のために作ったもの。 */
   readonly made: FakeBoardSandbox[] = [];
+  /** 閉じているかの検査のために作ったもの。 */
+  readonly checked: FakeBoardSandbox[] = [];
+  /** 検査の台本。既定は閉じた sandbox。 */
+  check: ScriptedCheck = checkAnswer();
   /** 作った sandbox を、`becomeReady` まで起き終えない形にする。 */
   slowToStart = false;
 
   readonly make: MakeBoardSandbox = (container, spec) => {
     const box = new FakeBoardSandbox(spec, !this.slowToStart);
-    this.made.push(box);
+    if (basename(dirname(spec.temp)).startsWith(BOARD_SANDBOX_CHECK)) {
+      this.checked.push(box);
+      box.start = async (program, command) => this.check(box, program, JSON.parse(command.slice(command.lastIndexOf("'[") + 1, -1).replaceAll("'\\''", "'")));
+    } else this.made.push(box);
     void container.reclaimed.then(() => box.end("its container was reclaimed"));
     return box;
   };
@@ -599,6 +631,9 @@ export class FakeContainerRuntime implements ContainerRuntime {
   /** 作られた容器の id を作られた順に。Board call の容器 id は口が振るので、
    *  テストはここから読む(`board-call-1` のような綴りに結び付けない)。 */
   readonly created: string[] = [];
+  /** 盤面の sandbox の検査(ADR 0556 決定3)の容器の id。盤面の起動のたびに1つ作られるので、`created`・`createdUnits`・`forceReclaims` には入れない ——
+   *  それらは worker session と Board call の容器を言う。 */
+  readonly checkContainers: string[] = [];
   /** `created` と同じ順の、容器の単位。 */
   readonly createdUnits: ContainerUnit[] = [];
   /** 機構前提検査に渡った「今生きている容器」の記録(ADR 0099 決定5)。稼働中の
@@ -671,8 +706,12 @@ export class FakeContainerRuntime implements ContainerRuntime {
   }
 
   create(id: string, unit: ContainerUnit = "worker_session"): ProcessContainer {
-    this.created.push(id);
-    this.createdUnits.push(unit);
+    const forCheck = id.startsWith(BOARD_SANDBOX_CHECK);
+    if (forCheck) this.checkContainers.push(id);
+    else {
+      this.created.push(id);
+      this.createdUnits.push(unit);
+    }
     const taskId = this.taskIdForSession?.(id);
     if (taskId) {
       this.sessionsByTask.set(taskId, id);
@@ -697,7 +736,7 @@ export class FakeContainerRuntime implements ContainerRuntime {
         return this.listing();
       },
       forceReclaim: () => {
-        this.forceReclaims.push(id);
+        if (!forCheck) this.forceReclaims.push(id);
         if (!this.held.has(id)) markEmpty();
       },
       reclaimed,

@@ -130,7 +130,7 @@ function closeSpawned(db: Db, events: EventRow[], spawned: EventRow, opts: Recor
     // 盤面が止まると、その dir はどの復旧にも当たらない(spawn の記録が無い)。代理 MCP の上流の `tools/list` を待つ間もここに入る。preflight の
     // 最中に殺されると `codex-homes` に `tidepool-codex-preflight-read-*` が、区画に `tidepool-codex-preflight-*` と nil UUID の task temp
     // `00000000-0000-0000-0000-000000000000-*` が残る(起動時の復旧は実在の task id しか掃かない)。区画にも、呼び出しの最中に盤面が殺された Board call の
-    // 置き場と `@containment-check` が残る。どちらの置き場も再起動では消えない。残骸を観測したら見直す
+    // 置き場と `@containment-check` と、盤面の sandbox の検査の置き場が残る。どちらの置き場も再起動では消えない。残骸を観測したら見直す
     () => {
       if (!events.some((e) => e.kind === "worker_spawned" && e.task_id === taskId && e.id > opts.watermark)) removeTaskTemps(opts.sessionDirParents, taskId);
     },

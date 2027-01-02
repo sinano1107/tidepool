@@ -17,7 +17,8 @@ const PROGRAM_VERBS = ["program_start", "program_output", "program_stop"] as con
 export type ProgramVerb = (typeof PROGRAM_VERBS)[number];
 export const isProgramVerb = (name: unknown): name is ProgramVerb => (PROGRAM_VERBS as readonly unknown[]).includes(name);
 
-/** task の面に出るプログラムの verb(ADR 0556 決定6): agent 定義の許可と、役が許すこと。MCP の登録と床、両 Harness の spawn が同じこれを読む。 */
+/** task に開くプログラムの verb(ADR 0556 決定6): agent 定義の許可と、役が許すこと。面に出るのは、そのうち pickup の検査が閉じていると答えたもの
+ *  (決定3)—— `worker_spawned` が記録し、MCP の登録と床、Harness の設定、stub の用意はどれもその1つの答えに従う。 */
 export const programVerbsOf = (db: Db, task: Task, permitted: true | undefined): readonly ProgramVerb[] =>
   permitted && roleOpensPrograms(roleOfTask(db, task)) ? PROGRAM_VERBS : [];
 
@@ -41,7 +42,7 @@ export interface WorkerFloor {
   allowedDomains: readonly string[];
 }
 
-/** 作る盤面の sandbox の形。 */
+/** 作る盤面の sandbox の形。床からの導き方は `boardSandboxSpec` の1つだけ。 */
 export interface BoardSandboxSpec {
   /** 起こす場所で、プログラムの cwd。専用の一時領域から起こすと、`.gitconfig` などに書けてしまう(#5842 の実測)。 */
   checkout: string;
@@ -50,6 +51,14 @@ export interface BoardSandboxSpec {
   range: ReturnType<typeof boardSandboxRange>;
   allowedDomains: readonly string[];
 }
+
+/** 床 `floor` と専用の一時領域から決まる形(ADR 0556 決定2)。session のものと、閉じているかの検査のもの(src/board-sandbox-check.ts)が、同じこれで作る。 */
+export const boardSandboxSpec = ({ taskType, checkout, readPaths, allowedDomains }: WorkerFloor, temp: string): BoardSandboxSpec => ({
+  checkout,
+  temp,
+  range: boardSandboxRange({ taskType, workspacePath: checkout, temp, lib64: existsSync("/lib64"), readPaths }),
+  allowedDomains,
+});
 
 export type ProgramExit = { code: number | null; signal: string | null };
 /** プログラムの出力の、`from` 文字目からの1切れ。`end` は今までの出力の長さ、`exit` は動いている間 null。 */
@@ -84,7 +93,20 @@ const MAKE_LIMIT_MS = 30_000;
 /** 中の1つの答えを待つ上限。`program_stop` の答えは `STOP_GRACE_MS` を待ってから来る。 */
 const ANSWER_LIMIT_MS = STOP_GRACE_MS + 10_000;
 /** 消して空になるのを待つ上限。 */
-const REMOVE_LIMIT_MS = 20_000;
+export const REMOVE_LIMIT_MS = 20_000;
+
+/** `work` の答えか、上限までに来なければ `late` の答え。 */
+export async function within<T>(clock: Clock, work: Promise<T>, limitMs: number, late: () => T | Promise<T>): Promise<T> {
+  let cancel!: () => void;
+  const reached = new Promise<void>((resolve) => {
+    cancel = clock.setTimeout(resolve, limitMs);
+  });
+  try {
+    return await Promise.race([work, reached.then(late)]);
+  } finally {
+    cancel();
+  }
+}
 
 /** 作った盤面の sandbox。`gone` は、終わったか消し始めた理由で、`end` はその後から同じものを読む。 */
 interface Held {
@@ -192,10 +214,9 @@ export class BoardSandboxes {
       this.sessions.delete(caller.id);
       removeSessionDir(temp);
     });
-    const range = boardSandboxRange({ taskType: floor.taskType, workspacePath: floor.checkout, temp, lib64: existsSync("/lib64"), readPaths: floor.readPaths });
     let box: BoardSandbox;
     try {
-      box = this.make(container, { checkout: floor.checkout, temp, range, allowedDomains: floor.allowedDomains });
+      box = this.make(container, boardSandboxSpec(floor, temp));
     } catch (err) {
       removeSessionDir(temp); // session は続きうるので、やり直すたびに溜めない
       throw err;
@@ -224,7 +245,7 @@ export class BoardSandboxes {
       session.removing = undefined;
       return true;
     });
-    return (session.removing = this.within(removed, REMOVE_LIMIT_MS, () => false));
+    return (session.removing = within(this.clock, removed, REMOVE_LIMIT_MS, () => false));
   }
 
   /** 中の答えを待つ。sandbox が先に終われば、その理由で失敗にする。上限までに答えなければ消す —— 答えない sandbox を残しても使えない。 */
@@ -232,23 +253,10 @@ export class BoardSandboxes {
     const ended = held.gone.then((reason) => {
       throw new BoardSandboxError(`the board sandbox ended, with every program in it: ${reason}. The next program_start makes a new one`);
     });
-    return this.within(Promise.race([asked, ended]), limitMs, () => {
+    return within(this.clock, Promise.race([asked, ended]), limitMs, () => {
       void this.discard(session, held, `it did not answer within ${limitMs / 1000} seconds, so the board removed it`);
       return ended;
     });
-  }
-
-  /** `work` の答えか、上限までに来なければ `late` の答え。 */
-  private async within<T>(work: Promise<T>, limitMs: number, late: () => T | Promise<T>): Promise<T> {
-    let cancel!: () => void;
-    const reached = new Promise<void>((resolve) => {
-      cancel = this.clock.setTimeout(resolve, limitMs);
-    });
-    try {
-      return await Promise.race([work, reached.then(late)]);
-    } finally {
-      cancel();
-    }
   }
 }
 
@@ -281,16 +289,22 @@ async function answerProgramVerb(sandboxes: BoardSandboxes, caller: ProgramSessi
   });
 }
 
+/** 開いていたのに伏せた verb と、その理由(ADR 0556 決定3)。 */
+export interface BoardSandboxVerbsHidden {
+  verbs: readonly ProgramVerb[];
+  reason: string;
+}
+
 /** プログラムの verb の1呼び出し。記録の1行は、起きたことの記録で盤面の状態の変化に依らず真なので、他の記録の transaction に入れない
- *  (ADR 0405 決定3(a))。許可は呼ぶたびに読み直す(床)—— 読めなかった呼び出しも1行を残す。 */
+ *  (ADR 0405 決定3(a))。`surfaced`(今この session の面に出る verb)は呼ぶたびに読み直す(床)—— 読めなかった呼び出しも1行を残す。 */
 export async function runProgramVerb({
-  db, sandboxes, task, caller, permitted, call, now,
+  db, sandboxes, task, caller, surfaced, call, now,
 }: {
   db: Db;
   sandboxes: BoardSandboxes;
   task: Task;
   caller: ProgramSession;
-  permitted: () => true | undefined;
+  surfaced: () => readonly ProgramVerb[];
   call: ProgramVerbInput;
   now: () => Date;
 }): Promise<object> {
@@ -299,7 +313,7 @@ export async function runProgramVerb({
     db.prepare("INSERT INTO board_sandbox_calls (task_id, session_id, verb, arguments, outcome, detail, duration_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
       .run(task.id, caller.id, call.verb, JSON.stringify(call.args), outcome, detail, now().getTime() - startedAt.getTime(), startedAt.toISOString());
   try {
-    if (!programVerbsOf(db, task, permitted()).includes(call.verb)) throw new DomainError(`${call.verb} is not available in this session`);
+    if (!surfaced().includes(call.verb)) throw new DomainError(`${call.verb} is not available in this session`);
     const result = await answerProgramVerb(sandboxes, caller, call);
     record("ok", null);
     return result;
