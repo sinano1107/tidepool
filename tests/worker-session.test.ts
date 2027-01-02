@@ -406,18 +406,19 @@ describe("起動の記録(ADR 0544 決定3)", () => {
     expect((await event(task.id, "worker_spawned"))[0].payload.github_operations_hidden).toEqual({ operations: ["issue_list", "issue_view"], reason });
   });
 
-  // ADR 0559 決定6 / ADR 0096: 伏せる組み合わせの表は tests/web-tools.test.ts
+  // ADR 0559 決定6: 伏せる組み合わせの表は tests/web-tools.test.ts
   it.each([
-    ["web_tools: true\n", { tools: ["search", "fetch"], reason: "provider_unverified" }],
-    ["", undefined],
-  ])("Kimi で走る session は、agent の定義が %j なら伏せた web の道具を worker_spawned に %j と残し、Harness に渡る検索は閉じている", async (field, hidden) => {
-    const { claude, running, event } = await bootScriptedHarnesses({
+    ["moonshot", "kimi-k3", "web_tools: true\n", false, { tools: ["search", "fetch"], reason: "provider_unverified" }],
+    ["moonshot", "kimi-k3", "", false, undefined],
+    ["openai", "gpt-6-luna", "web_tools: true\n", true, { tools: ["fetch"], reason: "provider_has_no_fetch" }],
+  ] as const)("%s の %s で走る session は、agent の定義が %j なら Harness に渡る検索が %j で、伏せた web の道具を worker_spawned に %j と残す", async (provider, model, field, search, hidden) => {
+    const { claude, codex, running, event } = await bootScriptedHarnesses({
       registryFiles: { "agents/deckhand.md": agentMd("deckhand", "1.0.0", field) },
-      taskExecutionCandidates: () => [executionSetting("moonshot", "kimi-k3")],
+      taskExecutionCandidates: () => [executionSetting(provider, model)],
     });
-    const task = await running("looks something up on Kimi");
+    const task = await running("looks something up");
 
-    expect(claude.checked[0]!.web.search).toBe(false);
+    expect((provider === "openai" ? codex : claude).checked[0]!.web.search).toBe(search);
     expect((await event(task.id, "worker_spawned"))[0].payload.web_tools_hidden).toEqual(hidden);
   });
 

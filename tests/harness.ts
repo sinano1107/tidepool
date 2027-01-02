@@ -2777,7 +2777,7 @@ export const WORKER_SPAWNED: Extract<EventPayload, { kind: "worker_spawned" }> =
 /** 盤面の sandbox でプログラムを起こす verb の全部。 */
 export const PROGRAM_VERBS: readonly ProgramVerb[] = ["program_start", "program_output", "program_stop"];
 /** ブラウザの verb の全部。 */
-export const BROWSER_VERBS: readonly BrowserVerb[] = ["browser_open", "browser_read", "browser_screenshot"];
+export const BROWSER_VERBS: readonly BrowserVerb[] = ["browser_open", "browser_read", "browser_act", "browser_screenshot"];
 /** 盤面の sandbox の verb の全部。 */
 export const BOARD_SANDBOX_VERBS: readonly BoardSandboxVerb[] = [...PROGRAM_VERBS, ...BROWSER_VERBS];
 

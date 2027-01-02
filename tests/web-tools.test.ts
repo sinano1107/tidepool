@@ -14,16 +14,18 @@ const DOMAINS = ["docs.example.com", "*.Example.ORG"];
 const KIMI: WebTools = { search: false, hidden: { tools: ["search", "fetch"], reason: "provider_unverified" } };
 const SEARCH_ONLY: WebTools = { search: true, hidden: { tools: ["fetch"], reason: "no_accepted_destination" } };
 
+// Codex の道具は検索と閲覧が1つで、workspace の登録では範囲が変わらない(ADR 0559 決定4)—— 行き先を引き受けた workspace でも、取得は伏せた道具
+const CODEX: WebTools = { search: true, searchOpensPages: true, hidden: { tools: ["fetch"], reason: "provider_has_no_fetch" } };
+
 const LISTED = { allowed_domains: DOMAINS };
 const ANY_SITE = { web_fetch_any_site: true };
 it.each(OPEN_ROLES.flatMap((role) => [
   [role, "moonshot", {}, KIMI],
   [role, "moonshot", LISTED, KIMI],
   [role, "moonshot", ANY_SITE, KIMI],
-  // Codex の検索は #5875 が開ける
-  [role, "openai", {}, CLOSED],
-  [role, "openai", LISTED, CLOSED],
-  [role, "openai", ANY_SITE, CLOSED],
+  [role, "openai", {}, CODEX],
+  [role, "openai", LISTED, CODEX],
+  [role, "openai", ANY_SITE, CODEX],
   [role, "anthropic", {}, SEARCH_ONLY],
   [role, "anthropic", { allowed_domains: [] }, SEARCH_ONLY],
   [role, "anthropic", { web_fetch_any_site: false }, SEARCH_ONLY],
@@ -33,6 +35,10 @@ it.each(OPEN_ROLES.flatMap((role) => [
   [role, "anthropic", { ...LISTED, ...ANY_SITE }, { search: true, fetch: "any" }],
 ] satisfies [Role, Provider, FetchAcceptance, WebTools][]))("許可のある agent の %s が %s で、登録が %j の workspace で走ると %j", (role, provider, workspace, expected) => {
   expect(webToolsOf(true, role, provider, workspace)).toEqual(expected);
+});
+
+it("規則の知らない提供元では、許可があっても両方を伏せる —— 足した提供元が Claude の規則で開いて始まらない", () => {
+  expect(webToolsOf(true, "work", "unlisted" as Provider, ANY_SITE)).toEqual(KIMI);
 });
 
 const OPENED = { ...LISTED, ...ANY_SITE };

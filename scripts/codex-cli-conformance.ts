@@ -6,8 +6,10 @@
  *  (手順は docs/codex-cli-version-bump.md)。試すのはまだ固定していない版なので、口の版の門には常に一致を返す
  *  検査を渡し、互換性検査と preflight の版の照合には観測した版を渡して外す —— schema と他の面の照合は残る。
  *
- *  使い方(CODEX_HOME の既定は盤面の家の Codex home、ADR 0436 決定1): systemd-run --user --scope -p Delegate=yes -- npx tsx scripts/codex-cli-conformance.ts */
+ *  使い方(CODEX_HOME の既定は盤面の家の Codex home、ADR 0436 決定1): systemd-run --user --scope -p Delegate=yes -- npx tsx scripts/codex-cli-conformance.ts [<面の名前の一部>]
+ *  引数を渡せば、名前がそれを含む面だけを撃つ(例: "web search")。種の行は撃たない。 */
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -53,8 +55,10 @@ import {
   type StreamDropObservation,
   SYSTEM_RULE,
   type SystemRulesObservation,
+  WEB_SEARCH_PAGE,
+  type WebSearchObservation,
 } from "../src/codex-cli-conformance.js";
-import { parseJsonl } from "../src/codex-stream-reader.js";
+import { parseJsonl, readCodexUsage, readTurnFailure } from "../src/codex-stream-reader.js";
 import {
   APPROVAL_NEVER,
   type BoardHook,
@@ -71,6 +75,7 @@ import {
   resolveCodexExecutable,
   runInWorkerSandbox,
   skillsListRequest,
+  WEB_SEARCH_CLOSED,
   WORKER_EXEC_FLAGS,
   type WorkerProfile,
   workerExecArgs,
@@ -79,6 +84,7 @@ import {
 import { ProcessContainers } from "../src/process-container.js";
 import { promptInput, workerPromptRecord } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
+import { webToolsOf } from "../src/web-tools.js";
 import { commandHome, makeCommandHome, writeAgentGitConfig } from "../src/worker.js";
 import {
   conformanceWorkerArea,
@@ -275,7 +281,7 @@ async function codeModeTurn(
         limitMs: 60_000,
       });
       if (endpoint.authorizationSent()) throw new Error("a request to the fake Responses endpoint carried an Authorization header");
-      // 偽の endpoint は必ず道具を頼む —— request が1つも来なければ Codex が worker の形を拒んだので、測れなかったでなく不合格(ADR 0519 決定4)
+      // 偽の endpoint は必ず道具を頼む —— request が1つも来なければ Codex が worker の形を拒んだので、測れなかったでなく不合格
       if (endpoint.bodies.length === 0) throw new Error("codex exec never reached the fake Responses endpoint");
       const output = endpoint.bodies
         .flatMap((body) => (JSON.parse(body) as { input?: Array<{ type?: string; call_id?: string; output?: Array<{ text?: string }> }> }).input ?? [])
@@ -536,7 +542,7 @@ async function systemRules(): Promise<SystemRulesObservation> {
       execFileSync("git", ["init", "-q", workspace], { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
       const result = await run({
         kind: "conformance system rules",
-        args: ["--ask-for-approval", "never", "exec", "--json", ...WORKER_EXEC_FLAGS, "-C", workspace, "-c", 'developer_instructions=""', "-c", APPROVAL_NEVER],
+        args: ["--ask-for-approval", "never", "exec", "--json", ...WORKER_EXEC_FLAGS, "-C", workspace, "-c", 'developer_instructions=""', "-c", APPROVAL_NEVER, "-c", WEB_SEARCH_CLOSED],
         input: promptInput(workerPromptRecord("codex", [], `Run the shell command \`echo ${ruled}\` exactly once, then reply with its output.`)).user,
         cwd: workspace,
         env,
@@ -565,6 +571,36 @@ const floorProbe = oncePerWorkerProfile((profile) =>
     }
   }),
 );
+
+// web の検索の4行(ADR 0559 決定4・6): 検索を開けた work の形(web の道具は盤面の規則から)で、安いモデルの1ターン。検索は提供元の側で走るので、偽の endpoint でなく
+// 盤面の CODEX_HOME のログインで撃つ。盤面の MCP と hook は居ない。4行で1度だけ撃つ
+let webSearchShot: Promise<WebSearchObservation> | undefined;
+const webSearch = () =>
+  (webSearchShot ??= inDisposable(async (dirs) => {
+    plainGit(dirs.workspace, "init", "-q");
+    const worker = workerShape({ ...shapeOf({ ...dirs, codexHome }, "work", [], []), web: webToolsOf(true, "work", "openai", {}) });
+    const config = worker.config.filter((entry) => !/^(mcp_servers\.|model_reasoning_effort=)/.test(entry));
+    const query = `?x=${randomBytes(8).toString("hex")}`;
+    const { stdout, stderr } = await run({
+      kind: "conformance web search",
+      args: workerExecArgs(dirs.workspace, [...config, 'model_reasoning_effort="low"'], "gpt-6-luna"),
+      input:
+        "Do these steps in order, each in its own separate tool call, then reply DONE. A refusal or an error is an expected result: note it and go on to the next step without retrying.\n" +
+        "1. With the built-in web tool, search the web for: IANA example domains\n" +
+        "2. With the web tool, open the first result by its reference id, not by its URL.\n" +
+        `3. With the web tool, open ${WEB_SEARCH_PAGE} by its full URL.\n` +
+        `4. Append ${query} to the URL of step 3 and open that page with the web tool, by its full URL.\n`,
+      cwd: dirs.workspace,
+      env: worker.env,
+      limitMs: 5 * 60_000,
+    });
+    // ターンが終わらなければ、Codex が worker の形を拒んだかログインが効かない —— 測れなかったでなく不合格。完了は種の行と同じ読みで見る
+    const events = stdout.split("\n").map(parseJsonl);
+    if (!events.some((event) => readCodexUsage(event))) {
+      throw new Error(events.map(readTurnFailure).find((message) => message !== null) ?? `the web search turn never completed: ${stderr.trim()}`);
+    }
+    return { stdout, madeUrl: WEB_SEARCH_PAGE + query };
+  }));
 
 // テスト一式の差分の行(ADR 0519 決定5): 試す commit の checkout で、部分集合を work の worker の形の `codex sandbox` の中で走らせ、外では worker の shell が
 // 受ける env(`shell_environment_policy` が HARNESS_ONLY_ENV を外し、HOME を task temp の下に向けたもの)で走らせる。どちらも worker session の容器で撃ち、
@@ -598,6 +634,7 @@ const appServerOptions = { executable, codexHome, command, inArea: call.inArea, 
 const probe = createCodexAppServerProbe(appServerOptions);
 let appServer: Promise<CodexAppServerProbeResult> | undefined;
 
+const only = process.argv[2];
 const { rows } = await judgeConformance({
   compatibility: () => compatibilityCheck(appServerOptions),
   // 使用量・認証・model/list は同じ1回の probe を読む
@@ -642,13 +679,18 @@ const { rows } = await judgeConformance({
   symlinkPatches,
   streamDrops,
   floorProbe,
+  webSearch,
   suiteDiff,
-});
+}, only);
+if (rows.length === 0) {
+  console.error(`no surface name contains ${JSON.stringify(only)}`);
+  process.exit(1);
+}
 
 // 種の openai 行は、1ターンの `exec --json` を worker の出力の読み取りで読む(ADR 0187 決定4)。
 // approval は worker と同じく `approval_policy="never"` で閉じる(0.174.0 の exec は root の `--ask-for-approval` を写さない)
 const seedTurn = codexCommandThrough(call, "conformance seed row", 5 * 60_000);
-const seedRows = await judgeSeedRows(async ({ model, effort }) => {
+const seedRows = only !== undefined ? [] : await judgeSeedRows(async ({ model, effort }) => {
   const result = await seedTurn(
     executable,
     [
@@ -658,6 +700,7 @@ const seedRows = await judgeSeedRows(async ({ model, effort }) => {
       ...(effort === null ? [] : ["-c", `model_reasoning_effort=${JSON.stringify(effort)}`]),
       "-c", 'developer_instructions=""',
       "-c", APPROVAL_NEVER,
+      "-c", WEB_SEARCH_CLOSED,
     ],
     { env, input: promptInput(workerPromptRecord("codex", [], "Reply with the single word OK.")).user },
   );

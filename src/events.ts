@@ -605,7 +605,8 @@ export type EventPayload =
       /** ADR 0556 決定3: the board sandbox's verbs the definition and the role gave this session but the board hid, because the board sandbox made at this
        *  pickup was not found closed, or the browser verbs alone because no browser started in it, and why. Absent when none was. */
       board_sandbox_verbs_hidden?: BoardSandboxVerbsHidden;
-      /** ADR 0559 決定6: the web tools the agent's grant and the task's role gave this session but the board hid from it, and why. Absent when none was. */
+      /** ADR 0559 決定6: the web tools the agent's grant and the task's role gave this session but it does not have, because the board hid them or the
+       *  provider has no such tool, and why. Absent when there are none. */
       web_tools_hidden?: WebToolsHidden;
       /** ADR 0536 決定5: the instructions the board delivered from the conflict resolver's own branch before the merge (HEAD) because the merge left
        *  conflicts in them —— a skill by its name in the agent's columns and the directory of its place, a root instruction file by its path.
