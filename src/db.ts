@@ -705,6 +705,20 @@ function initializeDb(db: Db): void {
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS proxied_mcp_calls_task ON proxied_mcp_calls (task_id);
+    -- 盤面の sandbox の verb の1呼び出し1行(ADR 0556、spec #5841「記録」)。session_id と detail は github_verb_calls と同じ。created_at は
+    -- 呼ばれた時刻で、duration_ms はそこから答えが決まるまで。
+    CREATE TABLE IF NOT EXISTS board_sandbox_calls (
+      id          INTEGER PRIMARY KEY,
+      task_id     TEXT NOT NULL REFERENCES tasks(id),
+      session_id  INTEGER NOT NULL REFERENCES events(id),
+      verb        TEXT NOT NULL,
+      arguments   TEXT NOT NULL,
+      outcome     TEXT NOT NULL CHECK (outcome IN ('ok', 'refused', 'failed')),
+      detail      TEXT CHECK ((outcome = 'ok') = (detail IS NULL)),
+      duration_ms INTEGER NOT NULL,
+      created_at  TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS board_sandbox_calls_task ON board_sandbox_calls (task_id);
     CREATE TABLE IF NOT EXISTS github_comment_edits (
       call_id INTEGER PRIMARY KEY REFERENCES github_verb_calls(id),
       edited_at TEXT NOT NULL,

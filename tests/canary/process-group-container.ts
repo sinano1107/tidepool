@@ -90,6 +90,9 @@ function createProcessGroup(): ProcessContainer {
   };
 
   return {
+    openInner: () => {
+      throw new Error("the process-group candidate has no inner container");
+    },
     spawn: (command, args, opts) => {
       // src の `defaultSpawn`(stdio の形と stderr の tee の正本)は `detached` を
       // 受け取らないので、採用されていない候補のためにその口を広げず、ここに写す

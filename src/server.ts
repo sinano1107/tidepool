@@ -8,6 +8,7 @@ import { allotmentOf } from "./allotments.js";
 import { createApiRouter } from "./api.js";
 import { createHumanSurfaceAuth, type HumanCredential } from "./auth.js";
 import { type BoardCall, createBoardCalls } from "./board-call.js";
+import { BoardSandboxes, type MakeBoardSandbox } from "./board-sandbox.js";
 import type { BoardState, BoardStatePath } from "./board-state.js";
 import type { NestedDiscoveryProbeResult } from "./claude-nested-discovery-probe.js";
 import {
@@ -363,6 +364,8 @@ export interface ServerOptions {
   /** worker の区画(ADR 0477 決定4)。`containerRuntime` と同じく**省略できない** —— 既定を持つと、配線を忘れた盤面が worker の置き場を
    *  盤面の置き場と同じ filesystem に作る。 */
   workerArea: WorkerArea;
+  /** 盤面の sandbox を作る口(ADR 0556)。`containerRuntime` と同じく**省略できない** —— テストの盤面が黙って本物を動かさない。 */
+  boardSandbox: MakeBoardSandbox;
   /** transcript の器(ADR 0149 決定5)。`containerRuntime` と同じく**省略できない** ——
    *  既定を持つと、失敗の一撃が配線されない器で黙って走る。 */
   transcripts: TranscriptStore;
@@ -996,6 +999,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     // ADR 0109 決定1: 最終 verb の後の解放は、この supervisor の回収済み観測の
     // 後ろでしか走らない
     containers,
+    boardSandboxes: new BoardSandboxes(options.boardSandbox, containers, options.clock),
     subagentLedgers: options.subagentLedgers,
     // ADR 0099 決定3: 梯子の底へ落ちた session の解放の門は確認 question ただ1つ ——
     // 遅れて届いた回収済み観測が跨がないよう、watchdog の保留を後始末が読む

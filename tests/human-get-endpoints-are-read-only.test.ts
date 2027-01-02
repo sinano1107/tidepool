@@ -82,7 +82,7 @@ it("人間面の全 GET エンドポイントは盤面 DB を1行も変異させ
   // 弾く番犬。総数は下限ではなく実数で固定する — 下限だと1本消えても気づけず、
   // ルートが増減したときに人間がこの数字を意図して更新することに意味がある
   expect(routes).toContain("/tasks/:id");
-  expect(routes.length).toBe(39);
+  expect(routes.length).toBe(40);
 
   // task の id を差すだけでは読み取り経路に届かないルート(必須クエリ、別の id)の path
   const pathOf: Record<string, string> = {

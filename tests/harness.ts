@@ -146,6 +146,7 @@ import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
   FakeAttributionClient,
   FakeBehaviorDraftClient,
+  FakeBoardSandboxes,
   FakeClock,
   FakeContainerRuntime,
   FakeGitHubClient,
@@ -269,6 +270,8 @@ export interface Tidepool {
   containers: FakeContainerRuntime;
   /** worker の区画の fake(ADR 0477 決定4)。worker の形の process の置き場はこの下に作られる。 */
   area: FakeWorkerArea;
+  /** 盤面の sandbox の口の偽物(ADR 0556)。 */
+  boardSandboxes: FakeBoardSandboxes;
   /** 区画の中の、この盤面の家の領域(ADR 0436 決定6)。 */
   areaPath: string;
   /** The default fake, or the explicitly supplied FakeGitHubClient. */
@@ -469,6 +472,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
   createBoardHome(dir);
   const clock = new FakeClock();
   const area = options.workerArea ?? new FakeWorkerArea(join(dir, "area"));
+  const boardSandboxes = new FakeBoardSandboxes();
   const worker = new ScriptedWorker(clock, options.workerId);
   const containers =
     options.containerRuntime instanceof FakeContainerRuntime ? options.containerRuntime : new FakeContainerRuntime();
@@ -505,6 +509,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     }),
     containerRuntime: options.containerRuntime ?? containers,
     workerArea: area,
+    boardSandbox: boardSandboxes.make,
     transcripts,
     workspace: options.workspace,
     resolveWorkspace: options.resolveWorkspace,
@@ -596,6 +601,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     clock,
     worker,
     containers,
+    boardSandboxes,
     area,
     areaPath: homeWorkerArea(area, home.identifier).path,
     github,

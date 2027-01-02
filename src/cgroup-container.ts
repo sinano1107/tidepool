@@ -13,9 +13,11 @@ import { basename, dirname, join } from "node:path";
 import { type Allotments, type Amounts, allotmentsFrom, type HostPaths, readHostSize } from "./allotments.js";
 import {
   type AllotmentHit,
+  type ContainedProcess,
   type ContainerProcess,
   type ContainerRuntime,
   type ContainerRuntimeCapability,
+  type ContainerSpawn,
   type ContainerUnit,
   defaultSpawn,
   isSpawnFailure,
@@ -209,11 +211,7 @@ function cgroupContainerRuntime(homeId: string, paths: HostPaths): ContainerRunt
               `Kill what is left in it (echo 1 > ${dir}/cgroup.kill), then start the board again`,
           );
         }
-        try {
-          rmdirSync(dir);
-        } catch (err) {
-          settleFailure("quietHand", err, QUIETLY); // 空の容器が消せないのは掃除の失敗であって封じ込めの失敗ではない
-        }
+        removeEmptyCgroup(dir); // 空の容器が消せないのは掃除の失敗であって封じ込めの失敗ではない
       }
       const probe = join(parent, `${prefix}preflight`);
       const created = tryRead("containerCreation", () => {
@@ -287,21 +285,31 @@ function cgroupContainerRuntime(homeId: string, paths: HostPaths): ContainerRunt
  *  文字列結合は無く、command も引数も引用の必要が無い。 */
 const ENTER_AND_EXEC = 'echo $$ > "$0" && exec "$@"';
 
-function containerAt(dir: string, unit: ContainerUnit, limits: Amounts): ProcessContainer {
-  let onHit: (hit: AllotmentHit) => void = () => {};
-  const allotment = watchAllotment(dir, limits, (resource) => onHit({ unit, resource, amount: limits[resource] }));
+/** 盤面の sandbox だけが入る、worker session の容器の中の cgroup の名前(ADR 0556 決定1)。controller は有効にしないので、worker の process が
+ *  容器に直接居るままで作れ、使った量は容器の取り分に数えられる。 */
+const INNER = "board-sandbox";
+
+/** 空の cgroup を、中の盤面の sandbox の cgroup ごと消す。 */
+function removeEmptyCgroup(dir: string): void {
+  try {
+    const inner = join(dir, INNER);
+    if (existsSync(inner)) rmdirSync(inner);
+    rmdirSync(dir);
+  } catch (err) {
+    settleFailure("quietHand", err, QUIETLY);
+  }
+}
+
+/** cgroup 1つの、入り方・直の子の数え・強制回収・空の観測。容器と、その中の盤面の sandbox の cgroup が同じこれで動く。`beforeEmpty` は空を
+ *  観測してから cgroup を消すまでの間に走る。 */
+function reclaimable(dir: string, beforeEmpty: () => void) {
   let markEmpty!: () => void;
   const reclaimed = new Promise<void>((resolve) => {
     markEmpty = () => {
-      // 数は cgroup と一緒に消えるので、消す前に読む —— root ごと OOM で殺された session の当たりはここでしか見えない
-      allotment.check();
-      allotment.close();
+      beforeEmpty();
       resolve();
-      try {
-        rmdirSync(dir); // 空の容器は残さない(populated 0 なら rmdir できる)
-      } catch (err) {
-        settleFailure("quietHand", err, QUIETLY); // 消せなくても封じ込めは終わっている。次の boot の前提検査が掃き直す。
-      }
+      // 空の容器は残さない(populated 0 なら rmdir できる)。消せなくても封じ込めは終わっている。次の boot の前提検査が掃き直す
+      removeEmptyCgroup(dir);
     };
   });
 
@@ -351,28 +359,16 @@ function containerAt(dir: string, unit: ContainerUnit, limits: Amounts): Process
     };
   };
 
+  const spawn: ContainerSpawn = (command, args, opts) => {
+    const child = defaultSpawn(...entering(command, args), opts);
+    finishWith(child, track());
+    return child;
+  };
+
   return {
-    spawn: (command, args, opts) => {
-      allotment.arm();
-      const child = defaultSpawn(...entering(command, args), opts);
-      const finish = track();
-      child.on("exit", finish);
-      // spawn そのものが失敗した process は生まれていない = 容器は空
-      child.on("error", (err: NodeJS.ErrnoException) =>
-        settleFailure("containedProcessError", err, {
-          countNeverSpawned: () => {
-            if (isSpawnFailure(err)) finish();
-          },
-        }));
-      return child;
-    },
-    spawnPty: (launch, command, args, opts) => {
-      allotment.arm();
-      // launch が投げたら(node-pty の spawn-helper に実行ビットが無い等)数えない —— 何も生まれていない
-      const proc = launch(...entering(command, args), opts);
-      proc.onExit(track());
-      return proc;
-    },
+    entering,
+    track,
+    spawn,
     forceReclaim: () => {
       try {
         writeFileSync(join(dir, "cgroup.kill"), "1");
@@ -386,15 +382,69 @@ function containerAt(dir: string, unit: ContainerUnit, limits: Amounts): Process
       // shortcut: その window に force が届いた process は kill をすり抜けるが、
       // すり抜けた側は exit しないので空も観測されず、回収 timeout → Containment
       // quarantine に落ちる(fail-closed)。塞ぐには入場の完了を待つ同期が要り、
-      // force は pickup から数十分後なのでこの窓は実質空である。
+      // force は pickup から数十分後なのでこの窓は実質空である。盤面の sandbox は session の途中で起きるので、`BoardSandboxes` が
+      // 起き終えた時に撃ち直す。
       if (live === 0) armEmptyWatch();
     },
+    reclaimed,
+  };
+}
+
+/** 直の子の終わりを `finish` で数える。 */
+function finishWith(child: ContainedProcess, finish: () => void): void {
+  child.on("exit", finish);
+  // spawn そのものが失敗した process は生まれていない = 容器は空
+  child.on("error", (err: NodeJS.ErrnoException) =>
+    settleFailure("containedProcessError", err, {
+      countNeverSpawned: () => {
+        if (isSpawnFailure(err)) finish();
+      },
+    }));
+}
+
+function containerAt(dir: string, unit: ContainerUnit, limits: Amounts): ProcessContainer {
+  let onHit: (hit: AllotmentHit) => void = () => {};
+  const allotment = watchAllotment(dir, limits, (resource) => onHit({ unit, resource, amount: limits[resource] }));
+  const { entering, track, spawn, forceReclaim, reclaimed } = reclaimable(dir, () => {
+    // 数は cgroup と一緒に消えるので、消す前に読む —— root ごと OOM で殺された session の当たりはここでしか見えない
+    allotment.check();
+    allotment.close();
+  });
+
+  return {
+    spawn: (command, args, opts) => {
+      allotment.arm();
+      return spawn(command, args, opts);
+    },
+    spawnPty: (launch, command, args, opts) => {
+      allotment.arm();
+      // launch が投げたら(node-pty の spawn-helper に実行ビットが無い等)数えない —— 何も生まれていない
+      const proc = launch(...entering(command, args), opts);
+      proc.onExit(track());
+      return proc;
+    },
+    forceReclaim,
     processes: () => listProcesses(join(dir, "cgroup.procs")),
     reclaimed,
     onAllotmentHit: (listener) => {
       onHit = listener;
     },
     checkAllotment: allotment.check,
+    openInner: () => {
+      const innerDir = join(dir, INNER);
+      mkdirSync(innerDir, { recursive: true });
+      const inner = reclaimable(innerDir, () => {});
+      return {
+        spawn: (command, args, opts) => {
+          const child = inner.spawn(command, args, opts);
+          finishWith(child, track()); // 中へ入る前の子が居る間、外の容器も空と読まない
+          return child;
+        },
+        forceReclaim: inner.forceReclaim,
+        // 外が先に空を観測すると、中の cgroup は外と一緒に消え、中の監視は答えない
+        reclaimed: Promise.race([inner.reclaimed, reclaimed]),
+      };
+    },
   };
 }
 

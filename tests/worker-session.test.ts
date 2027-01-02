@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { createServer, type RequestListener, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import express from "express";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -8,6 +9,7 @@ import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { UnhideableTaskSettingsError } from "../src/harness-containment.js";
 import { invalidateMemoryEntry, recordKnowledge } from "../src/memory.js";
 import { workspaceContainmentValue } from "../src/quarantine.js";
+import { SANDBOX_STUB_PATHS } from "../src/sandbox.js";
 import { createStatelessMcpRouter } from "../src/stateless-mcp.js";
 import { registerTask } from "../src/tasks.js";
 import type { CheckAnswer, HarnessSession, SessionPickup } from "../src/worker-session.js";
@@ -105,6 +107,25 @@ it("盤面が選んだ実行設定の Provider の正準 Harness だけに、そ
 
 const agentMd = (name: string, version = "1.0.0", fields = "") =>
   `---\nversion: ${version}\nauthority: standard\nprovider: anthropic\nskills: []\ndescription: ${name} agent\n${fields}---\nYou are ${name}.\n`;
+
+describe("盤面の sandbox の許可(ADR 0556 決定6)", () => {
+  // stub は worker の最初のコマンドより前に在る必要がある(#5842 の実測)—— process が起きた時には checkout に在る
+  it.each([
+    ["work", "board_sandbox: true\n", ["program_start", "program_output", "program_stop"]],
+    ["work", "", []],
+    ["review", "board_sandbox: true\n", []], // 役が許さない側。ほかの役の表は board-sandbox-domain.test.ts
+  ] as const)("%s を拾った agent の定義が %j なら Harness に渡る verb は %j で、verb があるときだけ sandbox の stub を先に置く", async (type, field, programs) => {
+    const { t, proc, claude } = await bootScriptedHarnesses({ auditorName: "keeper", registryFiles: { "agents/keeper.md": agentMd("keeper", "1.0.0", field), "agents/deckhand.md": agentMd("deckhand", "1.0.0", field) } });
+    const task = registerTask(t.db, { type, title: "t", purpose: "p", completion_criteria: "c" }, t.clock.now(), ...HUMAN_WEBUI);
+    await t.clock.advance(HOUR);
+    await until(() => expect(proc.calls).toHaveLength(1));
+
+    expect(claude.checked[0]!.programs).toEqual(programs);
+    const checkout = checkoutOf(t.db, task.id);
+    expect(SANDBOX_STUB_PATHS.filter((path) => existsSync(join(checkout, path)))).toEqual(programs.length > 0 ? SANDBOX_STUB_PATHS : []);
+    expect(git(checkout, "status", "--porcelain")).toBe("");
+  });
+});
 
 describe("資源の解決(ADR 0544 決定1)", () => {
   it("task が名指す workspace と agent で走り、名指しの無い review は盤面の Auditor で走る —— pickup から exit までの記録の名義は走る agent(ADR 0009 / ADR 0012 / #42 / #223)", async () => {

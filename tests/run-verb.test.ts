@@ -4,7 +4,7 @@ import { openDb } from "../src/db.js";
 import { type McpDeps, runVerb } from "../src/mcp.js";
 import { Slot } from "../src/slot.js";
 import { listBoard, pickupTask, registerTask } from "../src/tasks.js";
-import { FakeClock, FakeContainerRuntime, fakeContainers } from "./fakes.js";
+import { FakeClock, FakeContainerRuntime, fakeBoardSandboxes, fakeContainers } from "./fakes.js";
 import { HUMAN_WEBUI, sessionId } from "./harness.js";
 
 /** `pickUp` した task が枠を握る盤面。 */
@@ -14,7 +14,7 @@ function board() {
   const slot = new Slot();
   const runtime = new FakeContainerRuntime();
   const containers = fakeContainers(runtime);
-  const deps: McpDeps = { db, clock, slot, containers, defaultAgentName: "deckhand", pollNow: () => {} };
+  const deps: McpDeps = { db, clock, slot, containers, boardSandboxes: fakeBoardSandboxes(containers, clock), defaultAgentName: "deckhand", pollNow: () => {} };
   const pickUp = (title: string) => {
     const task = registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c" }, clock.now(), ...HUMAN_WEBUI);
     pickupTask(db, task, "deckhand", clock.now());

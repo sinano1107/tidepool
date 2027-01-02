@@ -31,6 +31,7 @@ import { REVIEW_BASH_WRITE_DENIALS } from "./review-bash-denials.js";
 import {
   AUTO_MEMORY_CLOSED,
   buildSandboxSettings,
+  EXPECT_FILES_OUTSIDE_OF_PATTERNS,
   LANGUAGE_AND_OUTPUT_STYLE_PINNED,
   type RecordedSettings,
   recordedSettingsDisposition,
@@ -580,9 +581,6 @@ const STREAM_IDLE_TIMEOUT_MS = 600_000;
 export interface ProviderRouting extends ExecutionSetting {
   moonshotApiKey: string | undefined;
 }
-
-/** ADR 0293 追記: the Git config that keeps a sparse S bit when a file sits at a path outside the patterns. */
-const EXPECT_FILES_OUTSIDE_OF_PATTERNS = { key: "sparse.expectFilesOutsideOfPatterns", value: "true" } as const;
 
 /** ADR 0521 決定1: 空の `<task temp>/home` と、CLI が Bash のコマンドの前に足すファイル(`CLAUDE_ENV_FILE`)を作り、そのファイルの path を返す。
  *  CLI はファイルが無くても止まらず元の `HOME` で走るので、`claudeWorkerLaunch` はこの path を必須の入力で受ける —— 用意を忘れた呼び手は型で落ちる。

@@ -45,6 +45,9 @@ provision:
       # Workers' commands run on the toolchain's node instead, the one /usr/local/bin points at; it is pinned apart from
       # the board's (ADR 0520 決定2・5).
       sudo "$HOME/tidepool/scripts/install-toolchain-node.sh"
+      # What the board sandbox needs beyond the npm dependencies (ADR 0556 決定4). In the checkout, so that an existing VM
+      # gets the same tools from scripts/vm-update.sh.
+      sudo "$HOME/tidepool/scripts/install-board-sandbox-tools.sh"
       if [ ! -d "$HOME/tidepool/node_modules" ]; then
         (cd "$HOME/tidepool" && PATH="/usr/local/lib/tidepool/board-node/bin:$PATH" npm ci)
       fi
