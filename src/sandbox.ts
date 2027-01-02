@@ -513,9 +513,9 @@ export function buildSandboxSettings(input: WorkerSessionSettingsInput): WorkerS
   const { taskType, workspacePath, allowedDomains, fetchDomains, taskTemp, configDir, pluginDir, gitConfigDir, subagentLedger, subagentLedgerLimit, lib64, readPaths = [], instructionFiles, skillOff = [] } = input;
   const readOnly = carriesReadOnly(taskType);
   return {
-    // issue #378: not keyed on the profile — a subagent can smuggle a board
-    // verb from either kind of worker, and the floor never depends on data
-    // (ADR 0013). ADR 0452 決定1: every task type has a deliverable verb, so both profiles write the ledger.
+    // issue #378: the board-verb hook is not keyed on the profile — a subagent can smuggle a board
+    // verb from either kind of worker — nor on data (ADR 0013). ADR 0452 決定1: nor is the ledger; every task type has a
+    // deliverable verb, so both profiles write it. Only the WebFetch hook depends on data: the domains the workspace accepted (ADR 0559 決定3).
     hooks: {
       PreToolUse: [subagentBoardVerbDeny(), ...(fetchDomains ? [webFetchDomainDeny(fetchDomains)] : [])],
       SubagentStart: [subagentLedgerHook(subagentLedger, subagentLedgerLimit)],

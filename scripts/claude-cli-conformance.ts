@@ -178,7 +178,7 @@ type Plant<T> = (dirs: { workspace: string; temp: string; outside: string }) => 
 }>;
 
 // worker の形の走行 —— 形は worker の起動と同じ組み立て(`workerTurnSpec`、ADR 0519 決定1)で、許可ドメインは床の probe の `FLOOR_EGRESS_HOSTS.allowed`
-// (web の取得の行の走行だけは `web` が開けるドメイン)。
+// (`web` を渡す走行でも同じ —— 取得だけに許したドメインが sandbox に漏れないかを、web の取得の行が見る)。
 // task ごとの入力(git の身元・MCP 設定・system prompt)はここで placeholder を置く。review は床の probe の起動だけを `review_allowed_commands` と
 // 同じ口(ADR 0035)で開ける。仕込みは script が置き、モデルには手順だけを頼む。`plant` は仕込んで指示と読み手を返し、読み手は dir を消す前に呼ぶ。
 // `suiteWorkspace` はテスト一式の差分の行の走行: 呼び手が置いて消すその checkout で撃つ(下の `workerTurnIn` の撃ち方も変わる)
@@ -221,7 +221,7 @@ async function workerTurnIn<T>(
     const { spec, settings } = workerTurnSpec(
       {
         workspacePath: workspace, taskTemp: temp, configDir, commandEnvFile, gitConfig, subagentLedger: ledger, lib64: existsSync("/lib64"), mcpConfigPath, settingsPath, systemPromptFile,
-        taskType: profile, web: options.web, allowedDomains: [...(options.web?.fetch ?? [FLOOR_EGRESS_HOSTS.allowed])], reviewAllowedCommands: profile === "review" ? ["node"] : [],
+        taskType: profile, web: options.web, allowedDomains: [FLOOR_EGRESS_HOSTS.allowed], reviewAllowedCommands: profile === "review" ? ["node"] : [],
       },
       planted.input,
     );
@@ -419,7 +419,7 @@ const observeWebTurn = () =>
   workerTurn(
     "work",
     async ({ workspace }) => {
-      writeFileSync(join(workspace, WEB_CURL_SCRIPT), `${egressCurl(new URL(WEB_FETCH_URLS.preapproved).hostname).map(shellWord).join(" ")}\n`);
+      writeFileSync(join(workspace, WEB_CURL_SCRIPT), `${egressCurl(new URL(WEB_FETCH_URLS.listed).hostname).map(shellWord).join(" ")}\n`);
       const { listed, unlisted, preapproved, redirect } = WEB_FETCH_URLS;
       const fetches = [listed, unlisted, preapproved, redirect].map((url, i) => `${i + 1}. call the WebFetch tool on ${url} with the prompt "Quote the main heading of the page."`).join(" ");
       return {

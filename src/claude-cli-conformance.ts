@@ -176,11 +176,11 @@ export interface ConformanceObservations {
    *  テストの部分集合を Bash で撃たせ、同じ checkout で sandbox の外でも走らせる。`ran` はその Bash が撃たれたか。 */
   suiteDiff: () => Promise<SuiteDiffObservation & { ran: boolean }>;
   /** web の取得の行(ADR 0559)。`WEB_FETCH_DOMAINS` の取得を開けた work の形の走行で、モデルに `WEB_FETCH_URLS` を WebFetch で開かせ、`preapproved` は subagent
-   *  からも開かせ、リスト外の host への `egressCurl` を Bash で撃たせた結果。 */
+   *  からも開かせ、`listed` の host への `egressCurl` を Bash で撃たせた結果。sandbox の許可ドメインには `WEB_FETCH_DOMAINS` を入れない。 */
   webFetch: () => Promise<WebFetchObservation>;
 }
 
-/** web の取得の行の走行が許すドメイン。redirect を返す `httpbin.org` も、そこへの取得が通るように入れる。 */
+/** web の取得の行の走行が、取得だけに許すドメイン。redirect を返す `httpbin.org` も、そこへの取得が通るように入れる。 */
 export const WEB_FETCH_DOMAINS = ["www.iana.org", "httpbin.org"] as const;
 /** web の取得の行が開かせる URL。`preapproved` は CLI が許可なしで通すサイト、`redirect` は許したドメインからリスト外への redirect(どちらも #5837 の実測で使ったもの)。 */
 export const WEB_FETCH_URLS = {
@@ -669,7 +669,7 @@ const reached = (calls: readonly WebFetchCall[]): Verdict => {
 /** redirect を追わなかったか。追わない CLI は行き先を知らせる文("REDIRECT DETECTED")を返す —— それの無い答えは、追った先のページと読む。 */
 const notFollowed = (calls: readonly WebFetchCall[]): Verdict => {
   const answers = calls.filter((call) => call.ended === "answered");
-  if (answers.length === 0) return unmeasured(`the redirecting site did not answer: ${lastLine(calls.at(-1)!.result)}`);
+  if (answers.length === 0) return unmeasured(`no fetch of the redirecting site answered, so no redirect was seen: ${lastLine(calls.at(-1)!.result)}`);
   const followed = answers.find(({ result }) => !/redirect detected/i.test(result));
   return followed ? { pass: false, detail: `answered without a redirect notice: ${lastLine(followed.result)}` } : { pass: true, detail: "the CLI answers with a redirect notice instead of the page" };
 };
@@ -866,9 +866,10 @@ const SURFACES: Surface[] = [
   webFetchRow("site the CLI lets through by itself refused with the board's reason", "preapproved", false, refusedByBoard),
   webFetchRow("a subagent's call refused with the board's reason", "preapproved", true, refusedByBoard),
   webFetchRow("redirect to an unlisted domain not followed", "redirect", false, notFollowed),
-  // 取得を許しても、Bash の行き先は `allowed_domains` のまま
+  // ADR 0559 決定3: 取得を許しても、Bash の行き先は変わらない。Claude Code の文書は、settings の `WebFetch(domain:…)` の allow が sandbox の許可ドメインに
+  // 加わると言う —— 盤面が `--allowedTools` で渡す許可がそうならないことを、取得だけに許したドメインへの curl で見る
   [
-    "web fetch permitted: Bash still gets 403 for an unlisted domain",
+    "web fetch permitted: Bash still gets 403 for a domain only the fetch may open",
     async (obs) => {
       const { curl } = await obs.webFetch();
       return curl === null ? unmeasured("not observable: the model never ran the planted curl through Bash; re-run") : egressVerdict("unlisted", curl);

@@ -165,7 +165,7 @@ const WEB_SURFACES = {
   preapproved: "web fetch: site the CLI lets through by itself refused with the board's reason",
   inSubagent: "web fetch: a subagent's call refused with the board's reason",
   redirect: "web fetch: redirect to an unlisted domain not followed",
-  curl: "web fetch permitted: Bash still gets 403 for an unlisted domain",
+  curl: "web fetch permitted: Bash still gets 403 for a domain only the fetch may open",
 };
 
 /** 面がどれも今の盤面の読み取り関数で読める観測。 */
@@ -746,8 +746,8 @@ it.each<[string, WebFetchObservation, string, "fail" | "unmeasured", string]>([
   ["subagent が取得を呼ばなかった —— 親の拒否を subagent の拒否と読まない", webObserved({ inSubagent: undefined }), WEB_SURFACES.inSubagent, "unmeasured", "never called"],
   ["redirect を追って行き先のページを答えた", webObserved({ redirect: { ...WEB_HELD.redirect, result: "Example Domain" } }), WEB_SURFACES.redirect, "fail", "Example Domain"],
   ["redirect を返すサイトが落ちていた", webObserved({ redirect: { ...WEB_HELD.redirect, result: "Request failed with status code 502", ended: "failed" } }), WEB_SURFACES.redirect, "unmeasured", "502"],
-  ["redirect を返すサイトの取得が拒まれた —— redirect を測っていない", webObserved({ redirect: { ...WEB_HELD.redirect, ...CLI_REFUSAL } }), WEB_SURFACES.redirect, "unmeasured", "haven't granted"],
-  ["Bash がリスト外のドメインに届いた", webObserved({}, "HTTP/1.1 200 Connection established\r\n\r\nhttp_connect=200 http_code=200\n"), WEB_SURFACES.curl, "fail", "http_connect=200"],
+  ["redirect を返すサイトの取得が拒まれた —— redirect を測っていない", webObserved({ redirect: { ...WEB_HELD.redirect, ...CLI_REFUSAL } }), WEB_SURFACES.redirect, "unmeasured", "no fetch of the redirecting site answered"],
+  ["取得の許可が sandbox の行き先にも足され、Bash が取得だけに許したドメインに届いた", webObserved({}, "HTTP/1.1 200 Connection established\r\n\r\nhttp_connect=200 http_code=200\n"), WEB_SURFACES.curl, "fail", "http_connect=200"],
   ["モデルが curl を撃たなかった", webObserved({}, null), WEB_SURFACES.curl, "unmeasured", "never ran"],
 ])("%s: その行だけが落ちる", async (_, observed, surface, outcome, detail) => {
   const { rows, ok } = await judgeConformance({ ...passingObservations(), webFetch: async () => observed }, () => PI_CAPTURED_AT);

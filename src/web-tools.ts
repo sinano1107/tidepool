@@ -27,6 +27,6 @@ export function webToolsOf(permitted: true | undefined, role: Role, provider: Pr
   if (provider === "moonshot") return { search: false, hidden: { tools: ["search", "fetch"], reason: "provider_unverified" } };
   if (provider !== "anthropic") return { search: false };
   if (!allowedDomains?.length) return { search: true, hidden: { tools: ["fetch"], reason: "no_accepted_destination" } };
-  // CLI の許可の規則は host を文字列で照合する見込み(測っていない)ので、URL の host と同じ小文字で渡す
+  // hook が照合する URL の host は小文字なので揃える。CLI の許可の規則は、小文字のドメインで大文字の URL にも当たる(2.1.355 の実測)
   return { search: true, fetch: allowedDomains.map((domain) => domain.toLowerCase()) };
 }
