@@ -343,7 +343,7 @@ export const MCP_SERVER_NAME = WORKER_MCP_SERVER;
  *     人間 —— registry PR か人間面の確認ダイアログ ——(ADR 0061。agent の
  *     skill allowlist と同じ線)。
  *  3. **web の道具 —— 規則(`webToolsOf`)が開いた session だけ**。面に出しただけでは
- *     承認待ちで拒まれる(ADR 0559)。WebFetch は取得できるドメインごとに開ける(ADR 0559 決定3)。行き先の外を先に拒むのは hook(`webFetchDomainDeny`)で、ここは
+ *     承認待ちで拒まれる(ADR 0559)。WebFetch は取得できるドメインごとに、任意のサイトなら絞らずに開ける(ADR 0559 決定3)。行き先の外を先に拒むのは hook(`webFetchDomainDeny`)で、ここは
  *     hook が動かない時の歯止め —— ただし CLI が許可なしで通すサイト(`docs.python.org` など、#5837 の実測)は、ここでは止まらない。ドメインの文法
  *     (`assertValidAllowedDomains`)はカンマも括弧も持たないので、`,` での連結は崩れない。
  *
@@ -361,9 +361,10 @@ export function spawnAllowedTools(
   web: WebTools,
   proxiedServers: readonly string[] = [],
 ): string[] {
+  const fetches = web.fetch === "any" ? ["WebFetch"] : (web.fetch ?? []).map((domain) => `WebFetch(domain:${domain})`);
   // 1つ目は task type に依らない — 綴られるのは一度だけで、それが「MCP は両
   // プロファイルに乗る」という決定そのものである。
-  const allowed = [...[MCP_SERVER_NAME, ...proxiedServers].map((server) => `mcp__${server}`), ...(web.search ? ["WebSearch"] : []), ...(web.fetch ?? []).map((domain) => `WebFetch(domain:${domain})`)];
+  const allowed = [...[MCP_SERVER_NAME, ...proxiedServers].map((server) => `mcp__${server}`), ...(web.search ? ["WebSearch"] : []), ...fetches];
   if (!opensReviewCommandAllowlist(taskType)) return allowed;
   return [...allowed, ...reviewAllowedCommands.map((prefix) => `Bash(${prefix}*)`)];
 }
@@ -716,7 +717,7 @@ export function workerSpawnEnv(
 }
 
 /** What one Claude worker launch is built from: the sandbox profile's inputs, plus the per-task facts the argv and env name. */
-export type ClaudeWorkerLaunchInput = Omit<WorkerSessionSettingsInput, "readPaths" | "gitConfigDir" | "fetchDomains"> & {
+export type ClaudeWorkerLaunchInput = Omit<WorkerSessionSettingsInput, "readPaths" | "gitConfigDir" | "fetchScope"> & {
   routing: Pick<ProviderRouting, "provider" | "model" | "effort" | "moonshotApiKey">;
   /** ADR 0521 決定1: `prepareClaudeCommandHome` の path */
   commandEnvFile: string;
@@ -749,7 +750,7 @@ export function claudeWorkerLaunch(input: ClaudeWorkerLaunchInput): { settings: 
     // itself is a code constant (src/sandbox.ts), never registry data.
     settings: buildSandboxSettings({
       ...sandbox,
-      fetchDomains: web.fetch,
+      fetchScope: web.fetch,
       gitConfigDir,
       readPaths: [
         ...placeReadPaths,

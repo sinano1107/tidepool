@@ -7,6 +7,7 @@ import { stampTaskRecord } from "../src/workspace.js";
 import {
   type UpdateWorkspaceInput,
   updateWorkspace,
+  WorkspaceConfirmationRequiredError,
 } from "../src/workspace-create.js";
 import { FakeGitHubClient } from "./fakes.js";
 import { api, bootTidepool, git, makeWorkspace, shimGit, type Tidepool } from "./harness.js";
@@ -119,6 +120,30 @@ it("PATCH は accepted_third_party_servers を confirm ごと updateWorkspace �
   expect(res.status).toBe(200);
   expect(calls).toEqual([
     { name: "lagoon", accepted_third_party_servers: ["context7"], confirm: true },
+  ]);
+});
+
+it("PATCH は任意のサイトの取得の拒否を 409 と理由コードで返し、confirm 付きの値と外す値はそのまま updateWorkspace へ渡す(ADR 0559 決定3)", async () => {
+  const calls: UpdateWorkspaceInput[] = [];
+  t = await bootTidepool({
+    workspaceAdmin: {
+      update: async (input) => {
+        if (input.web_fetch_any_site && !input.confirm) throw new WorkspaceConfirmationRequiredError(input.name, ["web_fetch_any_site_set"]);
+        calls.push(input);
+      },
+    },
+  });
+  const patch = (body: object) => api(t.baseUrl, "PATCH", "/api/workspaces/lagoon", body);
+
+  const refused = await patch({ web_fetch_any_site: true });
+  expect(refused.status).toBe(409);
+  expect(refused.json).toMatchObject({ confirm_required: true, dangerous_values: ["web_fetch_any_site_set"] });
+
+  expect((await patch({ web_fetch_any_site: true, confirm: true })).status).toBe(200);
+  expect((await patch({ web_fetch_any_site: false })).status).toBe(200);
+  expect(calls).toEqual([
+    { name: "lagoon", web_fetch_any_site: true, confirm: true },
+    { name: "lagoon", web_fetch_any_site: false },
   ]);
 });
 

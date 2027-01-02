@@ -175,7 +175,7 @@ WebUI themselves. This implies:
 - Registry changes you make (agents, profiles, workspaces) are committed to
   main as human-authored changes. Authority profile and workspace edits that
   carry a dangerous value (unattended merge, a wildcard, unprotecting, a
-  non-empty allowlist, setting a workspace's head repo) are rejected here outright — confirm and save those in
+  non-empty allowlist, letting workers fetch any site, setting a workspace's head repo) are rejected here outright — confirm and save those in
   the WebUI's settings screen instead.
 - Reading the decision log here does NOT mark it as read by the human. An
   entry becomes read only when the WebUI shows it to them. If the human relies
@@ -500,6 +500,14 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         // door has no `confirm`, so the domain gate always rejects it.
         review_allowed_commands: z.array(z.string()).optional(),
         allowed_domains: z.array(z.string()).optional(),
+        // ADR 0559 決定3: true is a dangerous value and this door has no confirm (ADR 0088), so only `false` gets through
+        web_fetch_any_site: z
+          .boolean()
+          .optional()
+          .describe(
+            "Whether Claude workers that may use the web can fetch a page on any site in this workspace, beyond its allowed domains. false turns it off; " +
+              "true is refused here, because it needs a human's confirmation.",
+          ),
         // ADR 0327 決定3: non-empty is a dangerous value and this door has no confirm (ADR 0088), so only `[]` gets through
         accepted_third_party_servers: z
           .array(z.string())
