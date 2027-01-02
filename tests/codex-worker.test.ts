@@ -2333,19 +2333,17 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(boardText(f.process.calls[0]!.args)).not.toContain("Commands that are not read-only are deny-by-default.");
   });
 
-  it("Rules of the road と network egress の行が届き、行は workspace の allowed_domains に従う(ADR 0157 決定1 / ADR 0072 決定4)", async () => {
+  it("Rules of the road が届き、workspace の allowed_domains が worker に渡る文に届く —— 通信先の文そのものは tests/board-prose.test.ts(ADR 0157 決定1 / ADR 0072 決定4)", async () => {
     const open = await fixture();
     await open.start(task(open.db, "codex-network-open"));
     const opened = boardText(open.process.calls[0]!.args);
     expect(opened).toContain("## Rules of the road");
     expect(opened).toContain("Before any call that ends this session, commit your work");
-    expect(opened).toContain("This session may reach only: api.github.com. Do not retry downloads from any other domain.");
+    expect(opened).toContain("api.github.com");
 
     const closed = await fixture(undefined, "");
     await closed.start(task(closed.db, "codex-network-closed"));
-    expect(boardText(closed.process.calls[0]!.args)).toContain(
-      "This session cannot fetch from any external domain. Do not retry external downloads.",
-    );
+    expect(boardText(closed.process.calls[0]!.args)).not.toContain("api.github.com");
   });
 
   it("authority guidance が空文字なら `## Authority` 見出しごと省き、空でなければ置く(issue #488 / ADR 0157 決定1)", async () => {

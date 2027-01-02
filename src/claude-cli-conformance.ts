@@ -77,7 +77,7 @@ type WorkerTurnInputs = Pick<
 > & { taskType: WorkerProfile; reviewAllowedCommands?: string[] };
 
 /** 適合試験の worker の形の走行(ADR 0519 決定1): settings・tools・フラグ・env は worker の起動と同じ `claudeWorkerLaunch` から、
- *  既定の task(閉じる skill・subagent の deny・解錠の写しなし)として組む。測るための差分は2つだけ ——
+ *  既定の task(閉じる skill・subagent の deny・解錠の写し・web の道具なし)として組む。測るための差分は2つだけ ——
  *  安い model(haiku / low)と turn の上限。`settings` は呼び手が `settingsPath` に書く。 */
 export function workerTurnSpec(
   { taskType, reviewAllowedCommands = [], ...places }: WorkerTurnInputs,
@@ -91,6 +91,7 @@ export function workerTurnSpec(
     subagentDeny: [],
     reviewAllowedCommands,
     disableSlashCommands: false,
+    web: { search: false },
     instructionFiles: { declared: [] },
   });
   return {

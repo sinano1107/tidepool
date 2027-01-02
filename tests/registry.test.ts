@@ -203,15 +203,18 @@ describe("loadRegistry", () => {
     expect(() => assertValidAgentDefinition("verb", registry.agents.verb!)).toThrow('agent verb: unknown GitHub operation "gh_issue_list" in github_operations');
   });
 
-  // ADR 0556 決定6: 既定は使えない
-  it("board_sandbox は真のときだけ許可になり、無い・偽の定義も門を通り、真偽でない値は読み込みが拒む", async () => {
+  // ADR 0556 決定6 / ADR 0559 決定1: 既定は使えない
+  it.each([
+    ["board_sandbox", "boardSandbox"],
+    ["web_tools", "webTools"],
+  ] as const)("%s は真のときだけ許可になり、無い・偽の定義も門を通り、真偽でない値は読み込みが拒む", async (field, key) => {
     const agent = (line: string) => `---\nversion: 1\nauthority: standard\nprovider: anthropic\nskills: []\ndescription: d\n${line}---\np\n`;
-    const dir = await makeRegistry({ "agents/open.md": agent("board_sandbox: true\n"), "agents/closed.md": agent("board_sandbox: false\n"), "agents/silent.md": agent("") });
+    const dir = await makeRegistry({ "agents/open.md": agent(`${field}: true\n`), "agents/closed.md": agent(`${field}: false\n`), "agents/silent.md": agent("") });
     const { agents } = loadRegistry(dir, "purely-local");
-    expect([agents.open, agents.closed, agents.silent].map((definition) => definition!.boardSandbox)).toEqual([true, undefined, undefined]);
+    expect([agents.open, agents.closed, agents.silent].map((definition) => definition![key])).toEqual([true, undefined, undefined]);
     for (const name of ["open", "closed", "silent"]) expect(() => assertValidAgentDefinition(name, agents[name]!)).not.toThrow();
-    const wrong = await makeRegistry({ "agents/wrong.md": agent('board_sandbox: "yes"\n') });
-    expect(() => loadRegistry(wrong, "purely-local")).toThrow(/board_sandbox/);
+    const wrong = await makeRegistry({ "agents/wrong.md": agent(`${field}: "yes"\n`) });
+    expect(() => loadRegistry(wrong, "purely-local")).toThrow(field);
   });
 
   // ADR 0327 決定3・4: 定義は registry の資源で、分類の既定は最も強い値(fail-closed)

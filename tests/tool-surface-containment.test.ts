@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -23,9 +23,9 @@ import { api, bootClaudeOn, bootTidepool, claudeSpawnOf, commitWork, GIT_FIXTURE
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-/** 宣言どおりの work セッションの面(16本 — ADR 0039 の測定の17本から `TaskOutput` を
- *  除いたもの、#1269)。ここでも実装を import せず独立した literal で書く。 */
-const WORK_SURFACE = [
+/** ホストの probe が撃つ固定の面(16本 — ADR 0039 の測定の17本から `TaskOutput` を除いたもの、#1269)。agent の許可に依らず web の道具を
+ *  2つとも含む(#5871)。ここでも実装を import せず独立した literal で書く。 */
+const PROBE_SURFACE = [
   "Bash",
   "Read",
   "Write",
@@ -43,6 +43,9 @@ const WORK_SURFACE = [
   "TaskUpdate",
   "TaskStop",
 ];
+
+/** web の道具を許可していない agent の work session の面(ADR 0559)。上と同じく独立した literal。 */
+const WORK_SURFACE = ["Bash", "Read", "Write", "Edit", "NotebookEdit", "Glob", "Grep", "Skill", "Task", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "TaskStop"];
 
 /** probe の init 行の skill の欄(ADR 0501 決定2 の回答時の検査し直し): `off` を当てない対照の skill だけが載る形。 */
 const { open: OPEN, closed: CLOSED } = TOOL_SURFACE_PROBE_SKILLS;
@@ -89,7 +92,7 @@ const harnessCheck = (check: () => Promise<ContainmentCapability>) => async (har
 it("ping が観測した面が宣言どおりなら成立する", async () => {
   expect(
     await probeToolSurfaceCapability(async () => ({
-      tools: WORK_SURFACE,
+      tools: PROBE_SURFACE,
       mcpServers: [],
       autoMemoryPath: null, ...PROBE_SKILLS,
     })),
@@ -97,7 +100,7 @@ it("ping が観測した面が宣言どおりなら成立する", async () => {
   // init の `tools` 配列の順序は CLI の内部順であって盤面の綴り順ではない(集合の一致)
   expect(
     await probeToolSurfaceCapability(async () => ({
-      tools: [...WORK_SURFACE].reverse(),
+      tools: [...PROBE_SURFACE].reverse(),
       mcpServers: [],
       autoMemoryPath: null, ...PROBE_SKILLS,
     })),
@@ -109,7 +112,7 @@ it("`mcp__` で始まるエントリは比較対象から外す — MCP の落�
   // 「盤面の MCP が落ちている」が封じ込め能力の不成立に化ける。それは別の障害で
   // あり別の扱いを受けるべきである(ADR 0039 決定3)。
   const result = await probeToolSurfaceCapability(async () => ({
-    tools: [...WORK_SURFACE, "mcp__tidepool__get_current_task"],
+    tools: [...PROBE_SURFACE, "mcp__tidepool__get_current_task"],
     mcpServers: [],
     autoMemoryPath: null, ...PROBE_SKILLS,
   }));
@@ -126,7 +129,7 @@ it("読める init 報告が無ければ観測不能 — 「測れなかった�
 it.each([
   ["引退した版", { retired: true } as const],
   ["食い違い", { tools: ["Read"], mcpServers: [], autoMemoryPath: null, ...PROBE_SKILLS }],
-  ["skill の欄が読めない報告", { tools: WORK_SURFACE, mcpServers: [], autoMemoryPath: null, skills: null, slashCommands: null }],
+  ["skill の欄が読めない報告", { tools: PROBE_SURFACE, mcpServers: [], autoMemoryPath: null, skills: null, slashCommands: null }],
 ])("init 報告があれば、%sは観測不能ではなく不成立(ADR 0537 決定2)", async (_, observed) => {
   expect(await probeToolSurfaceCapability(async () => observed)).toEqual({ available: false, reason: expect.any(String) });
 });
@@ -170,7 +173,7 @@ it.each([
 it("ping が allowlist 外のツールを観測したら不成立 — 具体名が残る", async () => {
   // `TaskOutput` は 2.1.241 の形の init 行(宣言から外した名前がまだ面に有る — #1269)
   const result = await probeToolSurfaceCapability(async () => ({
-    tools: [...WORK_SURFACE, "CronCreate", "TaskOutput"],
+    tools: [...PROBE_SURFACE, "CronCreate", "TaskOutput"],
     mcpServers: [],
     autoMemoryPath: null, ...PROBE_SKILLS,
   }));
@@ -180,7 +183,7 @@ it("ping が allowlist 外のツールを観測したら不成立 — 具体名�
 
 it("観測 ⊂ 期待も不成立 — 黙って不活性化した名前を挙げる(測定8)", async () => {
   const result = await probeToolSurfaceCapability(async () => ({
-    tools: WORK_SURFACE.filter((tool) => tool !== "Glob" && tool !== "TaskStop"),
+    tools: PROBE_SURFACE.filter((tool) => tool !== "Glob" && tool !== "TaskStop"),
     mcpServers: [],
     autoMemoryPath: null, ...PROBE_SKILLS,
   }));
@@ -192,7 +195,7 @@ it("過不足が同時に起きたら両方を挙げる(綴りの取り違えの
   // `Glob` を `Globb` と書けば、期待側に `Globb` が現れ観測側から `Glob` が消える
   // ——「1本足して1本落ちた」ではなく綴りミス1つである、と読める文が要る。
   const result = await probeToolSurfaceCapability(async () => ({
-    tools: [...WORK_SURFACE.filter((tool) => tool !== "Grep"), "Bogus"],
+    tools: [...PROBE_SURFACE.filter((tool) => tool !== "Grep"), "Bogus"],
     mcpServers: [],
     autoMemoryPath: null, ...PROBE_SKILLS,
   }));
@@ -214,7 +217,7 @@ it("宣言していない MCP サーバが面にあれば不成立 — そのサ
   // `--strict-mcp-config` の2つだけなので、それ以外の名前が面にあることは
   // 「このホストの CLI が盤面の宣言を honor しなくなった」である。
   const result = await probeToolSurfaceCapability(async () => ({
-    tools: WORK_SURFACE,
+    tools: PROBE_SURFACE,
     mcpServers: ["tidepool", "computer-use"],
     autoMemoryPath: null, ...PROBE_SKILLS,
   }));
@@ -223,7 +226,7 @@ it("宣言していない MCP サーバが面にあれば不成立 — そのサ
 
 it("盤面が宣言した `tidepool` だけなら成立 — 実セッションの形", async () => {
   const result = await probeToolSurfaceCapability(async () => ({
-    tools: WORK_SURFACE,
+    tools: PROBE_SURFACE,
     mcpServers: ["tidepool"],
     autoMemoryPath: null, ...PROBE_SKILLS,
   }));
@@ -234,7 +237,7 @@ it("検査は毎回 ping を撃ち直す(memoize しない)— 解除の検証�
   let calls = 0;
   const enumerate = async () => {
     calls += 1;
-    return { tools: WORK_SURFACE, mcpServers: [], autoMemoryPath: null, ...PROBE_SKILLS };
+    return { tools: PROBE_SURFACE, mcpServers: [], autoMemoryPath: null, ...PROBE_SKILLS };
   };
   await probeToolSurfaceCapability(enumerate);
   await probeToolSurfaceCapability(enumerate);
@@ -253,7 +256,7 @@ async function probeWithInit(init: Record<string, unknown>) {
   const result = probeToolSurfaceCapability(enumerateToolsThrough(boardCall));
   await vi.waitFor(() => expect(spawn.calls).toHaveLength(1));
   spawn.processes[0]!.stdout.write(
-    `${JSON.stringify({ type: "system", subtype: "init", tools: WORK_SURFACE, mcp_servers: [], skills: PROBE_SKILLS.skills, slash_commands: PROBE_SKILLS.slashCommands, ...init })}\n`,
+    `${JSON.stringify({ type: "system", subtype: "init", tools: PROBE_SURFACE, mcp_servers: [], skills: PROBE_SKILLS.skills, slash_commands: PROBE_SKILLS.slashCommands, ...init })}\n`,
   );
   const { args, cwd } = spawn.calls[0]!;
   const planted = [OPEN, CLOSED].filter((name) => existsSync(join(cwd, ".claude", "skills", name, "SKILL.md")));
@@ -462,6 +465,39 @@ it.each([
   }
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
+// ADR 0559: session の道具の一覧・許可・説明文・記録・init 行の照合が、1つの規則のこの session の出力を読んでいるかの対応づけだけを言う。
+// 規則の表は tests/web-tools.test.ts
+const webGrantMd = (line: string) => `---\nversion: 1.0.0\nauthority: standard\nprovider: anthropic\nskills:\n  - "*"\ndescription: d\n${line}---\np\n`;
+
+it.each([
+  ["許可のある", "web_tools: true\n", [...WORK_SURFACE, "WebSearch"], ["mcp__tidepool", "WebSearch"], true, WORK_SURFACE, "the allowlist named WebSearch"],
+  ["許可の無い", "", WORK_SURFACE, ["mcp__tidepool"], false, [...WORK_SURFACE, "WebSearch"], "it offered WebSearch"],
+] as const)("%s agent の session は規則どおりの道具と説明文で起き、伏せた記録は無く、init 行がそれと違えば封じ込めの不成立になる", async (_, grant, tools, allowed, told, reported, observed) => {
+  const ws = await makeWorkspace("web-grant");
+  const booted = await bootClaudeOn(ws, { registryFiles: { "agents/deckhand.md": webGrantMd(grant) } });
+  t = booted.t;
+  const task = queueWork(t, "looks something up", ws.name);
+  await t.clock.advance(HOUR);
+  const { args } = await vi.waitFor(() => {
+    const call = claudeSpawnOf(booted.proc, task.id);
+    expect(call).toBeDefined();
+    return call!;
+  });
+  const names = (flag: string) => args[args.indexOf(flag) + 1]!.split(",").sort();
+  expect(names("--tools")).toEqual([...tools].sort());
+  expect(names("--allowedTools")).toEqual([...allowed].sort());
+  expect(readFileSync(args[args.indexOf("--append-system-prompt-file") + 1]!, "utf8").includes("the web search tool")).toBe(told);
+  const events = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json as Array<{ kind: string; payload: object }>;
+  expect(events.find((event) => event.kind === "worker_spawned")!.payload).not.toHaveProperty("web_tools_hidden");
+
+  const init = (surface: readonly string[]) =>
+    `${JSON.stringify({ type: "system", subtype: "init", tools: surface, mcp_servers: [{ name: "tidepool", status: "connected" }], skills: [], slash_commands: [] })}\n`;
+  booted.proc.processes.at(-1)!.stdout.write(init(reported));
+  const question = await openQuestion(t);
+  expect(question.question_quarantine_kind).toBe("containment");
+  expect(question.purpose).toContain(observed);
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
 it("fs 半分が不成立ならツール面の ping は撃たない — 安い順に引く", async () => {
   // 実 CLI を1本起こす検査なので、手前の半分で答えが出ているなら撃たない。
   const ok = scriptedProbe({ available: true });
@@ -485,14 +521,14 @@ it("fs 半分が不成立ならツール面の ping は撃たない — 安い�
 const PINNED = CLAUDE_CLI_VERSION;
 
 it("版が固定の版と違えば、ツール面の probe を撃たずに不成立", async () => {
-  const enumerate = vi.fn(async () => ({ tools: WORK_SURFACE, mcpServers: [], autoMemoryPath: null, ...PROBE_SKILLS }));
+  const enumerate = vi.fn(async () => ({ tools: PROBE_SURFACE, mcpServers: [], autoMemoryPath: null, ...PROBE_SKILLS }));
   const result = await probeClaudeHarnessCapability(async () => "2.1.290 (Claude Code)", enumerate);
   expect(enumerate).not.toHaveBeenCalled();
   expect(result.available).toBe(false);
 });
 
 it("版が固定の版と一致すれば、ツール面の probe を撃ち、その答えがそのまま返る", async () => {
-  const enumerate = vi.fn(async () => ({ tools: [...WORK_SURFACE, "CronCreate"], mcpServers: [], autoMemoryPath: null, ...PROBE_SKILLS }));
+  const enumerate = vi.fn(async () => ({ tools: [...PROBE_SURFACE, "CronCreate"], mcpServers: [], autoMemoryPath: null, ...PROBE_SKILLS }));
   const result = await probeClaudeHarnessCapability(async () => `${PINNED} (Claude Code)`, enumerate);
   expect(enumerate).toHaveBeenCalledTimes(1);
   expect(result.available === false && result.reason).toContain("CronCreate");
