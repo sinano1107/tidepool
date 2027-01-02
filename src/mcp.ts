@@ -912,7 +912,7 @@ function itemsToAnswerReply(deps: McpDeps, task: Task, verb: TaskLogVerb, input:
       "This was the first call: nothing is recorded, any arguments you passed were not used, and the session goes on. Read your notes back and look for mistakes and gaps. " +
       `Then call ${verb} again, or another verb that ends the session, with the task log. ` +
       (answerable.length === 0 ? "" : `${verb === "complete_task" ? "Answer every item." : "Answer the items you can; only complete_task refuses a log that leaves one without an answer."} ${howToAnswer(deps, task, verb, answerable)} `) +
-      (given ? "redecompose can hand the findings in findings_given_to_the_repair on to the new repair task: answer each that still needs repair with a record in finding_answers that names its item, with handling repair, why it still needs repair and its repair_instruction. None of them has to be answered now. " : "") +
+      (given && reviewLogRules(deps.db, task, verb)?.repairVerb ? "redecompose can hand the findings in findings_given_to_the_repair on to the new repair task: answer each that still needs repair with a record in finding_answers that names its item, with handling repair, why it still needs repair and its repair_instruction. None of them has to be answered now. " : "") +
       "Do not write the same thing in two records of this log; what is only in the result or in a commit message still has to be written here.",
   });
 }

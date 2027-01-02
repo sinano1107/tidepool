@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import type { Cause } from "./cause.js";
 import { HOOK_LEDGER_TOOLS, type StreamShape } from "./codex-stream-reader.js";
 import type { Db } from "./db.js";
-import { currentAttributions, decidedAt, type EventPayload, type EventRow, getEvent, isWorkerEvent, listEvents, sessionOf, sessionWindow } from "./events.js";
+import { currentAttributions, decidedAt, type EventPayload, type EventRow, getEvent, isWorkerEvent, listEvents, recordDatedByNotes, sessionOf, sessionWindow } from "./events.js";
 import { rootPrOutcome } from "./landing.js";
 import { MEMORY_META_REVIEW_VERBS, MEMORY_REPAIR_VERBS, WORKER_MEMORY_VERBS } from "./meta-review.js";
 import { parseStreamLine, readInitField, readInitVersion } from "./stream-json.js";
@@ -122,13 +122,13 @@ export interface SkillCall {
 }
 
 /** 構造マーカーは `compaction` と `commit` の2つだけ(ADR 0083 追記 2 決定5 / ADR 0514 決定1)。subagent の lifecycle は
- *  行動行の `subagent` フラグで既に表現されるので重ねない。`decision` は構造ではなく判断のマーカーで、作業記録の決定と指摘にも付く。`note` は
- *  メモ(`note_written`)で、作業記録の決定と指摘の位置はここから決まる(ADR 0551 帰結)。`memory` は記憶の pull
+ *  行動行の `subagent` フラグで既に表現されるので重ねない。`decision` は構造ではなく判断のマーカーで、作業記録の決定・指摘・指摘への答えにも付く。`note` は
+ *  メモ(`note_written`)で、作業記録の決定・指摘・指摘への答えの位置はここから決まる(ADR 0551 帰結)。`memory` は記憶の pull
  *  (`memory_pulled`)、`memory_write` は記憶の書き込みの記録(`memory_written`、ADR 0252 決定5)で、decision と同じ event id の
  *  完全一致で結ぶ(spec #586 D)。 */
 export type MarkerKind = "decision" | "compaction" | "commit" | "memory" | "memory_write" | "note";
 
-/** transcript に結べなかったマーカーが持つ欠測理由(作業記録の決定と指摘では、指すメモのもの)。「空 = 何も
+/** transcript に結べなかったマーカーが持つ欠測理由(作業記録の決定・指摘・指摘への答えでは、指すメモのもの)。「空 = 何も
  *  しなかった」と区別するために理由コードで明示する(ADR 0083 追記 2)。
  *  ヒューリスティック結合は作らないので、結合は完全一致の1種類しかない。 */
 export type MarkerMissingReason =
@@ -554,7 +554,7 @@ export function projectEpisode(input: ProjectEpisodeInput): Episode {
   const exitPayload = exited?.payload.kind === "worker_exited" ? exited.payload : null;
   const notes = boundMarkers("note", input.events, inSession, notedAt, lines.cut);
   markers.push(
-    ...boundMarkers("decision", input.events.filter((e) => !isTaskLogRecord(e)), inSession, loggedAt, lines.cut),
+    ...boundMarkers("decision", input.events.filter((e) => !recordDatedByNotes(e)), inSession, loggedAt, lines.cut),
     ...recordMarkers(input.events, inSession, notes, actions.length, lines.cut),
     ...notes,
     ...boundMarkers("memory", input.events, inSession, pulledAt, lines.cut),
@@ -584,14 +584,11 @@ export function projectEpisode(input: ProjectEpisodeInput): Episode {
   };
 }
 
-const isTaskLogRecord = ({ payload }: EventRow) =>
-  payload.kind === "finding_recorded" || payload.kind === "finding_answered" || (payload.kind === "decision_logged" && payload.decision !== undefined);
-
 /** 作業記録の決定・指摘・指摘への答えの位置(ADR 0551 帰結): 指すこの session のメモのうち一番遅いものの位置、無ければ行動列の終わり(session 全体が「前」)。
  *  記録は session を終える呼び出しがまとめて書くので、その呼び出しの位置は決めた時点を言わない。時点の規則は `decidedAt` の1つ。 */
 function recordMarkers(events: EventRow[], inSession: (e: EventRow) => boolean, notes: readonly EpisodeMarker[], end: number, cut: boolean | undefined): EpisodeMarker[] {
   return events
-    .filter((e) => isTaskLogRecord(e) && isWorkerEvent(e) && inSession(e))
+    .filter((e) => recordDatedByNotes(e) && isWorkerEvent(e) && inSession(e))
     .map((e) => {
       const at = notes.find((note) => note.eventId === decidedAt(e, events, inSession));
       // 切れた記録では、行動列の終わりは session の終わりでない

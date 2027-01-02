@@ -144,16 +144,11 @@ var TidepoolRules = (() => {
           ...has("caution", "caution", entry.caution)
         };
       case "finding":
-        return {
-          ...entry,
-          ...has("finding", "finding", entry.finding),
-          ...has("reason", "handled", entry.reason),
-          ...has("where", "where", entry.where),
-          ...has("repair_instruction", "repair_instruction", entry.repair_instruction)
-        };
       case "finding_answer":
         return {
           ...entry,
+          // 答えた指摘の文は元の指摘のもので、作り直さない(ADR 0557 決定5)
+          ...entry.kind === "finding" && has("finding", "finding", entry.finding),
           ...has("reason", "handled", entry.reason),
           ...has("where", "where", entry.where),
           ...has("repair_instruction", "repair_instruction", entry.repair_instruction)

@@ -238,7 +238,7 @@ it("修理の答える項目は、7つの問いの後に、渡された指摘だ
   expect(completionDeclarationOf({ db }, repair).items.slice(0, 7)).toEqual(ITEMS_TO_ANSWER);
 });
 
-const GO_ON = "answer it with a record in finding_answers";
+const GO_ON = "answer it with a record in finding_answers that names it in item";
 
 it.each<[string, (eof: string, tabs: string) => object, (eof: string, tabs: string) => string[]]>([
   ["1件に1つずつの答え", (eof, tabs) => ({ finding_answers: [{ item: eof, handling: "fixed", reason: "r" }, { item: tabs, handling: "tracked", where: "#12" }] }), () => []],
@@ -254,6 +254,18 @@ it.each<[string, (eof: string, tabs: string) => object, (eof: string, tabs: stri
     `- findings[0].answers: ${eof} is a finding you were given; ${GO_ON}`,
     `- completion.answers: ${eof} is a finding you were given; ${GO_ON}`,
     `- nothing_to_report: ${tabs} is a finding you were given; ${GO_ON}`,
+  ]],
+  ["「指摘への答え」で、項目を answers に書いた答え", (eof, tabs) => ({ finding_answers: [{ item: tabs, handling: "fixed", reason: "r" }, { answers: [eof], handling: "fixed", reason: "r" }] }), (eof) => [
+    "- finding_answers[1].item: Invalid input: expected string, received undefined",
+    '- finding_answers[1]: Unrecognized key: "answers"',
+    `- finding_answers[1].answers: ${eof} is a finding you were given; ${GO_ON}`,
+    "- these findings have no answer; answer each with a record in finding_answers:",
+    `  - ${eof}: What did you do about this finding you were given to repair: the last line is lost`,
+  ]],
+  ["知らない項目の名前 —— answers に書ける名前に、渡された指摘は入らない", (eof, tabs) => ({
+    facts: [{ fact: "f", answers: ["tides"] }], finding_answers: [eof, tabs].map((item) => ({ item, handling: "fixed", reason: "r" })),
+  }), () => [
+    `- facts[0].answers: "tides" is not an item that answers and nothing_to_report take; they take ${SEVEN.join(", ")}, and a finding you were given is answered in finding_answers`,
   ]],
   ["同じ指摘への2つの答えと、渡されていない指摘・指摘でない項目への答え", (eof, tabs) => ({
     finding_answers: [{ item: eof, handling: "fixed", reason: "r" }, { item: tabs, handling: "fixed", reason: "r" }, { item: eof, handling: "left", reason: "r" }, { item: "finding_1", handling: "left", reason: "r" }, { item: "choices", handling: "left", reason: "r" }],
@@ -347,6 +359,9 @@ it.each<[string, (db: Db, repair: Task) => void, string]>([
   expect(ending(db, review, "decompose", { finding_answers: [{ item: tabs, handling: "fixed", reason: "r" }] })).toEqual([
     "- finding_answers or findings: at least one record with handling repair is required, because the board writes the repair task from those records",
   ]);
+  expect(ending(db, review, "escalate", { facts: [{ fact: "f", answers: ["verification"] }] })).toEqual([
+    '- facts[0].answers: "verification" is not an item that answers and nothing_to_report take; a finding you were given is answered in finding_answers',
+  ]);
   // 直す分は答えだけでも、新しい指摘だけでもよく、完了でなければ漏れは拒まれない
   expect(ending(db, review, "decompose", { finding_answers: [again] })).toEqual([]);
   expect(ending(db, review, "decompose", { findings: [{ ...TABS, finding: "the repair dropped spaces" }] })).toEqual([]);
@@ -376,18 +391,6 @@ it("見届けの「直す」の答えと新しい指摘から2回目の修理が
   expect(completionDeclarationOf({ db }, second).items.slice(7).map(({ item, question }) => [item, question])).toEqual(asked("What did you do about this finding you were given to repair"));
   completeRepair(db, second);
   expect(reviewItems(db, review)).toEqual(asked(GIVEN));
-});
-
-it("直す分が答えだけの見届けも修理を立てられ、渡し直した答えへの答えにも、最初の指摘の文が添う", () => {
-  const { db, review } = reviewed();
-  completeRepair(db, fileRepair(db, review, [TABS]));
-  const second = fileRepair(db, review, { finding_answers: [{ item: itemOf(db, review, TABS.finding), ...AGAIN }] });
-  const { completion } = REVIEW_COMPLETION;
-  const items = completionDeclarationOf({ db }, second).items;
-  completeTask(db, getTask(db, second.id)!, { completion, nothing_to_report: SEVEN, finding_answers: [{ item: items.at(-1)!.item, handling: "fixed", reason: "kept both" }] }, "reef-crab", NOW, "worker", items);
-
-  const first = Number(itemOf(db, review, TABS.finding).replace("finding_", ""));
-  expect(taskLogRows(db, second.id)[0]).toEqual({ id: expect.any(Number), answered_finding: { id: first, finding: TABS.finding }, handling: "fixed", reason: "kept both" });
 });
 
 it("2回に達した見届けは、どの verb でも「直す」を選べず、拒否文が、人間の答えで立てられるようになることを言う(ADR 0551 決定6)", () => {

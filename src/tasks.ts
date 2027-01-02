@@ -30,8 +30,8 @@ import type { MergeDial, RegistryCandidates, RosterAgent } from "./registry.js";
 import { RegistryUnreadableError } from "./registry-unreadable-error.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
-import { CONSTRAINTS_ITEM, type CompletionRecord, checkEndingLog, checkTaskLog, type DecisionRecord, displayOrder, type EndingLog, type FactRecord, type FindingAnswer, type FindingRecord, findingItemName, ITEMS_TO_ANSWER, type ItemToAnswer, NEEDS_REPAIR_ITEM, objectionItemName, type ReviewLogRules, type TaskLog, type TaskLogContext, type TaskLogInput, type TaskLogVerb, unknownItem } from "./task-log.js";
-import { findingAnswer, type LogRow, logRow, rowText, sessionNoteRows, taskLogRows, withoutNotes } from "./task-log-rows.js";
+import { type AnswerWithFinding, CONSTRAINTS_ITEM, type CompletionRecord, checkEndingLog, checkTaskLog, type DecisionRecord, displayOrder, type EndingLog, type FactRecord, type FindingRecord, findingItemName, ITEMS_TO_ANSWER, type ItemToAnswer, NEEDS_REPAIR_ITEM, objectionItemName, type ReviewLogRules, type TaskLog, type TaskLogContext, type TaskLogInput, type TaskLogVerb, unknownItem } from "./task-log.js";
+import { type LogRow, logRow, rowText, sessionNoteRows, taskLogRows, withoutNotes } from "./task-log-rows.js";
 import { isSettled, type TaskStatus, unsettledSql } from "./task-status.js";
 import { assertKnownTier, liveTierId, PRIORITIES, type Priority, proposalTierNames, type Tier, type TierId, tierNames } from "./tier.js";
 import {
@@ -4047,7 +4047,7 @@ const findingItems = (db: Db, repair: Task, question: string): ItemToAnswer[] =>
 /** 修理の task の答える項目のうち、渡されたものの1件ずつ(ADR 0551 決定4 / ADR 0552 決定8): レビューの指摘と、人間の異議。異議は、同じ記録へのものも1件が1項目。
  *  記憶と routing の修理は作業記録を書かないので持たない。 */
 export const givenItems = (db: Db, task: Task): ItemToAnswer[] => [
-  // 人間が担当するレビューは、渡した指摘を問われない
+  // 人間に割り当てたレビューが渡した指摘を問うかは未決で(issue #5706)、今は問わない
   ...(task.type === "review" ? [] : findingsToAnswer(db, task)),
   ...(task.type === "work" ? latestEventOfTask(db, task.id, "task_registered")?.payload.opened_on_event_ids ?? [] : []).map((id): ItemToAnswer => {
     const { entry_id, comment } = getEvent(db, id)!.payload as Extract<EventPayload, { kind: "objection_raised" }>;
@@ -6986,7 +6986,7 @@ type TaskLogEntry = { id: number; child_id?: string } & (
   | Omit<FactRecord, "name">
   | DecisionRecord
   | FindingRecord
-  | FindingAnswer
+  | AnswerWithFinding
   | (Omit<CompletionRecord, "conclusion"> & { completion: string; not_accepted?: true; instruction_files_reverted_by_board?: InstructionFilesReverted })
   | { commits: string | null }
 );
@@ -7024,13 +7024,10 @@ function taskLogEntries(db: Db, task: Task, commitSubjects: CommitSubjects | und
         const { kind: _kind, name: _name, ...fact } = payload;
         return [{ id, ...fact }];
       }
-      case "finding_recorded": {
-        const { kind: _kind, repair_instruction, ...finding } = payload;
-        return [{ id, ...finding, ...(repair_instruction !== undefined && !filed.has(id) && { repair_instruction }) }];
-      }
+      case "finding_recorded":
       case "finding_answered": {
-        const { repair_instruction, ...answer } = findingAnswer(db, payload);
-        return [{ id, ...answer, ...(repair_instruction !== undefined && !filed.has(id) && { repair_instruction }) }];
+        const { repair_instruction, ...row } = logRow(db, { id, payload }) as { id: number } & (FindingRecord | AnswerWithFinding);
+        return [{ ...row, ...(repair_instruction !== undefined && !filed.has(id) && { repair_instruction }) }];
       }
       case "decision_logged":
         return payload.decision ? [{ id, ...payload.decision }] : [];

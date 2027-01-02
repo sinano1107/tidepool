@@ -18,7 +18,7 @@ import type { QuietHoursConfig } from "./quiet-hours.js";
 import type { RefusedWork } from "./refused-entries.js";
 import type { RoutingJudgmentItem, RoutingObject } from "./routing-review.js";
 import type { WithheldSkill } from "./skill-frontmatter.js";
-import type { CompletionRecord, DecisionRecord, FactRecord, FindingAnswerRecord, FindingRecord, TaskLogVerb } from "./task-log.js";
+import type { AnswerWithFinding, CompletionRecord, DecisionRecord, FactRecord, FindingAnswerRecord, FindingRecord, TaskLogVerb } from "./task-log.js";
 import type { TaskStatus } from "./task-status.js";
 import type { MemoryProposal, ProposalAmendment, TaskType } from "./tasks.js";
 import type { ProviderUsageObservation } from "./throttle.js";
@@ -1269,12 +1269,15 @@ export type TaskLogEntry = Omit<DecisionLogEntry, "payload"> & {
 export const taskLogEntries = (events: readonly EventRow[]): TaskLogEntry[] =>
   events.filter((e): e is TaskLogEntry => isObjectableEntry(e) || e.kind === "fact_recorded");
 
+/** 決めた時点を、指すメモが言う記録(ADR 0551 帰結): 作業記録の決定・指摘・指摘への答え。ほかの行は undefined。 */
+export const recordDatedByNotes = ({ payload }: Pick<EventRow, "payload">): DecisionRecord | FindingRecord | FindingAnswerRecord | undefined =>
+  payload.kind === "finding_recorded" || payload.kind === "finding_answered" ? payload : payload.kind === "decision_logged" ? payload.decision : undefined;
+
 /** `anchor` を決めた時点 —— session が読んだ記憶と skill は、これより前のものを数える(ADR 0551 帰結)。作業記録は session の終わりにまとめて
  *  書かれるので、決定・指摘・指摘への答えは、指すメモのうち一番遅いもので決まり、無ければ session 全体。ほかの行と停止はその event 自身。`inSession` の外の
  *  (前の session の)メモは、この session の中の時点を言わないので数えない。 */
 export function decidedAt(anchor: Pick<EventRow, "id" | "payload">, events: readonly EventRow[], inSession: (e: EventRow) => boolean): number {
-  const { payload } = anchor;
-  const record = payload.kind === "finding_recorded" || payload.kind === "finding_answered" ? payload : payload.kind === "decision_logged" ? payload.decision : undefined;
+  const record = recordDatedByNotes(anchor);
   if (!record) return anchor.id;
   const notes = events.filter((e) => e.kind === "note_written" && record.notes?.includes(e.id) && inSession(e)).map((e) => e.id);
   return notes.length > 0 ? Math.max(...notes) : Number.POSITIVE_INFINITY;
@@ -1508,12 +1511,13 @@ export function withCheckoutLocationsHidden<T extends { task_id: string | null; 
 
 /** 人間の面が返す task の event(`withCheckoutLocationsHidden`)。指摘への答えには、最初の指摘の id と文を添える(ADR 0557 決定3)—— 別の task が書いた文なので、
  *  在り処はその task のものも伏せる。 */
-export const listEventsForHumans = (db: Db, taskId: string): EventRow[] =>
-  withCheckoutLocationsHidden(db, listEvents(db, taskId).map((event) => {
+export const listEventsForHumans = (db: Db, taskId: string): Array<EventRow | AnsweredEventRow> =>
+  withCheckoutLocationsHidden(db, listEvents(db, taskId).map((event): EventRow | AnsweredEventRow => {
     if (event.payload.kind !== "finding_answered") return event;
-    const [{ id, payload }] = withCheckoutLocationsHidden(db, [firstFinding(db, event.payload.answered)]) as [EventRowOf<"finding_recorded">];
-    return { ...event, payload: { ...event.payload, answered_finding: { id, finding: payload.finding } } };
+    const { id, task_id, payload: { finding } } = firstFinding(db, event.payload.answered);
+    return { ...event, payload: { ...event.payload, answered_finding: { id, finding: hideCheckoutLocationsIn(db, [task_id!], finding) } } };
   }));
+type AnsweredEventRow = EventRowOf<"finding_answered"> & { payload: Pick<AnswerWithFinding, "answered_finding"> };
 
 /** spawn の後に書かれうる、process を1つも持たなかった pickup の決着(ADR 0118 決定1 の never-ran)。`pickup_stopped` は
  *  spawn より前にしか書かれないので入らない。決着の kind の対応表はこれ1つ(ADR 0316 決定4)。 */

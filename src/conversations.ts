@@ -9,7 +9,7 @@ import { type EventKind, type EventOrigin, type EventRow, type EventRowOf, getEv
 import { type Omissions, undeclaredFields } from "./human-reads.js";
 import { settledByObservation, stillToLand } from "./landing.js";
 import { episodeActionCount, episodeActionsAndNotes, projectionPending } from "./precedent.js";
-import { type CompletionRecord, type DecisionRecord, type FactRecord, type FindingAnswer, type FindingRecord, objectionItemName } from "./task-log.js";
+import { type AnswerWithFinding, type CompletionRecord, type DecisionRecord, type FactRecord, type FindingRecord, objectionItemName } from "./task-log.js";
 import { logRow, sessionNoteRows } from "./task-log-rows.js";
 import { isSettled } from "./task-status.js";
 import { type CommitSubjects, carriesOwnWork, getTask, isLandingQuestion, latestPosedProbe, prTitleOf, type QuestionItem, revertedAfter, type SessionCutBy, sessionCutShort, type Task } from "./tasks.js";
@@ -32,7 +32,7 @@ type ObjectableContent = Omit<EntryAnnotations, "objections"> & { objections: Ar
   (
     | ({ kind: "decision" } & DecisionRecord)
     | ({ kind: "finding" } & FindingRecord)
-    | ({ kind: "finding_answer" } & FindingAnswer)
+    | ({ kind: "finding_answer" } & AnswerWithFinding)
     | ({ kind: "completion" } & CompletionMarks & (CompletionRecord | { line: string }))
     | { kind: "line" | "premise_breach"; line: string }
     | { kind: "memory_write"; line: string; created: number[]; invalidated: number[] }

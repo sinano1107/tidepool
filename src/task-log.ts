@@ -43,31 +43,33 @@ export const logTextSchema = requiredTextSchema.superRefine((value, ctx) => {
   if (size > TEXT_LIMIT) ctx.addIssue({ code: "custom", message: `${size} characters; at most ${TEXT_LIMIT} fit. Split it into records or shorten it.` });
 });
 const text = logTextSchema;
-const links = {
-  answers: z.array(z.string()).optional().describe("The items this record answers, by the names the first call returned. One record may answer several."),
-  notes: z.array(z.int()).optional().describe("The event ids of the notes this record comes from, as note returned them."),
-};
+const notes = z.array(z.int()).optional().describe("The event ids of the notes this record comes from, as note returned them.");
+/** `given` は、その task に渡された指摘があるか —— あれば、`answers` はその項目を受け取らない(ADR 0557 決定2)。 */
+const links = (given: boolean) => ({
+  answers: z.array(z.string()).optional().describe(
+    `The items this record answers, by the names the first call returned${given ? ", except an item about a finding, which only finding_answers takes" : ""}. One record may answer several.`,
+  ),
+  notes,
+});
 
+const where = text.optional().describe("The place that keeps it: a file in the repository, an issue number, a URL. Required for tracked.");
 /** 指摘の、扱いによらない欄。 */
-const findingFields = {
-  finding: text.describe("The problem, and where it is."),
-  where: text.optional().describe("The place that keeps it: a file in the repository, an issue number, a URL. Required for tracked."),
-  ...links,
-};
+const findingFields = (given: boolean) => ({ finding: text.describe("The problem, and where it is."), where, ...links(given) });
 
 const workHandling = z.enum(["fixed", "tracked", "left", "not_a_problem"]).describe(
   "What you did with it. fixed: you fixed it in this session. tracked: you left it, and wrote it down in a place where it will be found again. " +
     "left: it is real and you left it as it is. not_a_problem: you looked into it and it is not a problem.",
 );
-const FINDINGS_DESCRIPTION = "Problems you found, one problem per record.";
+const findingsDescription = (given: boolean) =>
+  `Problems you found, one problem per record.${given ? " A finding you were given is not one of them: it is answered in finding_answers." : ""}`;
 
 /** 作業記録の入力(ADR 0551 決定1)。`completion` は必須だが、引数の無い1回目を schema が拒んで見えないように省けると言い、欠けは検査が名指す。 */
-const workLogShape = {
+const workLogShape = (given: boolean) => ({
   facts: z
     .array(z.strictObject({
       name: z.string().optional().describe("A short name you choose, such as f1, so that a decision can point at this fact."),
       fact: text.describe("The fact."),
-      ...links,
+      ...links(given),
     }))
     .optional()
     .describe("What you found out, one fact per record: what a decision rests on, or what a later reader needs."),
@@ -79,18 +81,18 @@ const workLogShape = {
       rejected: z.array(z.strictObject({ option: text.describe("The option."), why: text.describe("Why you turned it down.") })).optional().describe("The options you turned down, if any."),
       caution: text.optional().describe("What a reader must watch out for because of this decision, if anything. Say here when it departs from what the task or a rule of the workspace says."),
       amends: z.int().optional().describe("The event id of the earlier decision this one changes, if it changes one."),
-      ...links,
+      ...links(given),
     }))
     .optional()
     .describe("What you decided, one decision per record."),
   findings: z
     .array(z.strictObject({
-      ...findingFields,
+      ...findingFields(given),
       handling: workHandling,
       reason: text.optional().describe("Why it is handled that way. Required unless it is tracked."),
     }))
     .optional()
-    .describe(FINDINGS_DESCRIPTION),
+    .describe(findingsDescription(given)),
   completion: z
     .strictObject({
       conclusion: text.describe("The result against the completion criteria, in one sentence."),
@@ -98,12 +100,12 @@ const workLogShape = {
         .array(z.strictObject({ check: text.describe("What you checked, how, and what came out."), confidence: z.enum(["high", "medium", "low"]).describe("How sure you are of this check.") }))
         .describe("What you checked, one check per entry."),
       not_done: z.array(text).describe("What you did not check, and what the task asked for that is not met, one per entry. Empty if there is nothing."),
-      ...links,
+      ...links(given),
     })
     .optional()
     .describe("The result of the task. Required to complete."),
   nothing_to_report: z.array(z.string()).optional().describe("Items you have nothing to report for, by name."),
-};
+});
 
 /** レビューの作業記録に、段階と呼んだ verb が許すもの(spec #5662「答える項目」「分解と修理」)。 */
 export interface ReviewLogRules {
@@ -143,17 +145,17 @@ function reviewHandling({ stage, repair }: ReviewLogRules) {
   };
 }
 
-function reviewFindings(review: ReviewLogRules) {
+function reviewFindings(review: ReviewLogRules, given: boolean) {
   const { handling, ...instruction } = reviewHandling(review);
   return z
     .array(z.strictObject({
-      ...findingFields,
+      ...findingFields(given),
       handling,
       reason: text.optional().describe(`Why it is handled that way. Required unless it is ${instruction.repair_instruction ? "repair or " : ""}tracked.`),
       ...instruction,
     }))
     .optional()
-    .describe(FINDINGS_DESCRIPTION);
+    .describe(findingsDescription(given));
 }
 
 /** 渡された指摘への答え(ADR 0557 決定1・2)。指摘の文の欄は無い —— 読み手には盤面が添える。 */
@@ -164,23 +166,21 @@ function findingAnswers(review?: ReviewLogRules) {
       item: z.string().describe("The item of the finding you answer, by the name the first call returned."),
       handling,
       reason: text.optional().describe(`Why it is handled that way${instruction.repair_instruction ? "; for repair, why it still needs repair" : ""}. Required unless it is tracked.`),
-      where: findingFields.where,
+      where,
       ...instruction,
-      notes: links.notes,
+      notes,
     }))
     .optional()
     .describe("Your answers to the findings you were given, one record for each finding you answer. The board shows the finding's text with the answer, so do not write it again.");
 }
 
-const answersFindings = (items: readonly ItemToAnswer[]) => items.some(({ finding }) => finding !== undefined);
-
 /** 作業記録の入力の欄。`review` はレビューの task のときだけ。「指摘への答え」の欄は、`items` に渡された指摘があるときだけ。 */
 export function taskLogShape(review?: ReviewLogRules, items: readonly ItemToAnswer[] = []): z.ZodRawShape {
-  const findings = review ? reviewFindings(review) : workLogShape.findings;
+  const given = items.some(({ finding }) => finding !== undefined);
   return {
-    ...workLogShape,
-    findings: answersFindings(items) ? findings.describe(`${FINDINGS_DESCRIPTION} A finding you were given is not one of them: it is answered in finding_answers.`) : findings,
-    ...(answersFindings(items) && { finding_answers: findingAnswers(review) }),
+    ...workLogShape(given),
+    ...(review && { findings: reviewFindings(review, given) }),
+    ...(given && { finding_answers: findingAnswers(review) }),
     ...(review?.stage === "first" && { [NEEDS_REPAIR_ITEM.item]: z.enum(NEEDS_REPAIR_ITEM.values).optional().describe(`${NEEDS_REPAIR_ITEM.question} Required to complete.`) }),
   };
 }
@@ -195,7 +195,7 @@ export function endingLogShape(review?: ReviewLogRules, items: readonly ItemToAn
 export const TASK_LOG_VERBS = ["complete_task", "decompose", "redecompose", "escalate", "declare_premise_breach", "continue_decomposition", "hand_conflict_to_human"] as const;
 export type TaskLogVerb = (typeof TASK_LOG_VERBS)[number];
 
-type WorkLog = z.output<z.ZodObject<typeof workLogShape>>;
+type WorkLog = z.output<z.ZodObject<ReturnType<typeof workLogShape>>>;
 /** 作業記録の入力。work とレビューのどちらの分も受ける型で、どれを受けるかは検査が task ごとに決める。 */
 export interface TaskLogInput extends Omit<WorkLog, "findings"> {
   findings?: FindingRecord[];
@@ -212,7 +212,7 @@ export type FindingRecord = Omit<RecordOf<"findings">, "handling"> & { handling:
 /** 渡された指摘1件への答え(ADR 0557 決定1)。`answered` は渡された記録の event の id —— 指摘か、それを次の修理へ渡し直した前の答え。最初の指摘へは `firstFinding` がたどる。 */
 export type FindingAnswerRecord = Omit<FindingRecord, "finding" | "answers"> & { answered: number };
 /** 読み手に届く、指摘への答え: 渡された記録の id の代わりに、最初の指摘の id と文を持つ(ADR 0557 決定3)。 */
-export type FindingAnswer = { answered_finding: { id: number; finding: string } } & Omit<FindingAnswerRecord, "answered">;
+export type AnswerWithFinding = { answered_finding: { id: number; finding: string } } & Omit<FindingAnswerRecord, "answered">;
 type WorkerCompletion = NonNullable<WorkLog["completion"]>;
 /** 確信度は worker だけが書く。人間には訊かないので、人間の確かめたことには無い(spec #5662「人間の完了と PR」)。 */
 export type CompletionRecord = Omit<WorkerCompletion, "checked"> & { checked: Array<{ check: string; confidence?: WorkerCompletion["checked"][number]["confidence"] }> };
@@ -243,10 +243,10 @@ export const checkEndingLog = <Shape extends z.ZodRawShape>(shape: Shape, input:
   check(z.strictObject({ ...shape, ...endingLogShape(context.review, context.items) }), input, context, false);
 
 /** 扱いを持つ記録1件: 欄の名前と中身と、指摘への答えか。 */
-type Handled = { at: string; record: Record<string, unknown>; answersFinding: boolean };
+type HandlingToCheck = { at: string; record: Record<string, unknown>; answersFinding: boolean };
 
 /** レビューの指摘・指摘への答えと、「直すものがあるか」の答えの食い違い(spec #5662「答える項目」「分解と修理」)。 */
-function reviewViolations({ stage, repair, repairVerb }: ReviewLogRules, needsRepair: unknown, handled: readonly Handled[], givenFindings: boolean, completes: boolean): string[] {
+function reviewViolations({ stage, repair, repairVerb }: ReviewLogRules, needsRepair: unknown, handled: readonly HandlingToCheck[], givenFindings: boolean, completes: boolean): string[] {
   const out: string[] = [];
   const toRepair = handled.filter(({ record }) => record.handling === "repair");
   if (typeof repair === "string") {
@@ -281,7 +281,7 @@ function check<T>(schema: z.ZodType, input: unknown, { items, answeredByActs, is
   const facts = list(raw.facts).map(object);
   const decisions = list(raw.decisions).map(object);
   const findings = list(raw.findings).map(object);
-  const handled: Handled[] = [
+  const handled: HandlingToCheck[] = [
     ...findings.map((record, i) => ({ at: `findings[${i}]`, record, answersFinding: false })),
     ...list(raw.finding_answers).map((record, i) => ({ at: `finding_answers[${i}]`, record: object(record), answersFinding: true })),
   ];
@@ -304,7 +304,13 @@ function check<T>(schema: z.ZodType, input: unknown, { items, answeredByActs, is
   const givenObjections = new Set(items.flatMap(({ item, objection }) => (objection === undefined ? [] : [item])));
   const answered = new Set<string>();
   // ADR 0557 決定1・2: 渡された指摘には「指摘への答え」でだけ、1件に1つずつ答える。渡された指摘が無ければ、欄ごと schema が拒む
-  const isGiven = (name: string) => `${name} is a finding you were given; answer it with a record in finding_answers`;
+  const isGiven = (name: string) => `${name} is a finding you were given; answer it with a record in finding_answers that names it in item`;
+  // 渡された指摘は、`answers` にも `nothing_to_report` にも書けない
+  const unknown = (name: string) => {
+    if (givenFindings.size === 0) return unknownItem(name, items);
+    const taken = items.flatMap(({ item }) => (givenFindings.has(item) ? [] : [item]));
+    return `${JSON.stringify(name)} is not an item that answers and nothing_to_report take; ${taken.length > 0 ? `they take ${taken.join(", ")}, and ` : ""}a finding you were given is answered in finding_answers`;
+  };
   const answeredAt = new Map<string, string>();
   for (const { at, record: { item }, answersFinding } of handled) {
     if (!answersFinding || givenFindings.size === 0 || typeof item !== "string") continue;
@@ -323,13 +329,13 @@ function check<T>(schema: z.ZodType, input: unknown, { items, answeredByActs, is
     for (const name of strings(list(answers))) {
       if (givenFindings.has(name)) out.push(`${at}.answers: ${isGiven(name)}`);
       else if (known.has(name)) answered.add(name);
-      else out.push(`${at}.answers: ${unknownItem(name, items)}`);
+      else out.push(`${at}.answers: ${unknown(name)}`);
     }
     for (const id of list(notes)) if (Number.isInteger(id) && !isOwnNote(id as number)) out.push(`${at}.notes: ${id} is not the event id of a note of this task`);
   }
   const nothing = strings(list(raw.nothing_to_report));
   for (const name of nothing) {
-    if (!known.has(name)) out.push(`nothing_to_report: ${unknownItem(name, items)}`);
+    if (!known.has(name)) out.push(`nothing_to_report: ${unknown(name)}`);
     else if (givenFindings.has(name)) out.push(`nothing_to_report: ${isGiven(name)}`);
     else if (givenObjections.has(name)) out.push(`nothing_to_report: ${name} is an objection; answer it with a record`);
     else if (answered.has(name)) out.push(`nothing_to_report: ${name} is also answered by a record; keep one`);

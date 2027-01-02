@@ -3,7 +3,7 @@ import { revertedSection } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { listEvents, passedCompletionId } from "./events.js";
 import type { CompletionRecord, DecisionRecord, FindingRecord } from "./task-log.js";
-import { findingAnswer } from "./task-log-rows.js";
+import { answerWithFinding } from "./task-log-rows.js";
 import type { Task } from "./tasks.js";
 
 /** 着地で開く PR の中身(ADR 0453 決定6): 根が書いた PR 本文と、報告の後に盤面が戻した指示の file の節(ADR 0466 決定9)。根が書いていなければ作業記録から組む。 */
@@ -17,8 +17,8 @@ export function renderPrTaskLog(db: Db, task: Task): string {
   const passed = passedCompletionId(db, task);
   const facts = new Map<number, string>();
   const decisions: Array<{ record: DecisionRecord; mark: string }> = [];
-  const findings: Handled[] = [];
-  const answers: Handled[] = [];
+  const findings: ShownFinding[] = [];
+  const answers: ShownFinding[] = [];
   let session: Array<{ mark: string }> = [];
   let completion: CompletionRecord | undefined;
   for (const { id, payload } of listEvents(db, task.id)) {
@@ -33,7 +33,7 @@ export function renderPrTaskLog(db: Db, task: Task): string {
       findings.push(entry);
       session.push(entry);
     } else if (payload.kind === "finding_answered") {
-      const { answered_finding, ...answer } = findingAnswer(db, payload);
+      const { answered_finding, ...answer } = answerWithFinding(db, payload);
       const entry = { record: { ...answer, finding: answered_finding.finding }, mark: "" };
       answers.push(entry);
       session.push(entry);
@@ -55,14 +55,14 @@ export function renderPrTaskLog(db: Db, task: Task): string {
         ...rejected.map(({ option, why }) => `Rejected: ${option} (${why})`),
         caution && `Caution: ${caution}`,
       ]))),
-    list("Findings", findings.map(handledText)),
-    list("Answers to findings", answers.map(handledText)),
+    list("Findings", findings.map(findingText)),
+    list("Answers to findings", answers.map(findingText)),
   ]);
 }
 
 /** 指摘か、指摘への答え —— `finding` は、答えでは元の指摘の文(ADR 0557 決定3)。 */
-type Handled = { record: Pick<FindingRecord, "finding" | "handling" | "where" | "reason">; mark: string };
-const handledText = ({ record: { finding, handling, where, reason }, mark }: Handled) =>
+type ShownFinding = { record: Pick<FindingRecord, "finding" | "handling" | "where" | "reason">; mark: string };
+const findingText = ({ record: { finding, handling, where, reason }, mark }: ShownFinding) =>
   withDetails(finding + mark, [`Handling: ${handling.replaceAll("_", " ")}`, where && `Where: ${where}`, reason && `Reason: ${reason}`]);
 
 type Part = string | null | undefined;

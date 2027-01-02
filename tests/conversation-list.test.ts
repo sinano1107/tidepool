@@ -226,14 +226,12 @@ it("並ぶのは中身が1件はある会話だけで、最後の記録の時刻
 
 const unreadIds = (db: Db, task: Task) => readConversation({ db }, task.id)!.entries.filter((entry) => entry.unread).map(({ id }) => id);
 
-it("未読に数えるのは、worker の決定・指摘・指摘への答え・完了と、盤面の告知を含む異議を打てる1行の行。人間が書いたもの、判明、質問と回答、着地の結果・途中で終わったことを言う盤面の行、受験者の行は数えない", () => {
+it("未読に数えるのは、worker の決定・指摘・完了と、盤面の告知を含む異議を打てる1行の行。人間が書いたもの、判明、質問と回答、着地の結果・途中で終わったことを言う盤面の行、受験者の行は数えない", () => {
   const db = openDb(":memory:");
   const root = work(db, "chart the shoals");
-  const found = says(db, root, { kind: "finding_recorded", finding: "f", handling: "tracked", where: "docs" });
   const counted = [
-    found,
     says(db, root, decision("d")),
-    says(db, root, { kind: "finding_answered", answered: found, handling: "left", reason: "r" }),
+    says(db, root, { kind: "finding_recorded", finding: "f", handling: "tracked", where: "docs" }),
     says(db, root, { kind: "completion_reported", completion_report: "r" }),
     says(db, root, { kind: "memory_written", line: "wrote", created: [1], invalidated: [] }),
     says(db, root, { kind: "premise_breached", line: "false", based_on_decision: 1 }),
@@ -249,7 +247,7 @@ it("未読に数えるのは、worker の決定・指摘・指摘への答え・
   says(db, root, { kind: "worker_exited", ...QUIET_EXIT, model_swaps: [], refusals: [], usage: null, output_closed: true, worker_spawned_event_id: spawned }, "deckhand", "board");
 
   expect(unreadIds(db, root)).toEqual(counted);
-  expect(listed(db)[0]!.unread).toEqual({ entries: 7, decisions: 1, findings: 1 });
+  expect(listed(db)[0]!.unread).toEqual({ entries: 6, decisions: 1, findings: 1 });
 
   const examinee = interviewExaminee(db, AT);
   const interview = () => listed(db).find(({ type }) => type === "interview")!.unread;

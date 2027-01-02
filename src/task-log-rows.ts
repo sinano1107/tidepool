@@ -1,10 +1,10 @@
 import type { Db } from "./db.js";
 import { type EventPayload, type EventRow, firstFinding, listEvents, passedCompletionId, type TaskLogEntry, taskLogEntries } from "./events.js";
-import type { CompletionRecord, DecisionRecord, FactRecord, FindingAnswer, FindingRecord } from "./task-log.js";
+import type { AnswerWithFinding, CompletionRecord, DecisionRecord, FactRecord, FindingRecord } from "./task-log.js";
 import type { TaskStatus } from "./task-status.js";
 
 /** The one copy of an answer to a finding for its readers, with the first finding it goes back to (ADR 0557 決定3). */
-export function findingAnswer(db: Db, { kind: _, answered, ...answer }: Extract<EventPayload, { kind: "finding_answered" }>): FindingAnswer {
+export function answerWithFinding(db: Db, { kind: _, answered, ...answer }: Extract<EventPayload, { kind: "finding_answered" }>): AnswerWithFinding {
   const { id, payload } = firstFinding(db, answered);
   return { answered_finding: { id, finding: payload.finding }, ...answer };
 }
@@ -12,7 +12,7 @@ export function findingAnswer(db: Db, { kind: _, answered, ...answer }: Extract<
 /** A record of the task log as its readers get it, named by its event id (ADR 0551 決定1), or a decision-log row that is still one line: the
  *  memory writes, the premise breaches and the rows of the kinds of task that write no task log (決定9). What a worker had nothing
  *  to report for is not in it, because it means the worker did not write (決定4). */
-export type LogRow = { id: number } & (Omit<FactRecord, "name"> | DecisionRecord | FindingRecord | FindingAnswer | (CompletionRecord & { not_accepted?: true }) | { line: string });
+export type LogRow = { id: number } & (Omit<FactRecord, "name"> | DecisionRecord | FindingRecord | AnswerWithFinding | (CompletionRecord & { not_accepted?: true }) | { line: string });
 
 /** The one copy of a log entry for its readers (ADR 0322 追記). */
 export function logRow(db: Db, { id, payload }: Pick<TaskLogEntry, "id" | "payload">): LogRow {
@@ -27,7 +27,7 @@ export function logRow(db: Db, { id, payload }: Pick<TaskLogEntry, "id" | "paylo
       return { id, ...finding };
     }
     case "finding_answered":
-      return { id, ...findingAnswer(db, payload) };
+      return { id, ...answerWithFinding(db, payload) };
     case "completion_reported":
       return payload.completion ? { id, ...payload.completion } : { id, line: `completion report: ${payload.completion_report ?? "(no outcome recorded)"}` };
     case "decision_logged":

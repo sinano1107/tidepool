@@ -6,7 +6,7 @@ import { listEvents, passedCompletionId, type RefWriteReason } from "./events.js
 import { boardGit, GitToolError, isAncestor, requiredRef } from "./git.js";
 import { citedCommitObject } from "./github-auth.js";
 import { exactProtectedBranchRef } from "./pickup-predicates.js";
-import { findingAnswer } from "./task-log-rows.js";
+import { answerWithFinding } from "./task-log-rows.js";
 import { type BoardTask, getTask, presentTask, type Task } from "./tasks.js";
 import { resolverValuesOf, type WorkspaceConfig } from "./workspace.js";
 
@@ -79,7 +79,7 @@ function taskLogRecords(db: Db, task: Task): LogRecord[] {
         return [{ id, ...forReader(finding) }];
       }
       case "finding_answered":
-        return [{ id, ...forReader(findingAnswer(db, payload)) }];
+        return [{ id, ...forReader(answerWithFinding(db, payload)) }];
       case "completion_reported":
         if (!payload.completion) return [];
         return [{ id, ...forReader(payload.completion), accepted: id === passed, ...(id === passed && revertedFiles(task)) }];
