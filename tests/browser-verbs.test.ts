@@ -1,6 +1,6 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { BoardSandboxError, BoardSandboxes, type BoardSandboxSession } from "../src/board-sandbox.js";
-import { answerBrowserVerb, type BrowserVerbInput } from "../src/browser-verbs.js";
+import { type ActArgs, answerBrowserVerb, type BrowserVerbInput } from "../src/browser-verbs.js";
 import { DomainError } from "../src/domain-error.js";
 import { responseBytes } from "../src/response-budget.js";
 import { FAKE_PNG, FakeBoardSandboxes, FakeClock, FakeContainerRuntime, type FakePage, fakeContainers } from "./fakes.js";
@@ -19,9 +19,15 @@ function browsers() {
   containers.open("1", "worker_session");
   const session: BoardSandboxSession = { id: 1, taskId: "task-1", floor: () => ({ taskType: "review", readPaths: [], allowedDomains: ALLOWED }) };
   const call = (input: BrowserVerbInput) => answerBrowserVerb(sandboxes, clock, session, input);
-  const open = (url: string, browser?: string) => call({ verb: "browser_open", args: { url, browser } });
+  const open = (url: string, browser?: string, display: { width?: number; height?: number; phone?: boolean } = {}) => call({ verb: "browser_open", args: { url, browser, ...display } });
   const read = async (args: Extract<BrowserVerbInput, { verb: "browser_read" }>["args"] = {}) => (await call({ verb: "browser_read", args })).body as { browser: string; page: string; next?: string; remaining?: number };
-  return { port, clock, web: port.web, box: () => port.made.at(-1)!, call, open, read, screenshot: (browser?: string) => call({ verb: "browser_screenshot", args: { browser } }) };
+  const box = () => port.made.at(-1)!;
+  const act = async (args: ActArgs) => (await call({ verb: "browser_act", args })).body as { browser: string; page: string; dialog?: string };
+  /** engine が受けた、`command` で始まるコマンド。 */
+  const sent = (command: string) => box().ran.flatMap(({ argv }) => (argv[4] === command ? [argv.slice(5)] : []));
+  /** 盤面の指の script が受けた動き。 */
+  const fingers = () => box().ran.flatMap(({ argv }) => (argv[1] === "-e" ? [JSON.parse(argv[3]!)] : []));
+  return { port, clock, web: port.web, box, call, open, read, act, sent, fingers, screenshot: (browser?: string) => call({ verb: "browser_screenshot", args: { browser } }) };
 }
 
 /** 印の中の、ページから来た文。印の形が違えば落ちる。 */
@@ -278,8 +284,8 @@ it("ブラウザだけが落ちて起こし直されていたら、空のペー�
   await expect(read()).rejects.toThrow("the browser shows no page");
 });
 
-it("ダイアログが開いたページは、読みも screenshot もその文を印の中で返して拒み、次の browser_open は閉じてから開く", async () => {
-  const { web, box, open, read, screenshot } = browsers();
+it("ダイアログが開いたページは、読みも screenshot もほかの操作もその文を印の中で返して拒み、次の browser_open は閉じてから開く", async () => {
+  const { web, box, open, read, act, screenshot } = browsers();
   web.set(APP, { elements: "after" });
   await open(APP);
   box().dialog = { type: "confirm", message: "本当に消しますか" };
@@ -287,6 +293,7 @@ it("ダイアログが開いたページは、読みも screenshot もその文�
   expect(refused.message).toContain("the page has opened a confirm dialog");
   expect(inside(refused.message.slice(refused.message.indexOf("[")))).toBe("本当に消しますか");
   await expect(screenshot()).rejects.toThrow("confirm dialog");
+  await expect(act({ action: "press", ref: "e1" })).rejects.toThrow("accept_dialog or dismiss_dialog of browser_act answers it");
   await open(APP);
   expect(inside((await read()).page)).toContain("after");
 });
@@ -322,4 +329,336 @@ it("応答に載らない大きさの screenshot は、縮めずにそう言っ�
   const run = box().run.bind(box());
   box().run = async (command) => (command.argv[0] === "/bin/sh" ? { stdout: FAKE_PNG, stderr: "", exit: { code: null, signal: "SIGKILL" }, cut: "output" } : run(command));
   await expect(screenshot()).rejects.toThrow("larger than a response can carry");
+});
+
+it("押すと、押した後のページの行き先と題を返す。要素の名前は browser_read の出す綴りで、@ が付いていてもよい", async () => {
+  const { box, open, act, sent } = browsers();
+  await open(APP);
+  box().on.set("click", () => void box().shown.set("b1", { url: `${APP}done`, title: "済み", documents: [] }));
+  expect(inside((await act({ action: "press", ref: "e12" })).page)).toBe(`URL: ${APP}done\nTitle: 済み`);
+  await act({ action: "press", ref: "@e3" });
+  expect(sent("click")).toEqual([["@e12"], ["@e3"]]);
+});
+
+// engine の flag は `-` で始まる語。`--` の後ろだけが、そのままの文として届く
+it("入力する文・選ぶもの・キーは、flag の形でも shell の形でも、1語のまま文として engine に渡る", async () => {
+  const { open, act, sent } = browsers();
+  await open(APP);
+  for (const text of ["--state=/tmp/x", "--init-script", "-p", "a b\n\"$(id)\" 'c'", ""]) {
+    await act({ action: "type", ref: "e1", text });
+    expect(sent("fill").at(-1)).toEqual(["@e1", "--", text]);
+  }
+  await act({ action: "select", ref: "e2", option: "--state /tmp/x" });
+  expect(sent("select")).toEqual([["@e2", "--", "--state /tmp/x"]]);
+  await act({ action: "key", key: "-" });
+  await act({ action: "key", key: "Control+Shift+ArrowLeft" });
+  expect(sent("press")).toEqual([["--", "-"], ["--", "Control+Shift+ArrowLeft"]]);
+});
+
+it.each<[string, ActArgs, string]>([
+  ["CSS の選択子の要素", { action: "press", ref: "#go" }, 'ref: an element is named as browser_read prints it, such as "e12"'],
+  ["flag の形の要素", { action: "drag", ref: "e1", to_ref: "--state=/tmp/x" }, "to_ref: an element is named"],
+  ["要素の後に続くもの", { action: "press", ref: "e1 --new-tab" }, "ref: an element is named"],
+  // engine は、知らないキーを送っても「押した」と答える
+  ["知らないキー", { action: "key", key: "--json" }, "key: "],
+  ["知らない組み合わせ", { action: "key", key: "Hyper+a" }, "key: "],
+  ["flag の形のタブ", { action: "show_tab", tab: "--label" }, "tab: "],
+  ["足りない欄", { action: "type", ref: "e1" }, "type needs text"],
+  ["その操作の取らない欄", { action: "press", ref: "e1", text: "x" }, "press does not take text"],
+])("%sは、engine に何も渡さずに拒む", async (_, args, reason) => {
+  const { box, open, act } = browsers();
+  await open(APP);
+  const before = box().ran.length;
+  const refused = await failure(act(args));
+  expect(refused.message).toContain(reason);
+  expect(refused).not.toBeInstanceOf(BoardSandboxError);
+  expect(box().ran).toHaveLength(before);
+});
+
+it("できなかった操作は、engine の言う理由を印の中で返す。文はページの文を引くことがある", async () => {
+  const { box, open, act } = browsers();
+  await open(APP);
+  const covered = "Element '@e1' is covered by <div#cover> at its click point, so the input would land on that element instead.";
+  box().on.set("click", () => ({ success: false, error: covered }));
+  const failed = await failure(act({ action: "press", ref: "e1" }));
+  expect(failed.message).toMatch(/^the browser could not do it\. \[/);
+  expect(inside(failed.message.slice(failed.message.indexOf("[")))).toBe(covered);
+});
+
+it("ページが消した要素も、無いと言う。engine はどの参照のことかを言わない", async () => {
+  const { box, open, act } = browsers();
+  await open(APP);
+  box().on.set("click", () => ({ success: false, error: "Could not locate element with role=button name=消える" }));
+  const { message } = await failure(act({ action: "press", ref: "e1" }));
+  expect(message).toBe("the element is not on the page the browser shows now. browser_read names the ones there are");
+});
+
+it.each(["Unknown ref: e7", "Ref @e7 is from a document that is no longer loaded (the page navigated or the frame was removed). Take a new snapshot and use a fresh ref."])(
+  "要素がもう無ければ、どの要素かを言い、engine の言葉(%s)は見せない",
+  async (error) => {
+    const { box, open, act } = browsers();
+    await open(APP);
+    box().on.set("drag", () => ({ success: false, error }));
+    const { message } = await failure(act({ action: "drag", ref: "e1", to_ref: "e7" }));
+    expect(message).toBe("e7 is not on the page the browser shows now. browser_read names the ones there are");
+  },
+);
+
+it("スクロールは向きと量を取り、どこも動かなければそう言う", async () => {
+  const { box, open, act, sent } = browsers();
+  await open(APP);
+  box().on.set("scroll", () => ({ success: true, data: { scrolled: true, x: 0, y: 300 } }));
+  await act({ action: "scroll", direction: "down" });
+  await act({ action: "scroll", direction: "left", pixels: 50, ref: "e4" });
+  expect(sent("scroll")).toEqual([["down", "300"], ["left", "50", "--selector", "@e4"]]);
+  box().on.set("scroll", () => ({ success: true, data: { scrolled: false, x: 0, y: 0 } }));
+  await expect(act({ action: "scroll", direction: "down" })).rejects.toThrow("nothing scrolled: it is at its end in that direction, or it does not scroll");
+});
+
+// engine は、一方を見える所へ動かした時に他方が画面から出ても、そのまま別の所からドラッグする
+it("ドラッグは、2つの要素が一緒に画面に入らなければ、始める前にそう言う", async () => {
+  const { box, open, act, sent, fingers } = browsers();
+  await open(APP);
+  await act({ action: "drag", ref: "e1", to_ref: "e2" });
+  expect(sent("drag")).toEqual([["@e1", "@e2"]]);
+  expect(fingers()).toMatchObject([["ws://127.0.0.1:9222/devtools/browser/1", "target-t1", expect.any(Array), { from: "@e1", to: "@e2", touch: false }]]);
+  box().on.set("finger", () => ({ success: true, data: { fits: false } }));
+  await expect(act({ action: "drag", ref: "e1", to_ref: "e2" })).rejects.toThrow("the two elements do not fit on the screen together");
+  expect(sent("drag")).toHaveLength(1);
+});
+
+it("ファイルは、盤面の sandbox の中から読めるものだけを渡す。見えるかは中で確かめ、盤面は触らない", async () => {
+  const { box, open, act, sent } = browsers();
+  await open(APP);
+  for (const path of ["./shots/a b.png", "./--state=x", "/etc/hostname"]) box().files.add(path);
+  for (const path of ["shots/a b.png", "--state=x", "/etc/hostname"]) await act({ action: "give_file", ref: "e7", path });
+  expect(sent("upload")).toEqual([["@e7", "./shots/a b.png"], ["@e7", "./--state=x"], ["@e7", "/etc/hostname"]]);
+
+  const refused = await failure(act({ action: "give_file", ref: "e7", path: "~/.ssh/id_ed25519" }));
+  expect(refused.message).toBe('"~/.ssh/id_ed25519" is not a file the board sandbox can read');
+  expect(refused).not.toBeInstanceOf(BoardSandboxError);
+  expect(sent("upload")).toHaveLength(3);
+});
+
+it.each(["alert", "confirm", "prompt", "beforeunload"])("操作が %s のダイアログを開けば、種類と、印の中の文を返す", async (type) => {
+  const { box, open, act } = browsers();
+  await open(APP);
+  box().on.set("click", () => void (box().dialog = { type, message: "本当に消しますか", defaultPrompt: "はい" }));
+  const answer = await act({ action: "press", ref: "e1" });
+  expect(answer.dialog).toBe(type);
+  expect(inside(answer.page)).toBe(`URL: ${APP}\nTitle: \nDialog: 本当に消しますか\nIts field holds: はい`);
+});
+
+it("ダイアログには、受けるか閉じるかで答え、prompt に入れる文は文のまま届く。開いていなければそう言う", async () => {
+  const { box, open, act, sent } = browsers();
+  await open(APP);
+  box().dialog = { type: "prompt", message: "名前は" };
+  expect(await act({ action: "accept_dialog", text: "--state=/tmp/x" })).not.toHaveProperty("dialog");
+  box().dialog = { type: "confirm", message: "よいか" };
+  await act({ action: "accept_dialog" });
+  box().dialog = { type: "confirm", message: "よいか" };
+  await act({ action: "dismiss_dialog" });
+  expect(sent("dialog").filter(([what]) => what !== "status")).toEqual([["accept", "--", "--state=/tmp/x"], ["accept"], ["dismiss"]]);
+  await expect(act({ action: "dismiss_dialog" })).rejects.toThrow("the page has no dialog open");
+});
+
+it("操作がタブを開けば、どのタブが在り、どれを見せているかも返す。別のタブを見せ、閉じられる", async () => {
+  const { box, open, act } = browsers();
+  await open(APP);
+  box().on.set("click", () => void Object.assign(box(), { tab: "t2", otherTabs: [{ tabId: "t1", title: "元", url: APP }] }));
+  expect(inside((await act({ action: "press", ref: "e1" })).page)).toBe(`URL: ${APP}\nTitle: \n\nTabs:\nt2 (shown):  ${APP}\nt1: 元 ${APP}`);
+  expect(inside((await act({ action: "show_tab", tab: "t1" })).page)).toMatch(/^URL: .*\nTitle: 元\n\nTabs:\nt1 \(shown\): 元/);
+  await act({ action: "close_tab", tab: "t2" });
+  expect(box().ran.at(-1)!.argv).not.toContain("close");
+  await expect(act({ action: "show_tab", tab: "t9" })).rejects.toThrow("there is no tab t9. list_tabs returns the tabs there are");
+});
+
+const REFUSED: FakePage & { url: string; address: string; documents: { requestId: string; url: string; error: string }[] } = {
+  url: "chrome-error://chromewebdata/", address: "https://blocked.example/y", documents: [{ requestId: "2", url: "https://blocked.example/y", error: "net::ERR_TUNNEL_CONNECTION_FAILED" }],
+};
+
+it("操作が許可リストに無いサイトへ移れば、そのサイトを名指す。そこからは、戻ることも、タブを見ることもできる", async () => {
+  const { box, open, act } = browsers();
+  await open(APP);
+  box().on.set("click", () => void box().shown.set("b1", REFUSED));
+  await expect(act({ action: "press", ref: "e1" })).rejects.toThrow("blocked.example is not in the workspace's Domain allowlist");
+  await expect(act({ action: "press", ref: "e1" })).rejects.toThrow("blocked.example is not in the workspace's Domain allowlist");
+  expect(inside((await act({ action: "list_tabs" })).page)).toBe("t1 (shown):  https://blocked.example/y");
+  box().on.set("back", () => (box().shown.set("b1", { url: APP, documents: [] }), { success: true, data: { url: APP } }));
+  expect(inside((await act({ action: "back" })).page)).toContain(APP);
+});
+
+// 新しいタブの最初の要求は、engine が見始める前に終わっていて、タブも行き先を名乗らないことがある。読み直せば、どちらも出る
+it("許可リストに無いサイトを新しいタブで開いた時も、そのサイトを名指す", async () => {
+  const { box, open, act } = browsers();
+  await open(APP);
+  box().on.set("click", () => void (Object.assign(box(), { tab: "t2", otherTabs: [{ tabId: "t1", title: "元", url: APP }] }), box().shown.set("b1", { url: REFUSED.url, documents: [] })));
+  box().on.set("reload", () => void box().shown.set("b1", REFUSED));
+  await expect(act({ action: "press", ref: "e1" })).rejects.toThrow("blocked.example is not in the workspace's Domain allowlist");
+});
+
+// 前のページが無くても、engine はブラウザの最初の空のページまで戻る
+it("戻る先が無ければ、今のページへ戻してからそう言う", async () => {
+  const { box, open, act, read } = browsers();
+  await open(APP);
+  box().on.set("back", () => (box().shown.set("b1", { url: "about:blank", documents: [] }), { success: true, data: { url: "about:blank" } }));
+  box().on.set("forward", () => void box().shown.set("b1", { url: APP, elements: "here", documents: [] }));
+  await expect(act({ action: "back" })).rejects.toThrow("this tab has no page to go back to; the page it shows has loaded again");
+  expect(inside((await read()).page)).toContain("here");
+});
+
+it("ページが開いた空のタブは、落ちたブラウザと取り違えない", async () => {
+  const { box, open, act } = browsers();
+  await open(APP);
+  box().on.set("click", () => void (Object.assign(box(), { tab: "t2", otherTabs: [{ tabId: "t1", title: "", url: APP }] }), box().shown.set("b1", { url: "about:blank", documents: [] })));
+  expect(inside((await act({ action: "press", ref: "e1" })).page)).toContain("URL: about:blank");
+});
+
+describe("待つ", () => {
+  const waiting = async () => {
+    const all = browsers();
+    await all.open(APP);
+    /** 時計を進めながら、`work` が終わるまで待つ。 */
+    const passing = async <T>(work: Promise<T>): Promise<T> => {
+      let over = false;
+      const end = () => void (over = true);
+      work.then(end, end);
+      for (; !over; await all.clock.advance(100)) await new Promise((resolve) => setImmediate(resolve));
+      return work;
+    };
+    const started = all.clock.now().getTime();
+    return { ...all, passing, page: () => all.box().shown.get("b1")!, took: () => all.clock.now().getTime() - started };
+  };
+
+  it("文が出るまで、または消えるまで待つ。文は engine に渡らない", async () => {
+    const { clock, box, act, passing, page, took } = await waiting();
+    clock.setTimeout(() => void (page().text = "a  --state=/tmp/x\n b"), 3_000);
+    await passing(act({ action: "wait", text: "a --state=/tmp/x b" }));
+    expect(took()).toBeGreaterThanOrEqual(3_000);
+    expect(took()).toBeLessThan(4_000);
+    clock.setTimeout(() => void (page().text = ""), 3_000);
+    await passing(act({ action: "wait", text_gone: "--state=/tmp/x" }));
+    expect(took()).toBeGreaterThanOrEqual(6_000);
+    expect(JSON.stringify(box().ran)).not.toContain("--state");
+  });
+
+  it("時間までに成り立たなければ、何がまだなのかを返す", async () => {
+    const { act, passing, page, took } = await waiting();
+    page().text = "読み込み中";
+    await expect(passing(act({ action: "wait", text: "済み", seconds: 5 }))).rejects.toThrow("after 5 seconds the page still does not say what text gives");
+    await expect(passing(act({ action: "wait", text_gone: "読み込み中", seconds: 5 }))).rejects.toThrow("after 5 seconds the page still says what text_gone gives");
+    expect(took()).toBeLessThan(12_000);
+  });
+
+  it("秒だけなら、その間待つ。上限は、1つの呼び出しの 120 秒に余りを残す 60 秒", async () => {
+    const { act, passing, took } = await waiting();
+    await passing(act({ action: "wait", seconds: 60 }));
+    expect(took()).toBeGreaterThanOrEqual(60_000);
+    expect(took()).toBeLessThan(61_000);
+    await expect(act({ action: "wait", seconds: 61 })).rejects.toThrow("seconds: ");
+    await expect(act({ action: "wait" })).rejects.toThrow("wait needs text, text_gone or seconds");
+  });
+
+  it("待つ間にダイアログが開けばそう言い、ページが移る途中で読めなかっただけなら待ち続ける", async () => {
+    const { clock, box, act, passing, page } = await waiting();
+    let reads = 0;
+    box().on.set("get", ([, what]) => (what === "text" && ++reads < 3 ? { success: false, error: "The document changed" } : undefined));
+    clock.setTimeout(() => void (page().text = "済み"), 2_000);
+    await passing(act({ action: "wait", text: "済み" }));
+    clock.setTimeout(() => void (box().dialog = { type: "alert", message: "切れました" }), 2_000);
+    await expect(passing(act({ action: "wait", text: "次" }))).rejects.toThrow("the page has opened an alert dialog");
+  });
+});
+
+/** engine が受けた、画面を変えるコマンドとブラウザを閉じるコマンドを、ページを開くコマンドの間に並べたもの。 */
+const displays = (box: { ran: { argv: readonly string[] }[] }) =>
+  box.ran.map(({ argv }) => argv.slice(4).join(" ").replace(/^open .*/, "open")).filter((command) => /^(set (viewport|device) .*|close|open)$/.test(command));
+
+it("画面は、省けば前に開いた時のまま。最初は 1280x720 で、大きさもスマホとしての表示も browser_open が選ぶ", async () => {
+  const { box, open } = browsers();
+  await open(APP);
+  await open(APP, undefined, { width: 800, height: 600 });
+  await open(APP);
+  await open(APP, undefined, { phone: true });
+  await open(APP);
+  expect(displays(box())).toEqual(["set viewport 1280 720", "open", "set viewport 800 600", "open", "set viewport 800 600", "open", "set device Pixel 9", "open", "set device Pixel 9", "open"]);
+});
+
+// engine は、画面の大きさだけを戻しても、スマホの名乗り(user agent)を残す
+it.each<[string, { width?: number; height?: number; phone?: boolean }, string]>([
+  ["大きさ", { width: 800, height: 600 }, "set viewport 800 600"],
+  ["phone: false", { phone: false }, "set viewport 1280 720"],
+])("スマホとしての表示から%sで戻る時は、ブラウザを起こし直す", async (_, display, size) => {
+  const { box, open } = browsers();
+  await open(APP, undefined, { phone: true });
+  const before = displays(box()).length;
+  await open(APP, undefined, display);
+  expect(displays(box()).slice(before)).toEqual(["close", size, "open"]);
+});
+
+it.each([{ phone: true, width: 800, height: 600 }, { width: 800 }, { height: 600 }])("画面の指定 %j は、何も作らずに拒む", async (display) => {
+  const { port, open } = browsers();
+  await expect(open(APP, undefined, display)).rejects.toThrow("pass width and height together, or phone: true alone");
+  expect(port.made).toEqual([]);
+});
+
+describe("スマホとしての表示では", () => {
+  const phone = async () => {
+    const all = browsers();
+    await all.open(APP, undefined, { phone: true });
+    return all;
+  };
+
+  it("押す・スクロール・ドラッグは指で、engine のマウスでは行わない", async () => {
+    const { act, fingers, sent } = await phone();
+    await act({ action: "press", ref: "e1" });
+    await act({ action: "drag", ref: "e1", to_ref: "e2" });
+    await act({ action: "scroll", direction: "down" });
+    await act({ action: "scroll", direction: "right", pixels: 50, ref: "e3" });
+    expect(fingers().map(([, , , gesture]) => gesture)).toEqual([
+      { from: "@e1", to: "@e1", touch: true },
+      { from: "@e1", to: "@e2", touch: true },
+      { by: [0, -300], touch: true },
+      { from: "@e3", by: [-50, 0], touch: true },
+    ]);
+    expect([...sent("click"), ...sent("drag"), ...sent("scroll")]).toEqual([]);
+  });
+
+  it("押せない要素は、指で触る前にそう言う", async () => {
+    const { box, act, fingers } = await phone();
+    box().on.set("is", () => ({ success: true, data: { enabled: false } }));
+    await expect(act({ action: "press", ref: "e1" })).rejects.toThrow("e1 is disabled");
+    expect(fingers()).toEqual([]);
+  });
+
+  // engine は、自分が押した時に開いたタブだけを前に出し、ページが開いたタブには画面の設定を写さない
+  it("押して開いたタブを見せ、そのタブもスマホとして表示する", async () => {
+    const { box, act } = await phone();
+    box().on.set("finger", () => void (box().otherTabs = [{ tabId: "t2", title: "新しい", url: `${APP}new` }]));
+    const before = displays(box()).length;
+    expect(inside((await act({ action: "press", ref: "e1" })).page)).toMatch(/Title: 新しい\n\nTabs:\nt2 \(shown\)/);
+    expect(displays(box()).slice(before)).toEqual(["set device Pixel 9"]);
+  });
+});
+
+it("開く途中でページがダイアログを開けば、開けなかったとは言わず、ダイアログを返す", async () => {
+  const { box, web, call } = browsers();
+  web.set(APP, { unfinished: "Timed out after 25000ms waiting for load state 'load'" });
+  await call({ verb: "browser_open", args: { url: "http://localhost:4000/" } });
+  box().on.set("open", () => void (box().dialog = { type: "confirm", message: "始めますか" }));
+  const answer = (await call({ verb: "browser_open", args: { url: APP } })).body as { page: string; dialog?: string };
+  expect(answer.dialog).toBe("confirm");
+  expect(inside(answer.page)).toContain("Dialog: 始めますか");
+});
+
+it("今のページが離れてよいかを尋ねても、browser_open は離れて次のページを開く", async () => {
+  const { box, open, sent } = browsers();
+  await open("http://localhost:4000/");
+  box().on.set("open", () => {
+    if (sent("dialog").some(([answer]) => answer === "accept")) return undefined;
+    box().dialog = { type: "beforeunload", message: "" };
+    return { success: false, error: "Timed out after 25000ms waiting for the page to start navigating" };
+  });
+  box().on.set("dialog", ([, answer]) => void (answer === "accept" && box().shown.set("b1", { url: APP, title: "次", documents: [] })));
+  expect(inside(((await open(APP)).body as { page: string }).page)).toBe(`URL: ${APP}\nTitle: 次`);
 });

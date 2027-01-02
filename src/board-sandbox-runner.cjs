@@ -2,7 +2,10 @@
 // sandbox cannot read the board's checkout, so this text is handed to `node -e`. It takes one JSON request a line on stdin and answers each with
 // one JSON line on stdout, after the lines that carry a command's output. The board treats the answers as untrusted: a program in here can write to this stdout too.
 const { spawn } = require("node:child_process");
+const http = require("node:http");
+const { connect } = require("node:net");
 const { createInterface } = require("node:readline");
+const { pipeline } = require("node:stream");
 
 /** How many characters of a program's output are kept, counted from its end, and how long its processes may take to end after SIGTERM. */
 const [keptOutput, stopGraceMs] = process.argv.slice(1).map(Number);
@@ -30,6 +33,32 @@ function signalGroup({ child }, signal) {
     if (err.code === "ESRCH") return false;
     throw err;
   }
+}
+
+/** The proxy variables for the board's own commands: the sandbox's proxy behind a relay that adds its password. With a password to answer,
+ *  agent-browser 0.45.1 loses the whole browser when a page opens a tab without an opener (every target="_blank" link) — docs/board-sandbox-version-bump.md. */
+const withoutPassword = {};
+async function relayProxy() {
+  const given = process.env.HTTP_PROXY && new URL(process.env.HTTP_PROXY);
+  if (!given) return;
+  const { hostname: host, port } = given;
+  const auth = `Basic ${Buffer.from(`${decodeURIComponent(given.username)}:${decodeURIComponent(given.password)}`).toString("base64")}`;
+  const relay = http.createServer((req, res) => {
+    const asked = http.request({ host, port, method: req.method, path: req.url, headers: { ...req.headers, "proxy-authorization": auth } }, (answer) => {
+      res.writeHead(answer.statusCode, answer.headers);
+      pipeline(answer, res, () => {});
+    });
+    asked.on("error", () => res.destroy());
+    pipeline(req, asked, () => {});
+  });
+  relay.on("connect", (req, socket, head) => {
+    const tunnel = connect(port, host);
+    tunnel.write(`CONNECT ${req.url} HTTP/1.1\r\nHost: ${req.url}\r\nProxy-Authorization: ${auth}\r\n\r\n`);
+    tunnel.write(head);
+    pipeline(socket, tunnel, socket, () => {});
+  });
+  await new Promise((resolve) => relay.listen(0, "127.0.0.1", resolve));
+  for (const name of ["http_proxy", "https_proxy", "all_proxy"]) withoutPassword[name] = withoutPassword[name.toUpperCase()] = `http://127.0.0.1:${relay.address().port}`;
 }
 
 const requests = {
@@ -65,7 +94,7 @@ const requests = {
   /** Runs one command to its end and sends its stdout in parts as it comes. No shell: each word of argv reaches the command as it is. */
   run: ({ argv: [file, ...args], env, limitMs, maxOutput }, sendPart) =>
     new Promise((resolve, reject) => {
-      const child = spawn(file, args, { env: { ...process.env, ...env }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(file, args, { env: { ...process.env, ...withoutPassword, ...env }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
       let [cut, size, stderr] = [undefined, 0, ""];
       const end = (reached) => {
         cut ??= reached;
@@ -102,4 +131,4 @@ createInterface({ input: process.stdin })
     }
   })
   .on("close", () => process.exit());
-say({ ready: true });
+relayProxy().then(() => say({ ready: true }));

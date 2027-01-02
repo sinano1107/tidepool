@@ -14,7 +14,7 @@ import { removeSessionDir, taskTempPrefix } from "./session-close.js";
 import type { Task } from "./tasks.js";
 
 const PROGRAM_VERBS = ["program_start", "program_output", "program_stop"] as const;
-const BROWSER_VERBS = ["browser_open", "browser_read", "browser_screenshot"] as const;
+const BROWSER_VERBS = ["browser_open", "browser_read", "browser_act", "browser_screenshot"] as const;
 export type ProgramVerb = (typeof PROGRAM_VERBS)[number];
 export type BrowserVerb = (typeof BROWSER_VERBS)[number];
 export type BoardSandboxVerb = ProgramVerb | BrowserVerb;
@@ -147,6 +147,8 @@ export interface Browser {
   run(command: BoardSandboxCommand): Promise<CommandResult>;
   /** 最後の読み。続きはここから返す —— ページは読む間に変わる。 */
   reading?: { id: number; text: string };
+  /** 今の画面: スマホとしての表示か、大きさ。 */
+  display?: "phone" | { width: number; height: number };
 }
 
 /** 作った盤面の sandbox。`gone` は、終わったか消し始めた理由で、`end` はその後から同じものを読む。 */

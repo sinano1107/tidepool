@@ -538,6 +538,8 @@ export interface FakePage {
 }
 /** `address` は、タブが名乗る行き先。開けなかった直後は、前の行き先を名乗っている(実機の挙動)。`documents` は、転送の前後が同じ `requestId` を持つ。 */
 type Shown = FakePage & { url: string; address?: string; documents: { requestId: string; url: string; error?: string }[] };
+/** 偽の engine の答え1つ。 */
+export type EngineReply = { success: boolean; data?: unknown; error?: string };
 /** 偽の screenshot。1x1 の PNG。 */
 export const FAKE_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
@@ -555,7 +557,14 @@ export class FakeBoardSandbox implements BoardSandbox {
   /** 終わりまで動かしたコマンド。 */
   readonly ran: BoardSandboxCommand[] = [];
   /** 今のページが開いているダイアログ。 */
-  dialog?: { type: string; message: string };
+  dialog?: { type: string; message: string; defaultPrompt?: string };
+  /** engine のコマンド(と、盤面の指の script の `finger`)を受けた時に起こること。答えを返さなければ、できたと答える。 */
+  readonly on = new Map<string, (words: readonly string[]) => EngineReply | undefined | void>();
+  /** 見えている file。 */
+  readonly files = new Set<string>();
+  /** 後ろにあるタブ。見せているタブは `tab` で、中身は `shown`。 */
+  otherTabs: { tabId: string; title: string; url: string }[] = [];
+  tab = "t1";
   /** 起きないブラウザの理由。 */
   noBrowser?: string;
   png = FAKE_PNG;
@@ -601,8 +610,19 @@ export class FakeBoardSandbox implements BoardSandbox {
     this.ran.push(command);
     const exit = { code: 0, signal: null };
     if (command.argv[0] === "/bin/sh") return { stdout: this.png, stderr: "", exit };
+    if (command.argv[0] === "/usr/bin/test") return { stdout: "", stderr: "", exit: { code: this.files.has(command.argv[2]!) ? 0 : 1, signal: null } };
+    const reply = (answer: object) => ({ stdout: `${JSON.stringify(answer)}\n`, stderr: "", exit });
+    if (command.argv[1] === "-e") return reply(this.on.get("finger")?.(command.argv.slice(3)) ?? { success: true, data: { fits: true } });
     const [, , browser, , ...args] = command.argv;
-    return { stdout: `${JSON.stringify(this.engine(browser!, args))}\n`, stderr: "", exit };
+    return reply(this.engine(browser!, args));
+  }
+
+  /** 後ろのタブを前に出す。 */
+  private show(browser: string, tabId: string, next: Partial<Shown>): void {
+    const page = this.shown.get(browser)!;
+    this.otherTabs = [...this.otherTabs.filter((tab) => tab.tabId !== tabId), { tabId: this.tab, title: page.title ?? "", url: page.url }];
+    this.tab = tabId;
+    this.shown.set(browser, { documents: [], url: "about:blank", ...next });
   }
 
   private engine(browser: string, args: readonly string[]): object {
@@ -614,21 +634,29 @@ export class FakeBoardSandbox implements BoardSandbox {
     const ok = (data: object) => ({ success: true, data, error: null });
     const failed = (error: string) => ({ success: false, data: null, error });
     if (this.noBrowser) return failed(this.noBrowser);
+    const scripted = this.on.get(args[0]!)?.(args);
+    if (scripted) return { data: null, error: null, ...scripted };
     const page = this.shown.get(browser) ?? { url: "about:blank", documents: [] };
     switch (args.slice(0, 2).join(" ")) {
       case "get url": return ok({ url: page.url });
       case "get title": return ok({ title: page.title ?? "" });
       case "get text": return ok({ text: page.text ?? "" });
-      case "tab list": return ok({ tabs: [{ active: true, url: page.address ?? page.url }] });
+      case "get cdp-url": return ok({ cdpUrl: "ws://127.0.0.1:9222/devtools/browser/1" });
+      case "tab list": return ok({ tabs: [{ tabId: this.tab, targetId: `target-${this.tab}`, active: true, url: page.address ?? page.url, title: page.title ?? "" }, ...this.otherTabs.map((tab) => ({ ...tab, targetId: `target-${tab.tabId}`, active: false }))] });
       case "snapshot -i": return ok({ snapshot: page.elements ?? "(no interactive elements)", refs: {} });
       case "console": return ok({ messages: page.messages ?? [] });
       case "errors": return ok({ errors: page.errors ?? [] });
       case "network requests": return ok({ requests: page.documents });
       case "dialog status": return ok({ hasDialog: this.dialog !== undefined, ...this.dialog });
       case "dialog dismiss":
+      case "dialog accept":
         this.dialog = undefined;
         return ok({ handled: true });
     }
+    const behind = args[0] === "tab" && this.otherTabs.find(({ tabId }) => tabId === args[1]);
+    if (behind) this.show(browser, behind.tabId, behind);
+    if (args[0] === "close") this.shown.delete(browser);
+    if (args[0] === "is") return ok({ enabled: true });
     if (args[0] !== "open" || args[1] === undefined) return ok({});
     const documents: Shown["documents"] = [];
     for (let url = args[1]; ; ) {

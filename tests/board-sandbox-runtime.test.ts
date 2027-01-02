@@ -1,6 +1,8 @@
 import { type ChildProcessByStdio, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { createInterface } from "node:readline";
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import { expect, it, onTestFinished } from "vitest";
@@ -17,8 +19,8 @@ import { tempDir } from "./temp-dir.js";
 const RUNNER = readFileSync(new URL("../src/board-sandbox-runner.cjs", import.meta.url), "utf8");
 
 /** 素の node で起こした runner。`ask` は要求を1つ送って答えを待つ。 */
-function runner({ kept = 200_000, graceMs = 5_000 } = {}) {
-  const child: ChildProcessByStdio<Writable, Readable, null> = spawn(process.execPath, ["-e", RUNNER, String(kept), String(graceMs)], { stdio: ["pipe", "pipe", "inherit"] });
+function runner({ kept = 200_000, graceMs = 5_000, env = {} }: { kept?: number; graceMs?: number; env?: Record<string, string> } = {}) {
+  const child: ChildProcessByStdio<Writable, Readable, null> = spawn(process.execPath, ["-e", RUNNER, String(kept), String(graceMs)], { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "inherit"] });
   onTestFinished(() => void child.stdin.end());
   const waiting = new Map<number, (line: any) => void>();
   const parts: string[] = [];
@@ -114,6 +116,31 @@ it.each([
   const result = await run(["/bin/bash", "-c", `${node("setInterval(() => process.stdout.write('x'.repeat(100)), 20)")}; true`], limit);
   expect(result).toMatchObject({ cut, exit: { code: null, signal: "SIGKILL" } });
   expect(parts.join("").length).toBeLessThanOrEqual(1_000);
+});
+
+it("runner: 終わりまで動かすコマンドには、合言葉の要らない proxy を見せ、合言葉は runner が足して本物の proxy に渡す", async () => {
+  const proxy = createServer((req, res) => res.end(`${req.method} ${req.url} ${req.headers["proxy-authorization"]}`));
+  proxy.on("connect", (req, socket) => socket.end(`HTTP/1.1 403 ${req.url} ${req.headers["proxy-authorization"]}\r\n\r\n`));
+  await new Promise<void>((resolve) => void proxy.listen(0, "127.0.0.1", resolve));
+  onTestFinished(() => void proxy.close());
+  const given = `http://srt.a%3D:secret@127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+  const { run, start, output, parts } = runner({ env: { HTTP_PROXY: given, https_proxy: given } });
+  const ask = `
+    const { hostname, port, username } = new URL(process.env.HTTP_PROXY);
+    const http = require("node:http");
+    const same = process.env.HTTP_PROXY === process.env.https_proxy;
+    http.get({ hostname, port, path: "http://example.com/a" }, (res) => res.on("data", (page) => {
+      http.request({ hostname, port, method: "CONNECT", path: "example.com:443" }).on("connect", (answer, socket) => {
+        socket.destroy();
+        console.log(JSON.stringify([username, same, String(page), answer.statusCode, answer.statusMessage]));
+      }).end();
+    }));`;
+  await run([process.execPath, "-e", ask]);
+  const basic = `Basic ${Buffer.from("srt.a=:secret").toString("base64")}`;
+  expect(JSON.parse(parts.join(""))).toEqual(["", true, `GET http://example.com/a ${basic}`, 403, `example.com:443 ${basic}`]);
+
+  await start("echo $HTTP_PROXY");
+  await expect.poll(async () => (await output()).text).toBe(`${given}\n`);
 });
 
 /** 偽の process の上の盤面の sandbox。`says` は中からの1行、`hit` は上限の当たり(signal で届く)、`unread` はまだ読まれていない当たり。 */

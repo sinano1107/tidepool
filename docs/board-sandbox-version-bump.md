@@ -21,3 +21,20 @@ limits.
 
 When you raise sandbox-runtime, read its description of `allowNestedUserNamespaces` again. If it no longer weakens the
 write denies, the flag can go.
+
+## What the board does around agent-browser
+
+Each of these works around agent-browser 0.45.1 as [measured in #5847](https://github.com/sinano1107/tidepool/issues/5847). When
+you raise it, try the same thing without the workaround; if it works, the workaround can go.
+
+- **The engine reaches the sandbox's proxy through a relay that adds the password** (`relayProxy` in
+  `src/board-sandbox-runner.cjs`). When the engine has a proxy password to answer itself, a tab without an opener, such as the one
+  any `target="_blank"` link opens, fails after 10 seconds with `Failed to install browser network controls`, and the whole
+  browser is lost with its cookies.
+- **The phone display is touched by the board's own script** (`src/browser-pointer.cjs`). After `set device` the engine's `drag`
+  still sends mouse events, its `swipe` starts only from the middle of the screen, and its `tap` does touch but takes 30 seconds
+  to come back when it opens a dialog. The same script also checks a drag in the ordinary display, where the engine starts beside
+  an element that the other end has scrolled away.
+- **Leaving the phone display closes the browser**. `set viewport` brings back the size and turns touch off, but the phone's user
+  agent stays until the browser starts again.
+- **The board reads the page itself to wait for text**. The engine's `wait --text` takes a text such as `--json` as its own flag.
