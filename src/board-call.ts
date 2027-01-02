@@ -131,7 +131,7 @@ export type WorkerSessionOrder = Omit<BoardCallOrder, "harness" | "bypassVersion
 export interface BoardCalls {
   call: BoardCall;
   /** ADR 0519 決定5: 注文を worker session の容器(worker の取り分)で1回撃つ。盤面は使わない —— 版上げの適合試験のテスト一式の行が、worker が
-   *  テストを走らせるのと同じ取り分で撃つための口(Board call の取り分には vitest の worker が収まらない)。版の門と Board call の場所は取らず、
+   *  テストを走らせるのと同じ取り分で撃つための口。版の門と Board call の場所は取らず、
    *  容器・上限・force・回収の観測は Board call と同じ loop を通る。 */
   inWorkerSession: <T>(spec: WorkerSessionOrder, read: (proc: ContainedProcess, done: () => void) => (exitCode: number | null) => T | null) => Promise<T | null>;
   /** まだ空を観測できていない Board call の容器を名乗る一句、無ければ undefined。 */

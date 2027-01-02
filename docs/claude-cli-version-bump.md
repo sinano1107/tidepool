@@ -185,8 +185,9 @@ functions. It prints one row per surface as a Markdown table:
   with vitest. The test then runs the same line in the same checkout with no sandbox, with the
   turn's env minus the CLI's own credential (the CLI passes the rest to Bash) and with the `HOME` the
   commands inside get, `<task temp>/home`. The turn and the
-  outside run both go in a worker session's container, so they differ only by the floor (a Board
-  call's 64 pids cannot hold vitest's workers). A test that passes outside but not inside (failed,
+  outside run both go in a worker session's container, so they differ only by the floor; that is the
+  same allotment a worker gets when running tests.
+  A test that passes outside but not inside (failed,
   left pending, or its file missing from the report) is run again, its file only, in another such
   turn. The row is 不合格 if it still does not pass, and the detail names it. It is also 不合格 if
   the inside run exits non-zero with no failing test while the outside run exits 0: vitest's report

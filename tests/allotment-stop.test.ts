@@ -247,7 +247,7 @@ it("Board call の停止は「pickup を再開する」の完全一致だけが�
     expect((await stops()).map((q) => [q.id, q.status])).toEqual([[stop.id, "todo"]]);
   }
 
-  runtime.allotments.board_call = { memory: 1024 * 1024 ** 2, pids: 64 };
+  runtime.allotments.board_call = { memory: 1024 * 1024 ** 2, pids: 256 };
   expect((await answer(stop, "the limit was raised")).status).toBe(200);
   expect(await stops()).toEqual([]);
 });
