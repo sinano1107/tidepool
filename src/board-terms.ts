@@ -58,7 +58,7 @@ export const BOARD_TERMS = {
   boardSandbox: {
     glossary: "Board sandbox",
     definition:
-      "The board sandbox is a sandbox the board makes for this session at the first use, apart from the one your own shell commands run in: it shares your checkout, and has its own temporary directory ($TMPDIR) and its own network",
+      "The board sandbox is a sandbox the board makes for this session at the first use, apart from the one your own shell commands run in: it has its own temporary directory ($TMPDIR) and its own network",
   },
   slot: { glossary: "Slot", definition: "The slot is the board's single place a worker session runs; freeing it ends this session and lets the board pick up the next task" },
   quarantine: {

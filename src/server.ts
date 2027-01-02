@@ -9,7 +9,7 @@ import { createApiRouter } from "./api.js";
 import { createHumanSurfaceAuth, type HumanCredential } from "./auth.js";
 import { type BoardCall, createBoardCalls } from "./board-call.js";
 import { BoardSandboxes, type MakeBoardSandbox } from "./board-sandbox.js";
-import { type BoardSandboxCheckInput, checkBoardSandbox } from "./board-sandbox-check.js";
+import { type BoardSandboxAvailability, type BoardSandboxCheckInput, checkBoardSandbox } from "./board-sandbox-check.js";
 import type { BoardState, BoardStatePath } from "./board-state.js";
 import type { NestedDiscoveryProbeResult } from "./claude-nested-discovery-probe.js";
 import {
@@ -70,7 +70,6 @@ import {
 import { RegistryUnreadableError } from "./registry-unreadable.js";
 import type { RegistryRemote } from "./registry-wait.js";
 import type { AttributionClient, BehaviorDraftClient, RetrospectiveCallDeps } from "./retrospective.js";
-import type { SandboxCapability } from "./sandbox.js";
 import { type Scheduler, startScheduler, type TaskExecutionCandidates } from "./scheduler.js";
 import { closeSessionFromRecord, closeUnclosedSessions } from "./session-close.js";
 import { Slot } from "./slot.js";
@@ -115,7 +114,7 @@ export type WorkerFactory = (deps: {
   /** 盤面に GitHub 身元があるか —— MCP と同じ、GitHub の client の有無(ADR 0093 / ADR 0450 決定2)。 */
   githubIdentity: boolean;
   /** この許可リストの盤面の sandbox を実際に作って、閉じているかを確かめる(ADR 0556 決定3)。投げない。 */
-  checkBoardSandbox: (allowedDomains: readonly string[]) => Promise<SandboxCapability>;
+  checkBoardSandbox: (allowedDomains: readonly string[]) => Promise<BoardSandboxAvailability>;
   /** ADR 0261 決定1: Codex adapter が `turn.failed` の exit の直後に使用量を読み直す口 —— pickup の観測と同じ probe。
    *  任意の口にしない: 渡し忘れは型で落ちる(合成側に probe が無い盤面だけが undefined を渡す)。 */
   openaiUsage: CodexAppServerProbe | undefined;
@@ -1083,7 +1082,8 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   }
   // ADR 0556 決定3: 使えない host では、起動の時に理由が log に出る。伏せるのは pickup ごとの検査なので、起動は待たずに進める
   const startupCheck = sandboxClosed([]).then((checked) => {
-    if (!checked.available) console.error(`[board-sandbox] the startup check failed, and while it fails no session gets the program verbs: ${checked.reason}`);
+    if (!checked.available) console.error(`[board-sandbox] the startup check failed, and while it fails no session gets the board sandbox's verbs: ${checked.reason}`);
+    else if (!checked.browser.available) console.error(`[board-sandbox] the startup check failed for the browser, and while it fails no session gets the browser verbs: ${checked.browser.reason}`);
   });
   const cliAuthExpiresAt = options.cliAuthExpiresAt;
   const { claudeLoginExpiry } = options;

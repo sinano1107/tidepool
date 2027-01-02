@@ -2,12 +2,13 @@ import { existsSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
+import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
 import { appendEvent } from "../src/events.js";
-import { getTask, type Task } from "../src/tasks.js";
+import { getTask, registerTask, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { CLAUDE_BASELINE, claudeCommand } from "./container-listings.js";
-import type { FakeBoardSandbox } from "./fakes.js";
-import { api, bootTidepool, callAsTask, checkoutOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeWorkspace, mcpClient, PROGRAM_VERBS, questions, queueWork, RESPONSE_BUDGET_BYTES, rawMcpClient, sessionId, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { FAKE_PNG, type FakeBoardSandbox } from "./fakes.js";
+import { api, BROWSER_VERBS, bootTidepool, callAsTask, checkoutOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, mcpClient, PROGRAM_VERBS, questions, queueWork, RESPONSE_BUDGET_BYTES, rawMcpClient, SANDBOX_VERBS, sessionId, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 // 盤面の sandbox(ADR 0556、spec #5841)の盤面境界: 許可に応じた面、いつ作りいつ消すか、1呼び出し1行の記録。sandbox の口は偽物で、本物の隔離と
 // 回収は scripts/board-sandbox-conformance.ts が実機で言う。役ごとの面は board-sandbox-domain.test.ts。
@@ -24,7 +25,8 @@ async function boot({ permitted = true, allowed_domains, atSpawn }: { permitted?
     workspace,
     ...(atSpawn && { workspaceEntryAt: () => ({ path: workspace.path, allowed_domains: atSpawn }) }),
     watchdog: { timeLimits: { work: 90 * MIN }, grace: MIN, reclaimTimeout: 5 * MIN },
-    agentAdmin: { list: () => [{ name: "fake-worker", ...(permitted && { boardSandbox: true }) } as AgentView] },
+    // 後の1つは、review を拾う既定の agent
+    agentAdmin: { list: () => ["fake-worker", DEFAULT_AUDITOR_NAME].map((name) => ({ name, ...(permitted && { boardSandbox: true }) }) as AgentView) },
   });
 }
 
@@ -38,7 +40,7 @@ async function pickUp(title = "build the page"): Promise<Task> {
 }
 
 const spawned = (task: Task, over: Partial<typeof WORKER_SPAWNED> = {}) =>
-  appendEvent(t.db, { taskId: task.id, actorId: t.worker.id, origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, board_sandbox_verbs: PROGRAM_VERBS, ...over } });
+  appendEvent(t.db, { taskId: task.id, actorId: t.worker.id, origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, board_sandbox_verbs: SANDBOX_VERBS, ...over } });
 
 const call = (task: Task, verb: string, args: Record<string, unknown> = {}): Promise<any> => callAsTask(t, task.id, verb, args);
 const text = (result: any): string => result.content[0].text;
@@ -64,11 +66,13 @@ async function toolNames(task: Task): Promise<string[]> {
   }
 }
 
-it("agent 定義の許可が無ければ program_* は面に出ず、呼んでも何も作らずに拒まれ、その呼び出しも記録に残る", async () => {
+const sandboxVerbs = async (task: Task) => (await toolNames(task)).filter((name) => /^(program|browser)_/.test(name));
+
+it("agent 定義の許可が無ければ盤面の sandbox の verb は面に出ず、呼んでも何も作らずに拒まれ、その呼び出しも記録に残る", async () => {
   await boot({ permitted: false });
   const task = await pickUp();
 
-  expect((await toolNames(task)).filter((name) => name.startsWith("program_"))).toEqual([]);
+  expect(await sandboxVerbs(task)).toEqual([]);
   const refused = await call(task, "program_start", { command: "true" });
 
   expect(text(refused)).toBe("program_start is not available in this session");
@@ -82,15 +86,15 @@ it("spawn が盤面の sandbox の verb を記録しなかった session では�
   const task = await pickUp();
   spawned(task, { board_sandbox_verbs: undefined });
 
-  expect((await toolNames(task)).filter((name) => name.startsWith("program_"))).toEqual([]);
+  expect(await sandboxVerbs(task)).toEqual([]);
   expect(text(await call(task, "program_start", { command: "true" }))).toBe("program_start is not available in this session");
   expect(made()).toEqual([]);
 });
 
-it("許可があれば program_* が面に出て、盤面の sandbox は最初の呼び出しまで作られず、重なった最初の呼び出しも1つにまとまる", async () => {
+it("許可があれば盤面の sandbox の verb が面に出て、盤面の sandbox は最初の呼び出しまで作られず、重なった最初の呼び出しも1つにまとまる", async () => {
   await boot({ allowed_domains: ["example.com"] });
   const task = await pickUp();
-  expect((await toolNames(task)).filter((name) => name.startsWith("program_"))).toEqual(PROGRAM_VERBS);
+  expect(await sandboxVerbs(task)).toEqual(SANDBOX_VERBS);
   await ok(task, "get_current_task");
   expect(made()).toEqual([]);
 
@@ -100,7 +104,7 @@ it("許可があれば program_* が面に出て、盤面の sandbox は最初�
   expect([...made()[0]!.running]).toEqual(expect.arrayContaining([[ids[0], "npm run dev"], [ids[1], "npm run api"]]));
   expect(new Set(ids).size).toBe(2);
   const { spec } = made()[0]!;
-  expect(spec).toMatchObject({ checkout: realpathSync(checkoutOf(t.db, task.id)), allowedDomains: ["example.com"] });
+  expect(spec).toMatchObject({ cwd: realpathSync(checkoutOf(t.db, task.id)), allowedDomains: ["example.com"] });
   // 起動時の復旧が task の接頭辞で掃く場所(ADR 0315 決定5)
   expect(spec.temp.startsWith(join(realpathSync(t.areaPath), `${task.id}-`))).toBe(true);
 });
@@ -316,4 +320,65 @@ it("program_* の1呼び出しごとに、session・引数・結果・かかっ�
     { ...row, verb: "program_output", arguments: { program_id }, outcome: "ok", detail: null },
     { ...row, verb: "program_stop", arguments: { program_id: 7 }, outcome: "refused", detail: "no program in this session has the program_id 7" },
   ]);
+});
+
+it("検査がブラウザだけを伏せた session では、browser_* は面に出ず、program_* は使える", async () => {
+  await boot();
+  const task = await pickUp();
+  spawned(task, { board_sandbox_verbs: PROGRAM_VERBS });
+  expect(await sandboxVerbs(task)).toEqual(PROGRAM_VERBS);
+  expect(text(await call(task, "browser_open", { url: "http://localhost/" }))).toBe("browser_open is not available in this session");
+  await start(task);
+});
+
+// #5848 まで、review の盤面の sandbox は成果物の checkout を見せない
+it("review の面には browser_* だけが出て、プログラムを起こさずに使え、盤面の sandbox は checkout を見せない", async () => {
+  await boot();
+  const task = registerTask(t.db, { type: "review", title: "look at the page", purpose: "p", completion_criteria: "c" }, t.clock.now(), ...HUMAN_WEBUI);
+  await t.clock.advance(HOUR);
+  spawned(task);
+  expect(await sandboxVerbs(task)).toEqual(BROWSER_VERBS);
+  expect(made()).toEqual([]);
+
+  await ok(task, "browser_open", { url: "http://localhost:3000/" });
+
+  expect(made()).toHaveLength(1);
+  const { cwd, temp, range } = made()[0]!.spec;
+  expect(cwd).toBe(temp);
+  expect(JSON.stringify(range)).not.toContain(checkoutOf(t.db, task.id));
+  expect((await call(task, "program_start", { command: "true" })).isError).toBe(true);
+});
+
+it("browser_screenshot は画像を画像として返し、browser_* の1呼び出しごとの行は見えていたページを持ち、画像は記録に残さない", async () => {
+  await boot();
+  const task = await pickUp();
+  t.boardSandboxes.web.set("http://localhost:3000/", { redirect: "http://localhost:3000/home" });
+  await ok(task, "browser_open", { url: "http://localhost:3000/" });
+  await ok(task, "browser_read");
+
+  const { content } = await call(task, "browser_screenshot");
+
+  expect(content).toEqual([{ type: "text", text: expect.stringContaining("http://localhost:3000/home") }, { type: "image", data: FAKE_PNG, mimeType: "image/png" }]);
+  await call(task, "browser_read", { browser: "other" });
+  const shown = { outcome: "ok", detail: null, page_url: "http://localhost:3000/home" };
+  const rows = await calls(task);
+  expect(rows).toMatchObject([
+    { verb: "browser_open", arguments: { url: "http://localhost:3000/" }, ...shown },
+    { verb: "browser_read", arguments: {}, ...shown },
+    { verb: "browser_screenshot", arguments: {}, ...shown },
+    { verb: "browser_read", arguments: { browser: "other" }, outcome: "refused" },
+  ]);
+  expect(rows[3]).not.toHaveProperty("page_url");
+  expect(JSON.stringify(rows)).not.toContain(FAKE_PNG);
+});
+
+it("終える verb は、ブラウザだけを使った session の盤面の sandbox も消し、cookie を持つ一時領域を残さない", async () => {
+  await boot();
+  const task = await pickUp();
+  await ok(task, "browser_open", { url: "http://localhost:3000/" });
+  const { spec } = made()[0]!;
+  commitWork(checkoutOf(t.db, task.id), "page.html", "<h1>hi</h1>\n");
+  await ok(task, "complete_task", WORK_COMPLETION);
+  expect(made()[0]!.removed).toBe(true);
+  expect(existsSync(spec.temp)).toBe(false);
 });

@@ -2,10 +2,10 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { BoardSandboxError, BoardSandboxes, boardSandboxCalls, type ProgramSession, runProgramVerb } from "../src/board-sandbox.js";
+import { BoardSandboxError, BoardSandboxes, boardSandboxCalls, runBoardSandboxVerb, type SandboxSession } from "../src/board-sandbox.js";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
-import { type Role, roleOpensPrograms } from "../src/role.js";
+import { type Role, roleOpensBrowser, roleOpensPrograms } from "../src/role.js";
 import { SANDBOX_STUB_PATHS } from "../src/sandbox.js";
 import { pickupTask, registerTask } from "../src/tasks.js";
 import { placeSandboxStubs } from "../src/workspace.js";
@@ -15,16 +15,16 @@ import { tempDir } from "./temp-dir.js";
 
 // 盤面の sandbox(ADR 0556)のドメイン: 役ごとの扱い、床から導く読み書きの範囲、重なりのために先に置く stub。
 
-it.each<[Role, boolean]>([
-  ["work", true],
-  ["examinee", true],
-  ["interview_root", true],
-  // review とともに #5848 が開く(review が出ないことは worker-session.test.ts が言う)
-  ["probe_audit", false],
-  ["memory_repair", false],
-  ["routing_repair", false],
-])("プログラムを起こす verb を役 %s に見せるか: %s(ADR 0556 決定6)", (role, opens) => {
-  expect(roleOpensPrograms(role)).toBe(opens);
+it.each<[Role, boolean, boolean]>([
+  ["work", true, true],
+  ["examinee", true, true],
+  ["interview_root", true, true],
+  // プログラムは review とともに #5848 が開く(review の面は worker-session.test.ts が言う)
+  ["probe_audit", false, true],
+  ["memory_repair", false, false],
+  ["routing_repair", false, false],
+])("役 %s に、プログラムを起こす verb を見せるか: %s、ブラウザの verb を見せるか: %s(ADR 0556 決定6)", (role, programs, browser) => {
+  expect([roleOpensPrograms(role), roleOpensBrowser(role)]).toEqual([programs, browser]);
 });
 
 /** 盤面の sandbox の帳簿だけを、偽の容器と偽の口の上に組む。`session` の容器は開いている。 */
@@ -35,7 +35,7 @@ function ledger() {
   const port = new FakeBoardSandboxes();
   const sandboxes = new BoardSandboxes(port.make, containers, clock);
   containers.open("1", "worker_session");
-  const session: ProgramSession = { id: 1, taskId: "task-1", floor: () => ({ taskType: "work", checkout: "/area/co", readPaths: ["/area/room"], allowedDomains: [] }) };
+  const session: SandboxSession = { id: 1, taskId: "task-1", floor: () => ({ taskType: "work", checkout: "/area/co", readPaths: ["/area/room"], allowedDomains: [] }) };
   return { runtime, containers, clock, port, sandboxes, session };
 }
 
@@ -49,6 +49,15 @@ it("盤面の sandbox の床は worker の床と同じ範囲で、一時領域�
   // Claude の CLI の sandbox が守り、sandbox-runtime が自分では守らないもの
   for (const path of ["hooks", "workflows", "routines", "output-styles", "launch.json", "loop.md", "scheduled_tasks.json", "settings.json"]) expect(range.denyWrite).toContain(`/area/co/.claude/${path}`);
   expect(range.denyWrite).toHaveLength(SANDBOX_STUB_PATHS.length);
+});
+
+it("見せる checkout の無い床からは、一時領域だけが見えて書ける sandbox を、その一時領域から起こす", async () => {
+  const { port, sandboxes, session } = ledger();
+  await sandboxes.openBrowser({ ...session, floor: () => ({ taskType: "review", readPaths: [], allowedDomains: [] }) }, "default");
+  const { cwd, temp, range } = port.made[0]!.spec;
+  expect(cwd).toBe(temp);
+  expect(new Set(range.allowWrite)).toEqual(new Set([temp]));
+  expect(range.allowRead.filter((path) => !/^\/(usr|bin|lib|sbin|etc|proc|dev|lib64)$/.test(path))).toEqual([temp, temp]);
 });
 
 it("盤面の sandbox が落ちた後の呼び出しは作り直し、前の sandbox のプログラムは終わった理由とともに無いと言う", async () => {
@@ -74,7 +83,7 @@ it("答えを待つ間に盤面の sandbox が上限で消えたら、その呼�
 
   port.made[0]!.end("it reached its limit of 2755 MiB of memory");
 
-  await expect(pending).rejects.toThrow("the board sandbox ended, with every program in it: it reached its limit of 2755 MiB of memory. The next program_start makes a new one");
+  await expect(pending).rejects.toThrow("the board sandbox ended, with everything in it: it reached its limit of 2755 MiB of memory. The board makes a new one when something is next started in it");
 });
 
 it("終わった理由は、そのプログラムの居た盤面の sandbox のもの —— 後の sandbox が別の理由で終わっても入れ替わらない", async () => {
@@ -105,7 +114,7 @@ it("答えない呼び出しは、時間の上限で盤面の sandbox ごと終�
   const { clock, port, sandboxes, session } = ledger();
   const program = await sandboxes.start(session, "npm run dev");
   port.made[0]!.output = () => new Promise(() => {});
-  const pending = expect(sandboxes.output(1, program, 0)).rejects.toThrow("it did not answer within 15 seconds, so the board removed it. The next program_start makes a new one");
+  const pending = expect(sandboxes.output(1, program, 0)).rejects.toThrow("it did not answer within 15 seconds, so the board removed it. The board makes a new one when something is next started in it");
   await clock.advance(15_000);
   await pending;
   expect(port.made[0]!.removed).toBe(true);
@@ -154,7 +163,7 @@ it("盤面の sandbox が起きる間に session の強制回収が届いたら�
 });
 
 it("許可の読みが落ちた呼び出しも、失敗の1行を残してそのまま投げる", async () => {
-  const { clock, sandboxes, session } = ledger();
+  const { clock, session } = ledger();
   const db = openDb(":memory:");
   const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, clock.now(), ...HUMAN_WEBUI);
   pickupTask(db, task, "deckhand", clock.now());
@@ -163,7 +172,8 @@ it("許可の読みが落ちた呼び出しも、失敗の1行を残してその
     throw new Error("the registry cannot be read");
   };
 
-  await expect(runProgramVerb({ db, sandboxes, task, caller, surfaced: unreadable, call: { verb: "program_start", args: { command: "true" } }, now: () => clock.now() })).rejects.toThrow("the registry cannot be read");
+  const answer = async () => ({});
+  await expect(runBoardSandboxVerb({ db, task, sessionId: caller.id, surfaced: unreadable, call: { verb: "program_start", args: { command: "true" } }, answer, now: () => clock.now() })).rejects.toThrow("the registry cannot be read");
 
   expect(boardSandboxCalls(db, task.id)).toMatchObject([{ session_id: caller.id, verb: "program_start", outcome: "failed", detail: "the registry cannot be read" }]);
 });

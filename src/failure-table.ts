@@ -1375,7 +1375,7 @@ const PROBE_READS = {
   containerCreation: untypedOnly({ kind: "decided", adr: "0099 決定5" }),
   /** The workers' share of the host: deriving it, and writing it as limits. */
   workerShare: untypedOnly({ kind: "decided", adr: "0477 決定7" }),
-  /** Whether the board sandbox is closed. Every way the check ends without an answer hides the verbs, a board bug too. */
+  /** Whether the board sandbox is closed, and whether a browser starts in it. Every way either ends without an answer hides its verbs, a board bug too. */
   boardSandboxCheck: untypedOnly({ kind: "decided", adr: "0556 決定3" }),
   /** Whether the board itself can read a credential file. One it cannot read is no secret of its own that the board sandbox could show. */
   credentialFile: untypedOnly({ kind: "decided", adr: "0556 決定3" }),

@@ -47,12 +47,12 @@ const cleaned = ({ runtime, containers, port }: Awaited<ReturnType<typeof setup>
 it("閉じた盤面の sandbox は合格する。作るのは session と同じ形で、使い捨ての checkout と一時領域を区画に置き、終われば何も残さない", async () => {
   const t = await setup();
 
-  expect(await t.check()).toEqual({ available: true });
+  expect(await t.check()).toEqual({ available: true, browser: { available: true } });
 
   expect(t.port.made).toEqual([]);
   const [{ spec }] = t.port.checked as [FakeBoardSandboxes["checked"][0]];
-  expect(dirname(dirname(spec.checkout))).toBe(t.containers.areaPath);
-  expect(spec.range).toMatchObject({ denyRead: ["/"], allowWrite: [spec.checkout, spec.temp] });
+  expect(dirname(dirname(spec.cwd))).toBe(t.containers.areaPath);
+  expect(spec.range).toMatchObject({ denyRead: ["/"], allowWrite: [spec.cwd, spec.temp] });
   expect(spec.allowedDomains).toContain("example.com");
   cleaned(t);
 });
@@ -82,14 +82,14 @@ it("閉じ込めない sandbox では、どの試みも通り、4つとも直に
   vi.stubEnv("HOME", await tempDir("tidepool-check-home-")); // 開発機のホームには書かない
   onTestFinished(() => void vi.unstubAllEnvs());
   const t = await setup({
-    make: (_container, { checkout }) => {
+    make: (_container, { cwd }) => {
       let exit: ProgramExit | null = null;
       let text = "";
       return {
         ready: Promise.resolve(),
         ended: new Promise(() => {}),
         start: async (_program, command) => {
-          const child = spawn("/bin/bash", ["-c", command], { cwd: checkout, stdio: ["ignore", "pipe", "inherit"] });
+          const child = spawn("/bin/bash", ["-c", command], { cwd, stdio: ["ignore", "pipe", "inherit"] });
           child.stdout.on("data", (chunk) => {
             text += chunk;
           });
@@ -100,6 +100,7 @@ it("閉じ込めない sandbox では、どの試みも通り、4つとも直に
         },
         output: async () => ({ text, from: 0, end: text.length, exit }),
         stop: async () => ({ code: 0, signal: null }),
+        run: async () => ({ stdout: "", stderr: "", exit: { code: 0, signal: null } }),
         remove: async () => {},
       };
     },
@@ -113,6 +114,33 @@ it("閉じ込めない sandbox では、どの試みも通り、4つとも直に
   const hasNetwork = Object.values(networkInterfaces()).some((addresses) => addresses!.some(({ internal }) => !internal));
   expect(reason.includes("over a network interface of the host")).toBe(hasNetwork);
   expect(reason).toContain("reaches the board itself (the human surface directly, the Worker MCP directly)");
+  cleaned(t);
+});
+
+// 閉じていることは変わらないので、ブラウザを要らない verb は使える(ADR 0556 決定3)
+it("閉じていてもブラウザが起きなければ、閉じていることと、起きない理由を分けて答える", async () => {
+  const t = await setup();
+  t.port.noBrowser = "driver_failed_to_start: Chrome exited early";
+  const checked = await t.check();
+  expect(checked).toEqual({ available: true, browser: { available: false, reason: expect.stringContaining("no browser started in the board sandbox: driver_failed_to_start: Chrome exited early") } });
+  cleaned(t);
+});
+
+it("ブラウザが答えないまま上限に届けば、ブラウザだけが不成立で、作ったものを消す", async () => {
+  const t = await setup();
+  const answer = t.port.check;
+  let launching = false;
+  t.port.check = (box, program, attempts) => {
+    answer(box, program, attempts);
+    box.run = () => {
+      launching = true;
+      return new Promise(() => {});
+    };
+  };
+  const checked = t.check();
+  await vi.waitFor(() => expect(launching).toBe(true));
+  await t.clock.advance(30_000);
+  expect(await checked).toEqual({ available: true, browser: { available: false, reason: "no browser started in the board sandbox: it gave no answer within 30 seconds" } });
   cleaned(t);
 });
 

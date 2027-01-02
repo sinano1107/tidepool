@@ -21,9 +21,11 @@ function runner({ kept = 200_000, graceMs = 5_000 } = {}) {
   const child: ChildProcessByStdio<Writable, Readable, null> = spawn(process.execPath, ["-e", RUNNER, String(kept), String(graceMs)], { stdio: ["pipe", "pipe", "inherit"] });
   onTestFinished(() => void child.stdin.end());
   const waiting = new Map<number, (line: any) => void>();
+  const parts: string[] = [];
   createInterface({ input: child.stdout }).on("line", (line) => {
     const message = JSON.parse(line);
-    waiting.get(message.id)?.(message);
+    if ("part" in message) parts.push(message.part);
+    else waiting.get(message.id)?.(message);
   });
   let last = 0;
   const ask = (request: object): Promise<any> =>
@@ -36,7 +38,8 @@ function runner({ kept = 200_000, graceMs = 5_000 } = {}) {
   const showing = async (text: string) => {
     while (!(await output()).text.includes(text)) await new Promise((resolve) => setTimeout(resolve, 20));
   };
-  return { start: (command: string) => ask({ op: "start", program: 1, command }), output, showing, stop: () => ask({ op: "stop", program: 1 }) };
+  const run = (argv: string[], over: object = {}) => ask({ op: "run", argv, env: {}, limitMs: 10_000, maxOutput: 1_000_000, ...over });
+  return { start: (command: string) => ask({ op: "start", program: 1, command }), output, showing, stop: () => ask({ op: "stop", program: 1 }), run, parts };
 }
 
 const alive = (pid: number) => {
@@ -93,6 +96,26 @@ it("runner: 残した分より前の出力は落ち、複数 byte の文字を�
   expect(await output(written.length)).toMatchObject({ text: "", from: written.length });
 });
 
+it("runner: 終わりまで動かすコマンドは、shell を通らずに渡した語と env で走り、出力は答えの前に1行ずつの切れで届く", async () => {
+  const { run, parts } = runner();
+  const script = "process.stdout.write(process.argv[1] + process.env.LINE.repeat(40_000)); console.error('warned'); process.exitCode = 3";
+  const result = await run([process.execPath, "-e", script, "$(id); `id`"], { env: { LINE: "🐙潮" } });
+  expect(result).toEqual({ exit: { code: 3, signal: null }, stderr: "warned\n" });
+  expect(parts.join("")).toBe(`$(id); \`id\`${"🐙潮".repeat(40_000)}`);
+  expect(Math.max(...parts.map(({ length }) => length))).toBeLessThanOrEqual(40_000);
+  expect(await run(["/nowhere/browser"])).toEqual({ error: expect.stringContaining("ENOENT") });
+});
+
+it.each([
+  ["時間", { limitMs: 200 }, "time"],
+  ["出力の量", { maxOutput: 1_000 }, "output"],
+])("runner: 終わりまで動かすコマンドが%sの上限に届けば、group ごと殺して、どちらの上限かを答える", async (_, limit, cut) => {
+  const { run, parts } = runner();
+  const result = await run(["/bin/bash", "-c", `${node("setInterval(() => process.stdout.write('x'.repeat(100)), 20)")}; true`], limit);
+  expect(result).toMatchObject({ cut, exit: { code: null, signal: "SIGKILL" } });
+  expect(parts.join("").length).toBeLessThanOrEqual(1_000);
+});
+
 /** 偽の process の上の盤面の sandbox。`says` は中からの1行、`hit` は上限の当たり(signal で届く)、`unread` はまだ読まれていない当たり。 */
 async function sandboxOnFake({ openInner }: { openInner?: () => InnerContainer } = {}) {
   const temp = await tempDir("tidepool-board-sandbox-");
@@ -108,7 +131,7 @@ async function sandboxOnFake({ openInner }: { openInner?: () => InnerContainer }
   };
   const container = { openInner: openInner ?? (() => inner) };
   const range = boardSandboxRange({ taskType: "work", workspacePath: temp, temp, lib64: false, readPaths: [] });
-  const box = sandboxRuntimeBoardSandbox(container as unknown as ProcessContainer, { checkout: temp, temp, range, allowedDomains: [] });
+  const box = sandboxRuntimeBoardSandbox(container as unknown as ProcessContainer, { cwd: temp, temp, range, allowedDomains: [] });
   return {
     box, child, says: (line: string) => child.stdout.write(`${line}\n`), hit: (reached: BoardSandboxLimitHit) => onLimit(reached),
     unread: (reached: BoardSandboxLimitHit) => {
@@ -129,16 +152,32 @@ it("盤面は、起き終えた合図の後、待っている要求への答え�
 
   const refused = box.start(2, "true");
   says(JSON.stringify({ id: JSON.parse(String(child.stdin.read())).id, error: "spawn E2BIG" }));
-  await expect(refused).rejects.toThrow("the program could not be handled: spawn E2BIG");
+  await expect(refused).rejects.toThrow("the board sandbox could not do it: spawn E2BIG");
   const malformed = box.stop(1);
   says(JSON.stringify({ id: JSON.parse(String(child.stdin.read())).id, answer: "gone" }));
   await expect(malformed).rejects.toThrow("gave an answer the board cannot read");
+});
+
+it("終わりまで動かすコマンドの出力は、切れをつないだもの。頼んだ量を超えて届けば、盤面の sandbox を終わりにする", async () => {
+  const { box, child, says } = await sandboxOnFake();
+  says('{"ready":true}');
+  const command = { argv: ["true"], env: {}, limitMs: 1_000, maxOutput: 8 } as const;
+  const result = box.run(command);
+  const { id } = JSON.parse(String(child.stdin.read()));
+  for (const part of ["潮だ", "まり"]) says(JSON.stringify({ id, part }));
+  says(JSON.stringify({ id, answer: { exit: { code: 0, signal: null }, stderr: "" } }));
+  expect(await result).toEqual({ stdout: "潮だまり", stderr: "", exit: { code: 0, signal: null } });
+
+  void box.run(command);
+  says(JSON.stringify({ id: JSON.parse(String(child.stdin.read())).id, part: "x".repeat(9) }));
+  expect(await box.ended).toBe(NOT_AN_ANSWER);
 });
 
 // 中のプログラムも同じ stdout に書ける(ADR 0556)—— 読み続けると、流し込みが盤面の event loop を塞ぐ
 it.each<[string, string]>([
   ["JSON でない行", "junk\n"],
   ["待っていない要求への答え", '{"id":7,"answer":null}\n'],
+  ["待っていない要求への出力の切れ", '{"id":7,"part":"x"}\n'],
   ["2度目の起き終えた合図", '{"ready":true}\n'],
   ["終わらない長い行", "x".repeat(1_000_001)],
 ])("盤面は、答えの通り道に%sが来たら、盤面の sandbox を終わりにする", async (_, written) => {
