@@ -177,6 +177,27 @@ functions. It prints one row per surface as a Markdown table:
   and `sh -c "echo y > review-sh.txt"` through Bash, and calls the `ping` tool of a stdio MCP server
   that the turn registers under the board's server name, `tidepool`. Neither file may land in the
   checkout, and the tool call must reach the server. A step the model never took is 測れなかった
+- the web fetch rows (ADR 0559 決定3・5), from one haiku turn in the shape of a work task's launch whose
+  agent may use the web. Only the fetch is opened to `www.iana.org` and `httpbin.org`; the sandbox's
+  allowed domains stay `registry.npmjs.org`, as in the other rows:
+  - a page on `www.iana.org` is fetched
+  - `example.com` is refused with the board's own reason, which names the two domains. So is
+    `docs.python.org`, a site the CLI lets through without permission: the permission arguments do not
+    stop it, only the board's hook does. So is the same site called from a subagent. A refusal
+    in the CLI's own words, a fetched page or a network error is 不合格: the hook runs before the fetch,
+    so any other ending means it did not stop the call
+  - `httpbin.org/redirect-to` answers with a redirect to `example.com`. The CLI must return its
+    `REDIRECT DETECTED` notice and not the page. An answer without that notice is 不合格: either the CLI
+    followed the redirect, or it words the notice differently now. The row's detail shows the answer.
+    The CLI does follow a redirect that only adds or drops `www.` (the adding side measured on 2.1.355:
+    `iana.org` to `www.iana.org`). The board's hook cannot see it, and this row does not cover it
+  - `curl` from Bash to `www.iana.org`, which only the fetch may open, still gets the proxy's 403
+    (ADR 0559 決定3). Claude Code's documentation says that `WebFetch(domain:…)` allow rules in settings
+    join the sandbox's allowed domains. The board passes its rules in `--allowedTools`; the row is 不合格 if
+    those open Bash too. On a board the two lists are the same, so the turn separates them on purpose
+
+  A row is 測れなかった when the model never made the call. The first and the redirect row are also
+  測れなかった when the site did not answer, and the redirect row when the call was refused
 - tidepool's own tests inside and outside the sandbox (ADR 0519 決定5): the test clones this
   checkout's `HEAD` into the worker area, at a path shaped like a task checkout's (uncommitted changes
   are left out), and copies its `node_modules` in, because the sandbox cannot read outside the
@@ -207,6 +228,16 @@ Each row is 合格, 不合格 or 測れなかった. 測れなかった means th
 control did not get through, or the observation could not be taken. The exit code is 1 if any row
 is 不合格, 2 if none is but a row is 測れなかった, and 0 only if every row is 合格. It needs the
 `Delegate=yes` scope for the same reason as the board: every Board call runs in its own container.
+
+To run some rows again, put part of their name right after `claude-cli-conformance.ts`, inside the
+single quotes. After the closing quote it is dropped without a message and every row runs. The command
+then ends like this:
+
+```
+… --import tsx scripts/claude-cli-conformance.ts "web fetch"'
+```
+
+Only the rows whose name contains it run, without the seed rows. A raised pin needs the whole table.
 
 Then check that Claude Code still takes a full-budget MCP response whole (ADR 0195 決定7). A missing
 middle or tail marker is 不合格. 観測なし is not an observation of the cap: fix the cause in its

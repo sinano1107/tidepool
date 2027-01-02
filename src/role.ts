@@ -41,6 +41,18 @@ const PROGRAM_VERBS: Record<Role, boolean> = {
 };
 export const roleOpensPrograms = (role: Role): boolean => PROGRAM_VERBS[role];
 
+/** ブラウザの verb を見せる役(ADR 0556 決定6)。記憶と routing の修理には見せない。 */
+const BROWSER_VERBS: Record<Role, boolean> = {
+  work: true,
+  examinee: true,
+  interview_root: true,
+  review: true,
+  probe_audit: true,
+  memory_repair: false,
+  routing_repair: false,
+};
+export const roleOpensBrowser = (role: Role): boolean => BROWSER_VERBS[role];
+
 /** web の道具を使える役(ADR 0559 決定2)。不可は記憶と routing の修理子だけ。 */
 const WEB_TOOLS: Record<Role, boolean> = {
   work: true,

@@ -17,15 +17,17 @@ import { makeCommandHome, workerBaseEnv } from "./worker.js";
 const HELPER = fileURLToPath(new URL("./board-sandbox-helper.mjs", import.meta.url));
 const RUNNER = readFileSync(new URL("./board-sandbox-runner.cjs", import.meta.url), "utf8");
 
-/** 中からの1行の上限。本物の答えは出力の1切れ(4万字)を JSON にしたもの。 */
+/** 中からの1行の上限。本物の行は出力の1切れ(4万字)を JSON にしたもの。 */
 const ANSWER_MAX_BYTES = 1_000_000;
 /** 中のプログラムも、答えの通り道に書ける。待っている答えでない行が1つでも来たら終わりにする —— 読み続けると、流し込みが盤面の event loop を塞ぐ。 */
 const NOT_AN_ANSWER = "something in it wrote to the channel the board reads its answers from";
 
 const exitSchema = z.object({ code: z.number().nullable(), signal: z.string().nullable() });
 const outputSchema = z.object({ text: z.string(), from: z.number().int().nonnegative(), end: z.number().int().nonnegative(), exit: exitSchema.nullable() });
+const resultSchema = z.object({ exit: exitSchema, stderr: z.string(), cut: z.enum(["time", "output"]).optional() });
 const lineSchema = z.union([
   z.object({ ready: z.literal(true) }),
+  z.object({ id: z.number(), part: z.string() }),
   z.object({ id: z.number(), answer: z.unknown() }),
   z.object({ id: z.number(), error: z.string() }),
 ]);
@@ -70,9 +72,9 @@ export const sandboxRuntimeBoardSandbox: MakeBoardSandbox = (container, spec) =>
   const child = inner.spawn(
     process.execPath,
     [HELPER, JSON.stringify({ config: sandboxRuntimeConfig(spec), command, filter })],
-    { cwd: spec.checkout, env: sandboxEnv(spec), stdin: "pipe" },
+    { cwd: spec.cwd, env: sandboxEnv(spec), stdin: "pipe" },
   );
-  const waiting = new Map<number, { resolve(answer: unknown): void; reject(err: Error): void }>();
+  const waiting = new Map<number, { resolve(answer: unknown): void; reject(err: Error): void; part?(text: string): boolean }>();
   let lastRequest = 0;
   let isReady = false;
   let markReady!: () => void;
@@ -117,18 +119,20 @@ export const sandboxRuntimeBoardSandbox: MakeBoardSandbox = (container, spec) =>
     }
     const call = message && "id" in message && waiting.get(message.id);
     if (!call) return markEnded(NOT_AN_ANSWER);
+    if ("part" in message) return call.part?.(message.part) ? undefined : markEnded(NOT_AN_ANSWER);
     waiting.delete(message.id);
     // 上限に断られた fork の答え(EAGAIN)は、当たりの signal より先に届きうるし、監視を張れていなければ signal は来ない。`ended` が当たった上限を言う
     inner.checkLimit();
     if (limitReached) return;
-    if ("error" in message) call.reject(new BoardSandboxError(`the program could not be handled: ${message.error}`));
+    if ("error" in message) call.reject(new BoardSandboxError(`the board sandbox could not do it: ${message.error}`));
     else call.resolve(message.answer);
   });
 
-  const ask = <T>(answer: z.ZodType<T>, request: object): Promise<T> =>
+  /** `part` は答えの前に届く出力の切れを受け、受けてよい量を超えたら false を返す。 */
+  const ask = <T>(answer: z.ZodType<T>, request: object, part?: (text: string) => boolean): Promise<T> =>
     new Promise<unknown>((resolve, reject) => {
       const id = ++lastRequest;
-      waiting.set(id, { resolve, reject });
+      waiting.set(id, { resolve, reject, part });
       child.stdin!.write(`${JSON.stringify({ id, ...request })}\n`);
     }).then((given) => {
       const read = answer.safeParse(given);
@@ -144,6 +148,16 @@ export const sandboxRuntimeBoardSandbox: MakeBoardSandbox = (container, spec) =>
     },
     output: (program, from) => ask(outputSchema, { op: "output", program, from }),
     stop: (program) => ask(exitSchema, { op: "stop", program }),
+    run: async (command) => {
+      const parts: string[] = [];
+      let room = command.maxOutput;
+      const result = await ask(resultSchema, { op: "run", ...command }, (text) => {
+        parts.push(text);
+        room -= text.length;
+        return room >= 0;
+      });
+      return { ...result, stdout: parts.join("") };
+    },
     remove,
   };
 };

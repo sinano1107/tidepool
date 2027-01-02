@@ -156,14 +156,13 @@ function stateOf(db: Db, tasks: readonly Task[]): Pick<ConversationSummary, "sta
   return { state: goesOn ? "in_progress" : "ended", waiting_for_answer };
 }
 
-function conclusionOf(db: Db, root: Task): string | null {
-  if (root.status !== "done") return null;
-  const passed = latestEventOfTask(db, root.id, "completion_reported")?.payload;
-  return passed?.completion?.conclusion ?? passed?.completion_report ?? null;
+function completionOf(db: Db, root: Task) {
+  if (root.status !== "done") return undefined;
+  return latestEventOfTask(db, root.id, "completion_reported");
 }
 
-function summaryOf({ db, workspace }: ConversationReadDeps, rootId: string, tasks: readonly Task[], { unreadOf, lastOf }: BoardConversations): ConversationSummary {
-  const root = tasks.find(({ id }) => id === rootId)!;
+function summaryOf({ db, workspace }: ConversationReadDeps, root: Task, tasks: readonly Task[], { unreadOf, lastOf }: BoardConversations, passed = completionOf(db, root)): ConversationSummary {
+  const rootId = root.id;
   const unread = unreadOf.get(rootId) ?? [];
   const counts = {
     // 盤面の告知は決定ではない
@@ -178,7 +177,7 @@ function summaryOf({ db, workspace }: ConversationReadDeps, rootId: string, task
     workspace: root.workspace ?? workspace?.name ?? null,
     ...stateOf(db, tasks),
     cancelled: root.status === "cancelled",
-    conclusion: conclusionOf(db, root),
+    conclusion: passed?.payload.completion?.conclusion ?? passed?.payload.completion_report ?? null,
     unread: { entries: unread.length, ...Object.fromEntries(Object.entries(counts).filter(([, count]) => count > 0)) },
     last_activity_at: lastOf.get(rootId)?.created_at ?? latestEventOfTask(db, rootId, "task_registered")!.created_at,
   };
@@ -186,7 +185,7 @@ function summaryOf({ db, workspace }: ConversationReadDeps, rootId: string, task
 
 /** 会話の一覧(ADR 0552 決定3): 着地の判断待ち・終了・進行中の順で、それぞれの中は最新の未読の降順、未読の無い会話は最後の1件の降順で後ろ。中身がまだ無い根は
  *  並ばない。同期で、何も書かない。 */
-export function listConversations(deps: ConversationReadDeps): ConversationSummary[] {
+export function listConversations<Omitted extends "conclusion_text" = never>(deps: ConversationReadDeps, omitted = {} as Omissions<Omitted>): (ConversationSummary & { conclusion_text?: string })[] {
   const { db } = deps;
   const board = readBoardConversations(db);
   const { tasksOf, unreadOf, lastOf } = board;
@@ -194,7 +193,18 @@ export function listConversations(deps: ConversationReadDeps): ConversationSumma
   return [...lastOf.keys()]
     .map((id) => {
       const taskIds = tasksOf.get(id)!;
-      return hideCheckoutLocationsIn(db, taskIds, summaryOf(deps, id, taskIds.map((task) => getTask(db, task)!), board));
+      const tasks = taskIds.map((task) => getTask(db, task)!);
+      const root = tasks.find((task) => task.id === id)!;
+      const passed = completionOf(db, root);
+      const summary = summaryOf(deps, root, tasks, board, passed);
+      const { conclusion_text }: { conclusion_text?: string | undefined } = undeclaredFields({
+        conclusion_text: () => {
+          if (!passed || summary.conclusion === null) return undefined;
+          const field = passed.payload.completion ? "conclusion" : "line";
+          return db.prepare("SELECT text FROM conversation_texts WHERE event_id = ? AND field = ?").pluck().get(passed.id, field) as string | undefined;
+        },
+      }, omitted);
+      return hideCheckoutLocationsIn(db, taskIds, { ...summary, ...(conclusion_text !== undefined && { conclusion_text }) });
     })
     .sort((a, b) => {
       const [[unreadA, lastA], [unreadB, lastB]] = [newest(a.id), newest(b.id)];
@@ -460,7 +470,7 @@ function wholeConversation(deps: ConversationReadDeps, taskId: string, subjects:
   // ADR 0485 決定3: model に渡す文も、model が返した文も、在り処を伏せたものだけ
   const hidden = <T>(value: T): T => hideCheckoutLocationsIn(db, taskIds, value);
   const conversation = hidden({
-    ...summaryOf(deps, rootId, tasks, board),
+    ...summaryOf(deps, root, tasks, board),
     // ADR 0552 決定1: 別の workspace に置かれた根は別の会話で、置いた側と置かれた側が互いを名指す
     origin: root.origin_task_id === null ? null : { conversation_id: roots.get(root.origin_task_id)!, task_id: root.origin_task_id, title: nameOf(root.origin_task_id) },
     placed_roots: placed.flatMap(({ id, origin_task_id }) => (roots.get(origin_task_id) === rootId ? [{ id, title: nameOf(id), placed_by: origin_task_id }] : [])),

@@ -719,6 +719,11 @@ function initializeDb(db: Db): void {
       created_at  TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS board_sandbox_calls_task ON board_sandbox_calls (task_id);
+    -- ブラウザの verb が答えた時に見えていたページ(行き先)。ページを見せない呼び出しには行が無い。
+    CREATE TABLE IF NOT EXISTS board_sandbox_pages (
+      call_id INTEGER PRIMARY KEY REFERENCES board_sandbox_calls(id),
+      url     TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS github_comment_edits (
       call_id INTEGER PRIMARY KEY REFERENCES github_verb_calls(id),
       edited_at TEXT NOT NULL,

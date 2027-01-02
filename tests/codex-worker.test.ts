@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { AgentView } from "../src/agent-create.js";
 import { boardDoctrine } from "../src/board-prose.js";
+import { isBoardSandboxVerb } from "../src/board-sandbox.js";
 import { BOARD_TERMS } from "../src/board-terms.js";
 import type { CodexAppServerProbe } from "../src/codex-app-server.js";
 import { CODEX_FEATURE_SNAPSHOT, checkoutRootReads, closedSurfaceConfig, configArgs, createCodexWorkspaceCheck, exposedToolsConfig, listedSkillPaths, permissionConfig, resolveCodexExecutable } from "../src/codex-worker.js";
@@ -54,6 +55,7 @@ import {
 } from "./fakes.js";
 import {
   api,
+  BOARD_SANDBOX_VERBS,
   bootTidepool,
   type CodexSessionOptions,
   callAsTask,
@@ -80,7 +82,6 @@ import {
   openTestInterviewCheckout,
   openTestInterviewRoom,
   POSED_HEAD,
-  PROGRAM_VERBS,
   poseAccepted,
   poseThroughAudit,
   quarantineQuestion,
@@ -2179,20 +2180,20 @@ describe("CodexWorker (ADR 0098)", () => {
     await f.start(task(f.db));
     t = await bootTidepool({ agentAdmin: { list: () => [{ name: "codex-agent", boardSandbox: true } as AgentView] }, workerId: "codex-agent" });
     const served = task(t.db);
-    appendEvent(t.db, { taskId: served.id, actorId: "codex-agent", origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, board_sandbox_verbs: PROGRAM_VERBS } });
+    appendEvent(t.db, { taskId: served.id, actorId: "codex-agent", origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, board_sandbox_verbs: BOARD_SANDBOX_VERBS } });
     const client = await mcpClient(t.mcpBaseUrl, served.id);
     try {
-      expect(enabledTools(f.process.calls[0]!.args)).toEqual(expect.arrayContaining(["program_start", "program_output", "program_stop"]));
+      expect(enabledTools(f.process.calls[0]!.args)).toEqual(expect.arrayContaining([...BOARD_SANDBOX_VERBS]));
       expect(enabledTools(f.process.calls[0]!.args).sort()).toEqual((await client.listTools()).tools.map((tool) => tool.name).sort());
     } finally {
       await client.close();
     }
   });
 
-  it("盤面の sandbox が閉じていると言えなければ、Codex に program_* を宣言しない(ADR 0556 決定3)", async () => {
+  it("盤面の sandbox が閉じていると言えなければ、Codex にその verb を宣言しない(ADR 0556 決定3)", async () => {
     const f = await fixture(undefined, undefined, undefined, { registryFiles: SANDBOX_AGENT, checkBoardSandbox: async () => ({ available: false, reason: "open" }) });
     await f.start(task(f.db));
-    expect(enabledTools(f.process.calls[0]!.args).filter((verb) => verb.startsWith("program_"))).toEqual([]);
+    expect(enabledTools(f.process.calls[0]!.args).filter(isBoardSandboxVerb)).toEqual([]);
   });
 
   it("GitHub の verb が面に出る agent の盤面の文は、gh_* を名指す(ADR 0455 決定7 / issue #4255)", async () => {

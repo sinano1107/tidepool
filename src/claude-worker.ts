@@ -156,7 +156,6 @@ const REVIEW_REMOVED_TOOLS: readonly string[] = ["Write", "Edit", "NotebookEdit"
  *  work と同じ面である — read-only は task type の性質であって実行エージェントの性質
  *  ではない(ADR 0013 / ADR 0272 決定3)。
  *  `web` は web の道具を決める規則(`webToolsOf`)の、この session の出力である。
- *  shortcut: `WebFetch` は誰の面にも出さない。規則が取得を答えるようになったら(#5873)ここで読む。
  *  `slashCommandsDisabled` は skill 許可リストが空の形(`--disable-slash-commands`)
  *  で、CLI はそのフラグで面から `Skill` を外すので宣言からも外す(ADR 0185)。spawn の
  *  `--tools` と init 行の照合は、フラグを決めた同じ値でここを呼ぶ。 */
@@ -168,7 +167,7 @@ export function spawnTools(taskType: Task["type"], slashCommandsDisabled: boolea
     (tool) =>
       !(carriesReadOnly(taskType) && REVIEW_REMOVED_TOOLS.includes(tool)) &&
       !(slashCommandsDisabled && tool === "Skill") &&
-      tool !== "WebFetch" &&
+      (web.fetch !== undefined || tool !== "WebFetch") &&
       (web.search || tool !== "WebSearch"),
   );
 }
@@ -344,7 +343,9 @@ export const MCP_SERVER_NAME = WORKER_MCP_SERVER;
  *     人間 —— registry PR か人間面の確認ダイアログ ——(ADR 0061。agent の
  *     skill allowlist と同じ線)。
  *  3. **web の道具 —— 規則(`webToolsOf`)が開いた session だけ**。面に出しただけでは
- *     承認待ちで拒まれる(ADR 0559)。
+ *     承認待ちで拒まれる(ADR 0559)。WebFetch は取得できるドメインごとに開ける(ADR 0559 決定3)。行き先の外を先に拒むのは hook(`webFetchDomainDeny`)で、ここは
+ *     hook が動かない時の歯止め —— ただし CLI が許可なしで通すサイト(`docs.python.org` など、#5837 の実測)は、ここでは止まらない。ドメインの文法
+ *     (`assertValidAllowedDomains`)はカンマも括弧も持たないので、`,` での連結は崩れない。
  *
  *  review 部分は `reviewToolDenials` と同じく `task.type` だけを見る — read-only
  *  は task type の性質であって実行エージェントの性質ではない(ADR 0013)。
@@ -362,7 +363,7 @@ export function spawnAllowedTools(
 ): string[] {
   // 1つ目は task type に依らない — 綴られるのは一度だけで、それが「MCP は両
   // プロファイルに乗る」という決定そのものである。
-  const allowed = [...[MCP_SERVER_NAME, ...proxiedServers].map((server) => `mcp__${server}`), ...(web.search ? ["WebSearch"] : [])];
+  const allowed = [...[MCP_SERVER_NAME, ...proxiedServers].map((server) => `mcp__${server}`), ...(web.search ? ["WebSearch"] : []), ...(web.fetch ?? []).map((domain) => `WebFetch(domain:${domain})`)];
   if (!opensReviewCommandAllowlist(taskType)) return allowed;
   return [...allowed, ...reviewAllowedCommands.map((prefix) => `Bash(${prefix}*)`)];
 }
@@ -715,7 +716,7 @@ export function workerSpawnEnv(
 }
 
 /** What one Claude worker launch is built from: the sandbox profile's inputs, plus the per-task facts the argv and env name. */
-export type ClaudeWorkerLaunchInput = Omit<WorkerSessionSettingsInput, "readPaths" | "gitConfigDir"> & {
+export type ClaudeWorkerLaunchInput = Omit<WorkerSessionSettingsInput, "readPaths" | "gitConfigDir" | "fetchDomains"> & {
   routing: Pick<ProviderRouting, "provider" | "model" | "effort" | "moonshotApiKey">;
   /** ADR 0521 決定1: `prepareClaudeCommandHome` の path */
   commandEnvFile: string;
@@ -748,6 +749,7 @@ export function claudeWorkerLaunch(input: ClaudeWorkerLaunchInput): { settings: 
     // itself is a code constant (src/sandbox.ts), never registry data.
     settings: buildSandboxSettings({
       ...sandbox,
+      fetchDomains: web.fetch,
       gitConfigDir,
       readPaths: [
         ...placeReadPaths,

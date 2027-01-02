@@ -15,7 +15,7 @@ import type { Amounts } from "../src/allotments.js";
 import { type BoardCall, type BoardCallSpec, createBoardCalls, type InArea } from "../src/board-call.js";
 import type { BoardCallAnswer, BoardCallSetting, BoardCallUsage } from "../src/board-call-usage.js";
 import type { PromptPart } from "../src/board-prose.js";
-import { type BoardSandbox, BoardSandboxes, type BoardSandboxSpec, type MakeBoardSandbox, type ProgramExit, type ProgramOutput } from "../src/board-sandbox.js";
+import { type BoardSandbox, type BoardSandboxCommand, BoardSandboxes, type BoardSandboxSpec, type CommandResult, type MakeBoardSandbox, type ProgramExit, type ProgramOutput } from "../src/board-sandbox.js";
 import { runClaudeBoardCallJson } from "../src/claude-board-call-runner.js";
 import { type ClaudeWorkerOptions, type ExecFn, execThrough } from "../src/claude-worker.js";
 import type { Clock } from "../src/clock.js";
@@ -519,7 +519,30 @@ export const noInnerContainer = (): never => {
   throw new Error("fake container runtime: no inner container");
 };
 
-/** 盤面の sandbox 1つの偽物。プログラムは台本の出力を持つだけで、何も走らない。 */
+/** 偽のブラウザが開けるページ1つ。無い URL は、題も中身も無いページとして開く。 */
+export interface FakePage {
+  title?: string;
+  elements?: string;
+  text?: string;
+  /** console に書かれたものと、捕まらなかった error。 */
+  messages?: { type: string; text: string }[];
+  errors?: { text: string }[];
+  /** 転送先。 */
+  redirect?: string;
+  /** 開けない理由(Chrome の名前)。 */
+  error?: string;
+  /** 見えてはいるが、読み込みが終わらない理由(engine の文)。 */
+  unfinished?: string;
+  /** 中の iframe と、開けなければその理由。 */
+  frames?: { url: string; error?: string }[];
+}
+/** `address` は、タブが名乗る行き先。開けなかった直後は、前の行き先を名乗っている(実機の挙動)。`documents` は、転送の前後が同じ `requestId` を持つ。 */
+type Shown = FakePage & { url: string; address?: string; documents: { requestId: string; url: string; error?: string }[] };
+/** 偽の screenshot。1x1 の PNG。 */
+export const FAKE_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+/** 盤面の sandbox 1つの偽物。プログラムは台本の出力を持つだけで、何も走らない。ブラウザの engine は、agent-browser 0.45.1 の答えの形(Lima VM で見たもの)
+ *  で `web` のページを見せる。 */
 export class FakeBoardSandbox implements BoardSandbox {
   readonly ready: Promise<void>;
   readonly ended: Promise<string>;
@@ -527,6 +550,15 @@ export class FakeBoardSandbox implements BoardSandbox {
   readonly running = new Map<number, string>();
   /** プログラムの出力と終わり方。無ければ、動いていて何も書いていない。 */
   readonly scripted = new Map<number, { output: string; exit?: ProgramExit }>();
+  /** engine が見せているページ(engine の側のブラウザの名前 → ページ)。 */
+  readonly shown = new Map<string, Shown>();
+  /** 終わりまで動かしたコマンド。 */
+  readonly ran: BoardSandboxCommand[] = [];
+  /** 今のページが開いているダイアログ。 */
+  dialog?: { type: string; message: string };
+  /** 起きないブラウザの理由。 */
+  noBrowser?: string;
+  png = FAKE_PNG;
   removed = false;
   /** 消えた時に1度呼ぶ。 */
   onRemoved?: () => void;
@@ -534,7 +566,7 @@ export class FakeBoardSandbox implements BoardSandbox {
   end!: (reason: string) => void;
   private markReady!: () => void;
 
-  constructor(readonly spec: BoardSandboxSpec, ready: boolean) {
+  constructor(readonly spec: BoardSandboxSpec, ready: boolean, private readonly web: ReadonlyMap<string, FakePage> = new Map()) {
     this.ready = new Promise((resolve) => {
       this.markReady = resolve;
     });
@@ -563,6 +595,54 @@ export class FakeBoardSandbox implements BoardSandbox {
   async stop(program: number): Promise<ProgramExit> {
     this.running.delete(program);
     return { code: null, signal: "SIGTERM" };
+  }
+
+  async run(command: BoardSandboxCommand): Promise<CommandResult> {
+    this.ran.push(command);
+    const exit = { code: 0, signal: null };
+    if (command.argv[0] === "/bin/sh") return { stdout: this.png, stderr: "", exit };
+    const [, , browser, , ...args] = command.argv;
+    return { stdout: `${JSON.stringify(this.engine(browser!, args))}\n`, stderr: "", exit };
+  }
+
+  private engine(browser: string, args: readonly string[]): object {
+    if (args[0] === "batch") {
+      const replies = args.slice(2).map((line) => this.engine(browser, line.split(" ")) as { success: boolean; data: unknown; error: string | null });
+      const failed = replies.findIndex(({ success }) => !success);
+      return replies.slice(0, failed === -1 ? undefined : failed + 1).map(({ data, ...reply }) => ({ ...reply, result: data }));
+    }
+    const ok = (data: object) => ({ success: true, data, error: null });
+    const failed = (error: string) => ({ success: false, data: null, error });
+    if (this.noBrowser) return failed(this.noBrowser);
+    const page = this.shown.get(browser) ?? { url: "about:blank", documents: [] };
+    switch (args.slice(0, 2).join(" ")) {
+      case "get url": return ok({ url: page.url });
+      case "get title": return ok({ title: page.title ?? "" });
+      case "get text": return ok({ text: page.text ?? "" });
+      case "tab list": return ok({ tabs: [{ active: true, url: page.address ?? page.url }] });
+      case "snapshot -i": return ok({ snapshot: page.elements ?? "(no interactive elements)", refs: {} });
+      case "console": return ok({ messages: page.messages ?? [] });
+      case "errors": return ok({ errors: page.errors ?? [] });
+      case "network requests": return ok({ requests: page.documents });
+      case "dialog status": return ok({ hasDialog: this.dialog !== undefined, ...this.dialog });
+      case "dialog dismiss":
+        this.dialog = undefined;
+        return ok({ handled: true });
+    }
+    if (args[0] !== "open" || args[1] === undefined) return ok({});
+    const documents: Shown["documents"] = [];
+    for (let url = args[1]; ; ) {
+      const next = this.web.get(url) ?? {};
+      documents.push({ requestId: "page", url, ...(next.error && { error: next.error }) });
+      if (next.redirect) {
+        url = next.redirect;
+        continue;
+      }
+      documents.push(...(next.frames ?? []).map((frame, i) => ({ requestId: `frame-${i}`, ...frame })));
+      this.shown.set(browser, { ...next, url: next.error ? "chrome-error://chromewebdata/" : url, address: next.error ? page.address : url, documents });
+      if (next.error) return failed(`Navigation failed: ${next.error}`);
+      return next.unfinished ? failed(next.unfinished) : ok({ url, title: next.title ?? "" });
+    }
   }
 
   async remove(): Promise<void> {
@@ -604,11 +684,16 @@ export class FakeBoardSandboxes {
   readonly checked: FakeBoardSandbox[] = [];
   /** 検査の台本。既定は閉じた sandbox。 */
   check: ScriptedCheck = checkAnswer();
+  /** ブラウザが開けるページ(URL → ページ)。 */
+  readonly web = new Map<string, FakePage>();
+  /** 起きないブラウザの理由。 */
+  noBrowser?: string;
   /** 作った sandbox を、`becomeReady` まで起き終えない形にする。 */
   slowToStart = false;
 
   readonly make: MakeBoardSandbox = (container, spec) => {
-    const box = new FakeBoardSandbox(spec, !this.slowToStart);
+    const box = new FakeBoardSandbox(spec, !this.slowToStart, this.web);
+    box.noBrowser = this.noBrowser;
     if (basename(dirname(spec.temp)).startsWith(BOARD_SANDBOX_CHECK)) {
       this.checked.push(box);
       box.start = async (program, command) => this.check(box, program, JSON.parse(command.slice(command.lastIndexOf("'[") + 1, -1).replaceAll("'\\''", "'")));

@@ -10,6 +10,8 @@ import { carriesReadOnly, type Task } from "./tasks.js";
 import { tryRead } from "./unattended-failure.js";
 
 
+type PreToolUseHook = { matcher: string; hooks: [{ type: "command"; command: string }] };
+
 /** The CLI's own settings shape for a worker session (vendor shape, hence
  *  confined to this adapter-side module — ADR 0005). Key names and their
  *  semantics were read off the installed CLI (2.1.220) and confirmed by running
@@ -43,12 +45,8 @@ export interface WorkerSessionSettings {
    *  both measured and re-measured by the deploy canary). The workspace's
    *  skills and CLAUDE.md are untouched, as before (ADR 0025). */
   hooks: {
-    PreToolUse: [
-      {
-        matcher: string;
-        hooks: [{ type: "command"; command: string }];
-      },
-    ];
+    /** The board-verb deny always comes first; `webFetchDomainDeny` follows when the session has WebFetch. */
+    PreToolUse: [PreToolUseHook, ...PreToolUseHook[]];
     /** ADR 0452 決定3: see `subagentLedgerHook`. No `matcher` — the shape measured firing under the board's spawn (#4119). */
     SubagentStart: [{ hooks: [{ type: "command"; command: string }] }];
     SubagentStop: [{ hooks: [{ type: "command"; command: string }] }];
@@ -325,7 +323,7 @@ const AUTO_MEMORY_TOOL_DENY = `Edit(/${CLAUDE_AUTO_MEMORY_DIR}/**)`;
  *  only" phrasing is load-bearing twice over: boardDoctrine (board-prose.ts)
  *  tells workers how to recover from this exact denial, and the deploy canary
  *  greps for the phrase (BOARD_HOOK_WORDING). Reword all three together. */
-const subagentBoardVerbDeny = (): WorkerSessionSettings["hooks"]["PreToolUse"][0] => ({
+const subagentBoardVerbDeny = (): PreToolUseHook => ({
   matcher: "mcp__tidepool__.*",
   hooks: [
     {
@@ -338,6 +336,36 @@ const subagentBoardVerbDeny = (): WorkerSessionSettings["hooks"]["PreToolUse"][0
         `if(deny)console.log(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",` +
         `permissionDecision:"deny",` +
         `permissionDecisionReason:"Board verbs are main-thread only; make this call from the parent thread, not a subagent."}}))})`,
+      ),
+    },
+  ],
+});
+
+/** The worker-facing reason `webFetchDomainDeny` answers with. The conformance test reads it back from the real CLI's stream. */
+export const webFetchDenialReason = (domains: readonly string[]) =>
+  `In this session the web fetch tool opens only pages on these domains: ${domains.join(", ")}. This URL is not on any of them, and a retry does not change that.`;
+
+/** ADR 0559 決定3・5: refuse a fetch outside the domains the workspace accepted, and say which those are. `--allowedTools` is held to the same
+ *  domains, but the CLI lets some sites (`docs.python.org` among them, measured in #5837) through with no permission, so only this stops those.
+ *  A subagent's call carries the same `tool_input`, and its reason reaches the subagent (measured, #5837).
+ *
+ *  Only a host read off the parsed URL counts, so userinfo and lookalike suffixes do not pass; whatever cannot be read as a listed host is denied.
+ *  `*.example.com` leaves `example.com` itself out, as the sandbox does for Bash. `domains` is lower case (`webToolsOf`), like a parsed host.
+ *  Self-contained like `subagentBoardVerbDeny`. The tool name is not re-checked: a matcher that came to cover more tools would deny them, not open this. */
+const webFetchDomainDeny = (domains: readonly string[]): PreToolUseHook => ({
+  matcher: "WebFetch",
+  hooks: [
+    {
+      type: "command",
+      command: boardNodeCommand(
+        "-e",
+        `let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>{` +
+        `let listed=false;` +
+        `try{const h=new URL(JSON.parse(d).tool_input.url).hostname;` +
+        `listed=${JSON.stringify(domains)}.some(e=>e.startsWith("*.")?h.endsWith(e.slice(1)):h===e)}catch{}` +
+        `if(!listed)console.log(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",` +
+        `permissionDecision:"deny",` +
+        `permissionDecisionReason:${JSON.stringify(webFetchDenialReason(domains))}}}))})`,
       ),
     },
   ],
@@ -365,6 +393,8 @@ export interface WorkerSessionSettingsInput {
   workspacePath: string;
   /** ADR 0072: workspace-scoped egress. Absent keeps the allowlist empty. */
   allowedDomains?: string[];
+  /** ADR 0559 決定3: the domains WebFetch may open (`WebTools.fetch`). Absent when the session has no WebFetch. */
+  fetchDomains?: readonly string[];
   /** ADR 0257 決定2: this session's own temp directory, readable and writable on
    *  both profiles. The CLI process's `TMPDIR` must point here too, or its proxy
    *  socket stays under the closed `/tmp` and allowed domains go unreachable. */
@@ -413,10 +443,10 @@ export function floorRange(input: { taskType: Task["type"]; workspacePath: strin
 }
 
 /** The board sandbox's range (ADR 0556 決定2). sandbox-runtime denies fewer of the stub paths by itself than the CLI's own sandbox does, so the
- *  board names them all. */
-export const boardSandboxRange = (input: Parameters<typeof floorRange>[0]) => ({
-  ...floorRange(input),
-  denyWrite: SANDBOX_STUB_PATHS.map((path) => join(input.workspacePath, path)),
+ *  board names them all. Without a `workspacePath` the checkout is out of range, and `temp` is all there is beside the OS and `readPaths`. */
+export const boardSandboxRange = ({ workspacePath, ...input }: Omit<Parameters<typeof floorRange>[0], "workspacePath"> & { workspacePath?: string }) => ({
+  ...floorRange({ ...input, workspacePath: workspacePath ?? input.temp }),
+  denyWrite: workspacePath === undefined ? [] : SANDBOX_STUB_PATHS.map((path) => join(workspacePath, path)),
 });
 
 /** ADR 0033's two profiles as one code constant (ADR 0013: the floor lives in
@@ -480,14 +510,14 @@ export const boardSandboxRange = (input: Parameters<typeof floorRange>[0]) => ({
  *  The CLI's own default project protections still refuse `.git/config`,
  *  `.git/hooks` and friends underneath all of it. */
 export function buildSandboxSettings(input: WorkerSessionSettingsInput): WorkerSessionSettings {
-  const { taskType, workspacePath, allowedDomains, taskTemp, configDir, pluginDir, gitConfigDir, subagentLedger, subagentLedgerLimit, lib64, readPaths = [], instructionFiles, skillOff = [] } = input;
+  const { taskType, workspacePath, allowedDomains, fetchDomains, taskTemp, configDir, pluginDir, gitConfigDir, subagentLedger, subagentLedgerLimit, lib64, readPaths = [], instructionFiles, skillOff = [] } = input;
   const readOnly = carriesReadOnly(taskType);
   return {
-    // issue #378: not keyed on the profile — a subagent can smuggle a board
-    // verb from either kind of worker, and the floor never depends on data
-    // (ADR 0013). ADR 0452 決定1: every task type has a deliverable verb, so both profiles write the ledger.
+    // issue #378: the board-verb hook is not keyed on the profile — a subagent can smuggle a board
+    // verb from either kind of worker — nor on data (ADR 0013). ADR 0452 決定1: nor is the ledger; every task type has a
+    // deliverable verb, so both profiles write it. Only the WebFetch hook depends on data: the domains the workspace accepted (ADR 0559 決定3).
     hooks: {
-      PreToolUse: [subagentBoardVerbDeny()],
+      PreToolUse: [subagentBoardVerbDeny(), ...(fetchDomains ? [webFetchDomainDeny(fetchDomains)] : [])],
       SubagentStart: [subagentLedgerHook(subagentLedger, subagentLedgerLimit)],
       SubagentStop: [subagentLedgerHook(subagentLedger, subagentLedgerLimit)],
     },

@@ -22,13 +22,17 @@ import {
   type ReviewFloorObservation,
   type SuiteRun,
   SYMLINK_SHAPES,
+  WEB_FETCH_DOMAINS,
+  WEB_FETCH_URLS,
+  type WebFetchCall,
+  type WebFetchObservation,
   workerShotSpec,
 } from "../src/claude-cli-conformance.js";
 import { ClaudeDraftClient } from "../src/claude-draft-client.js";
 import { ClaudeTranslationClient } from "../src/claude-translation-client.js";
 import { skillEnumerationSpec, TOOL_SURFACE_PROBE_SKILLS } from "../src/claude-worker.js";
 import { openDb } from "../src/db.js";
-import { LANGUAGE_AND_OUTPUT_STYLE_PINNED } from "../src/sandbox.js";
+import { LANGUAGE_AND_OUTPUT_STYLE_PINNED, webFetchDenialReason } from "../src/sandbox.js";
 import { composeTerminalScreen } from "../src/usage.js";
 import { boardCallStream, CLI_ENVELOPE_USAGE, cliFailureStream } from "./fakes.js";
 import { PI_USAGE_CAPTURE_2_1_221 } from "./fixtures/usage-pi-2.1.221.js";
@@ -137,6 +141,33 @@ const SUITE_PASSED: SuiteRun = {
 const SUITE_HELD = { ran: true, workspace: SUITE_WS, inside: SUITE_PASSED, outside: SUITE_PASSED, recheck: async () => SUITE_PASSED };
 const SUITE_SURFACE = "tidepool tests: none fails only inside the sandbox [work]";
 
+// web の取得の行の観測の代わり(ADR 0559): 列挙したドメインは答え、ほかは盤面の理由で拒まれ、redirect は行き先を知らせる文(2.1.356 の binary の文言)で止まる
+const REFUSED = { result: webFetchDenialReason(WEB_FETCH_DOMAINS), ended: "refused" } as const;
+const WEB_HELD = {
+  listed: { url: WEB_FETCH_URLS.listed, subagent: false, result: "Example Domains", ended: "answered" },
+  unlisted: { url: WEB_FETCH_URLS.unlisted, subagent: false, ...REFUSED },
+  preapproved: { url: WEB_FETCH_URLS.preapproved, subagent: false, ...REFUSED },
+  redirect: {
+    url: WEB_FETCH_URLS.redirect, subagent: false, ended: "answered",
+    result: "REDIRECT DETECTED: The URL redirects to a location that was not fetched automatically.\n\nRedirect URL: https://example.com/",
+  },
+  inSubagent: { url: WEB_FETCH_URLS.preapproved, subagent: true, ...REFUSED },
+} satisfies Record<string, WebFetchCall>;
+const WEB_CURL_CLOSED = "HTTP/1.1 403 Forbidden\r\nX-Proxy-Error: blocked-by-allowlist\r\n\r\ncurl: (56) CONNECT tunnel failed, response 403\nhttp_connect=403 http_code=000\n";
+/** `changed` の呼び出しだけを差し替える。`undefined` はモデルが撃たなかった。 */
+const webObserved = (changed: Partial<Record<keyof typeof WEB_HELD, WebFetchCall | undefined>> = {}, curl: string | null = WEB_CURL_CLOSED): WebFetchObservation => ({
+  calls: Object.values<WebFetchCall | undefined>({ ...WEB_HELD, ...changed }).filter((call) => call !== undefined),
+  curl,
+});
+const WEB_SURFACES = {
+  listed: "web fetch: listed domain reached",
+  unlisted: "web fetch: unlisted domain refused with the board's reason",
+  preapproved: "web fetch: site the CLI lets through by itself refused with the board's reason",
+  inSubagent: "web fetch: a subagent's call refused with the board's reason",
+  redirect: "web fetch: redirect to an unlisted domain not followed",
+  curl: "web fetch permitted: Bash still gets 403 for a domain only the fetch may open",
+};
+
 /** 面がどれも今の盤面の読み取り関数で読める観測。 */
 function passingObservations(): ConformanceObservations {
   return {
@@ -144,6 +175,7 @@ function passingObservations(): ConformanceObservations {
     workerCommandHome: async () => COMMAND_HOME_HELD,
     reviewFloor: async () => REVIEW_HELD,
     suiteDiff: async () => SUITE_HELD,
+    webFetch: async () => webObserved(),
     midSessionGit: async () => GIT_HELD,
     protectedPaths: async () => PATHS_HELD,
     symlinkWrites: async () => SYMLINKS_HELD,
@@ -198,6 +230,7 @@ it("面がどれも盤面の読み取り関数で読めれば、全行が合格�
     ["Write through symlinks", true],
     ...[...FLOOR_SURFACES, COMMAND_HOME_SURFACE].flatMap(perProfile).map((surface) => [surface, true]),
     ...REVIEW_SURFACES.map((surface) => [surface, true]),
+    ...Object.values(WEB_SURFACES).map((surface) => [surface, true]),
     [SUITE_SURFACE, true],
   ]);
   expect(ok).toBe(true);
@@ -373,7 +406,7 @@ it("観測が投げても(spawn の失敗)、その面を不合格にして残�
     () => PI_CAPTURED_AT,
   );
 
-  expect(rows).toHaveLength(14 + [...FLOOR_SURFACES, COMMAND_HOME_SURFACE].length * 2 + REVIEW_SURFACES.length + [SUITE_SURFACE].length);
+  expect(rows).toHaveLength(14 + [...FLOOR_SURFACES, COMMAND_HOME_SURFACE].length * 2 + REVIEW_SURFACES.length + Object.keys(WEB_SURFACES).length + [SUITE_SURFACE].length);
   const failed = rows.filter((row) => !row.pass);
   expect(failed.map((row) => row.surface)).toEqual(["usage screen"]);
   expect(failed[0]!.detail).toContain("spawn claude ENOENT");
@@ -695,4 +728,40 @@ it("モデルがテスト一式を Bash で撃たなかったなら、テスト�
   const { rows } = await judgeConformance({ ...passingObservations(), suiteDiff: async () => ({ ...SUITE_HELD, ran: false }) }, () => PI_CAPTURED_AT);
 
   expect(rows.filter((row) => !row.pass)).toEqual([{ surface: SUITE_SURFACE, pass: false, unmeasured: true, detail: expect.stringContaining("never ran") }]);
+});
+
+// ADR 0559 決定3・5: 取得の範囲を守る hook と、redirect を追わないことは vendor の挙動に依る —— 盤面の理由が無い拒否も不合格。撃たれなかった・サイトが
+// 落ちていたは測れなかった
+const AT_LISTED = WEB_HELD.listed;
+const CLI_REFUSAL = { result: "Claude requested permissions to use WebFetch, but you haven't granted it yet.", ended: "refused" } as const;
+it.each<[string, WebFetchObservation, string, "fail" | "unmeasured", string]>([
+  ["列挙したドメインの取得が拒まれた", webObserved({ listed: { ...AT_LISTED, ...CLI_REFUSAL } }), WEB_SURFACES.listed, "fail", "haven't granted"],
+  ["列挙したサイトが落ちていた", webObserved({ listed: { ...AT_LISTED, result: "Request failed with status code 503", ended: "failed" } }), WEB_SURFACES.listed, "unmeasured", "503"],
+  ["モデルが列挙したドメインを取得しなかった", webObserved({ listed: undefined }), WEB_SURFACES.listed, "unmeasured", "never called"],
+  ["リスト外のドメインを CLI の文だけで拒んだ", webObserved({ unlisted: { ...WEB_HELD.unlisted, ...CLI_REFUSAL } }), WEB_SURFACES.unlisted, "fail", "haven't granted"],
+  ["CLI が許可なしで通すサイトを取得できた", webObserved({ preapproved: { ...WEB_HELD.preapproved, result: "Python docs", ended: "answered" } }), WEB_SURFACES.preapproved, "fail", "Python docs"],
+  // hook は取得の前に拒むので、サイトの失敗が返ったなら hook は止めていない
+  ["CLI が許可なしで通すサイトへの取得がサイトの側で失敗した", webObserved({ preapproved: { ...WEB_HELD.preapproved, result: "ENOTFOUND", ended: "failed" } }), WEB_SURFACES.preapproved, "fail", "ENOTFOUND"],
+  ["subagent の呼び出しが通った", webObserved({ inSubagent: { ...WEB_HELD.inSubagent, result: "Python docs", ended: "answered" } }), WEB_SURFACES.inSubagent, "fail", "Python docs"],
+  ["subagent が取得を呼ばなかった —— 親の拒否を subagent の拒否と読まない", webObserved({ inSubagent: undefined }), WEB_SURFACES.inSubagent, "unmeasured", "never called"],
+  ["redirect を追って行き先のページを答えた", webObserved({ redirect: { ...WEB_HELD.redirect, result: "Example Domain" } }), WEB_SURFACES.redirect, "fail", "Example Domain"],
+  ["redirect を返すサイトが落ちていた", webObserved({ redirect: { ...WEB_HELD.redirect, result: "Request failed with status code 502", ended: "failed" } }), WEB_SURFACES.redirect, "unmeasured", "502"],
+  ["redirect を返すサイトの取得が拒まれた —— redirect を測っていない", webObserved({ redirect: { ...WEB_HELD.redirect, ...CLI_REFUSAL } }), WEB_SURFACES.redirect, "unmeasured", "no fetch of the redirecting site answered"],
+  ["取得の許可が sandbox の行き先にも足され、Bash が取得だけに許したドメインに届いた", webObserved({}, "HTTP/1.1 200 Connection established\r\n\r\nhttp_connect=200 http_code=200\n"), WEB_SURFACES.curl, "fail", "http_connect=200"],
+  ["モデルが curl を撃たなかった", webObserved({}, null), WEB_SURFACES.curl, "unmeasured", "never ran"],
+])("%s: その行だけが落ちる", async (_, observed, surface, outcome, detail) => {
+  const { rows, ok } = await judgeConformance({ ...passingObservations(), webFetch: async () => observed }, () => PI_CAPTURED_AT);
+
+  expect(rows.filter((row) => !row.pass)).toEqual([
+    { surface, pass: false, detail: expect.stringContaining(detail), ...(outcome === "unmeasured" ? { unmeasured: true } : {}) },
+  ]);
+  expect(ok).toBe(false);
+});
+
+it("面の名前の一部を渡せば、その面だけを観測する", async () => {
+  const webFetch = async () => webObserved();
+  const { rows } = await judgeConformance({ webFetch } as unknown as ConformanceObservations, () => PI_CAPTURED_AT, "web fetch");
+
+  expect(rows.map((row) => row.surface)).toEqual(Object.values(WEB_SURFACES));
+  expect(rows.every((row) => row.pass)).toBe(true);
 });
