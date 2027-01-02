@@ -88,7 +88,7 @@ export function reviewToolDenials(taskType: Task["type"]): string[] {
 // session の面はこのリストから `spawnTools` が引いて決める。引くのは task type(review の編集系)と、
 // agent に依る2点: skill 許可リストが空なら `Skill`(ADR 0185 — 空リストに付く `--disable-slash-commands` が
 // CLI の面から `Skill` を外すので、宣言をそれに合わせる)、web の道具は規則(`webToolsOf`)が開いた分だけを残す
-// (ADR 0559)。ホストの封じ込めの probe は、agent に依らずこのリストの全量で撃つ。
+// (ADR 0559)。ホストの封じ込めの probe は、agent に依らずこのリストの全量で撃つ(#5871)。
 //
 // ADR 0038 の「床 = 残余の既定」は、ファイル操作でない in-process ツールには
 // **届いていない**。`acceptEdits` + 本番フラグ一式の下で `CronCreate` が承認要求
@@ -116,8 +116,8 @@ export function reviewToolDenials(taskType: Task["type"]): string[] {
 // import せず独立した literal で書いている(`REVIEW_BASH_WRITE_DENIALS` と同じ線 —
 // import して比べるとコードが計算する通りに期待値も計算するトートロジーになる)ので、
 // 置いてある場所は1つではない: tests/spawn-tools.test.ts(正)、
-// tests/claude-worker.test.ts(spawn 引数と init 行、ファイル冒頭の3定数)、
-// tests/tool-surface-containment.test.ts(WORK_SURFACE)。
+// tests/claude-worker.test.ts(spawn 引数と init 行 —— WORK_SURFACE / REVIEW_SURFACE /
+// WORK_SURFACE_WITHOUT_SKILL)、tests/tool-surface-containment.test.ts(PROBE_SURFACE / WORK_SURFACE)。
 //
 // テストが保証できないのは**綴りの正しさ**である — 実在しない名前は警告なく不活性に
 // なる(測定8)。それを捕まえるのは封じ込め能力の3つ目の問い(`checkToolSurface`)。
@@ -210,8 +210,8 @@ const MCP_TOOL_PREFIX = "mcp__";
  *  期待するサーバ `declaredServers` は、その spawn が `--mcp-config` に書いた宣言そのもの(tidepool と、付与された代理 —— ADR 0327 決定1)。
  *
  *  純関数であり、**封じ込め能力の probe(`probeToolSurfaceCapability`)と worker 自身の
- *  init 行の照合が同じこれを共有する** — 照合を2箇所に書かない(ADR 0039
- *  決定3)。答えの型も封じ込め能力の他の半分と同じ1つ(`ContainmentCapability`)。 */
+ *  init 行の照合が同じこれを共有し、どちらの期待集合も1つのコード定数 `WORKER_TOOLS` から
+ *  出る**(ADR 0039 決定3)。答えの型も封じ込め能力の他の半分と同じ1つ(`ContainmentCapability`)。 */
 function checkToolSurface(
   observed: string[],
   taskType: Task["type"],
@@ -1092,7 +1092,7 @@ const TOOL_SURFACE_PROBE_ARGS = [
   "--settings",
   JSON.stringify({ ...AUTO_MEMORY_CLOSED, ...LANGUAGE_AND_OUTPUT_STYLE_PINNED, skillOverrides: { [TOOL_SURFACE_PROBE_SKILLS.closed]: "off" } }),
   "--tools",
-  // 測るのはホストの CLI であって agent の形ではない — `Skill`(ADR 0185)も web の道具(ADR 0559)も含む全量で撃つ
+  // 測るのはホストの CLI であって agent の形ではない — `Skill`(ADR 0185)も web の道具(#5871)も含む全量で撃つ
   WORKER_TOOLS.join(","),
 ];
 

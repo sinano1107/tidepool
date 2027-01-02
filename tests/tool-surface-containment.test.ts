@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -24,7 +24,7 @@ let t: Tidepool;
 afterEach(() => t?.stop());
 
 /** ホストの probe が撃つ固定の面(16本 — ADR 0039 の測定の17本から `TaskOutput` を除いたもの、#1269)。agent の許可に依らず web の道具を
- *  2つとも含む(ADR 0559)。ここでも実装を import せず独立した literal で書く。 */
+ *  2つとも含む(#5871)。ここでも実装を import せず独立した literal で書く。 */
 const PROBE_SURFACE = [
   "Bash",
   "Read",
@@ -470,9 +470,9 @@ it.each([
 const webGrantMd = (line: string) => `---\nversion: 1.0.0\nauthority: standard\nprovider: anthropic\nskills:\n  - "*"\ndescription: d\n${line}---\np\n`;
 
 it.each([
-  ["許可のある", "web_tools: true\n", [...WORK_SURFACE, "WebSearch"], ["mcp__tidepool", "WebSearch"], WORK_SURFACE, "the allowlist named WebSearch"],
-  ["許可の無い", "", WORK_SURFACE, ["mcp__tidepool"], [...WORK_SURFACE, "WebSearch"], "it offered WebSearch"],
-] as const)("%s agent の session は規則どおりの道具で起き、伏せた記録は無く、init 行がそれと違えば封じ込めの不成立になる", async (_, grant, tools, allowed, reported, observed) => {
+  ["許可のある", "web_tools: true\n", [...WORK_SURFACE, "WebSearch"], ["mcp__tidepool", "WebSearch"], true, WORK_SURFACE, "the allowlist named WebSearch"],
+  ["許可の無い", "", WORK_SURFACE, ["mcp__tidepool"], false, [...WORK_SURFACE, "WebSearch"], "it offered WebSearch"],
+] as const)("%s agent の session は規則どおりの道具と説明文で起き、伏せた記録は無く、init 行がそれと違えば封じ込めの不成立になる", async (_, grant, tools, allowed, told, reported, observed) => {
   const ws = await makeWorkspace("web-grant");
   const booted = await bootClaudeOn(ws, { registryFiles: { "agents/deckhand.md": webGrantMd(grant) } });
   t = booted.t;
@@ -486,6 +486,7 @@ it.each([
   const names = (flag: string) => args[args.indexOf(flag) + 1]!.split(",").sort();
   expect(names("--tools")).toEqual([...tools].sort());
   expect(names("--allowedTools")).toEqual([...allowed].sort());
+  expect(readFileSync(args[args.indexOf("--append-system-prompt-file") + 1]!, "utf8").includes("the web search tool")).toBe(told);
   const events = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json as Array<{ kind: string; payload: object }>;
   expect(events.find((event) => event.kind === "worker_spawned")!.payload).not.toHaveProperty("web_tools_hidden");
 

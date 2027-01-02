@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { spawnAllowedTools } from "../src/claude-worker.js";
 
+const NO_WEB = { search: false };
+
 /** ADR 0035(issue #144)/ ADR 0038(issue #151): worker の床は permission
  *  モードの**残余の既定**であり、review は `manual`、work は `acceptEdits` で
  *  走る。どちらも「非許可は全部拒否」ではなく「ルールが何も言っていない操作は
@@ -9,8 +11,6 @@ import { spawnAllowedTools } from "../src/claude-worker.js";
  *  `reviewToolDenials` と同じ「組み立ては純関数、配線は session() 側」の分離。
  *  期待値はこのファイル側の独立した literal で書く(実装を import して
  *  組み立て直すとトートロジーになる)。 */
-const NO_WEB = { search: false };
-
 describe("spawnAllowedTools", () => {
   it("どの task type でも tidepool MCP サーバをサーバ単位で allow する", () => {
     // 盤面への唯一の channel。開けないと verb が全部承認待ちで詰まり、セッションは

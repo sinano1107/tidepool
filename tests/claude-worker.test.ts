@@ -75,7 +75,7 @@ import {
   specRecordingCall,
   syntheticRefusalLine,
 } from "./fakes.js";
-import { type ClaudeSessionOptions, claudeWorker, commitWork, fireWrites, GIT_FIXTURE_TEST_TIMEOUT, git, HOST_ENV_DECOYS, HUMAN_WEBUI, makeWorkspace, opensCheckoutAtWorkspace, openTestInterviewCheckout, openTestInterviewRoom, POSED_HEAD, poseAccepted, prepareAtPickup, quarantineQuestion, recordCheckoutAtWorkspace, sessionId, shimGit, stubHostEnvDecoys, WORKER_SPAWNED, whenPrepared } from "./harness.js";
+import { type ClaudeSessionOptions, claudeWorker, commitWork, fireWrites, GIT_FIXTURE_TEST_TIMEOUT, git, HOST_ENV_DECOYS, HUMAN_WEBUI, makeWorkspace, opensCheckoutAtWorkspace, openTestInterviewCheckout, openTestInterviewRoom, POSED_HEAD, poseAccepted, prepareAtPickup, quarantineQuestion, recordCheckoutAtWorkspace, replayedSession, sessionId, shimGit, stubHostEnvDecoys, WORKER_SPAWNED, whenPrepared } from "./harness.js";
 import { FIXTURE_WORKSPACE, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -1026,38 +1026,16 @@ describe("ClaudeCodeWorker", () => {
     expect(systemPrompt).not.toContain(BOARD_WRITE_LANGUAGE_RULE);
   });
 
-  it("許可ドメインがある session は実効 egress とリトライ禁止を英語で伝える(ADR 0072)", async () => {
+  // 文そのものは tests/board-prose.test.ts
+  it("workspace の allowed_domains が worker に渡る文に届く(ADR 0072)", async () => {
     const { start, calls } = await makeWorker({
-      "workspaces.yaml": `tidepool:
-  path: ${FIXTURE_WORKSPACE}
-  allowed_domains:
-    - registry.npmjs.org
-`,
+      "workspaces.yaml": `tidepool:\n  path: ${FIXTURE_WORKSPACE}\n  allowed_domains:\n    - registry.npmjs.org\n`,
     });
 
     start("task-network-protocol");
     await vi.waitFor(() => expect(calls).toHaveLength(1));
 
-    const args = calls[0]!.args;
-    const systemPrompt = systemText(args);
-    expect(systemPrompt).toContain(
-      "Network egress is deny-by-default. This session may reach only: registry.npmjs.org. " +
-        "Do not retry downloads from any other domain.",
-    );
-  });
-
-  it("許可ドメインがない session は外部取得不能を英語で明言する(ADR 0072)", async () => {
-    const { start, calls } = await makeWorker();
-
-    start("task-closed-network-protocol");
-    await vi.waitFor(() => expect(calls).toHaveLength(1));
-
-    const args = calls[0]!.args;
-    const systemPrompt = systemText(args);
-    expect(systemPrompt).toContain(
-      "Network egress is deny-by-default. This session cannot fetch from any external domain. " +
-        "Do not retry external downloads.",
-    );
+    expect(systemText(calls[0]!.args)).toContain("registry.npmjs.org");
   });
 
   const REVIEW_COMMANDS = "Commands that are not read-only are deny-by-default. ";
@@ -4134,16 +4112,13 @@ You are Kipper, the tidepool board's Kimi work agent.
 });
 
 describe("上限到達による中断(issue #467 / ADR 0104)", () => {
-  /** 記録した session。init 行の web の道具は除く —— 記録は今の probe と同じ2つとも在る面で、許可の無い agent の session の面には出ない(ADR 0559)。 */
-  const recordedSession = (name: string) =>
-    readFileSync(join(import.meta.dirname, "fixtures", `${name}.stream.jsonl`), "utf8").replace('"WebFetch","WebSearch",', "");
   /** #447 のライブ検証(2026-08-24、Claude Code 2.1.241)の逐語。判定の根拠は
    *  最終行 `result` の `api_error_status: 429` 一点で、その手前の
    *  `rate_limit_event` や本文の「session limit」は見ない。ただし init 行の
    *  `memory_paths` は除いてある — auto-memory を閉じた今の spawn 形では出ない項目で、
    *  残すと再生のたびに封じ込めが不成立になる(ADR 0156、#994)。`tools` の `TaskOutput` も
    *  同じ理由で除いた — 2.1.284 以降の CLI は面に出さず、盤面の宣言からも外した(#1269)。 */
-  const CAP_STREAM = recordedSession("worker-session-cap-429");
+  const CAP_STREAM = replayedSession("worker-session-cap-429");
   /** 記録の init 行と同じ集合を答える2本の ping —— 盤面の列挙が worker の init に一致する形(#4597 の R5)。既定の空の ping のままだと、
    *  記録の `skills` が skill の面の過剰になる(ADR 0501 決定2) */
   const pingsMatching = (stream: string) => {
@@ -4252,7 +4227,7 @@ describe("上限到達による中断(issue #467 / ADR 0104)", () => {
   });
 
   it("rate_limit_event を含むだけの正常な session では何も起きない(既存 fixture の回帰)", async () => {
-    const stream = recordedSession("worker-session-2.1.237");
+    const stream = replayedSession("worker-session-2.1.237");
     const { start, processes, emitExit, db } = await makeWorker({}, pingsMatching(stream));
     const task = start("task-not-capped");
     await vi.waitFor(() => expect(processes).toHaveLength(1));

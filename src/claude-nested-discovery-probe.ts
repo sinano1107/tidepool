@@ -75,7 +75,7 @@ const couldNotTest = (cause: string) =>
   `the nested-discovery probe could not test whether the Claude CLI still suppresses nested skill discovery under the sandbox: ${cause}`;
 
 /** 盤面が使い捨てに作る dir(git の repo —— 実測は repo の中)に `sub/.claude/skills/<probe>/SKILL.md` と `sub/file.txt` を置き、実 session と
- *  同じ sandbox の profile と work の tool 面で、`sub/file.txt` を Read させる1回の session を worker の姿勢で撃つ(#4432 仕様の補足2)。 */
+ *  同じ sandbox の profile と、agent に依らない tool の全量(`WORKER_TOOLS`)で、`sub/file.txt` を Read させる1回の session を worker の姿勢で撃つ(#4432 仕様の補足2)。 */
 export const claudeNestedDiscoveryProbeThrough =
   (call: BoardCall) => async (): Promise<NestedDiscoveryProbeResult> =>
     (await atSandboxedProbeDir(call, "tidepool-discovery-probe-", async (dir, spec) => {

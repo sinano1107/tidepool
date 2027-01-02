@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { spawnTools } from "../src/claude-worker.js";
 
+const NO_WEB = { search: false };
+
 /** ADR 0039(issue #145): worker のツール面は `--tools` による**既定拒否の
  *  allowlist** である。ADR 0038 の「床 = 残余の既定」はファイル操作でない
  *  in-process ツールには届いておらず(`acceptEdits` + 本番フラグ一式で
@@ -12,8 +14,6 @@ import { spawnTools } from "../src/claude-worker.js";
  *  実装を import して組み立て直すとコードが計算する通りに期待値も計算する
  *  トートロジーになる(tests/review-tool-denials.test.ts の線)。review の11本も
  *  「work から3本引いた」ではなく手で全量を綴る。 */
-const NO_WEB = { search: false };
-
 describe("spawnTools", () => {
   it("work は14本 — 検索ツールとバックグラウンドのタスクを止める口まで含む(ADR 0039 決定1)", () => {
     // `Glob` / `Grep` は 2.1.220 の既定の面には出ていない(測定7)。work セッションに
