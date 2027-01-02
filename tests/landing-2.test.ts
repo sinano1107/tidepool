@@ -1072,7 +1072,8 @@ it("巻き戻された記録済みの PR への最初の「merge」は text A4a 
   expect(forkHead(c.workspace, c.work.id)).toBe(local);
   expect(listEventsOfKinds(c.db, ["workbench_taken_in"])).toEqual([]);
 
-  // push の後に同じ head へまた巻き戻されれば、それは新しい外の push —— もう一度拒む
+  // ADR 0387 の Status 追記(#3551): push が置き換えた head は5分未満なら反映待ちと読むので、外の巻き戻しと判じさせるには5分進める
+  await c.clock.advance(5 * 60_000);
   await moveRecordedHead(c, "rewound");
   expect(await c.answerMerge()).toBe(textA4a(c, head, c.target));
   expect(forkHead(c.workspace, c.work.id)).toBe(head);
@@ -1603,16 +1604,22 @@ it.each([
 
   const refusal = await c.answerMerge();
 
-  expect(refusal).toMatch(new RegExp(`^took your merge in and pushed ${c.target}; PR #1's head was (rewritten|moved) outside the board to ${swapped}`));
   expect(c.github.merged).toEqual([]);
   const open = listBoard(c.db).filter((q) => q.question_pending_merge_pr === 1);
   expect(open).toHaveLength(1);
   if (another) {
+    expect(refusal).toMatch(new RegExp(`^took your merge in and pushed ${c.target}; PR #1's head was (rewritten|moved) outside the board to ${swapped}`));
     expect(open[0]!.id).not.toBe(asked.id);
     expect(refusal).toContain(`This question is closed — question ${open[0]!.id} now asks about this head`);
     expect(refusal).not.toContain("answer `merge` again");
   } else {
+    expect(refusal).toBe(`took your merge in and pushed ${c.target}; GitHub has not yet reflected the board's last push to PR #1. Wait a little and answer \`merge\` again.`);
     expect(open[0]!.id).toBe(asked.id);
+    expect(c.github.pushes).toHaveLength(1);
+    const current = forkHead(c.workspace, c.work.id);
+    c.github.scriptHead(1, current);
+    expect(await c.answerMerge()).toBeUndefined();
+    expect(c.github.mergedHeads).toEqual([current]);
   }
 });
 
@@ -1627,6 +1634,7 @@ it("盤面の記録に無い head と問うた sha が、取り込みの後に�
   const [failure] = promotionFailures(c.db, c.work.id);
   c.mergeInWorkbench();
   expect(await c.retry(failure!)).toBeUndefined();
+  await c.clock.advance(5 * 60_000);
   (await outsideClone(c.workspace)).push(`${head}:refs/heads/${c.target}`);
 
   const refusal = await c.answerMerge();
@@ -1639,6 +1647,64 @@ it("盤面の記録に無い head と問うた sha が、取り込みの後に�
   expect(refusal).toContain(`This question is closed — question ${open[0]!.id} now asks about this head`);
   expect(refusal).not.toContain("answer `merge` again");
   expect(c.github.merged).toEqual([]);
+});
+
+const laggingRefusal = "GitHub has not yet reflected the board's last push to PR #1. Wait a little and answer `merge` again.";
+
+// ADR 0394 の Status 追記(#3551)
+it("push が置き換えた head を最初に読んだ「merge」は、作業台を開かず同じ question を残して拒まれ、新しい head が返れば通る", async () => {
+  const c = await pushedRoot("delayed-head-first-read", { pr: "recorded", merge: "escalate" });
+  await convergeOn(c.landing, c.work.id);
+  const asked = openPrMergeQuestion(c.db)!;
+  c.github.scriptHead(1, c.pushed);
+
+  expect(await c.answerMerge()).toBe(laggingRefusal);
+
+  expect(listBoard(c.db).filter((q) => q.question_pending_merge_pr === 1).map(({ id, status }) => [id, status])).toEqual([[asked.id, "todo"]]);
+  expect(existsSync(c.workbenchAt)).toBe(false);
+  expect(c.github.merged).toEqual([]);
+
+  const current = forkHead(c.workspace, c.work.id);
+  c.github.scriptHead(1, current);
+  expect(await c.answerMerge()).toBeUndefined();
+  expect(c.github.mergedHeads).toEqual([current]);
+});
+
+it("retry で取り込んだ外の head を盤面の push が置き換えた直後にその head が返っても、それを問うた question への「merge」は merge せず同じ question を残して拒まれる", async () => {
+  const c = await pushedRoot("delayed-taken-in-head", { pr: "recorded", merge: "auto_if_ci_green" });
+  const head = await pushOutsideBoard(c.workspace, c.work.id);
+  await c.landing.tick("auto_merge");
+  const asked = openPrMergeQuestion(c.db)!;
+  await convergeOn(c.landing, c.work.id);
+  const [failure] = promotionFailures(c.db, c.work.id);
+  c.mergeInWorkbench();
+  expect(await c.retry(failure!)).toBeUndefined();
+  c.github.scriptHead(1, head);
+
+  expect(await c.answerMerge()).toBe(laggingRefusal);
+
+  expect(openPrMergeQuestion(c.db)?.id).toBe(asked.id);
+  expect(c.github.merged).toEqual([]);
+});
+
+// 最初の状態の読みの後に決着した PR —— head を判じる読みが決着を先に見る
+it.each([
+  ["閉じられ", "pr_close_observed", (github: FakeGitHubClient) => github.scriptClosedOutside(1)],
+  ["外で merge され", "pr_merge_observed", (github: FakeGitHubClient) => github.scriptMergedOutside(1)],
+] as const)("「merge」が読んだ PR が%s、head が push の置き換えた head でも、拒まずに %s を刻んで question を閉じる", async (_, kind, settle) => {
+  const c = await pushedRoot(`delayed-head-settled-answer-${kind}`, { pr: "recorded", merge: "escalate" });
+  await convergeOn(c.landing, c.work.id);
+  c.github.scriptHead(1, c.pushed);
+  const read = c.github.getPullRequestState.bind(c.github);
+  vi.spyOn(c.github, "getPullRequestState").mockImplementationOnce(async (ref) => {
+    const state = await read(ref);
+    settle(c.github);
+    return state;
+  });
+
+  expect(await answerMergeQuestion({ ...c, workspacesDir: c.workbenchBase })).toMatchObject({ status: "done", settled_by_observation: kind });
+
+  expect(boardEvents(c.db, c.work.id, kind)).toHaveLength(1);
 });
 
 // ADR 0394 決定3: 寄り道の中で収束が読んだ head が問うた書き換えと違えば、収束が立て直して拒む —— 回答の拒否は1回で、作業台の印もその head に付く
@@ -2807,4 +2873,69 @@ it("分類できない例外が1件の PR で起きても、tick は落ちずそ
   expect(github.merged).toEqual([{ path: workspace.path, number: 2 }]);
   github.readPullRequest = readPullRequest;
   expect(await readOnNextTick(landing, github)).toEqual([1]);
+});
+
+it("無人 merge は push が置き換えた head を5分未満だけキューで待ち、5分ちょうどで巻き戻しを問う", async () => {
+  const c = await pushedRoot("delayed-pr-head", { pr: "recorded", merge: "auto_if_ci_green" });
+  await convergeOn(c.landing, c.work.id);
+  c.github.scriptHead(1, c.pushed);
+  await c.clock.advance(299_999);
+  await c.landing.tick("auto_merge");
+  expect(mergeQuestions(c.db)).toEqual([]);
+  await c.clock.advance(1);
+  await c.landing.tick("auto_merge");
+  expect(mergeQuestions(c.db)).toHaveLength(1);
+});
+
+it("置き換えた head の記録が無い push の直後に前の head が返れば、無人 merge はすぐ問う", async () => {
+  const c = await pushedRoot("delayed-head-unrecorded", { pr: "recorded", merge: "auto_if_ci_green" });
+  const sha = git(c.workspace.path, "rev-parse", c.target);
+  appendEvent(c.db, { taskId: c.work.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_branch_pushed", pr_number: 1, sha }, at: c.clock.now() });
+  c.github.scriptHead(1, c.pushed);
+
+  await c.landing.tick("auto_merge");
+
+  expect(mergeQuestions(c.db)).toHaveLength(1);
+});
+
+it.each([
+  ["閉じた", "pr_close_observed", (github: FakeGitHubClient) => github.scriptClosedOutside(1)],
+  ["外で merge された", "pr_merge_observed", (github: FakeGitHubClient) => github.scriptMergedOutside(1)],
+] as const)("無人 merge の tick は、%s PR の head が push の置き換えた head でも %s を刻んでキューから外す", async (_, kind, settle) => {
+  const c = await pushedRoot(`delayed-head-settled-tick-${kind}`, { pr: "recorded", merge: "auto_if_ci_green" });
+  await convergeOn(c.landing, c.work.id);
+  c.github.scriptHead(1, c.pushed);
+  settle(c.github);
+
+  await c.landing.tick("auto_merge");
+
+  expect(boardEvents(c.db, c.work.id, kind)).toHaveLength(1);
+  expect(await readOnNextTick(c.landing, c.github)).toEqual([]);
+});
+
+it("見つけた PR へ push して記録した直後に置き換えた head を読んでも、無人 merge は問わずキューに残す", async () => {
+  const c = await pushedRoot("found-delayed-head-tick", { pr: "found", merge: "auto_if_ci_green" });
+  await commitThroughTaskCheckout(c.db, c.clock, c.workspace, getTask(c.db, c.work.id)!, "repair.txt", "fixed\n");
+  await convergeOn(c.landing, c.work.id);
+  c.github.scriptHead(1, c.pushed);
+
+  await c.landing.tick("auto_merge");
+
+  expect(mergeQuestions(c.db)).toEqual([]);
+  expect(await readOnNextTick(c.landing, c.github)).toEqual([1]);
+});
+
+it("見つけた PR の古い読みでも question を立てずに積み残しを運び、実際に巻き戻されたら lease が上書きを防ぐ", async () => {
+  const c = await pushedRoot("found-delayed-head", { pr: "found", merge: "auto_if_ci_green" });
+  const repair = (file: string) => commitThroughTaskCheckout(c.db, c.clock, c.workspace, getTask(c.db, c.work.id)!, file, "fixed\n");
+  await repair("repair.txt");
+  await convergeOn(c.landing, c.work.id);
+  c.github.scriptHead(1, c.pushed);
+  await repair("second.txt");
+  expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "landed", form: "open_pull_request_updated" });
+  expect(mergeQuestions(c.db)).toEqual([]);
+  (await outsideClone(c.workspace)).push(`${c.pushed}:refs/heads/${c.target}`);
+  await repair("third.txt");
+  expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "failed" });
+  expect(forkHead(c.workspace, c.work.id)).toBe(c.pushed);
 });

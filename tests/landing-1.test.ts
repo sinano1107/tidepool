@@ -875,17 +875,17 @@ async function openPrWhosePushFailsAfterTransfer(name: string) {
       reason: "promotion_failed",
       error: "push rejected",
     });
-  return { workspace, db, clock, github, task, pushFailed, record: headRepoRecord(workspace, `task/${task.id}`) };
+  return { workspace, db, clock, github, task, head, pushFailed, record: headRepoRecord(workspace, `task/${task.id}`) };
 }
 
 // ADR 0243 決定2: 畳みは ref を読み返した2択なので、失敗の報告のされ方に依らず、転送が済んでいれば押した値に畳む
 it("転送の後に失敗と報告された open PR branch の push は failure question を立て、またいだセッションを quarantine しない", async () => {
-  const { workspace, db, clock, task, pushFailed } = await openPrWhosePushFailsAfterTransfer("landing-push-failure");
+  const { workspace, db, clock, task, head, pushFailed } = await openPrWhosePushFailsAfterTransfer("landing-push-failure");
 
   await straddle(db, clock, workspace, pushFailed);
 
   expect(latestEventOfTask(db, task.id, "pr_branch_pushed")?.payload).toEqual({
-    kind: "pr_branch_pushed", pr_number: 1, sha: git(workspace.path, "rev-parse", `task/${task.id}`),
+    kind: "pr_branch_pushed", pr_number: 1, replaced_head: head, sha: git(workspace.path, "rev-parse", `task/${task.id}`),
   });
   expect(git(workspace.repo!, "for-each-ref", "refs/heads/task/")).toBe("");
   expect(listBoard(db)).toContainEqual(
