@@ -5,7 +5,7 @@
 ## 決定
 
 1. **盤面は、task の checkout に、その pickup の時点の保護ブランチの先端を盤面の ref として閉包ごと持たせる。** session の間は動かさず、次の pickup の checkout で取り直す。保護ブランチは pickup のたびに原本から取り直しているので、新しい通信は無い。review の再開でも、読む差分と HEAD は [ADR 0457](0457-a-task-checkout-holds-the-start-of-the-task-diff-it-reads-by-name-and-the-gate-and-the-worker-read-one-definition-of-that-diff.md) 決定3 のまま固定で、新しくなるのはこの ref だけである。
-2. **例外は面接室で走る task(Interview の root と受験者)だけ。** 受験者は同じ固定の環境で比べるので、後から進んだ保護ブランチを見せない([ADR 0263](0263-an-interview-examinee-reads-what-production-work-reads-except-what-reveals-the-measurement-or-unevens-the-targets.md) 決定6)。差分を読む task に限らないのは、「今も残っている問題か」が独立監査や RCA でも問われるからである。
+2. **例外は面接室で走る task(Interview の root と受験者)だけ。** 受験者は同じ固定の環境で比べるので、後から進んだ保護ブランチを見せない([ADR 0263](0263-an-interview-examinee-reads-what-production-work-reads-except-what-reveals-the-measurement-or-unevens-the-targets.md) 決定6)。root は、実環境の休止位置の head を読み専用の checkout で既に読める([ADR 0426](0426-the-interview-root-reads-a-checkout-of-the-resting-head-not-the-real-workspaces-named-place-and-the-real-environment-it-is-told-is-a-place-it-can-read.md))。差分を読む task に限らないのは、「今も残っている問題か」が独立監査や RCA でも問われるからである。
 3. **worker には、この ref が何で、いつの時点のもので、自分のブランチはもっと古い commit から切られていることがある、という事実だけを伝える。** いつ確かめるかは worker の判断に任せ、起票やレビューの手順には触れない。
 4. **保護ブランチの閉包を受け取れなければ pickup を止め、名前の場所の Quarantine にする。** ref 無しで進めない。親のブランチから切る子と review では、今まで通った pickup が止まりうる。
 5. **worker がこの ref を自分のブランチへ merge するのは合法のまま**([ADR 0417](0417-a-worker-tip-holding-another-tasks-commits-is-refused-where-the-board-receives-it-the-gate-writes-nothing-and-a-release-fails-and-keeps-the-checkout.md) の帰結)。分解の子では保護ブランチの変更が task の差分に混ざるが、内容は失われず、同じ保護ブランチへ着地する。
