@@ -783,3 +783,55 @@ it("作業記録の決定・指摘・指摘への答えは、指すこの sessio
   expect(skills(20)).toEqual(["tdd"]);
   expect(skills(21)).toEqual(["tdd"]);
 });
+
+const claudeToolUse = (n: number, name: string, input: unknown) =>
+  JSON.stringify({ type: "assistant", uuid: `a${n}`, message: { content: [{ type: "tool_use", id: `t${n}`, name, input }] } });
+
+it("Claude の WebSearch の行動の引数は検索語(ADR 0559 決定6)", () => {
+  const episode = projectSkills([claudeToolUse(1, "WebSearch", { query: "example domain iana" })]);
+
+  expect(episode.actions.map((a) => [a.tool, a.args])).toEqual([["WebSearch", "example domain iana"]]);
+});
+
+it("Claude の WebFetch の行動の引数は URL と依頼の文の2行で、依頼の文が無ければ URL だけ", () => {
+  const episode = projectSkills([
+    claudeToolUse(1, "WebFetch", { url: "https://httpbin.org/uuid", prompt: "What is the uuid?" }),
+    claudeToolUse(2, "WebFetch", { url: "https://example.com/" }),
+  ]);
+
+  expect(episode.actions.map((a) => a.args)).toEqual(["https://httpbin.org/uuid\nWhat is the uuid?", "https://example.com/"]);
+});
+
+// 2027-01-02 に Lima VM で採った Codex 0.174.0 の行(issue #5872、`results` は省いた)。`item` に `id` が2回ある行を逐語で置く
+const CODEX_WEB_LINES = [
+  '{"type":"item.started","item":{"id":"item_1","type":"web_search","id":"exec-3fd2…","query":"","action":{"type":"other"}}}',
+  '{"type":"item.completed","item":{"id":"item_1","type":"web_search","id":"exec-3fd2…","query":"example domain iana","action":{"type":"search","query":"example domain iana"}}}',
+  '{"type":"item.completed","item":{"id":"item_1","type":"web_search","id":"exec-b9f2…","query":"https://httpbin.org/uuid","action":{"type":"open_page","url":"https://httpbin.org/uuid"}}}',
+];
+
+it("Codex の web_search の行は操作の種類と検索語・URL を引数に持つ行動で、それだけの session は未知の形式でない(ADR 0559 決定6)", () => {
+  const episode = projectCodex(CODEX_WEB_LINES);
+
+  expect(episode.actions.map((a) => [a.tool, a.args, a.failed, a.toolUseId])).toEqual([
+    ["web_search", "search: example domain iana", false, "exec-3fd2…"],
+    ["web_search", "open_page: https://httpbin.org/uuid", false, "exec-b9f2…"],
+  ]);
+  expect(episode.lines).toEqual({ total: 3, interpreted: 2, ignored: 1, unknown: 0, unknownKinds: {} });
+  expect(episode.unrecognizedFormat).toBe(false);
+});
+
+// 行の形は rust-v0.174.0 の `WebSearchAction`: 複数の検索語の `query` は表示用に `<先頭> ...` へ省かれる
+it("Codex の web_search の引数は検索語を省かず、記録する中身の無い操作は null", () => {
+  const row = (query: string, action: unknown) => JSON.stringify({ type: "item.completed", item: { id: "w", type: "web_search", query, action } });
+  const episode = projectCodex([
+    row("tide pools ...", { type: "search", queries: ["tide pools", "octopus habitat"] }),
+    row("'uuid' in https://httpbin.org/uuid", { type: "find_in_page", url: "https://httpbin.org/uuid", pattern: "uuid" }),
+    row("", { type: "other" }),
+  ]);
+
+  expect(episode.actions.map((a) => a.args)).toEqual([
+    "search: tide pools\noctopus habitat",
+    "find_in_page: 'uuid' in https://httpbin.org/uuid",
+    null,
+  ]);
+});

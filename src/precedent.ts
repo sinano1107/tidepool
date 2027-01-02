@@ -18,7 +18,7 @@ import { entryObjections } from "./triage.js";
  *  ここに無い tool は**名前だけ**の行になる — それは欠測ではなく「引数を抽出
  *  しない」という決定である。`Task` と `Agent` は同じ subagent 起動の綴り違い
  *  (実 CLI は `Agent`、init の `tools` には `Task` が残る — ADR 0083 追記 2)。
- *  `command_execution` / `file_change` は Codex の item 種別で、引数は item そのものから読む。 */
+ *  `command_execution` / `file_change` / `web_search` は Codex の item 種別で、引数は item そのものから読む。 */
 const inputField = (name: string) => (input: Record<string, unknown>) => input[name];
 const TOOL_ARGS: Record<string, (input: Record<string, unknown>) => unknown> = {
   Read: inputField("file_path"),
@@ -29,7 +29,15 @@ const TOOL_ARGS: Record<string, (input: Record<string, unknown>) => unknown> = {
   Task: inputField("description"),
   Agent: inputField("description"),
   Skill: inputField("skill"),
+  WebSearch: inputField("query"),
+  WebFetch: (input) => [input.url, input.prompt].filter((v) => typeof v === "string").join("\n") || null,
   command_execution: inputField("command"),
+  // `query` は表示用で、複数の検索語を `<先頭> ...` に省く(rust-v0.174.0)
+  web_search: (item) => {
+    const action = item.action as { type?: unknown; queries?: unknown } | undefined;
+    const terms = Array.isArray(action?.queries) && action.queries.length > 0 ? action.queries.join("\n") : item.query;
+    return terms ? `${String(action?.type)}: ${String(terms)}` : null;
+  },
   file_change: (item) =>
     Array.isArray(item.changes) ? item.changes.map((c) => (c as { path?: unknown }).path).filter((p) => typeof p === "string").join("\n") : null,
 };
@@ -73,7 +81,7 @@ const INTERPRETED_SYSTEM_SUBTYPES = new Set([
 /** Codex の stdout の3値(ADR 0083 追記10)。解釈するのは tool 呼び出しに当たる item の `item.completed` だけ。
  *  `item.started` は種別を問わず既知として捨てる(同じ id の `item.completed` が来る)。それ以外の観測していない
  *  行種(`item.updated`)と item 種別の `item.completed`(`reasoning` など)は未知に置く —— 出たときに形式変更の信号になる。 */
-const CODEX_ACTION_ITEMS = new Set(["mcp_tool_call", "command_execution", "file_change", "collab_tool_call"]);
+const CODEX_ACTION_ITEMS = new Set(["mcp_tool_call", "command_execution", "file_change", "collab_tool_call", "web_search"]);
 const CODEX_IGNORED_TYPES = new Set(["thread.started", "turn.started", "turn.completed", "item.started", "error", "turn.failed"]);
 const CODEX_IGNORED_ITEMS = new Set(["agent_message", "error"]);
 
@@ -666,7 +674,7 @@ const WRITE_TOOL = new RegExp(
 
 /** 投影器の版(ADR 0083 追記 2 決定7)。読み方を変えたらここを上げる — 派生表は
  *  記録から何度でも作り直せるので、古い版の Episode を消す必要はない。 */
-export const EXTRACTOR_VERSION = "13";
+export const EXTRACTOR_VERSION = "14";
 
 /** 投影待ちの session(issue #2570): transcript を開いた時点から、その投影が決着する(行を書いた・書かなかった・throw した)まで立つ印。
  *  停止の帰責の門はこの間開かない。開いた書き込みストリームはこのプロセスにしか無いので in-memory —— 再起動で消えてよい。
