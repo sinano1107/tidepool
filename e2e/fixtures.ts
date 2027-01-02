@@ -72,6 +72,13 @@ export function workspaceList(workspaces: unknown[]) {
   return { workspaces, workspacesBaseDir: { path: "/mnt/workspaces", source: "configured" } };
 }
 
+/** 指の操作を送る。`points` は、touchStart と touchMove ではいま触れている指の全部、touchEnd では離れる指(空なら全部)。 */
+export async function touchSender(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  return (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", points: Array<{ x: number; y: number; id?: number }>) =>
+    cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map((p, id) => ({ id, ...p })) });
+}
+
 /** `open` を押して会話を開き、その中の記録 `entry` に異議を打って閉じる。 */
 export async function objectInConversation(page: Page, open: Locator, entry: string, comment: string): Promise<void> {
   await open.click();
