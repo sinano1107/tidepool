@@ -86,12 +86,12 @@ const ANSWER_LIMIT_MS = STOP_GRACE_MS + 10_000;
 /** 消して空になるのを待つ上限。 */
 const REMOVE_LIMIT_MS = 20_000;
 
-/** 今ある盤面の sandbox。`gone` は、終わったか消し始めた理由。 */
+/** 作った盤面の sandbox。`gone` は、終わったか消し始めた理由で、`end` はその後から同じものを読む。 */
 interface Held {
   box: BoardSandbox;
   temp: string;
-  programs: Set<number>;
   gone: Promise<string>;
+  end?: string;
   markGone(reason: string): void;
 }
 
@@ -101,8 +101,8 @@ interface Session {
   removing?: Promise<boolean>;
   /** session を終える verb が消してから、その verb が拒まれるまで。着地すれば戻らない。 */
   ending?: true;
-  /** 前の sandbox が終わった理由。 */
-  lastEnd?: string;
+  /** 起こしたプログラムと、それが居る(居た)sandbox。 */
+  programs: Map<number, Held>;
   /** 最後に使ったプログラムの番号。sandbox を作り直しても続ける —— 前の sandbox のプログラムと取り違えさせない。 */
   lastProgram: number;
 }
@@ -125,7 +125,7 @@ export class BoardSandboxes {
     const held = await this.open(session, caller);
     const program = ++session.lastProgram;
     await this.answer(session, held, ANSWER_LIMIT_MS, held.box.start(program, command));
-    held.programs.add(program);
+    session.programs.set(program, held);
     return program;
   }
 
@@ -156,15 +156,16 @@ export class BoardSandboxes {
 
   private sessionOf(sessionId: number): Session {
     let session = this.sessions.get(sessionId);
-    if (!session) this.sessions.set(sessionId, (session = { lastProgram: 0 }));
+    if (!session) this.sessions.set(sessionId, (session = { lastProgram: 0, programs: new Map() }));
     return session;
   }
 
   private holding(sessionId: number, program: number): { session: Session; held: Held } {
     const session = this.sessionOf(sessionId);
-    if (session.held?.programs.has(program)) return { session, held: session.held };
+    const held = session.programs.get(program);
+    if (held && held === session.held) return { session, held };
     if (program > session.lastProgram) throw new DomainError(`no program in this session has the program_id ${program}`);
-    throw new DomainError(`program ${program} no longer exists: the board sandbox it ran in has ended (${session.lastEnd ?? "the program did not start"}). program_start makes a new one`);
+    throw new DomainError(`program ${program} no longer exists: the board sandbox it ran in has ended (${held?.end ?? "the program did not start"}). program_start makes a new one`);
   }
 
   /** 今の sandbox。無ければ作る —— 同時の最初の呼び出しも、最初の1つが起こしたものを待つ。 */
@@ -192,12 +193,18 @@ export class BoardSandboxes {
       removeSessionDir(temp);
     });
     const range = boardSandboxRange({ taskType: floor.taskType, workspacePath: floor.checkout, temp, lib64: existsSync("/lib64"), readPaths: floor.readPaths });
-    const box = this.make(container, { checkout: floor.checkout, temp, range, allowedDomains: floor.allowedDomains });
+    let box: BoardSandbox;
+    try {
+      box = this.make(container, { checkout: floor.checkout, temp, range, allowedDomains: floor.allowedDomains });
+    } catch (err) {
+      removeSessionDir(temp); // session は続きうるので、やり直すたびに溜めない
+      throw err;
+    }
     let markGone!: (reason: string) => void;
     const gone = new Promise<string>((resolve) => {
       markGone = resolve;
     });
-    const held: Held = { box, temp, programs: new Set(), gone, markGone };
+    const held: Held = { box, temp, gone, markGone };
     void box.ended.then((reason) => this.discard(session, held, reason));
     // 容器に入る前の process は、その時に届いた強制回収をすり抜ける —— 起き終えた時に撃ち直す
     void box.ready.then(() => {
@@ -210,7 +217,7 @@ export class BoardSandboxes {
   private discard(session: Session, held: Held | undefined, reason: string): Promise<boolean> {
     if (!held || session.held !== held) return session.removing ?? Promise.resolve(true);
     session.held = undefined;
-    session.lastEnd = reason;
+    held.end = reason;
     held.markGone(reason);
     const removed = held.box.remove().then(() => {
       removeSessionDir(held.temp);

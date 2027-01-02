@@ -24,10 +24,11 @@ const host = (memory: number, pids: number): Parameters<typeof allotmentsFrom>[0
   pids: { amount: pids, source: "/proc/sys/kernel/pid_max" },
 });
 
-it("取り分は、ホストの量から盤面の取り分を引き、2割を Board call に回した残りを worker session に渡す", () => {
+it("取り分は、ホストの量から盤面の取り分を引き、2割を Board call に回した残りを worker session に渡す。盤面の sandbox の上限は、その session の取り分の半分(ADR 0556 決定2)", () => {
   expect(allotmentsFrom(host(6 * GIB, 4256))).toEqual({
     worker: { memory: 5 * GIB, pids: 4000 },
     worker_session: { memory: 4 * GIB, pids: 3200 },
+    board_sandbox: { memory: 2 * GIB, pids: 1600 },
     board_call: { memory: 512 * MIB, pids: 256 },
     board_call_limit: 2,
   });

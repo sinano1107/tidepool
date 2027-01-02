@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { BoardSandboxes, boardSandboxCalls, type ProgramSession, runProgramVerb } from "../src/board-sandbox.js";
+import { BoardSandboxError, BoardSandboxes, boardSandboxCalls, type ProgramSession, runProgramVerb } from "../src/board-sandbox.js";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { type Role, roleOpensPrograms } from "../src/role.js";
@@ -64,6 +64,51 @@ it("盤面の sandbox が落ちた後の呼び出しは作り直し、前の san
   expect(port.made).toHaveLength(2);
   expect(port.made[1]!.spec.temp).not.toBe(port.made[0]!.spec.temp);
   expect(existsSync(port.made[0]!.spec.temp)).toBe(false);
+});
+
+it("答えを待つ間に盤面の sandbox が上限で消えたら、その呼び出しは当たった上限と、作り直せることを言って終わる", async () => {
+  const { port, sandboxes, session } = ledger();
+  const program = await sandboxes.start(session, "npm run build");
+  port.made[0]!.output = () => new Promise(() => {});
+  const pending = sandboxes.output(1, program, 0);
+
+  port.made[0]!.end("it reached its limit of 2755 MiB of memory");
+
+  await expect(pending).rejects.toThrow("the board sandbox ended, with every program in it: it reached its limit of 2755 MiB of memory. The next program_start makes a new one");
+});
+
+it("終わった理由は、そのプログラムの居た盤面の sandbox のもの —— 後の sandbox が別の理由で終わっても入れ替わらない", async () => {
+  const { port, sandboxes, session } = ledger();
+  const reasons = ["it reached its limit of 2755 MiB of memory", "its process exited with SIGKILL"];
+  const programs: number[] = [];
+  for (const [nth, reason] of reasons.entries()) {
+    programs.push(await sandboxes.start(session, "npm run dev"));
+    port.made[nth]!.end(reason);
+    await vi.waitFor(() => expect(port.made[nth]!.removed).toBe(true));
+  }
+
+  for (const [nth, reason] of reasons.entries()) await expect(sandboxes.output(1, programs[nth]!, 0)).rejects.toThrow(`has ended (${reason})`);
+});
+
+it("作れなかった盤面の sandbox の一時領域は残らない —— session は続くので、やり直すたびに溜まる", async () => {
+  const { containers, clock, session } = ledger();
+  const sandboxes = new BoardSandboxes(() => {
+    throw new BoardSandboxError("the board sandbox could not be made");
+  }, containers, clock);
+
+  await expect(sandboxes.start(session, "true")).rejects.toThrow("the board sandbox could not be made");
+
+  expect(readdirSync(containers.areaPath)).toEqual([]);
+});
+
+it("答えない呼び出しは、時間の上限で盤面の sandbox ごと終わって理由を返す", async () => {
+  const { clock, port, sandboxes, session } = ledger();
+  const program = await sandboxes.start(session, "npm run dev");
+  port.made[0]!.output = () => new Promise(() => {});
+  const pending = expect(sandboxes.output(1, program, 0)).rejects.toThrow("it did not answer within 15 seconds, so the board removed it. The next program_start makes a new one");
+  await clock.advance(15_000);
+  await pending;
+  expect(port.made[0]!.removed).toBe(true);
 });
 
 it("起き終えない盤面の sandbox は上限で消されて理由が返り、次の呼び出しは作り直す", async () => {
