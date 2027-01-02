@@ -623,6 +623,8 @@ export interface WireContract {
         workspace: string | null;
         /** 根の task 自身の、通した完了の結論。 */
         conclusion: string | null;
+        /** 根の完了に作った文があるときだけ(ADR 0552 決定3)。 */
+        conclusion_text?: string;
         /** `entries` が未読の全部で、残りは内訳 —— 0件の種類は欄が無い。 */
         unread: { entries: number; decisions?: number; findings?: number; cautions?: number };
       }

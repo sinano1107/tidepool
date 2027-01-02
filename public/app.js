@@ -1251,6 +1251,7 @@ function TpConversationRows({ conversations, onOpen }) {
   const clamped = { display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", overflowWrap: "anywhere" };
   return /* @__PURE__ */ React.createElement("div", { style: { background: "var(--surface-card)", border: "1px solid var(--border-hairline)", borderRadius: "var(--radius-md)", overflow: "hidden" } }, conversations.map((conversation, i) => {
     const { decisions, findings, cautions } = conversation.unread;
+    const conclusion = conversation.conclusion_text ?? conversation.conclusion;
     return /* @__PURE__ */ React.createElement(
       "button",
       {
@@ -1261,7 +1262,7 @@ function TpConversationRows({ conversations, onOpen }) {
       },
       /* @__PURE__ */ React.createElement("div", { style: { ...clamped, fontSize: "var(--text-md)", fontWeight: 600, lineHeight: 1.45, color: "var(--text-heading)" } }, conversation.title),
       /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginTop: 2, overflowWrap: "anywhere" } }, [tpConversationState(conversation), conversation.workspace].filter(Boolean).join(" \xB7 ")),
-      conversation.conclusion && /* @__PURE__ */ React.createElement("div", { style: { ...clamped, fontSize: "var(--text-sm)", lineHeight: 1.55, marginTop: 4 } }, conversation.conclusion),
+      conclusion && /* @__PURE__ */ React.createElement("div", { style: { ...clamped, fontSize: "var(--text-sm)", lineHeight: 1.55, marginTop: 4 } }, conclusion),
       (decisions || findings || cautions) && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 12, marginTop: 6, fontSize: "var(--text-xs)", fontWeight: 500, color: "var(--tide-4)" } }, decisions && /* @__PURE__ */ React.createElement("span", null, "\u6C7A\u5B9A ", decisions), findings && /* @__PURE__ */ React.createElement("span", null, "\u6307\u6458 ", findings), cautions && /* @__PURE__ */ React.createElement("span", { style: { color: "var(--sun-4)" } }, "\u6CE8\u610F ", cautions))
     );
   }));

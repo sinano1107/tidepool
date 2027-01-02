@@ -412,7 +412,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
       readBudgeted("read_decision_log", input, (read) => {
         const { root_task_id, session_id } = read.args;
         if (root_task_id === undefined && session_id !== undefined) throw new DomainError("pass root_task_id with session_id");
-        if (root_task_id === undefined) return packItems(read, "conversations", listConversations(deps));
+        if (root_task_id === undefined) return packItems(read, "conversations", listConversations(deps, { conclusion_text: { kind: "decided", adr: "0552 決定11" } }));
         if (session_id !== undefined) {
           const session = readConversationSession(deps, root_task_id, session_id);
           if (!session) throw new DomainError(noConversationSession(root_task_id, session_id));
