@@ -717,7 +717,7 @@ export function workerSpawnEnv(
 }
 
 /** What one Claude worker launch is built from: the sandbox profile's inputs, plus the per-task facts the argv and env name. */
-export type ClaudeWorkerLaunchInput = Omit<WorkerSessionSettingsInput, "readPaths" | "gitConfigDir" | "fetchDomains"> & {
+export type ClaudeWorkerLaunchInput = Omit<WorkerSessionSettingsInput, "readPaths" | "gitConfigDir" | "fetchScope"> & {
   routing: Pick<ProviderRouting, "provider" | "model" | "effort" | "moonshotApiKey">;
   /** ADR 0521 決定1: `prepareClaudeCommandHome` の path */
   commandEnvFile: string;
@@ -750,7 +750,7 @@ export function claudeWorkerLaunch(input: ClaudeWorkerLaunchInput): { settings: 
     // itself is a code constant (src/sandbox.ts), never registry data.
     settings: buildSandboxSettings({
       ...sandbox,
-      fetchDomains: web.fetch,
+      fetchScope: web.fetch,
       gitConfigDir,
       readPaths: [
         ...placeReadPaths,

@@ -2264,7 +2264,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
       label: "allowed domains",
       kind: (ws.allowed_domains ?? []).length ? "tags" : "unset",
       tags: ws.allowed_domains ?? [],
-      unsetLabel: "no external domain opened"
+      unsetLabel: "commands reach no external domain"
     }
   ), /* @__PURE__ */ React.createElement(
     FieldRow,
@@ -2346,7 +2346,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
       values: domains,
       onChange: setDomains,
       label: "Allowed domains",
-      description: "domains this workspace's worker sessions may reach. Empty opens none (confirmed on save if non-empty).",
+      description: "Domains that commands in this workspace's worker sessions may reach. Unless fetch any site is on, the web fetch tool is held to them too. Empty lets commands reach no external domain (confirmed on save if non-empty).",
       placeholder: 'domain \u2014 e.g. "registry.npmjs.org"'
     }
   ), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, /* @__PURE__ */ React.createElement(

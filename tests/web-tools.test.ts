@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { Provider } from "../src/provider.js";
 import type { Role } from "../src/role.js";
-import { type WebTools, webToolsOf } from "../src/web-tools.js";
+import { type FetchAcceptance, type WebTools, webToolsOf } from "../src/web-tools.js";
 
 /** web の道具を決める1つの規則の表(ADR 0559 決定1・2・3・6): agent の許可 × 役 × 提供元 × workspace の2つの欄。 */
 
@@ -31,7 +31,7 @@ it.each(OPEN_ROLES.flatMap((role) => [
   [role, "anthropic", LISTED, { search: true, fetch: ["docs.example.com", "*.example.org"] }],
   [role, "anthropic", ANY_SITE, { search: true, fetch: "any" }],
   [role, "anthropic", { ...LISTED, ...ANY_SITE }, { search: true, fetch: "any" }],
-] satisfies [Role, Provider, Parameters<typeof webToolsOf>[3], WebTools][]))("許可のある agent の %s が %s で、登録が %j の workspace で走ると %j", (role, provider, workspace, expected) => {
+] satisfies [Role, Provider, FetchAcceptance, WebTools][]))("許可のある agent の %s が %s で、登録が %j の workspace で走ると %j", (role, provider, workspace, expected) => {
   expect(webToolsOf(true, role, provider, workspace)).toEqual(expected);
 });
 

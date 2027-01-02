@@ -19,10 +19,13 @@ export interface WebToolsHidden {
   reason: "provider_unverified" | "no_accepted_destination";
 }
 
+/** workspace の登録のうち、取得の行き先の引き受けを言う2つの欄(ADR 0559 決定3)。 */
+export type FetchAcceptance = Pick<WorkspaceConfig, "allowed_domains" | "web_fetch_any_site">;
+
 /** 使える web の道具を決める1つの規則(ADR 0559 決定1・2・3・6): agent 定義の許可、役の上限、提供元、workspace の2つの欄。許可や役が
  *  閉じたものは伏せたと数えない。
  *  shortcut: Codex の検索はまだ開かず、伏せたとも残さない —— #5875 がここに足す。 */
-export function webToolsOf(permitted: true | undefined, role: Role, provider: Provider, workspace: Pick<WorkspaceConfig, "allowed_domains" | "web_fetch_any_site">): WebTools {
+export function webToolsOf(permitted: true | undefined, role: Role, provider: Provider, workspace: FetchAcceptance): WebTools {
   if (!permitted || !roleOpensWebTools(role)) return { search: false };
   if (provider === "moonshot") return { search: false, hidden: { tools: ["search", "fetch"], reason: "provider_unverified" } };
   if (provider !== "anthropic") return { search: false };

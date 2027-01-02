@@ -394,8 +394,8 @@ export interface WorkerSessionSettingsInput {
   workspacePath: string;
   /** ADR 0072: workspace-scoped egress. Absent keeps the allowlist empty. */
   allowedDomains?: string[];
-  /** ADR 0559 決定3: where WebFetch may go (`WebTools.fetch`). Absent when the session has no WebFetch. */
-  fetchDomains?: WebTools["fetch"];
+  /** ADR 0559 決定3: the scope of WebFetch, listed domains or any site (`WebTools.fetch`). Absent when the session has no WebFetch. */
+  fetchScope?: WebTools["fetch"];
   /** ADR 0257 決定2: this session's own temp directory, readable and writable on
    *  both profiles. The CLI process's `TMPDIR` must point here too, or its proxy
    *  socket stays under the closed `/tmp` and allowed domains go unreachable. */
@@ -511,14 +511,14 @@ export const boardSandboxRange = (input: Parameters<typeof floorRange>[0]) => ({
  *  The CLI's own default project protections still refuse `.git/config`,
  *  `.git/hooks` and friends underneath all of it. */
 export function buildSandboxSettings(input: WorkerSessionSettingsInput): WorkerSessionSettings {
-  const { taskType, workspacePath, allowedDomains, fetchDomains, taskTemp, configDir, pluginDir, gitConfigDir, subagentLedger, subagentLedgerLimit, lib64, readPaths = [], instructionFiles, skillOff = [] } = input;
+  const { taskType, workspacePath, allowedDomains, fetchScope, taskTemp, configDir, pluginDir, gitConfigDir, subagentLedger, subagentLedgerLimit, lib64, readPaths = [], instructionFiles, skillOff = [] } = input;
   const readOnly = carriesReadOnly(taskType);
   return {
     // issue #378: the board-verb hook is not keyed on the profile — a subagent can smuggle a board
     // verb from either kind of worker — nor on data (ADR 0013). ADR 0452 決定1: nor is the ledger; every task type has a
     // deliverable verb, so both profiles write it. Only the WebFetch hook depends on data: the domains the workspace accepted (ADR 0559 決定3).
     hooks: {
-      PreToolUse: [subagentBoardVerbDeny(), ...(fetchDomains && fetchDomains !== "any" ? [webFetchDomainDeny(fetchDomains)] : [])],
+      PreToolUse: [subagentBoardVerbDeny(), ...(fetchScope && fetchScope !== "any" ? [webFetchDomainDeny(fetchScope)] : [])],
       SubagentStart: [subagentLedgerHook(subagentLedger, subagentLedgerLimit)],
       SubagentStop: [subagentLedgerHook(subagentLedger, subagentLedgerLimit)],
     },

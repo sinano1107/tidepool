@@ -765,8 +765,8 @@ describe("盤面 verb deny hook の挙動(issue #378)", () => {
 
 /** ADR 0559 決定3・5: 取得の行き先を拒む hook。上と同じく、組み立てた settings のコマンドを実行して確かめる。 */
 describe("行き先の外の WebFetch を拒む hook(ADR 0559 決定3・5)", () => {
-  const webFetchHook = (fetchDomains?: readonly string[] | "any") =>
-    buildSandboxSettings({ taskType: "review", workspacePath: "/home/pi/work/tidepool", ...HOST, fetchDomains }).hooks.PreToolUse.find(({ matcher }) => matcher === "WebFetch");
+  const webFetchHook = (fetchScope?: readonly string[] | "any") =>
+    buildSandboxSettings({ taskType: "review", workspacePath: "/home/pi/work/tidepool", ...HOST, fetchScope }).hooks.PreToolUse.find(({ matcher }) => matcher === "WebFetch");
   /** hook の拒否の理由。何も言わなければ(素通し)null。 */
   const denial = (stdin: string) => {
     const result = spawnSync("sh", ["-c", webFetchHook(["listed.com", "*.example.com"])!.hooks[0].command], { input: stdin, encoding: "utf8" });
@@ -780,8 +780,8 @@ describe("行き先の外の WebFetch を拒む hook(ADR 0559 決定3・5)", () 
   const REASON =
     "In this session the web fetch tool opens only pages on these domains: listed.com, *.example.com. This URL is not on any of them, and a retry does not change that.";
 
-  it.each([undefined, "any"] as const)("拒む行き先が無い session(取得の範囲が %s)には置かない", (fetchDomains) => {
-    expect(webFetchHook(fetchDomains)).toBeUndefined();
+  it.each([undefined, "any"] as const)("拒む行き先が無い session(取得の範囲が %s)には置かない", (fetchScope) => {
+    expect(webFetchHook(fetchScope)).toBeUndefined();
   });
 
   it.each([

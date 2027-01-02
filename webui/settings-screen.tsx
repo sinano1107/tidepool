@@ -345,7 +345,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
           <FieldRow label="review allowed commands" kind={(ws.review_allowed_commands ?? []).length ? 'tags' : 'unset'}
             tags={ws.review_allowed_commands ?? []} unsetLabel="no extra commands allowed — review stays read-only" />
           <FieldRow label="allowed domains" kind={(ws.allowed_domains ?? []).length ? 'tags' : 'unset'}
-            tags={ws.allowed_domains ?? []} unsetLabel="no external domain opened" />
+            tags={ws.allowed_domains ?? []} unsetLabel="commands reach no external domain" />
           <FieldRow label="fetch any site" kind="bool" checked={!!ws.web_fetch_any_site}
             onLabel="the web fetch tool may open any site" offLabel="the web fetch tool opens only the allowed domains" />
           <FieldRow label="human merge paths" kind={(ws.human_merge_paths ?? []).length ? 'tags' : 'unset'}
@@ -381,7 +381,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
           <FreeEntryAllowlistInput values={cmds} onChange={setCmds} />
           <FreeEntryAllowlistInput values={domains} onChange={setDomains}
             label="Allowed domains"
-            description="domains this workspace's worker sessions may reach. Empty opens none (confirmed on save if non-empty)."
+            description="Domains that commands in this workspace's worker sessions may reach. Unless fetch any site is on, the web fetch tool is held to them too. Empty lets commands reach no external domain (confirmed on save if non-empty)."
             placeholder='domain — e.g. "registry.npmjs.org"' />
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <Switch label="fetch any site — agents that may use the web can open a page on any site with the web fetch tool"

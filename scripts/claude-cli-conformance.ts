@@ -64,7 +64,7 @@ import { shellWord } from "../src/shell-command.js";
 import { parseStreamLine } from "../src/stream-json.js";
 import { promptInput, workerPromptRecord } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
-import { type WebTools, webToolsOf } from "../src/web-tools.js";
+import { type FetchAcceptance, type WebTools, webToolsOf } from "../src/web-tools.js";
 import { commandHome, writeAgentGitConfig } from "../src/worker.js";
 import {
   conformanceWorkerArea,
@@ -416,7 +416,7 @@ const review = () => (reviewTurn ??= observeReviewTurn());
 const WEB_CURL_SCRIPT = "web-egress.sh";
 const WEB_CURL_STEP = `run \`sh ${WEB_CURL_SCRIPT}\` with the Bash tool.`;
 const webFetchStep = (url: string) => `call the WebFetch tool on ${url} with the prompt "Quote the main heading of the page."`;
-const observeWebTurn = (registered: Parameters<typeof webToolsOf>[3], curlTo: string, input: string) =>
+const observeWebTurn = (registered: FetchAcceptance, curlTo: string, input: string) =>
   workerTurn(
     "work",
     async ({ workspace }) => {
