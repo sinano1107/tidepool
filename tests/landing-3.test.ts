@@ -620,6 +620,24 @@ it("猶予を過ぎた check 未報告を読んでいる間にダイヤルが ex
   ).toEqual([{ kind: "auto_merge_withdrawn", pr_number: 1, merge: "external" }]);
 });
 
+// ADR 0462 決定4: merge commit の文は github-client.test.ts が持つ
+it("無人 merge は、根の issue の番号を merge に渡す", async () => {
+  const workspace = await makeWorkspace("landing-merge-issue-number");
+  const { db, clock } = await openBoard();
+  const github = new FakeGitHubClient();
+  const work = registerTask(db, { type: "work", workspace: workspace.name, github_issue_number: 49 }, clock.now(), ...HUMAN_WEBUI);
+  recordPrOpenedOutsideConvergence(db, work, 1, clock.now(), { authority: { merge: "auto_if_ci_green" }, workspace, github });
+  const prepareMerge = vi.spyOn(github, "prepareMerge");
+
+  await createLanding({
+    defaultAgentName: "tako", db, clock, workspace, github,
+    resolveAuthority: () => profile("auto_if_ci_green"),
+  }).tick("auto_merge");
+
+  expect(github.merged).toHaveLength(1);
+  expect(prepareMerge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ number: 1, issueNumber: 49 }));
+});
+
 it("門に当たった PR は面が変わっていなければキューに残り、門が開いた後の tick で merge される", async () => {
   const workspace = await makeWorkspace("landing-gate-keeps-queued");
   const { db, clock } = await openBoard();
