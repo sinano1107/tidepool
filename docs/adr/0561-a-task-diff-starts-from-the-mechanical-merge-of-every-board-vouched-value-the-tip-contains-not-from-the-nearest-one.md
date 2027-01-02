@@ -20,7 +20,7 @@
 
 ## 帰結
 
-- 親の側も変えた指示の file が conflict すると、保護ブランチの版を選んでも承認 question が立つ。人間しか書けない path か gitlink の conflict では、どう解いても完了は拒まれ、worker は escalate する。
+- 親の側も変えた指示の file が conflict すると、保護ブランチの版を選んでも承認 question が立つ。人間しか書けない path か gitlink の conflict では、merge を残す限り完了は拒まれる。worker は merge を外して積み直すか、escalate する。外した分の conflict は、根の追いつきで人間の作業台が受ける。
 - 人間の作業台の取り込みは、入力のどれとも違う entry だけを数える形([ADR 0371](0371-a-human-writes-in-a-workbench-the-board-opens-and-the-board-takes-its-tip-in-through-the-answers-that-already-exist.md) 決定5)のまま変えない —— どちらの側を選ぶかは、人間の判断である。
 - merge でなく cherry-pick や手で写した保護ブランチの変更は、今どおり子の変更と数える。中身の一致では通さない([ADR 0454](0454-instruction-file-trust-binds-to-the-commit-a-human-saw-not-to-its-content-and-only-board-made-merges-pass-a-writer-through.md))。
 - 指示の file を最後に書いた commit の判定(ADR 0454 決定4)は変えない。起動前の判定に残る余計な停止は別の issue で扱う。

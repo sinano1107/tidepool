@@ -1,5 +1,7 @@
 # task の checkout は読む task の差分の始点を名前で持ち、完了の門と worker は同じ1つの差分の定義を読む
 
+**Status 追記: 決定2 の始点は、盤面が保証した値それぞれと tip の merge-base をすべて機械的に合わせたものになる。値が一列に並ばなければ、始点は盤面が作る commit で HEAD の祖先ではない —— 帰結の「始点はどの場合も HEAD の祖先」は成り立たず、checkout にもその commit を作る([ADR 0561](0561-a-task-diff-starts-from-the-mechanical-merge-of-every-board-vouched-value-the-tip-contains-not-from-the-nearest-one.md) 決定2、2027-01-02、issue #5897)。**
+
 **Status 追記: 帰結の「checkout が受け取る閉包は増えない」は始点の ref についてだけ残る —— checkout は pickup の時点の保護ブランチも別の名前で持ち、その分の閉包が増える。差分の始点と HEAD は変わらない([ADR 0560](0560-a-task-checkout-holds-the-protected-branch-as-of-its-pickup-so-a-worker-can-check-what-has-landed.md) 決定1、2027-01-02、issue #5880)。**
 
 **Status 追記: 解き手(conflict を解く work の付帯子)の task の差分は、始点の定義によらず、受ける側と相手側の機械的な merge(conflict の印つき)から tip までになる。門・review・解き手が同じ1つを読むことは変わらない([ADR 0482](0482-an-agent-resolver-is-the-default-for-everyday-conflicts-and-the-workbench-is-where-it-falls-back.md) 決定6、2026-12-10、issue #3189)。**
