@@ -280,12 +280,15 @@ const setGitlink = (digit: string): Arrange => (repo) => {
   git(repo, "commit", "--quiet", "-m", "set the library");
 };
 
-it("親の側と保護ブランチが別の commit を指す gitlink の conflict では、門は2つの直し方を案内して拒む", async () => {
+it.each([
+  ["片側の commit を選んでも", ["--cacheinfo", `160000,${"3".repeat(40)},mod`]],
+  ["消しても", ["--force-remove", "mod"]],
+])("親の側と保護ブランチが別の commit を指す gitlink の conflict では、子が%s、門は2つの直し方を案内して拒む", async (_, resolution) => {
   const b = await landedAfterCut({ arrangeBase: setGitlink("1"), arrangeParent: setGitlink("2"), arrange: setGitlink("3") });
   const { path } = b.place;
   const cut = git(path, "rev-parse", "HEAD");
   expect(() => mergeProtected(b.place)).toThrow();
-  git(path, "update-index", "--cacheinfo", `160000,${"3".repeat(40)},mod`);
+  git(path, "update-index", ...resolution);
   git(path, "commit", "--quiet", "--no-edit");
 
   expect(refusal(b)).toMatch(new RegExp(`git reset --hard ${cut}.*git cherry-pick.*escalate[^\n]*\n- mod$`));
