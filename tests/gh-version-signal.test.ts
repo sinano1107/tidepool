@@ -15,7 +15,7 @@ it("信号の書き込みが投げても、版の門を通った merge の準備
   const clock = { now: () => new Date(0) } as Clock;
   const workspace = { name: "widget", path: "/fake/path" };
 
-  await withGhVersionQuarantine(github, db, clock).prepareMerge({ workspace, number: 7 }).then((merge) => merge("abc123"));
+  await withGhVersionQuarantine(github, db, clock).prepareMerge({ workspace, number: 7, issueNumber: null }).then((merge) => merge("abc123"));
 
   expect(github.merged).toEqual([{ path: "/fake/path", number: 7 }]);
 });

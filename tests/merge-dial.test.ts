@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { CountedIdentity } from "../src/commit-references.js";
 import { git as boardGit } from "../src/git.js";
+import { issueRepoOf, registerTask } from "../src/tasks.js";
 import {
   AS_AGENT,
   addTaskChange,
@@ -17,6 +18,7 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
+  HUMAN_WEBUI,
   makeLandingWorkspace,
   mcpClient,
   questions,
@@ -741,6 +743,33 @@ it("a board-pushed repair with new commit references requires a fresh merge answ
   expect(replacement?.purpose).toContain(`${sha} Ship the feature — #12`);
   expect((await api(t.baseUrl, "POST", `/api/tasks/${replacement.id}/answer`, { answers: ["merge"] })).status).toBe(200);
   expect(t.github.merged).toEqual([{ path: ws.path, number: 1 }]);
+});
+
+// ADR 0462 決定4: merge commit の文そのものは tests/github-client.test.ts が持つ
+it.each(["auto_if_ci_green", "escalate"] as const)("a merge under %s passes the root's issue number for the merge commit text", async (merge) => {
+  const { workspace: ws } = await makeLandingWorkspace("sandbox");
+  t = await bootTidepool({
+    workspace: ws,
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge, outward_ceiling: "read" }),
+  });
+  t.github.scriptIssue(49, { title: "fix login", body: "steps", comments: [] });
+  const root = registerTask(t.db, { type: "work", workspace: ws.name, github_issue_number: 49, issue_repo: issueRepoOf(ws) }, t.clock.now(), ...HUMAN_WEBUI);
+  await t.clock.advance(HOUR);
+  addTaskChange(checkoutOf(t.db, root.id), root.id);
+  await completeViaMcp(t, root.id);
+  await completeIntegrationReviews(t, root.id);
+  const prepareMerge = vi.spyOn(t.github, "prepareMerge");
+
+  t.github.scriptCiStatus("success");
+  if (merge === "escalate") {
+    const [question] = await questions(t);
+    expect((await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["merge"] })).status).toBe(200);
+  } else {
+    await t.clock.advance(MINUTE);
+  }
+
+  expect(t.github.merged).toEqual([{ path: ws.path, number: 1 }]);
+  expect(prepareMerge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ number: 1, issueNumber: 49 }));
 });
 
 it("CI 待ち行の PR が盤面の外で merge されていたら、次の poll tick で観測記録つきに行がクリアされ、リトライが止まる(ADR 0079 決定3)", async () => {

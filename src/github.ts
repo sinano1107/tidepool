@@ -49,6 +49,11 @@ export interface PrRef extends RepoRef {
   number: number;
 }
 
+/** The PR to merge, and the root task's issue (null when it has none) for the merge commit text. */
+export interface PrepareMergeInput extends PrRef {
+  issueNumber: number | null;
+}
+
 /** Which workspace checkout to run `gh` from, and which issue (issue #49) —
  *  same shape as PrRef, one per resource. */
 export interface IssueRef extends RepoRef {
@@ -469,7 +474,7 @@ export interface GitHubClient {
    *  the one whose CI was read (ADR 0231 決定1); GitHub refuses it once the head has moved. The returned function awaits
    *  nothing before spawning `gh`, so the caller's binding reads sit in the same synchronous section (ADR 0330 決定1・4,
    *  the shape of `preparePush`). */
-  prepareMerge(ref: PrRef): Promise<(head: string) => Promise<void>>;
+  prepareMerge(input: PrepareMergeInput): Promise<(head: string) => Promise<void>>;
   /** The PR's state and who merged it (ADR 0079 決定3 / ADR 0229 / ADR 0265 決定5). The board reads these for
    *  its merge decisions, in the conflict scan (ADR 0482 決定9), and before pushing a repair (issue #400 / ADR 0376 決定1).
    *  Those reads also provide outcome observations for `external` PRs (ADR 0502 決定2). Throws when unreadable. */
@@ -993,11 +998,13 @@ export class GhCliClient implements GitHubClient {
     return { ci: ciStatusOf(pr.checks ?? []), ...pr };
   }
 
-  async prepareMerge({ workspace, number }: PrRef): Promise<(head: string) => Promise<void>> {
-    // ADR 0462 決定4: GitHub の既定値が PR title や本文を merge commit に写さないよう、盤面の定型文を渡す。
+  async prepareMerge({ workspace, number, issueNumber }: PrepareMergeInput): Promise<(head: string) => Promise<void>> {
+    // ADR 0462 決定4: GitHub の既定値が PR title や本文を merge commit に写さないよう、盤面の定型文を渡す。入れるのは盤面の記録にある番号だけで、
+    // merge の直前の検査(ADR 0471 決定2)に当たらず issue も閉じないように backtick で包む。
     const fire = await this.prepareGh(workspace, [
       "pr", "merge", String(number), "--merge",
-      "--subject", "Land Tidepool work", "--body", "Merged by the tidepool board.",
+      "--subject", `Land Tidepool work (PR \`#${number}\`)`,
+      "--body", `Merged by the tidepool board.${issueNumber === null ? "" : `\nIssue: \`#${issueNumber}\``}`,
       "--match-head-commit",
     ]);
     return async (head) => void (await fire(head));

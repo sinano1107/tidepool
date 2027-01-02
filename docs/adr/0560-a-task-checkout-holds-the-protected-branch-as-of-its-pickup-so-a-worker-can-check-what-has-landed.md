@@ -21,4 +21,4 @@
 
 - worker がこの ref から作ったブランチや linked worktree は、今の規則([ADR 0481](0481-work-beyond-the-task-branch-is-named-at-the-gates-and-never-folded-silently-at-release.md))のまま、ブランチ外の作業に数える。完了の門は直し方を示して拒み、門の無い解放は取り置く。
 - checkout が受け取る閉包は、保護ブランチが進んだ分だけ増える。
-- どの commit が issue を閉じたかは、この ref の履歴だけでは引けない。#5393 が足す。
+- どの commit が issue を着地させたかは、merge commit に書かれた根の issue の番号から、この ref の履歴だけで引ける。引けるのは #5912 の変更より後に盤面が GitHub で merge した着地で、それより前の着地は引けない。

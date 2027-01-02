@@ -4906,7 +4906,7 @@ export function createLanding(deps: LandingDeps): Landing {
             };
             const refused = inspected?.warning === undefined ? null : gate();
             if (refused) return refused;
-            const failure = await github.prepareMerge(ref).then(
+            const failure = await github.prepareMerge({ ...ref, issueNumber: task.github_issue_number }).then(
               (merge) => actIfGateOpen<null, QueuedPrResult>(gate, () => {
                 inFlight.set(task_id, "write");
                 return merge(head).then(() => null);

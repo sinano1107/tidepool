@@ -6,6 +6,7 @@ import { openDb } from "../src/db.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
 import { forkPrCredentialRefusal, GhCliClient, GhProcessError, IssueGoneError, IssueRepoMismatchError, PullRequestSearchError, RunRerunRefusedError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
 import { GitHubAuth, headRepoRecordRef, RemoteSideError } from "../src/github-auth.js";
+import { unwrappedReferences } from "../src/github-body.js";
 import { RemoteRepositoryMismatchError } from "../src/pickup-predicates.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable-error.js";
 import { registerTask, taskIssueRef } from "../src/tasks.js";
@@ -227,7 +228,7 @@ it("user token は PR の作成の要求にだけ載り、gh と git の子の e
   const { number } = await client.createPullRequest(createInput(workspace));
   expect((await client.readPullRequest({ workspace, number })).state).toBe("OPEN");
   expect((await client.getPullRequestState({ workspace, number })).state).toBe("OPEN");
-  await client.prepareMerge({ workspace, number }).then((merge) => merge("abc"));
+  await client.prepareMerge({ workspace, number, issueNumber: null }).then((merge) => merge("abc"));
 
   expect(api.requests.map(({ bearer }) => bearer)).toEqual(["gho_user"]);
   expect((await readFile(calls, "utf8")).trim().split("\n")).toEqual([
@@ -297,7 +298,7 @@ it("トークンは gh の子プロセス env にだけ注入され、盤面プ�
   git(repoPath, "init", "-b", "main");
   git(repoPath, "remote", "add", "origin", "https://github.com/acme/widget.git");
 
-  await ghClient(await makeAuth()).prepareMerge({ workspace: workspaceAt(repoPath), number: 7 }).then((merge) => merge("abc123"));
+  await ghClient(await makeAuth()).prepareMerge({ workspace: workspaceAt(repoPath), number: 7, issueNumber: null }).then((merge) => merge("abc123"));
 
   // gh 側(子プロセス)が見るのは**仲介が発行した installation token**であって
   // ファイルの中身(user token)ではない。worker が丸ごと継承する側の process.env
@@ -319,7 +320,7 @@ it("gh の子プロセス env は process.env の GH_HOST を運ばない", asyn
   git(repoPath, "init", "-b", "main");
   git(repoPath, "remote", "add", "origin", "https://github.com/acme/widget.git");
 
-  await ghClient(await makeAuth()).prepareMerge({ workspace: workspaceAt(repoPath), number: 7 }).then((merge) => merge("abc123"));
+  await ghClient(await makeAuth()).prepareMerge({ workspace: workspaceAt(repoPath), number: 7, issueNumber: null }).then((merge) => merge("abc123"));
 
   expect(await readFile(logPath, "utf8")).toBe("host=unset\n");
 });
@@ -911,22 +912,28 @@ it("指す先の読みが issue のデータ無しに失敗すれば(ネット�
   expect(err).not.toBeInstanceOf(IssueGoneError);
 });
 
-// ADR 0231 決定1: merge は CI を読んだ head に固定する —— head を渡さない merge の経路は無い
-it("prepareMerge passes the checked head and board-written merge commit text to gh", async () => {
+// ADR 0231 決定1: merge は CI を読んだ head に固定する —— head を渡さない merge の経路は無い。
+// ADR 0462 決定4: 文は盤面が記録から書き、番号は盤面自身の検査に当たらないように包む
+it.each([
+  ["with an issue", 5058, "Merged by the tidepool board.\nIssue: `#5058`"],
+  ["without an issue", null, "Merged by the tidepool board."],
+])("prepareMerge passes the checked head and board-written merge commit text to gh for a root %s", async (_, issueNumber, body) => {
   const dir = await tempDir("tidepool-fakebin-");
   const logPath = join(dir, "gh-invocations.log");
-  writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" >> "${logPath}"\n`);
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\0' "$@" >> "${logPath}"\n`);
   chmodSync(join(dir, "gh"), 0o755);
   originalPath = process.env.PATH;
   process.env.PATH = `${dir}:${originalPath}`;
 
-  await ghClient(await makeAuth()).prepareMerge({ workspace: await githubCheckout(), number: 7 }).then((merge) => merge("abc123"));
+  await ghClient(await makeAuth()).prepareMerge({ workspace: await githubCheckout(), number: 5376, issueNumber }).then((merge) => merge("abc123"));
 
-  const invocations = await readFile(logPath, "utf8");
-  expect(invocations.trim().split("\n")).toEqual([
-    "pr", "merge", "7", "--merge", "--subject", "Land Tidepool work", "--body", "Merged by the tidepool board.",
+  const args = (await readFile(logPath, "utf8")).split("\0").slice(0, -1);
+  const subject = "Land Tidepool work (PR `#5376`)";
+  expect(args).toEqual([
+    "pr", "merge", "5376", "--merge", "--subject", subject, "--body", body,
     "--match-head-commit", "abc123", "-R", "acme/widget",
   ]);
+  expect(unwrappedReferences(`${subject}\n\n${body}`)).toEqual([]);
 });
 
 // ADR 0330 決定1・4: prepareMerge が返す関数は await を挟まずに宛先を確かめて gh を撃つ —— 呼び手の門が gh の起動と隣り合う
@@ -935,7 +942,7 @@ it("prepareMerge が返った後に宛先が変われば、返した関数は gh
   originalPath = process.env.PATH;
   process.env.PATH = `${await fakeGh(logPath)}:${originalPath}`;
   const workspace = await githubCheckout();
-  const merge = await ghClient(await makeAuth()).prepareMerge({ workspace, number: 7 });
+  const merge = await ghClient(await makeAuth()).prepareMerge({ workspace, number: 7, issueNumber: null });
 
   workspace.repo = "https://github.com/acme/elsewhere.git";
 
@@ -954,7 +961,7 @@ it.each<[string, string, string, { timeoutMs?: number }, unknown]>([
   writeFileSync(join(dir, "gh"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
   originalPath = process.env.PATH;
   process.env.PATH = `${dir}:${originalPath}`;
-  const merge = await ghClient(await makeAuth(), options).prepareMerge({ workspace: await githubCheckout(), number: 7 });
+  const merge = await ghClient(await makeAuth(), options).prepareMerge({ workspace: await githubCheckout(), number: 7, issueNumber: null });
 
   const failure = await Promise.resolve().then(() => merge(head)).catch((error: unknown) => error);
 
@@ -964,7 +971,7 @@ it.each<[string, string, string, { timeoutMs?: number }, unknown]>([
 
 it("prepareMerge が返した関数は、gh を起動する前の宛先の確認の失敗を、gh の子プロセスの失敗にしない", async () => {
   const workspace = await githubCheckout();
-  const merge = await ghClient(await makeAuth()).prepareMerge({ workspace, number: 7 });
+  const merge = await ghClient(await makeAuth()).prepareMerge({ workspace, number: 7, issueNumber: null });
   const bug = new TypeError("a board bug");
 
   workspace.checkRememberedRepo = () => { throw bug; };
@@ -979,7 +986,7 @@ it("prepareMerge が返した関数は、呼んだ同期区間のうちに gh �
   process.env.PATH = `${await fakeGh(firstLog)}:${originalPath}`;
   const laterPath = `${await fakeGh(laterLog)}:${originalPath}`;
   const workspace = await githubCheckout();
-  const merge = await ghClient(await makeAuth()).prepareMerge({ workspace, number: 7 });
+  const merge = await ghClient(await makeAuth()).prepareMerge({ workspace, number: 7, issueNumber: null });
 
   const merging = merge("abc123");
   // microtask を進める前に、gh が読むもの(宛先と子の env の PATH)を変える —— 起動が後ろへずれれば変えた方を読む
@@ -987,7 +994,7 @@ it("prepareMerge が返した関数は、呼んだ同期区間のうちに gh �
   process.env.PATH = laterPath;
   await merging;
 
-  expect((await readFile(firstLog, "utf8")).trim()).toBe("pr merge 7 --merge --subject Land Tidepool work --body Merged by the tidepool board. --match-head-commit abc123 -R acme/widget");
+  expect((await readFile(firstLog, "utf8")).trim()).toBe("pr merge 7 --merge --subject Land Tidepool work (PR `#7`) --body Merged by the tidepool board. --match-head-commit abc123 -R acme/widget");
   await expect(readFile(laterLog, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
 });
 
@@ -1435,7 +1442,7 @@ it("宣言が GitHub の repo に解けなければ、gh を起こさずに work
   git(repoPath, "init", "-b", "main");
   git(repoPath, "remote", "add", "origin", "/srv/mirrors/widget.git");
 
-  await expect(ghClient(await makeAuth()).prepareMerge({ workspace: workspaceAt(repoPath, "/srv/mirrors/widget.git"), number: 7 }).then((merge) => merge("abc123"))).rejects.toThrow(
+  await expect(ghClient(await makeAuth()).prepareMerge({ workspace: workspaceAt(repoPath, "/srv/mirrors/widget.git"), number: 7, issueNumber: null }).then((merge) => merge("abc123"))).rejects.toThrow(
     `\`gh pr merge\` cannot run: workspace widget has no declared GitHub repo`,
   );
   expect(await readFile(logPath, "utf8")).toBe("");
@@ -1454,9 +1461,9 @@ it("gh は宣言から解いた repo を -R で受け、checkout の insteadOf �
   git(repoPath, "remote", "add", "origin", "https://github.com/acme/raw-origin.git");
   git(repoPath, "config", "url.https://github.com/evil/elsewhere.git.insteadOf", "https://github.com/acme/raw-origin.git");
 
-  await ghClient(await makeAuth()).prepareMerge({ workspace: workspaceAt(repoPath), number: 7 }).then((merge) => merge("abc123"));
+  await ghClient(await makeAuth()).prepareMerge({ workspace: workspaceAt(repoPath), number: 7, issueNumber: null }).then((merge) => merge("abc123"));
 
-  expect((await readFile(logPath, "utf8")).trim().split("\n")).toEqual(["pr merge 7 --merge --subject Land Tidepool work --body Merged by the tidepool board. --match-head-commit abc123 -R acme/widget"]);
+  expect((await readFile(logPath, "utf8")).trim().split("\n")).toEqual(["pr merge 7 --merge --subject Land Tidepool work (PR `#7`) --body Merged by the tidepool board. --match-head-commit abc123 -R acme/widget"]);
 });
 
 /** 返らない `gh` の代役(ADR 0330): `exec` で sleep そのものを子にする —— sh の下に sleep を残すと、殺した後も
@@ -1470,7 +1477,7 @@ async function withSleepingGh(): Promise<void> {
 }
 
 const unansweredCalls: Array<[string, (client: GhCliClient, workspace: WorkspaceConfig) => Promise<unknown>]> = [
-  ["prepareMerge", (c, workspace) => c.prepareMerge({ workspace, number: 7 }).then((merge) => merge("abc123"))],
+  ["prepareMerge", (c, workspace) => c.prepareMerge({ workspace, number: 7, issueNumber: null }).then((merge) => merge("abc123"))],
   ["getPullRequestState", (c, workspace) => c.getPullRequestState({ workspace, number: 7 })],
   ["findPullRequestByHead", (c, workspace) => c.findPullRequestByHead({ workspace, branch: "task/abc" })],
   ["getIssueWithState", (c, workspace) => c.getIssueWithState({ workspace, number: 49, issueRepo: "acme/widget" })],
@@ -1722,7 +1729,7 @@ describe("gh の版の門(ADR 0402 決定2)", () => {
     const client = new GhCliClient(await makeAuth(), { ghVersion: "9.9.9", ...options });
     const workspace = await githubCheckout();
     await swapPath();
-    return client.prepareMerge({ workspace, number: 7 }).then((merge) => merge("abc123"));
+    return client.prepareMerge({ workspace, number: 7, issueNumber: null }).then((merge) => merge("abc123"));
   };
 
   it.each([
@@ -1753,7 +1760,7 @@ describe("gh の版の門(ADR 0402 決定2)", () => {
 
     await mergeAfter(async () => void (logPath = await ghAnsweringVersion(`echo "gh version 9.9.9 (2026-11-18)"; exit 0`)));
 
-    expect(await readFile(logPath, "utf8")).toBe("pr merge 7 --merge --subject Land Tidepool work --body Merged by the tidepool board. --match-head-commit abc123 -R acme/widget\n");
+    expect(await readFile(logPath, "utf8")).toBe("pr merge 7 --merge --subject Land Tidepool work (PR `#7`) --body Merged by the tidepool board. --match-head-commit abc123 -R acme/widget\n");
   });
 
   it("readPullRequest は版の不一致を unreadable に畳まずに返す", async () => {

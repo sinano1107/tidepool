@@ -2660,7 +2660,8 @@ export async function submitAnswer(
               throw refuse(`${advanced} ${retestStop(deps.db, kind.task_id, verdicts.find(({ taskId }) => taskId === kind.task_id)?.verdict, ownMerge)}`);
             }
           }
-          const merge = await github.prepareMerge({ workspace: mergeWorkspace, number: mergePr }).catch(mergeFailed);
+          const issueNumber = getTask(deps.db, kind.task_id)!.github_issue_number;
+          const merge = await github.prepareMerge({ workspace: mergeWorkspace, number: mergePr, issueNumber }).catch(mergeFailed);
           // ADR 0288 決定2 / ADR 0330 決定1・4: 上の await の間の変化は、gh を撃つ同期区間のこの1箇所で読む —— question・
           // 着地の門・出元 repo・ref(ADR 0370 決定1)・積み残し(ADR 0231 決定3 / ADR 0242 決定3、比べられなければ積み残し)
           await actIfGateOpen(() => {
