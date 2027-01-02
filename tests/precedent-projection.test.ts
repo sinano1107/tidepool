@@ -820,18 +820,34 @@ it("Codex の web_search の行は操作の種類と検索語・URL を引数に
   expect(episode.unrecognizedFormat).toBe(false);
 });
 
-// 行の形は rust-v0.174.0 の `WebSearchAction`: 複数の検索語の `query` は表示用に `<先頭> ...` へ省かれる
-it("Codex の web_search の引数は検索語を省かず、記録する中身の無い操作は null", () => {
-  const row = (query: string, action: unknown) => JSON.stringify({ type: "item.completed", item: { id: "w", type: "web_search", query, action } });
+// 2027-01-02 に Lima VM で採った Codex 0.174.0 の行。参照の open・find と開けなかった行は逐語、search の2行は `results` を要る件と欄に削った
+it("Codex の web_search の引数は操作ごとに1行で、参照で開いたページの URL は view の結果から読み、検索の当たりは並べない", () => {
   const episode = projectCodex([
-    row("tide pools ...", { type: "search", queries: ["tide pools", "octopus habitat"] }),
-    row("'uuid' in https://httpbin.org/uuid", { type: "find_in_page", url: "https://httpbin.org/uuid", pattern: "uuid" }),
-    row("", { type: "other" }),
+    '{"type":"item.completed","item":{"id":"item_2","type":"web_search","id":"exec-5e63da4f-0184-4430-af92-8bd04b350d4a","query":"","action":{"type":"other"},"results":[{"type":"text_result","domain":"www.iana.org","ref_id":"turn1view0","snippet":"Total lines: 42","title":"Example Domains","url":"https://www.iana.org/help/example-domains"}]}}',
+    "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_3\",\"type\":\"web_search\",\"id\":\"exec-d9db845e-532c-4a9f-81ec-58076464f781\",\"query\":\"'domain'\",\"action\":{\"type\":\"find_in_page\",\"pattern\":\"domain\"},\"results\":[{\"type\":\"text_result\",\"domain\":\"www.iana.org\",\"ref_id\":\"turn2view0\",\"snippet\":\"Total lines: 42\",\"title\":\"Example Domains\",\"url\":\"https://www.iana.org/help/example-domains\"}]}}",
+    '{"type":"item.completed","item":{"id":"item_4","type":"web_search","id":"exec-3521dfdf-4f4b-4434-9824-6bebee3f9837","query":"tide pools ...","action":{"type":"search","queries":["tide pools","octopus habitat"]},"results":[{"type":"text_result","ref_id":"turn3search0","url":"https://oceanservice.noaa.gov/facts/tide-pool.html"}]}}',
+    '{"type":"item.completed","item":{"id":"item_2","type":"web_search","id":"exec-a51bff9a-e13c-4658-a790-957d0145a128","query":"tide pools","action":{"type":"search","query":"tide pools"},"results":[{"type":"text_result","ref_id":"turn1search0","url":"https://oceanservice.noaa.gov/facts/tide-pool.html"},{"type":"text_result","ref_id":"turn1view0","url":"https://www.iana.org/help/example-domains"},{"type":"text_result","ref_id":"turn1view1","url":"https://www.iana.org/help/example-domains?a=b"}]}}',
+    '{"type":"item.completed","item":{"id":"item_3","type":"web_search","id":"exec-e0221317-fafe-4688-8acf-0dff23b53597","query":"https://httpbin.org/anything/zq81","action":{"type":"open_page","url":"https://httpbin.org/anything/zq81"},"results":[{"type":"text_result","ref_id":"turn2view0","title":"Internal Error"}]}}',
   ]);
 
-  expect(episode.actions.map((a) => a.args)).toEqual([
-    "search: tide pools\noctopus habitat",
-    "find_in_page: 'uuid' in https://httpbin.org/uuid",
-    null,
+  expect(episode.actions.map((a) => [a.args, a.failed])).toEqual([
+    ["open_page: https://www.iana.org/help/example-domains", false],
+    ["find_in_page: 'domain'\nopen_page: https://www.iana.org/help/example-domains", false],
+    ["search: tide pools\nsearch: octopus habitat", false],
+    ["search: tide pools\nopen_page: https://www.iana.org/help/example-domains\nopen_page: https://www.iana.org/help/example-domains?a=b", false],
+    ["open_page: https://httpbin.org/anything/zq81", false],
   ]);
+});
+
+// 採れていない組み合わせ(行の形は rust-v0.174.0 の `WebSearchAction` から組んだ)
+it("Codex の web_search の検索語は query と queries の和で、action が持つ URL は繰り返さず、書くものの無い行は null", () => {
+  const row = (action: unknown, results?: unknown) => JSON.stringify({ type: "item.completed", item: { id: "w", type: "web_search", query: (action as { url?: string }).url ?? "", action, results } });
+  const url = "https://httpbin.org/uuid";
+  const episode = projectCodex([
+    row({ type: "search", query: "tide pools", queries: ["tide pools", "octopus habitat"] }),
+    row({ type: "open_page", url }, [{ ref_id: "turn0view0", url }]),
+    row({ type: "other" }),
+  ]);
+
+  expect(episode.actions.map((a) => a.args)).toEqual(["search: tide pools\nsearch: octopus habitat", `open_page: ${url}`, null]);
 });

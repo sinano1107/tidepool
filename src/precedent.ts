@@ -32,11 +32,20 @@ const TOOL_ARGS: Record<string, (input: Record<string, unknown>) => unknown> = {
   WebSearch: inputField("query"),
   WebFetch: (input) => [input.url, input.prompt].filter((v) => typeof v === "string").join("\n") || null,
   command_execution: inputField("command"),
-  // `query` は表示用で、複数の検索語を `<先頭> ...` に省く(rust-v0.174.0)
+  // ADR 0559 決定6: 検索語と開いた URL を読めるようにする。1操作1行。item の `query` は表示用で複数の検索語を `<先頭> ...` に省くので、検索は action から読む。
+  // 参照(ref_id)で開いたページは action に URL が無く、`results` のうち ref_id が `turnNviewM` で url を持つものが開いたページ(0.174.0 で採取)。
+  // 検索の当たり(`turnNsearchM` など)は開いていないので写さず、開けなかったページの view の結果には url が無い
   web_search: (item) => {
-    const action = item.action as { type?: unknown; queries?: unknown } | undefined;
-    const terms = Array.isArray(action?.queries) && action.queries.length > 0 ? action.queries.join("\n") : item.query;
-    return terms ? `${String(action?.type)}: ${String(terms)}` : null;
+    const action = (item.action ?? {}) as { type?: unknown; query?: unknown; queries?: unknown; url?: unknown };
+    const rows: string[] = [];
+    if (action.type === "search") {
+      const terms = [action.query, ...(Array.isArray(action.queries) ? action.queries : [])];
+      for (const term of new Set(terms)) if (typeof term === "string" && term) rows.push(`search: ${term}`);
+    } else if (action.type !== "other" && item.query) rows.push(`${String(action.type)}: ${String(item.query)}`);
+    for (const { ref_id, url } of (Array.isArray(item.results) ? item.results : []) as Array<{ ref_id?: unknown; url?: unknown }>) {
+      if (/^turn\d+view\d+$/.test(String(ref_id)) && typeof url === "string" && url !== action.url) rows.push(`open_page: ${url}`);
+    }
+    return rows.join("\n") || null;
   },
   file_change: (item) =>
     Array.isArray(item.changes) ? item.changes.map((c) => (c as { path?: unknown }).path).filter((p) => typeof p === "string").join("\n") : null,
@@ -79,7 +88,7 @@ const INTERPRETED_SYSTEM_SUBTYPES = new Set([
 ]);
 
 /** Codex の stdout の3値(ADR 0083 追記10)。解釈するのは tool 呼び出しに当たる item の `item.completed` だけ。
- *  `item.started` は種別を問わず既知として捨てる(同じ id の `item.completed` が来る)。それ以外の観測していない
+ *  `web_search` の item も tool 呼び出しに当たる(ADR 0559 決定6)。`item.started` は種別を問わず既知として捨てる(同じ id の `item.completed` が来る)。それ以外の観測していない
  *  行種(`item.updated`)と item 種別の `item.completed`(`reasoning` など)は未知に置く —— 出たときに形式変更の信号になる。 */
 const CODEX_ACTION_ITEMS = new Set(["mcp_tool_call", "command_execution", "file_change", "collab_tool_call", "web_search"]);
 const CODEX_IGNORED_TYPES = new Set(["thread.started", "turn.started", "turn.completed", "item.started", "error", "turn.failed"]);
@@ -89,7 +98,7 @@ export interface EpisodeAction {
   /** 行動列の中の位置(0 始まり)。マーカーはこの位置を指す。 */
   index: number;
   tool: string;
-  /** `TOOL_ARGS` で抽出した引数。null は「この tool は引数を抽出しない」。Hook の台帳から足した行は `tool_input.command`(ADR 0469 決定3)。 */
+  /** `TOOL_ARGS` で抽出した引数。null は「この tool は引数を抽出しない」か「この呼び出しに写すものが無い」。Hook の台帳から足した行は `tool_input.command`(ADR 0469 決定3)。 */
   args: string | null;
   /** tool_result の `is_error === true` だけが失敗。欠落は成功(実測)。Codex は item の `status === "failed"`(ADR 0083 追記10)、
    *  Hook の台帳から足した行は常に true(ADR 0469 決定4)。 */
