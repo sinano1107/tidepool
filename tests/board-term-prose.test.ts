@@ -67,6 +67,7 @@ const PROMPT_PARTS = {
   protocol: ["protocol: github verbs", "protocol: no github verbs", "protocol: review scope"],
   instruction_files: ["instruction_files"],
   task_diff: ["task_diff: start", "task_diff: none"],
+  protected_branch: ["protected_branch"],
   kept_work: ["kept_work"],
   instruction_rework: ["instruction_rework: rework", "instruction_rework: reassign"],
   declined_children: ["declined_children"],
@@ -187,6 +188,7 @@ async function renderWorkerProse() {
       profile: REVIEWER_AUTHORITY_PROFILE,
       doctrine: "",
       allowedDomains: reader === "work" ? ["example.com"] : undefined,
+      protectedBranch: "main",
       // GitHub の verb が面に出る session の文と出ない session の文(ADR 0455 決定7)
       githubVerbs: reader === "work" ? ["gh_issue_list"] : [],
       proxied: reader === "work" ? [{ server: "blender", tools: ["render"] }] : [],
