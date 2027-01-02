@@ -42,18 +42,21 @@ function commitFiles(repo: string, files: Files, message = "change files"): void
   git(repo, "commit", "--quiet", "-m", message);
 }
 
-type Sides = { base?: Files; parent?: Files; landed?: Files; arrange?: (repo: string) => void };
+type Arrange = (repo: string) => void;
+type Sides = { base?: Files; parent?: Files; landed?: Files; arrange?: Arrange; arrangeBase?: Arrange; arrangeParent?: Arrange };
 
-/** 親のブランチを切った後に保護ブランチへ `landed`(と `arrange`)が着地し、その親から分解した子を拾った盤面。`parent` は親自身の commit。 */
-async function landedAfterCut({ base = { "CLAUDE.md": "old\n" }, parent, landed = { "CLAUDE.md": "landed\n" }, arrange }: Sides) {
+/** 親のブランチを切った後に保護ブランチへ `landed`(と `arrange`)が着地し、その親から分解した子を拾った盤面。`parent` は親自身の commit。`arrange*` は file で書けない形を commit する。 */
+async function landedAfterCut({ base = { "CLAUDE.md": "old\n" }, parent, landed = { "CLAUDE.md": "landed\n" }, arrange, arrangeBase, arrangeParent }: Sides) {
   const db = board();
   const ws = await makeWorkspace("merged-start");
   commitFiles(ws.path, base);
+  arrangeBase?.(ws.path);
   const register = (title: string, parent_id?: string) =>
     registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c", ...(parent_id === undefined ? { workspace: ws.name } : { parent_id }) }, NOW, ...HUMAN_WEBUI);
   const root = register("root");
   checkoutTaskBranch(db, ws, root.id);
   if (parent) commitFiles(ws.path, parent, "the parent's change");
+  arrangeParent?.(ws.path);
   git(ws.path, "checkout", "--quiet", "main");
   commitFiles(ws.path, landed, "land a change");
   arrange?.(ws.path);
@@ -262,6 +265,32 @@ it(".mcp.json の conflict では、門は merge を外すか escalate するか
   expect(() => gate(b)).not.toThrow();
 });
 
+it(".mcp.json の削除と変更の conflict は、子が始点にある版を残して始点との差が無くても、門が2つの直し方を案内して拒む", async () => {
+  const b = await landedAfterCut({ base: { ".mcp.json": "{}\n" }, parent: { ".mcp.json": undefined }, landed: { ".mcp.json": "{\"b\":1}\n" } });
+  const cut = git(b.place.path, "rev-parse", "HEAD");
+  resolveMerge(b.place, { ".mcp.json": "{\"b\":1}\n" });
+
+  expect(refusal(b)).toMatch(new RegExp(`git reset --hard ${cut}.*git cherry-pick.*escalate[^\n]*\n- \\.mcp\\.json$`));
+});
+
+/** `mod` の gitlink を `digit` を並べた sha にする commit —— gitlink の指す commit の object は要らない。 */
+const setGitlink = (digit: string): Arrange => (repo) => {
+  mkdirSync(join(repo, "mod"), { recursive: true });
+  git(repo, "update-index", "--add", "--cacheinfo", `160000,${digit.repeat(40)},mod`);
+  git(repo, "commit", "--quiet", "-m", "set the library");
+};
+
+it("親の側と保護ブランチが別の commit を指す gitlink の conflict では、門は2つの直し方を案内して拒む", async () => {
+  const b = await landedAfterCut({ arrangeBase: setGitlink("1"), arrangeParent: setGitlink("2"), arrange: setGitlink("3") });
+  const { path } = b.place;
+  const cut = git(path, "rev-parse", "HEAD");
+  expect(() => mergeProtected(b.place)).toThrow();
+  git(path, "update-index", "--cacheinfo", `160000,${"3".repeat(40)},mod`);
+  git(path, "commit", "--quiet", "--no-edit");
+
+  expect(refusal(b)).toMatch(new RegExp(`git reset --hard ${cut}.*git cherry-pick.*escalate[^\n]*\n- mod$`));
+});
+
 const DECLARATION = ".tidepool/worker-instructions.yaml";
 it.each<[string, Sides, Files]>([
   ["宣言", { base: { "CLAUDE.md": "# A\n\n# B\n", [DECLARATION]: "CLAUDE.md: [\"# A\"]\n" }, parent: { [DECLARATION]: "CLAUDE.md: [\"# B\"]\n" }, landed: { [DECLARATION]: "{}\n" } }, { [DECLARATION]: "CLAUDE.md: [\"# C\"]\n" }],
@@ -271,6 +300,26 @@ it.each<[string, Sides, Files]>([
   resolveMerge(b.place, resolution);
 
   expect(refusal(b)).toContain("break the declaration in .tidepool/worker-instructions.yaml");
+});
+
+const skill = (name: string) => `---\nname: ${name}\n---\nbody\n`;
+const TIDEPOOL_SKILL = { ".tidepool/skills/filing/SKILL.md": skill("filing") };
+
+it("親の側にあった skill の名前の重なりは、保護ブランチとの conflict で始点から読めなくても、重なりを残した子を拒まない", async () => {
+  const file = ".agents/skills/guide/SKILL.md";
+  const b = await landedAfterCut({ base: { ...TIDEPOOL_SKILL, [file]: skill("guide") }, parent: { [file]: skill("filing") }, landed: { [file]: skill("other") } });
+  resolveMerge(b.place, { [file]: skill("filing") });
+
+  expect(() => gate(b)).not.toThrow();
+});
+
+it("conflict の印で frontmatter が外れた始点だけが持つ skill の名前の重なりを、子が作れば拒まれる", async () => {
+  // Codex は frontmatter の無い SKILL.md を dir 名(filing)で呼ぶ —— 入力はどちらも BOM か CRLF の frontmatter を読めて、印が1行目に来た始点だけが読めない
+  const file = ".agents/skills/pack/filing/SKILL.md";
+  const b = await landedAfterCut({ base: { ...TIDEPOOL_SKILL, [file]: skill("other") }, parent: { [file]: `\uFEFF${skill("other")}` }, landed: { [file]: skill("other").replaceAll("\n", "\r\n") } });
+  resolveMerge(b.place, { [file]: skill("filing") });
+
+  expect(refusal(b)).toContain("give a skill in .tidepool/skills/ and a checkout skill the same name");
 });
 
 it("記録した保護ブランチの値の object が名前の場所に無ければ、その値を始点に入れず、門は落ちない", async () => {

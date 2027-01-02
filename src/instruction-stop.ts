@@ -330,7 +330,8 @@ export interface JudgedTip {
 }
 
 /** `against` と `tip` の merge-base から `tip` までの差分を名前の場所の記録で読む。完了時の判定(門と判じ直し)は task の差分の始点を
- *  `against` に渡す —— 始点は `tip` の祖先なので merge-base は始点そのもの(ADR 0479 決定4)。spawn の線は保護ブランチ、着地は PR の base。 */
+ *  `against` に渡す —— 始点が1つの commit なら `tip` の祖先なので merge-base は始点そのもの(ADR 0479 決定4)。合わせた始点(ADR 0561 決定2)は祖先でないので
+ *  ここを通さない。spawn の線は保護ブランチ、着地は PR の base。 */
 export function judgedTip(place: Place, against: string, tip: string): JudgedTip {
   return { base: boardGit(place.path, "merge-base", against, tip), tip, delta: treeDeltaEntries(place.path, against, tip) };
 }

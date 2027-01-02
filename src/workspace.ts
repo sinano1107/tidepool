@@ -1182,6 +1182,7 @@ export function taskDiff(
   const candidates = [...new Set([fromForkSource, fromCut, ...landed])].filter((value) => value !== undefined);
   const newest = candidates.filter((value) => !candidates.some((other) => other !== value && within(value, other)));
   if (newest.length <= 1) return { forkSource, start: newest[0] };
+  // 保護ブランチを取り込んでいない task の始点は今までのまま(#5897 の受け入れ条件)—— ADR 0561 決定2 を素直に読めば fork 元と切った commit を合わせるが、合わせない
   if ([...landed].every((value) => fromCut !== undefined && within(value, fromCut))) return { forkSource, start: fromForkSource };
   const inputs = newest.map((value, i): DiffStartInput => ({
     value,

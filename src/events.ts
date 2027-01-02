@@ -228,7 +228,8 @@ export type EventPayload =
   // `review_outcome` はレビューを完了した worker の分だけが持つ受理の値
   | { kind: "completion_reported"; completion: CompletionRecord; nothing_to_report?: string[]; review_outcome?: ReviewOutcome; completion_report?: undefined }
   // ADR 0466 決定2: task が完了した状態の移り変わりだけ。fork_source は work の完了の門が判じた fork 元 —— 親のブランチへ戻す前に解いた値で、
-  // task の差分の始点を凍らせる(ADR 0457 決定2)。完了後の task の差分の始点は、これとタスクブランチを切った commit(最新の task_branch_created)から取る(ADR 0479 決定3)。
+  // task の差分の始点を凍らせる(ADR 0457 決定2)。完了後の task の差分の始点は、これとタスクブランチを切った commit(最新の task_branch_created)と、pickup が記録した保護ブランチの値
+  // (task_checkout_opened の board_refs)から取る(ADR 0479 決定3 / ADR 0561 決定3・4)。
   // recorded_tip は記録の tip —— タスクブランチを持つ work の完了だけが持ち、門のある完了の解放はこれを運ぶ(ADR 0478 決定5・6)
   // pr_body_omitted: PR 本文の形を渡された根が、着地する中身が無いので書かずに完了した —— 後から中身が入って着地すれば pr_opened の pr_body_fallback になる(issue #4151)
   | { kind: "task_completed"; pr_body_omitted?: true; fork_source?: string; recorded_tip?: string }
