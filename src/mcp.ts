@@ -1926,8 +1926,10 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "Start a program in this session's board sandbox and leave it running; returns its program_id. command runs with `bash -c` in your checkout. " +
             "Programs started here reach each other over loopback, and your own shell commands do not reach them: to call a server you started, start a second program that calls it. " +
             "Outside hosts are limited to the workspace's allowed domains. " +
-            "A program keeps running until it exits, program_stop stops it, or the session ends. " +
-            "It counts as ended once the shell that runs command exits, so a server that command puts in the background with `&` reads as ended while it still runs. " +
+            "A program keeps running until it exits, program_stop stops it, or the board sandbox ends. " +
+            "The board sandbox ends when the programs in it together reach its memory limit or its limit on processes and threads (each is half of this session's), when it does not answer a call in time, and when the session ends. " +
+            "In the first two cases the session goes on: calls about those programs fail with the reason, naming the limit if one was reached, and the next program_start makes a new board sandbox. " +
+            "A program counts as ended once the shell that runs command exits, so a server that command puts in the background with `&` reads as ended while it still runs. " +
             "A call to a verb that ends the session removes the board sandbox with every program in it, and if the board then refuses that call, the programs are gone and the next program_start makes a new board sandbox.",
           "boardSandbox",
         ),
@@ -1942,6 +1944,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       {
         description:
           "Read what a program started with program_start has written to stdout and stderr, in the order it arrived, and whether it is still running; once it has ended, exit_code and signal say how. " +
+          "A program that went with its board sandbox has neither: the call fails and says why the board sandbox ended. " +
           "Output that does not fit in one response comes in pieces: `remaining` is how many characters are not returned yet, and program_output with only `next` returns what follows. " +
           "While the program runs, a response carries `next` even when nothing remains, and that `next` returns what the program writes afterwards. " +
           `The board keeps at least the last ${KEPT_OUTPUT_CHARS} characters of a program's output; \`skipped\` is how many characters before this piece are no longer kept.`,

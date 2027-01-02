@@ -9,9 +9,10 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { platform } from "node:process";
 import { setTimeout as sleep } from "node:timers/promises";
+import { showAmount } from "../src/allotments.js";
 import { BoardSandboxes, type WorkerFloor } from "../src/board-sandbox.js";
 import { sandboxRuntimeBoardSandbox } from "../src/board-sandbox-runtime.js";
 import { containerRuntimeFor } from "../src/cgroup-container.js";
@@ -96,6 +97,20 @@ const processesNaming = (text: string): string[] =>
   });
 /** その session の一時領域(task の接頭辞の dir)。 */
 const sessionDirs = ({ taskId }: Session) => readdirSync(containers.areaPath).filter((name) => name.startsWith(taskTempPrefix(taskId)));
+
+/** 前提検査がこの process を葉へ移した後なので、自分の cgroup の隣が全容器の親。その session の容器と、中の cgroup の dir。 */
+const ALL_CONTAINERS = join("/sys/fs/cgroup", dirname(/^0::(.*)$/m.exec(readFileSync("/proc/self/cgroup", "utf8"))![1]!), "containers");
+const cgroupsOf = ({ id }: Session) =>
+  readdirSync(ALL_CONTAINERS, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join(entry.parentPath, entry.name).slice(ALL_CONTAINERS.length + 1))
+    .filter((path) => path.split("/")[0]!.endsWith(`-${id}`));
+
+/** 上限まで使い続けるプログラム。process の数はスレッドで使う —— process を増やすと、数より先にメモリの上限に当たる(#5842 の実測1)。 */
+const USE_UP = {
+  memory: `node -e 'const held = []; for (;;) held.push(Buffer.alloc(16 * 1024 * 1024, 1))'`,
+  pids: `python3 -c 'import threading, time; [threading.Thread(target=time.sleep, args=(300,)).start() for _ in range(100000)]' 2>/dev/null`,
+};
 
 type Verdict = { pass: boolean; seen: string };
 /** `expected` の行が全部、同じ順で出たか。 */
@@ -314,13 +329,47 @@ const rows: Array<[string, () => Promise<Verdict>]> = [
           await containers.reclaimed(String(session.id));
           await sleep(50); // 一時領域は回収済み観測の後に消える
         }
-        const [took, left, dirs] = [Date.now() - began, named(), sessionDirs(session)];
+        const [took, left, dirs, cgroups] = [Date.now() - began, named(), sessionDirs(session), cgroupsOf(session)];
         const worker = session.workerRuns();
         return {
-          pass: before > 3 && left.length === 0 && dirs.length === 0 && worker === (how === "the board removes it"),
-          seen: `${before} before, ${left.length} after ${took}ms${left.length > 0 ? ` (${left.join(", ")})` : ""}; temporary directory ${dirs.length === 0 ? "removed" : `left: ${dirs.map((dir) => basename(dir))}`}; the worker ${worker ? "still runs" : "is gone"}`,
+          // 盤面が消した後に残るのは、session の容器と worker の居る葉だけ
+          pass: before > 3 && left.length === 0 && dirs.length === 0 && worker === (how === "the board removes it") && cgroups.length === (worker ? 2 : 0),
+          seen: `${before} before, ${left.length} after ${took}ms${left.length > 0 ? ` (${left.join(", ")})` : ""}; temporary directory ${dirs.length === 0 ? "removed" : `left: ${dirs.map((dir) => basename(dir))}`}; the worker ${worker ? "still runs" : "is gone"}; cgroups left: ${cgroups.join(", ") || "none"}`,
         };
       }),
+  ]),
+  ...(["memory", "pids"] as const).flatMap((resource): Array<[string, () => Promise<Verdict>]> => [
+    [`reaching the board sandbox's own ${resource} limit ends only the board sandbox, the error names the limit, and the next program_start makes a new one`, () =>
+      inSession(async (session) => {
+        const limit = showAmount[resource](Math.floor(containers.allotment("worker_session")[resource] / 2));
+        const began = Date.now();
+        const error = await session.run(USE_UP[resource]).then((output) => `no error: ${output}`, (err: Error) => err.message);
+        const took = Date.now() - began;
+        const next = await session.run("echo made again");
+        const [hit, worker] = [containers.observeAllotmentHit(String(session.id)), session.workerRuns()];
+        return {
+          pass: error.includes(`it reached its limit of ${limit}`) && next === "made again" && hit === undefined && worker,
+          seen: `after ${took}ms: ${error}; then: ${next}; the worker ${worker ? "still runs" : "is gone"}; session allotment hit: ${JSON.stringify(hit) ?? "none"}`,
+        };
+      })],
+    [`a worker that reaches the session's ${resource} allotment beside a board sandbox is reported as the session's hit, not as the board sandbox's limit`, () =>
+      inSession(async (session) => {
+        const program = await session.start("sleep 600");
+        containers.open(String(session.id), "worker_session").spawn("bash", ["-c", USE_UP[resource]], { cwd: session.checkout, env: { PATH: process.env.PATH } });
+        let error = "";
+        for (let waited = 0; waited < 60_000 && !error; waited += 50) {
+          await sandboxes.output(session.id, program, 0).catch((err: Error) => {
+            error = err.message;
+          });
+          await sleep(50);
+        }
+        await containers.reclaimed(String(session.id));
+        const hit = containers.observeAllotmentHit(String(session.id));
+        return {
+          pass: hit?.unit === "worker_session" && hit.resource === resource && error !== "" && !error.includes("limit"),
+          seen: `session allotment hit: ${JSON.stringify(hit) ?? "none"}; the program in the board sandbox: ${error || "no error"}; cgroups left: ${cgroupsOf(session).join(", ") || "none"}`,
+        };
+      })],
   ]),
 ];
 

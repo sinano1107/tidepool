@@ -295,8 +295,8 @@ const nodePtyLaunch: PtyFn = (command, args, opts) =>
 it.skipIf(probeName !== "cgroup")("pty で起こした process も容器に入り、強制回収で空になる", async () => {
   const before = new Set(cgroupsOfBoard());
   const container = open("pty-enters");
-  const [dir] = cgroupsOfBoard().filter((path) => !before.has(path));
-  if (dir === undefined) throw new Error("opening a container created no cgroup directory");
+  const dirs = cgroupsOfBoard().filter((path) => !before.has(path));
+  if (dirs.length === 0) throw new Error("opening a container created no cgroup directory");
 
   container.spawnPty(
     nodePtyLaunch,
@@ -309,7 +309,7 @@ it.skipIf(probeName !== "cgroup")("pty で起こした process も容器に入�
 
   const [pid] = recordedPids();
   if (pid === undefined) throw new Error("unreachable");
-  expect(cgroupOf(pid)).toBe(dir); // runner の cgroup ではなく容器の中
+  expect(dirs).toContain(cgroupOf(pid)); // runner の cgroup ではなく容器の中
   expect(empty()).toBe(false);
 
   containers.forceReclaim("pty-enters");
@@ -318,12 +318,18 @@ it.skipIf(probeName !== "cgroup")("pty で起こした process も容器に入�
   await vi.waitFor(() => expect(recordedPids().filter(alive)).toEqual([]), { timeout: 15_000 });
 });
 
-/** 容器の中に居る process の cgroup から読む、上限に当たった回数(`memory.events` の `oom`、`pids.events` の `max`)。 */
+/** 容器の中に居る process から読む、上限に当たった回数(`memory.events` の `oom`、`pids.events` の `max`)。上限は容器に付き、process はその中の葉に
+ *  居る。古い kernel は process の数の当たりを葉の側で数えるので、両方を足す。 */
 function limitHits(pid: number, file: "memory.events" | "pids.events", key: string): number {
-  const line = readFileSync(join(cgroupOf(pid), file), "utf8")
-    .split("\n")
-    .find((l) => l.startsWith(`${key} `));
-  return Number(line?.split(" ")[1] ?? 0);
+  const leaf = cgroupOf(pid);
+  const count = (dir: string) =>
+    Number(
+      readFileSync(join(dir, file), "utf8")
+        .split("\n")
+        .find((l) => l.startsWith(`${key} `))
+        ?.split(" ")[1] ?? 0,
+    );
+  return count(leaf) + count(dirname(leaf));
 }
 
 /** supervisor を通さずに開く Board call の容器 —— supervisor は当たった容器をその場で回収するので、回収の前の kernel の数はここでしか読めない。 */
@@ -413,7 +419,7 @@ exec sleep 300`,
   const [root] = recordedPids();
   if (root === undefined) throw new Error("unreachable");
   // 容器の取り分(512 MiB)より小さい上限を、容器の親(worker の取り分)に一時的に書く
-  const parentLimit = join(dirname(cgroupOf(root)), "memory.max");
+  const parentLimit = join(dirname(dirname(cgroupOf(root))), "memory.max");
   const original = readFileSync(parentLimit, "utf8");
   onTestFinished(() => writeFileSync(parentLimit, original));
   writeFileSync(parentLimit, String(300 * 1024 ** 2));

@@ -237,6 +237,9 @@ it("空かどうかを読めない残骸は、空と数えずに不成立にな�
   expect(reason(linux(paths).preflight())).toContain("still populated");
 });
 
+/** 単位の process が入る、容器の中の葉の `cgroup.procs`。 */
+const procsOf = (paths: FakeCgroupfs, id: string) => join(paths.containers, nameOf(id), "unit-processes", "cgroup.procs");
+
 const collect = (stream: NodeJS.ReadableStream): Promise<string> =>
   new Promise((resolve) => {
     let out = "";
@@ -253,14 +256,13 @@ it("容器の中への spawn は exec の前に自分自身を容器へ入れる
   const child = container.spawn("/bin/echo", ["hi"], { cwd: paths.mount, env: process.env });
 
   expect((await collect(child.stdout)).trim()).toBe("hi");
-  const procs = join(paths.containers, nameOf("task-7"), "cgroup.procs");
-  expect(readFileSync(procs, "utf8").trim()).toMatch(/^\d+$/);
+  expect(readFileSync(procsOf(paths, "task-7"), "utf8").trim()).toMatch(/^\d+$/);
 });
 
 it("容器へ入れなければ CLI は走らない — 入場の失敗が spawn の成功に見えない", async () => {
   const paths = await fakeCgroupfs();
   const container = ready(paths).create("task-12", "worker_session");
-  const procs = join(paths.containers, nameOf("task-12"), "cgroup.procs");
+  const procs = procsOf(paths, "task-12");
   writeFileSync(procs, "");
   chmodSync(procs, 0o444); // kernel が入場を拒む形(EBUSY / EACCES)の代わり
 
@@ -533,16 +535,32 @@ it("上限を書けなかった容器は渡されない — 上限の無いま�
   expect(() => runtime.create("42", "worker_session")).toThrow("pids.max");
 });
 
+type Counts = Partial<Record<"oomKill" | "oom" | "max" | "anon" | "shmem" | "pidsMax", number>>;
+/** kernel の代わりに、cgroup 1つの数のファイルを書く。`*.local` はその cgroup の上限に当たった数で、`.local` の無いほうは中の cgroup の分
+ *  (`inside`)も数える。process は中の葉に居るので、`oom_kill` は容器の `.local` には出ない(#5842 の実測1)。`oldKernel`: `pids.events.local` が無く、
+ *  `pids.events` は fork に失敗した process の居る cgroup(`forksIn`)で数える(Raspberry Pi の 6.6 など。kernel の文書の読みで、測っていない)。 */
+function kernelCounts(dir: string, { forksIn = dir, oldKernel = false } = {}) {
+  return ({ oomKill = 0, oom = oomKill, max = 0, anon = 0, shmem = 0, pidsMax = 0 }: Counts, inside: Counts = {}) => {
+    const events = (name: string, add: Counts, kills: number) =>
+      writeFileSync(join(dir, name), `low 0\nhigh 0\nmax ${max + (add.max ?? 0)}\noom ${oom + (add.oom ?? 0)}\noom_kill ${kills}\noom_group_kill 0\n`);
+    writeFileSync(join(dir, "memory.stat"), `anon ${anon}\nfile ${512 * MIB}\nshmem ${shmem}\n`);
+    events("memory.events.local", {}, forksIn === dir ? oomKill : 0);
+    if (oldKernel) writeFileSync(join(dir, "pids.events"), "max 0\n");
+    else writeFileSync(join(dir, "pids.events.local"), `max ${pidsMax}\n`);
+    writeFileSync(join(oldKernel ? forksIn : dir, "pids.events"), `max ${pidsMax + (oldKernel ? 0 : (inside.pidsMax ?? 0))}\n`);
+    events("memory.events", inside, oomKill + (inside.oomKill ?? 0));
+  };
+}
+
 /** 取り分を書いた Board call の容器1つ(上限は 512 MiB と 64)と、kernel の代わりに書く数のファイル。 */
-async function limitedContainer() {
+async function limitedContainer({ oldKernel = false } = {}) {
   const paths = await fakeCgroupfs();
   const containers = new ProcessContainers(ready(paths), new FakeWorkerArea());
   const container = containers.open("call-1", "board_call");
   const dir = join(paths.containers, nameOf("call-1"));
-  const kernel = ({ oomKill = 0, oom, max = 0, anon = 0, shmem = 0, pidsMax = 0, populated = 1 }: Partial<Record<"oomKill" | "oom" | "max" | "anon" | "shmem" | "pidsMax", number>> & { populated?: 0 | 1 }) => {
-    writeFileSync(join(dir, "memory.stat"), `anon ${anon}\nfile ${512 * MIB}\nshmem ${shmem}\n`);
-    writeFileSync(join(dir, "pids.events"), `max ${pidsMax}\n`);
-    writeFileSync(join(dir, "memory.events"), `low 0\nhigh 0\nmax ${max}\noom ${oom ?? oomKill}\noom_kill ${oomKill}\noom_group_kill 0\n`);
+  const counts = kernelCounts(dir, { forksIn: join(dir, "unit-processes"), oldKernel });
+  const kernel = ({ populated = 1, ...own }: Counts & { populated?: 0 | 1 }, inside?: Counts) => {
+    counts(own, inside);
     events(paths, "call-1", populated);
   };
   kernel({});
@@ -561,15 +579,28 @@ it.each([
   ["上限に届いたが、回収できないメモリは9割に届かない", { max: 861, anon: 400 * MIB, shmem: 60 * MIB }, undefined],
   ["process の数の上限に届いた", { pidsMax: 1 }, "pids"],
   ["どの上限にも届いていない", { anon: 500 * MIB }, undefined],
-] as const)("取り分に当たったかは kernel の数から読む: %s(ADR 0477 決定6)", async (_, state, resource) => {
+  ["中の盤面の sandbox が、自分の上限で殺された", {}, undefined, { max: 107, oom: 1, oomKill: 24 }],
+  ["中の盤面の sandbox が、自分の process の数の上限に届いた", {}, undefined, { pidsMax: 593 }],
+] as Array<[string, Counts, "memory" | "pids" | undefined, Counts?]>)("取り分に当たったかは kernel の数から読む: %s(ADR 0477 決定6)", async (_, state, resource, inside) => {
   const { containers, kernel, killed } = await limitedContainer();
 
-  kernel(state);
+  kernel(state, inside);
 
   expect(containers.observeAllotmentHit("call-1")).toEqual(
     resource && { unit: "board_call", resource, amount: { memory: 512 * MIB, pids: 64 }[resource] },
   );
   expect(killed()).toBe(resource !== undefined); // 当たった単位はその場で回収される
+});
+
+it("`pids.events.local` の無い kernel でも、process の数の上限の当たりは、中の葉の数から signal で届く", async () => {
+  const { container, kernel, killed, cwd } = await limitedContainer({ oldKernel: true });
+  const child = container.spawn("/bin/sleep", ["5"], { cwd, env: process.env });
+  onTestFinished(() => void child.kill("SIGKILL"));
+  await settle(); // macOS の監視は張った直後の書き込みを落とす(inotify は同期)
+
+  kernel({ pidsMax: 1 });
+
+  await vi.waitFor(() => expect(killed()).toBe(true));
 });
 
 it("page cache で上限に届いた後にメモリが増えただけなら当たっていない — 上限に届いた回数がまた増えた時点の量で読む", async () => {
@@ -616,7 +647,7 @@ it("数を読めない容器は、当たったと言わず、投げもしない"
 
 it("監視を1つ張れなくても spawn は投げず、先に張れた監視は当たりを拾い続ける", async () => {
   const { container, kernel, killed, cwd, dir } = await limitedContainer();
-  rmSync(join(dir, "pids.events"));
+  rmSync(join(dir, "pids.events.local"));
   const child = container.spawn("/bin/sleep", ["5"], { cwd, env: process.env });
   onTestFinished(() => void child.kill("SIGKILL"));
   await settle(); // macOS の監視は張った直後の書き込みを落とす(inotify は同期)
@@ -639,9 +670,45 @@ async function withInner(id: string) {
   return { paths, container, inner, dir, innerDir, innerPopulated, cwd: paths.mount };
 }
 
+// 容器に直接居る process があると、kernel は中の cgroup で controller を有効にさせない(EBUSY、#5842 の実測1)
+it("単位の process は容器の直下でなく中の葉に入り、容器の下で memory と pids が有効になる", async () => {
+  const { container, dir, cwd } = await withInner("task-19");
+
+  const child = container.spawn("/bin/echo", ["hi"], { cwd, env: process.env });
+  await collect(child.stdout);
+
+  expect(existsSync(join(dir, "cgroup.procs"))).toBe(false);
+  expect(read(dir, "cgroup.subtree_control")).toBe("+memory +pids");
+});
+
+it("空になった容器は、中の cgroup を先に消してから消す —— 中に1つでも残れば kernel は容器の dir を消さない", async () => {
+  const { paths, container, dir, innerDir } = await withInner("task-23");
+  vi.mocked(rmdirSync).mockClear();
+  vi.mocked(rmdirSync).mockImplementation(() => {}); // temp dir の rmdir は中のファイルのために落ちる
+  onTestFinished(() => void vi.mocked(rmdirSync).mockReset());
+  events(paths, "task-23", 0);
+
+  container.forceReclaim();
+  await container.reclaimed;
+
+  const removed = vi.mocked(rmdirSync).mock.calls.map(([path]) => path);
+  expect(removed.slice(0, -1).sort()).toEqual([innerDir, join(dir, "unit-processes")]);
+  expect(removed.at(-1)).toBe(dir);
+});
+
+it("中の容器には session の取り分の半分が上限として書かれ、メモリが尽きたら丸ごと殺される。書けなければ渡されない", async () => {
+  const { container, innerDir } = await withInner("task-24"); // worker session の取り分は 6012954215 / 10747
+
+  expect(["memory.max", "pids.max", "memory.oom.group"].map((file) => read(innerDir, file))).toEqual(["3006477107", "5373", "1"]);
+
+  rmSync(join(innerDir, "memory.oom.group"));
+  mkdirSync(join(innerDir, "memory.oom.group")); // kernel が書き込みを拒む形の代わり
+  expect(() => container.openInner()).toThrow("memory.oom.group");
+});
+
 it("中の容器へ起こした process は中の cgroup に入り、容器の process の一覧には出ない", async () => {
-  const { container, inner, dir, innerDir, cwd } = await withInner("task-20");
-  writeFileSync(join(dir, "cgroup.procs"), "");
+  const { paths, container, inner, innerDir, cwd } = await withInner("task-20");
+  writeFileSync(procsOf(paths, "task-20"), "");
 
   const child = inner.spawn("/bin/echo", ["hi"], { cwd, env: process.env });
 
@@ -684,4 +751,53 @@ it("中の容器に子が居る間は外の容器も空と読まず、外が空�
 
   await container.reclaimed;
   await inner.reclaimed;
+});
+
+/** 中の容器と、その数のファイル。`hits` は知らされた当たり。 */
+async function limitedInner(id: string, oldKernel = false) {
+  const made = await withInner(id);
+  const kernel = kernelCounts(made.innerDir, { oldKernel });
+  kernel({});
+  const hits: unknown[] = [];
+  made.inner.onLimitHit((hit) => hits.push(hit));
+  return { ...made, kernel, hits };
+}
+
+it.each<[string, Counts, string | undefined, boolean?]>([
+  ["自分の上限で殺された", { max: 107, oom: 1, oomKill: 24 }, "memory"],
+  ["殺されずに、回収できないメモリが上限の9割で止まりかけている", { max: 5, anon: 2800 * MIB }, "memory"],
+  ["worker が session の取り分に当たり、kernel がこちらを先に殺した", { oom: 0, oomKill: 16 }, undefined],
+  ["process の数の上限に届いた", { pidsMax: 1 }, "pids"],
+  ["process の数の上限に届いた(`pids.events.local` の無い kernel)", { pidsMax: 1 }, "pids", true],
+])("中の容器が自分の上限に当たったかを、その上限とともに1度だけ言う: %s", async (_, state, resource, oldKernel) => {
+  const { inner, kernel, hits } = await limitedInner("task-25", oldKernel);
+
+  kernel(state);
+  inner.checkLimit();
+  inner.checkLimit();
+
+  expect(hits).toEqual(resource ? [{ resource, amount: { memory: 3006477107, pids: 5373 }[resource] }] : []);
+});
+
+it("中の容器が走っている間に当たったら、誰も読まなくても kernel の signal で届く", async () => {
+  const { inner, kernel, hits, cwd } = await limitedInner("task-26");
+  const program = inner.spawn("/bin/sleep", ["5"], { cwd, env: process.env });
+  onTestFinished(() => void program.kill("SIGKILL"));
+  await settle(); // macOS の監視は張った直後の書き込みを落とす(inotify は同期)
+
+  kernel({ pidsMax: 1 });
+
+  await vi.waitFor(() => expect(hits).toHaveLength(1));
+});
+
+// 数は cgroup と一緒に消え、消えるのは直の子の exit を聞いた側が数を読むより早い
+it("上限で丸ごと殺された中の容器は、消える前に当たりを言う", async () => {
+  const { inner, innerPopulated, kernel, hits, cwd } = await limitedInner("task-27");
+  kernel({ oom: 1, oomKill: 24 });
+  innerPopulated(0);
+
+  inner.spawn("/bin/echo", ["hi"], { cwd, env: process.env });
+  await inner.reclaimed;
+
+  expect(hits).toMatchObject([{ resource: "memory" }]);
 });

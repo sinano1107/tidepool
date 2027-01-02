@@ -4,9 +4,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { allotmentOf } from "./allotments.js";
 import { TOOLCHAIN_NODE } from "./board-node.js";
 import { BoardSandboxError, type BoardSandboxSpec, KEPT_OUTPUT_CHARS, type MakeBoardSandbox, STOP_GRACE_MS } from "./board-sandbox.js";
 import { readLines, readStderrTail } from "./child-stream.js";
+import type { ProcessContainer } from "./process-container.js";
 import { boardNodeCommand } from "./shell-command.js";
 import { socketFilter } from "./socket-filter.js";
 import { parseStreamLine } from "./stream-json.js";
@@ -49,12 +51,21 @@ function sandboxEnv({ temp }: BoardSandboxSpec): NodeJS.ProcessEnv {
   };
 }
 
+/** 上限を付けた中の容器。付けられない host では作らない(ADR 0556 決定3)。worker の session は続けられるので、盤面のバグの失敗にはしない。 */
+function openLimited(container: ProcessContainer) {
+  try {
+    return container.openInner();
+  } catch (err) {
+    throw new BoardSandboxError(`the board sandbox could not be made: ${(err as Error).message}`);
+  }
+}
+
 /** sandbox-runtime で盤面の sandbox を作る。中の1つの process が、プログラムを起こして持ち続ける。 */
 export const sandboxRuntimeBoardSandbox: MakeBoardSandbox = (container, spec) => {
   // 中のプログラムが起きる前に1度だけ読まれる
   const filter = join(spec.temp, "socket-filter.bpf");
   writeFileSync(filter, socketFilter(process.arch));
-  const inner = container.openInner();
+  const inner = openLimited(container);
   const command = boardNodeCommand("-e", RUNNER, String(KEPT_OUTPUT_CHARS), String(STOP_GRACE_MS));
   const child = inner.spawn(
     process.execPath,
@@ -70,7 +81,11 @@ export const sandboxRuntimeBoardSandbox: MakeBoardSandbox = (container, spec) =>
     markReady = resolve;
   });
   const ended = new Promise<string>((resolve) => {
-    markEnded = resolve;
+    markEnded = (reason) => {
+      inner.checkLimit(); // 上限で殺されたことは、process の終わりより後に届きうる
+      resolve(reason);
+    };
+    inner.onLimitHit((hit) => resolve(`it reached its limit of ${allotmentOf(hit)}`));
   });
   const remove = () => {
     // cgroup へ入る前の process には cgroup.kill が届かないので、直の子へは signal でも送る

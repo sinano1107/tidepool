@@ -66,6 +66,17 @@ it("盤面の sandbox が落ちた後の呼び出しは作り直し、前の san
   expect(existsSync(port.made[0]!.spec.temp)).toBe(false);
 });
 
+it("答えを待つ間に盤面の sandbox が上限で消えたら、その呼び出しは当たった上限と、作り直せることを言って終わる", async () => {
+  const { port, sandboxes, session } = ledger();
+  const program = await sandboxes.start(session, "npm run build");
+  port.made[0]!.output = () => new Promise(() => {});
+  const pending = sandboxes.output(1, program, 0);
+
+  port.made[0]!.end("it reached its limit of 2755 MiB of memory");
+
+  await expect(pending).rejects.toThrow("the board sandbox ended, with every program in it: it reached its limit of 2755 MiB of memory. The next program_start makes a new one");
+});
+
 it("起き終えない盤面の sandbox は上限で消されて理由が返り、次の呼び出しは作り直す", async () => {
   const { clock, port, sandboxes, session } = ledger();
   port.slowToStart = true;

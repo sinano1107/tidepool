@@ -21,6 +21,7 @@ import {
   type ContainerUnit,
   defaultSpawn,
   isSpawnFailure,
+  type LimitHit,
   type ProcessContainer,
 } from "./process-container.js";
 import { QUIETLY, settleFailure, tryRead } from "./unattended-failure.js";
@@ -162,8 +163,8 @@ function moveBoardToLeaf(own: string): void {
   }
 }
 
-/** 取り分を cgroup の上限として書く。書けなければ投げる —— 弱い縛りへ黙って落ちない(ADR 0477 決定7)。 */
-function writeLimits(dir: string, { memory, pids }: Allotments["worker"]): void {
+/** 取り分か、盤面の sandbox の上限を、cgroup の上限として書く。書けなければ投げる —— 弱い縛りへ黙って落ちない(ADR 0477 決定7)。 */
+function writeLimits(dir: string, { memory, pids }: Amounts): void {
   writeFileSync(join(dir, "memory.max"), String(memory));
   writeFileSync(join(dir, "pids.max"), String(pids));
 }
@@ -264,12 +265,13 @@ function cgroupContainerRuntime(homeId: string, paths: HostPaths): ContainerRunt
       return { available: true };
     },
     create: (id, unit) => {
-      const limits = derived()[unit];
+      const { [unit]: limits, board_sandbox } = derived();
       const dir = join(boardCgroup()!, CONTAINERS, prefix + id);
-      mkdirSync(dir, { recursive: true });
+      mkdirSync(join(dir, UNIT_LEAF), { recursive: true });
       // 中へ spawn する口を渡す前に書く。書けずに投げた後の空の容器は、次の前提検査が残骸として掃く
       writeLimits(dir, limits);
-      return containerAt(dir, unit, limits);
+      enableControllers(dir);
+      return containerAt(dir, unit, limits, board_sandbox);
     },
     allotment: (unit) => derived()[unit],
     boardCallLimit: () => derived().board_call_limit,
@@ -285,24 +287,24 @@ function cgroupContainerRuntime(homeId: string, paths: HostPaths): ContainerRunt
  *  文字列結合は無く、command も引数も引用の必要が無い。 */
 const ENTER_AND_EXEC = 'echo $$ > "$0" && exec "$@"';
 
-/** 盤面の sandbox だけが入る、worker session の容器の中の cgroup の名前(ADR 0556 決定1)。controller は有効にしないので、worker の process が
- *  容器に直接居るままで作れ、使った量は容器の取り分に数えられる。 */
+/** 容器の中の2つの cgroup: 単位の process が居る葉と、盤面の sandbox だけが入るもの(ADR 0556 決定1)。単位の process が容器に直接居ると、kernel は
+ *  中に上限を付けさせない(EBUSY、#5842 の実測1)。どちらが使った量も容器の取り分に数えられる。 */
+const UNIT_LEAF = "unit-processes";
 const INNER = "board-sandbox";
 
-/** 空の cgroup を、中の盤面の sandbox の cgroup ごと消す。 */
+/** 空の cgroup を、中の cgroup ごと消す。 */
 function removeEmptyCgroup(dir: string): void {
   try {
-    const inner = join(dir, INNER);
-    if (existsSync(inner)) rmdirSync(inner);
+    for (const child of [join(dir, UNIT_LEAF), join(dir, INNER)]) if (existsSync(child)) rmdirSync(child);
     rmdirSync(dir);
   } catch (err) {
     settleFailure("quietHand", err, QUIETLY);
   }
 }
 
-/** cgroup 1つの、入り方・直の子の数え・強制回収・空の観測。容器と、その中の盤面の sandbox の cgroup が同じこれで動く。`beforeEmpty` は空を
- *  観測してから cgroup を消すまでの間に走る。 */
-function reclaimable(dir: string, beforeEmpty: () => void) {
+/** cgroup 1つの、入り方・直の子の数え・強制回収・空の観測。容器と、その中の盤面の sandbox の cgroup が同じこれで動く。process は `home`(`dir` か、
+ *  その中の葉)に入る。`beforeEmpty` は空を観測してから cgroup を消すまでの間に走る。 */
+function reclaimable(dir: string, home: string, beforeEmpty: () => void) {
   let markEmpty!: () => void;
   const reclaimed = new Promise<void>((resolve) => {
     markEmpty = () => {
@@ -339,7 +341,7 @@ function reclaimable(dir: string, beforeEmpty: () => void) {
   // 容器へ入ってから exec する command と argv。stream も pty も、入り方はここ1箇所で被せる。
   const entering = (command: string, args: string[]): [string, string[]] => [
     "/bin/sh",
-    ["-c", ENTER_AND_EXEC, join(dir, "cgroup.procs"), command, ...args],
+    ["-c", ENTER_AND_EXEC, join(home, "cgroup.procs"), command, ...args],
   ];
 
   let live = 0;
@@ -402,14 +404,17 @@ function finishWith(child: ContainedProcess, finish: () => void): void {
     }));
 }
 
-function containerAt(dir: string, unit: ContainerUnit, limits: Amounts): ProcessContainer {
+/** 空になった cgroup の最後の読み。数は cgroup と一緒に消えるので、消す前に読む —— 丸ごと OOM で殺されたものの当たりはここでしか見えない。 */
+const lastRead = (limit: ReturnType<typeof watchLimits>) => () => {
+  limit.check();
+  limit.close();
+};
+
+function containerAt(dir: string, unit: ContainerUnit, limits: Amounts, innerLimits: Amounts): ProcessContainer {
+  const home = join(dir, UNIT_LEAF);
   let onHit: (hit: AllotmentHit) => void = () => {};
-  const allotment = watchAllotment(dir, limits, (resource) => onHit({ unit, resource, amount: limits[resource] }));
-  const { entering, track, spawn, forceReclaim, reclaimed } = reclaimable(dir, () => {
-    // 数は cgroup と一緒に消えるので、消す前に読む —— root ごと OOM で殺された session の当たりはここでしか見えない
-    allotment.check();
-    allotment.close();
-  });
+  const allotment = watchLimits(dir, home, limits, (resource) => onHit({ unit, resource, amount: limits[resource] }));
+  const { entering, track, spawn, forceReclaim, reclaimed } = reclaimable(dir, home, lastRead(allotment));
 
   return {
     spawn: (command, args, opts) => {
@@ -424,7 +429,7 @@ function containerAt(dir: string, unit: ContainerUnit, limits: Amounts): Process
       return proc;
     },
     forceReclaim,
-    processes: () => listProcesses(join(dir, "cgroup.procs")),
+    processes: () => listProcesses(join(home, "cgroup.procs")),
     reclaimed,
     onAllotmentHit: (listener) => {
       onHit = listener;
@@ -433,9 +438,16 @@ function containerAt(dir: string, unit: ContainerUnit, limits: Amounts): Process
     openInner: () => {
       const innerDir = join(dir, INNER);
       mkdirSync(innerDir, { recursive: true });
-      const inner = reclaimable(innerDir, () => {});
+      writeLimits(innerDir, innerLimits);
+      // メモリが尽きたら丸ごと消える —— 一部だけ殺されると、残りが壊れたまま続く(#5842 の実測1)
+      writeFileSync(join(innerDir, "memory.oom.group"), "1");
+      let onLimit: (hit: LimitHit) => void = () => {};
+      const limit = watchLimits(innerDir, innerDir, innerLimits, (resource) => onLimit({ resource, amount: innerLimits[resource] }));
+      const inner = reclaimable(innerDir, innerDir, lastRead(limit));
+      void reclaimed.then(limit.close);
       return {
         spawn: (command, args, opts) => {
+          limit.arm();
           const child = inner.spawn(command, args, opts);
           finishWith(child, track()); // 中へ入る前の子が居る間、外の容器も空と読まない
           return child;
@@ -443,6 +455,10 @@ function containerAt(dir: string, unit: ContainerUnit, limits: Amounts): Process
         forceReclaim: inner.forceReclaim,
         // 外が先に空を観測すると、中の cgroup は外と一緒に消え、中の監視は答えない
         reclaimed: Promise.race([inner.reclaimed, reclaimed]),
+        onLimitHit: (listener) => {
+          onLimit = listener;
+        },
+        checkLimit: limit.check,
       };
     },
   };
@@ -451,27 +467,35 @@ function containerAt(dir: string, unit: ContainerUnit, limits: Amounts): Process
 /** 回収できないメモリ(anon + shmem)がこの割合に届いた容器で上限に届けば、取り分に当たったと読む。 */
 const UNRECLAIMABLE_PERCENT = 90;
 
-/** 容器が取り分に当たったことの観測(ADR 0477 決定6)。`memory.events` の `oom_kill` は親の cgroup や
- *  ホストのメモリ不足でも増えるので、この容器の上限で起きた `oom` と合わせて読む。`max` は page cache が回収されるだけでも増え、
- *  `oom_kill` は殺されずに止まりかけたまま続く session では増えないので、`max` は増えた時点の回収できないメモリと合わせて読む
- *  (実測の表は #4475 のコメント 7884997013)。当たりは1度だけ知らせる。 */
-function watchAllotment(dir: string, limits: Amounts, onHit: (resource: keyof Amounts) => void) {
+/** cgroup が自分の上限に当たったことの観測(ADR 0477 決定6)。`.local` の無いファイルは中の cgroup の当たりも数えるので、`*.local` で読む ——
+ *  盤面の sandbox の当たりは session の取り分の当たりではない(ADR 0556 決定2)。`oom_kill` は親の cgroup やホストのメモリ不足でも増えるので、
+ *  この cgroup の上限で起きた `oom` と合わせて読む。殺された process は中の葉に居るので、`oom_kill` だけは中の分も数えるほうで読む。
+ *  `max` は page cache が回収されるだけでも増え、`oom_kill` は殺されずに止まりかけたまま続く session では増えないので、`max` は増えた時点の
+ *  回収できないメモリと合わせて読む(実測の表は #4475 のコメント 7884997013)。当たりは1度だけ知らせる。
+ *  `pids.events.local` の無い kernel(Raspberry Pi の 6.6 など)の `pids.events` は、fork に失敗した process の居る cgroup で数えるので、`home` の
+ *  ほうを読む(kernel の文書の読みで、実機では測っていない)。 */
+function watchLimits(dir: string, home: string, limits: Amounts, onHit: (resource: keyof Amounts) => void) {
   const watchers: FSWatcher[] = [];
   let hit = false;
   let maxSeen = 0;
+  const memoryEvents = join(dir, "memory.events");
+  const pidsEvents = (): string => {
+    const local = join(dir, "pids.events.local");
+    return existsSync(local) ? local : join(home, "pids.events");
+  };
   const counts = (file: string) => {
-    const text = readFileSync(join(dir, file), "utf8");
+    const text = readFileSync(file, "utf8");
     return (key: string) => Number(new RegExp(`^${key} (\\d+)$`, "m").exec(text)?.[1] ?? 0);
   };
   const read = (): keyof Amounts | undefined => {
-    const memory = counts("memory.events");
-    if (memory("oom") > 0 && memory("oom_kill") > 0) return "memory";
+    const memory = counts(join(dir, "memory.events.local"));
+    if (memory("oom") > 0 && counts(memoryEvents)("oom_kill") > 0) return "memory";
     if (memory("max") > maxSeen) {
       maxSeen = memory("max");
-      const stat = counts("memory.stat");
+      const stat = counts(join(dir, "memory.stat"));
       if ((stat("anon") + stat("shmem")) * 100 >= limits.memory * UNRECLAIMABLE_PERCENT) return "memory";
     }
-    return counts("pids.events")("max") > 0 ? "pids" : undefined;
+    return counts(pidsEvents())("max") > 0 ? "pids" : undefined;
   };
   const close = (): void => {
     for (const watcher of watchers.splice(0)) watcher.close();
@@ -489,7 +513,7 @@ function watchAllotment(dir: string, limits: Amounts, onHit: (resource: keyof Am
   const arm = (): void => {
     if (hit || watchers.length > 0) return;
     try {
-      for (const file of ["memory.events", "pids.events"]) watchers.push(watch(join(dir, file), check));
+      for (const file of [memoryEvents, pidsEvents()]) watchers.push(watch(file, check));
     } catch (err) {
       settleFailure("quietHand", err, QUIETLY);
     }

@@ -82,6 +82,20 @@ export interface AllotmentHit {
   amount: number;
 }
 
+/** 盤面の sandbox が自分の上限に当たった事実(ADR 0556 決定2)。session の取り分の当たりではないので、取り分の停止にはならない。 */
+export interface LimitHit {
+  resource: keyof Amounts;
+  amount: number;
+}
+
+/** 盤面の sandbox だけが入る、worker session の容器の中の容器(ADR 0556 決定1)。 */
+export interface InnerContainer extends Pick<ProcessContainer, "spawn" | "forceReclaim" | "reclaimed"> {
+  /** 自分の上限に当たったことの観測。知らせるのは1度だけ。process の数の上限は、当たっても何も殺さない —— 消すのは聞いた側。 */
+  onLimitHit(listener: (hit: LimitHit) => void): void;
+  /** 当たったかを今読み、当たっていれば listener へ知らせる —— signal がまだ届いていない当たりを、終わりの理由が落とさないため。 */
+  checkLimit(): void;
+}
+
 /** 1つの単位(worker session、または Board call 1回)ぶんの容器(GLOSSARY.md「容器」)。 */
 export interface ProcessContainer {
   /** 中の process の一覧。成果を記録する verb の門の材料にだけ使う(ADR 0452 決定2)。一回限りの scan なので
@@ -109,9 +123,10 @@ export interface ProcessContainer {
   onAllotmentHit(listener: (hit: AllotmentHit) => void): void;
   /** 当たったかを今読み、当たっていれば listener へ知らせる —— signal がまだ届いていない当たりを、exit の決定が落とさないため。 */
   checkAllotment(): void;
-  /** 盤面の sandbox だけが入る、この容器の中の容器(ADR 0556 決定1)。これだけを回収でき、この容器の強制回収はこれも回収し、空はこれも空に
-   *  なってから観測される。中の process は `processes` に出ない —— 門が数えるのは worker の仕事だけである。作り直すのは前のものの `reclaimed` の後。 */
-  openInner(): Pick<ProcessContainer, "spawn" | "forceReclaim" | "reclaimed">;
+  /** 中の容器を、session の取り分より小さい上限を付けて作る(ADR 0556 決定1・2)。これだけを回収でき、この容器の強制回収はこれも回収し、空は
+   *  これも空になってから観測される。上限を書けなければ投げる。中の process は `processes` に出ない —— 門が数えるのは worker の
+   *  仕事だけである。作り直すのは前のものの `reclaimed` の後。 */
+  openInner(): InnerContainer;
 }
 
 /** 容器機構(container runtime)— ADR 0099 決定2 が立てる唯一の新しい seam。

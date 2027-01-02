@@ -7,7 +7,7 @@ import { getTask, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { CLAUDE_BASELINE, claudeCommand } from "./container-listings.js";
 import type { FakeBoardSandbox } from "./fakes.js";
-import { api, bootTidepool, callAsTask, checkoutOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeWorkspace, mcpClient, queueWork, RESPONSE_BUDGET_BYTES, rawMcpClient, sessionId, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { api, bootTidepool, callAsTask, checkoutOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeWorkspace, mcpClient, questions, queueWork, RESPONSE_BUDGET_BYTES, rawMcpClient, sessionId, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 // 盤面の sandbox(ADR 0556、spec #5841)の盤面境界: 許可に応じた面、いつ作りいつ消すか、1呼び出し1行の記録。sandbox の口は偽物で、本物の隔離と
 // 回収は scripts/board-sandbox-conformance.ts が実機で言う。役ごとの面は board-sandbox-domain.test.ts。
@@ -121,6 +121,53 @@ it("起こしたプログラムは次の呼び出しでも動いていて、続�
   expect(await ok(task, "program_stop", { program_id })).toEqual({ program_id, running: false, exit_code: null, signal: "SIGTERM" });
   expect(made()).toHaveLength(1);
   expect(text(await call(task, "program_stop", { program_id: 9 }))).toBe("no program in this session has the program_id 9");
+});
+
+it("盤面の sandbox が上限に当たっても session は続き、question も停止も立たず、作り直して続けられ、次の pickup も起きる(ADR 0556 決定2)", async () => {
+  await boot();
+  const task = await pickUp();
+  const program_id = await start(task);
+
+  made()[0]!.end("it reached its limit of 2755 MiB of memory");
+  await reached(() => expect(made()[0]!.removed).toBe(true));
+
+  expect(text(await call(task, "program_output", { program_id }))).toContain("it reached its limit of 2755 MiB of memory). program_start makes a new one");
+  await start(task);
+  expect(made()).toHaveLength(2);
+  expect(await statusOf(task)).toBe("in_progress");
+  expect(await questions(t)).toEqual([]);
+  expect((await api(t.baseUrl, "GET", "/api/queue")).json.halts).toEqual([]);
+
+  commitWork(checkoutOf(t.db, task.id), "page.html", "<h1>hi</h1>\n");
+  await ok(task, "complete_task", WORK_COMPLETION);
+  await vi.waitFor(() => expect(t.worker.started).toHaveLength(2), { timeout: GIT_FIXTURE_TEST_TIMEOUT }); // 完了時レビュー
+});
+
+it("答えない呼び出しは、時間の上限で盤面の sandbox ごと終わって理由を返し、その間も盤面はほかの要求に答える", async () => {
+  await boot();
+  const task = await pickUp();
+  const program_id = await start(task);
+  let asked = false;
+  made()[0]!.output = () => {
+    asked = true;
+    return new Promise(() => {});
+  };
+  let answered = false;
+  const pending = call(task, "program_output", { program_id }).finally(() => {
+    answered = true;
+  });
+  await reached(() => expect(asked).toBe(true));
+
+  await ok(task, "get_current_task");
+  expect(await statusOf(task)).toBe("in_progress");
+  expect(answered).toBe(false);
+
+  await t.clock.advance(15_000);
+  expect(text(await pending)).toBe(
+    "the board sandbox ended, with every program in it: it did not answer within 15 seconds, so the board removed it. The next program_start makes a new one",
+  );
+  expect(made()[0]!.removed).toBe(true);
+  expect(await statusOf(task)).toBe("in_progress");
 });
 
 // 完了の門が読む木に、プログラムの最後の書き込みまで入っている —— 消すのが門の後なら、この書き込みは門を通って残る

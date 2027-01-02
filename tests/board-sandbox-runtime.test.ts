@@ -4,8 +4,9 @@ import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import { expect, it, onTestFinished } from "vitest";
+import { BoardSandboxError } from "../src/board-sandbox.js";
 import { sandboxRuntimeBoardSandbox } from "../src/board-sandbox-runtime.js";
-import type { ContainedProcess, ProcessContainer } from "../src/process-container.js";
+import type { ContainedProcess, InnerContainer, LimitHit, ProcessContainer } from "../src/process-container.js";
 import { boardSandboxRange } from "../src/sandbox.js";
 import { socketFilter } from "../src/socket-filter.js";
 import { tempDir } from "./temp-dir.js";
@@ -92,14 +93,28 @@ it("runner: 残した分より前の出力は落ち、複数 byte の文字を�
   expect(await output(written.length)).toMatchObject({ text: "", from: written.length });
 });
 
-/** 偽の process の上の盤面の sandbox。`says` は中からの1行。 */
-async function sandboxOnFake() {
+/** 偽の process の上の盤面の sandbox。`says` は中からの1行、`hit` は上限の当たり(signal で届く)、`unread` はまだ読まれていない当たり。 */
+async function sandboxOnFake({ openInner }: { openInner?: () => InnerContainer } = {}) {
   const temp = await tempDir("tidepool-board-sandbox-");
   const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), kill: () => true });
-  const container = { openInner: () => ({ spawn: () => child as unknown as ContainedProcess, forceReclaim: () => {}, reclaimed: Promise.resolve() }) };
+  let onLimit!: (hit: LimitHit) => void;
+  let pending: LimitHit | undefined;
+  const inner: InnerContainer = {
+    spawn: () => child as unknown as ContainedProcess,
+    forceReclaim: () => {},
+    reclaimed: Promise.resolve(),
+    onLimitHit: (listener) => void (onLimit = listener),
+    checkLimit: () => pending && onLimit(pending),
+  };
+  const container = { openInner: openInner ?? (() => inner) };
   const range = boardSandboxRange({ taskType: "work", workspacePath: temp, temp, lib64: false, readPaths: [] });
   const box = sandboxRuntimeBoardSandbox(container as unknown as ProcessContainer, { checkout: temp, temp, range, allowedDomains: [] });
-  return { box, child, says: (line: string) => child.stdout.write(`${line}\n`) };
+  return {
+    box, child, says: (line: string) => child.stdout.write(`${line}\n`), hit: (reached: LimitHit) => onLimit(reached),
+    unread: (reached: LimitHit) => {
+      pending = reached;
+    },
+  };
 }
 const NOT_AN_ANSWER = "something in it wrote to the channel the board reads its answers from";
 
@@ -142,6 +157,31 @@ it("起きる前に落ちれば、終わり方と stderr の末尾が終わっ�
   await new Promise((resolve) => setImmediate(resolve));
   child.emit("exit", 1, null);
   expect(await box.ended).toBe("its process exited with code 1: setpriv: unrecognized option '--seccomp-filter'");
+});
+
+// process の数の上限は、当たっても何も殺さない(#5842 の実測1)—— 終わったと言えば、盤面が消す
+it("上限に当たったら、process が生きていても終わりで、理由は当たった上限を量とともに言う", async () => {
+  const { box, hit } = await sandboxOnFake();
+  hit({ resource: "pids", amount: 3325 });
+  expect(await box.ended).toBe("it reached its limit of 3325 processes and threads");
+});
+
+it("上限で殺された sandbox は、当たりの signal より先に process の終わりが見えても、理由は上限になる", async () => {
+  const { box, child, unread } = await sandboxOnFake();
+  unread({ resource: "memory", amount: 2755 * 1024 ** 2 });
+  child.emit("exit", null, "SIGKILL");
+  expect(await box.ended).toBe("it reached its limit of 2755 MiB of memory");
+});
+
+// `BoardSandboxError` でない失敗は、worker の session ごと回収する(ADR 0424 決定2)
+it("上限を書けない host では、上限の無い sandbox を作らず、session を終わらせない失敗として言う", async () => {
+  const made = sandboxOnFake({
+    openInner: () => {
+      throw new Error("EACCES: permission denied, open 'pids.max'");
+    },
+  });
+  await expect(made).rejects.toThrow(new BoardSandboxError("the board sandbox could not be made: EACCES: permission denied, open 'pids.max'"));
+  await expect(made).rejects.toBeInstanceOf(BoardSandboxError);
 });
 
 /** kernel が filter を1つの呼び出しに当てた答え。filter が使う4つの命令だけを解く。 */

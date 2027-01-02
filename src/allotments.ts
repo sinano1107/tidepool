@@ -21,8 +21,9 @@ export interface Amounts {
 /** ホストの量と、それを縛っている値の出どころ。 */
 type HostSize = Record<keyof Amounts, { amount: number; source: string }>;
 
-/** worker の取り分と、それを分けた session の取り分(GLOSSARY.md「床」)。`board_call_limit` は Board call の同時実行の上限。 */
-export type Allotments = Record<"worker" | ContainerUnit, Amounts> & { board_call_limit: number };
+/** worker の取り分と、それを分けた session の取り分(GLOSSARY.md「床」)。`board_sandbox` は、worker session の取り分の内側にある盤面の sandbox の上限
+ *  (ADR 0556 決定2)、`board_call_limit` は Board call の同時実行の上限。 */
+export type Allotments = Record<"worker" | ContainerUnit | "board_sandbox", Amounts> & { board_call_limit: number };
 
 const MIB = 1024 ** 2;
 
@@ -123,9 +124,11 @@ export function allotmentsFrom(host: HostSize): Allotments {
         "give the VM or host more memory, or raise the limit named here",
     );
   }
+  const workerSession = { memory: session(worker.memory), pids: session(worker.pids) };
   return {
     worker,
-    worker_session: { memory: session(worker.memory), pids: session(worker.pids) },
+    worker_session: workerSession,
+    board_sandbox: { memory: Math.floor(workerSession.memory / 2), pids: Math.floor(workerSession.pids / 2) },
     board_call: BOARD_CALL,
     board_call_limit: Math.min(limit("memory"), limit("pids")),
   };
