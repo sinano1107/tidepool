@@ -1267,7 +1267,7 @@ it("protocol の文は work でも review でも道具立ての規則を伝え�
     expect(protocol).toContain(
       "The toolchain (language runtimes and package managers) is fixed by the host. " +
         "Do not try to install language runtimes, version managers, or system packages. " +
-        "Installing the workspace's dependencies is fine if the commands this session may run allow it. " +
+        "Installing the workspace's dependencies is fine if the commands your shell may run allow it. " +
         "If a tool or version you need is missing, stop and report it instead of working around it.",
     );
   }

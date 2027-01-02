@@ -228,7 +228,7 @@ function earlierSessionSentence(task: Task, instructed: ReturnType<typeof instru
 const TOOLCHAIN_RULE =
   "The toolchain (language runtimes and package managers) is fixed by the host. " +
   "Do not try to install language runtimes, version managers, or system packages. " +
-  "Installing the workspace's dependencies is fine if the commands this session may run allow it. " +
+  "Installing the workspace's dependencies is fine if the commands your shell may run allow it. " +
   `If a tool or version you need is missing, stop and report it instead of working around it. ${definitionsOf("toolchain")}`;
 
 /** ADR 0490 決定7: Review command allowlist の前置を、通信先の許可リストの行と同じ形で伝える。床の無い session(undefined)には何も言わない。

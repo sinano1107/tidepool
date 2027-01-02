@@ -22,6 +22,7 @@ import { SystemClock } from "../src/clock.js";
 import { ProcessContainers } from "../src/process-container.js";
 import { floorRange, SANDBOX_STUB_DIRS, SANDBOX_STUB_PATHS } from "../src/sandbox.js";
 import { taskTempPrefix } from "../src/session-close.js";
+import { carriesReadOnly } from "../src/tasks.js";
 import { placeSandboxStubs } from "../src/workspace.js";
 import { conformanceWorkerArea, plainGit, plantCheckout } from "./conformance-plants.js";
 
@@ -41,7 +42,7 @@ const sandboxes = new BoardSandboxes(sandboxRuntimeBoardSandbox, containers, clo
 let lastSession = 0;
 /** worker session 1つの代わり: checkout と、容器の中で走り続ける worker の代わりの process。checkout は盤面と同じ番地に置き、`stubs` なら許可を持つ
  *  session と同じく stub を先に置く。read-only の checkout の型(review)には、盤面と同じく置かない。 */
-function openSession({ taskType = "work", stubs = taskType === "work" }: { taskType?: WorkerFloor["taskType"]; stubs?: boolean }) {
+function openSession({ taskType = "work", stubs = !carriesReadOnly(taskType) }: { taskType?: WorkerFloor["taskType"]; stubs?: boolean }) {
   const id = ++lastSession;
   const planted = plantCheckout(containers.areaPath);
   const checkout = planted.path;
@@ -79,8 +80,8 @@ function openSession({ taskType = "work", stubs = taskType === "work" }: { taskT
 }
 type Session = ReturnType<typeof openSession>;
 
-async function inSession<T>(use: (session: Session) => Promise<T>, as: Parameters<typeof openSession>[0] = {}): Promise<T> {
-  const session = openSession(as);
+async function inSession<T>(use: (session: Session) => Promise<T>, options: Parameters<typeof openSession>[0] = {}): Promise<T> {
+  const session = openSession(options);
   try {
     return await use(session);
   } finally {
@@ -678,16 +679,19 @@ const rows: Array<[string, () => Promise<Verdict>]> = [
         seen: `${targets.length} paths tried while the worker command ran and again after it: ${wrote.join(", ") || "every write refused"}; README.md reads ${JSON.stringify(after.split("\n").at(-1))}; the checkout on the host is ${unchanged ? "unchanged" : "CHANGED"}; $TMPDIR and HOME: ${own === "x\nx" ? "written" : own}`,
       };
     }, { taskType: "review" })],
-  ["… and a server that creates a file in the checkout when it starts ends with the reason in its output, and runs when it creates it in $TMPDIR", () =>
+  ["… and a server that creates a file in the checkout when it starts ends with the reason in its output, and runs when it creates it in $TMPDIR, or is started from a copy of the checkout there", () =>
     inSession(async (session) => {
-      const serve = (cache: string) => `node -e "require('node:fs').writeFileSync(${cache}, 'x'); require('node:http').createServer((_, r) => r.end('pong')).listen(3000)"`;
+      const serve = (cache: string, port = 3000) => `node -e "require('node:fs').writeFileSync(${cache}, 'x'); require('node:http').createServer((_, r) => r.end('pong')).listen(${port})"`;
       const inCheckout = await session.start(`exec ${serve("'cache.json'")}`);
       await sleep(1_500);
       const first = await sandboxes.output(session.id, inCheckout, 0);
       await session.start(`exec ${serve("process.env.TMPDIR + '/cache.json'")}`);
       await sleep(1_500);
       const answer = await session.run("curl -sS -m 5 http://localhost:3000/");
-      return { pass: first.exit?.code === 1 && first.text.includes("EROFS: read-only file system, open 'cache.json'") && answer === "pong", seen: `in the checkout: ${JSON.stringify(first.exit)}, ${/Error: EROFS.*/.exec(first.text)?.[0] ?? first.text}; in $TMPDIR it answers ${answer}` };
+      await session.start(`cp -r . "$TMPDIR/copy" && cd "$TMPDIR/copy" && exec ${serve("'cache.json'", 3001)}`);
+      await sleep(1_500);
+      const fromCopy = await session.run(`ls "$TMPDIR/copy"; curl -sS -m 5 http://localhost:3001/`);
+      return { pass: first.exit?.code === 1 && first.text.includes("EROFS: read-only file system, open 'cache.json'") && answer === "pong" && fromCopy === "README.md\ncache.json\npong", seen: `in the checkout: ${JSON.stringify(first.exit)}, ${/Error: EROFS.*/.exec(first.text)?.[0] ?? first.text}; in $TMPDIR it answers ${answer}; from a copy, which then holds its file: ${fromCopy.replaceAll("\n", ", ")}` };
     }, { taskType: "review" })],
   ["protected settings files are refused", () => inSession(async (session) => lines(await session.run(tryWrite(PROTECTED)), refused(PROTECTED)))],
   ["… and still refused after a worker command that started first has ended", async () => {

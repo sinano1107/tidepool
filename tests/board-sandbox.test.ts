@@ -337,7 +337,8 @@ async function pickUpReview(): Promise<Task> {
   return task;
 }
 
-it("review は program_* と browser_* を使え、盤面の sandbox は checkout を見せるが書かせない", async () => {
+// 書ける範囲は board-sandbox-domain.test.ts
+it("review は program_* と browser_* を使え、プログラムはその review の checkout から起きる", async () => {
   await boot();
   const task = await pickUpReview();
   spawned(task);
@@ -345,10 +346,7 @@ it("review は program_* と browser_* を使え、盤面の sandbox は checkou
 
   await start(task, "npm run dev");
 
-  const { cwd, temp, range } = made()[0]!.spec;
-  expect(cwd).toBe(realpathSync(checkoutOf(t.db, task.id)));
-  expect(range.allowRead).toContain(cwd);
-  expect(range.allowWrite).toEqual([temp]);
+  expect(made()[0]!.spec.cwd).toBe(realpathSync(checkoutOf(t.db, task.id)));
 });
 
 it("検査が program_* を伏せた review では、browser_* だけが面に出て使え、盤面の sandbox は checkout を見せない", async () => {

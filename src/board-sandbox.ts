@@ -167,7 +167,7 @@ interface Session {
   held?: Held;
   /** 最後に終わった sandbox。中に在ったブラウザを、なぜ無いかと共に言う。 */
   lost?: Held;
-  /** 前の sandbox を消している間と、空になったことを観測できなかった後(false)。 */
+  /** 前の sandbox を消し始めてから、空になるまで。上限までに空にならなければ false に解決し、空になるまで残る。 */
   removing?: Promise<boolean>;
   /** session を終える verb が消してから、その verb が拒まれるまで。着地すれば戻らない。 */
   ending?: true;
@@ -305,7 +305,7 @@ export class BoardSandboxes {
     return held;
   }
 
-  /** `held` を消す。もう消し始めていれば、その完了を待つ。空になったことを観測できなければ false で、以後も作り直さない。 */
+  /** `held` を消す。もう消し始めていれば、その完了を待つ。上限までに空にならなければ false で、空になるまでは作り直さない。 */
   private discard(session: Session, held: Held | undefined, reason: string): Promise<boolean> {
     if (!held || session.held !== held) return session.removing ?? Promise.resolve(true);
     session.held = undefined;

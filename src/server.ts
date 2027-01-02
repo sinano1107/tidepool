@@ -1080,7 +1080,8 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       await harnessContainmentPickupBlocked(db, harness, harnessContainment, () => options.clock.now(), containmentRechecks.arm);
     }
   }
-  // ADR 0556 決定3: 使えない host では、起動の時に理由が log に出る。伏せるのは pickup ごとの検査なので、起動は待たずに進める
+  // ADR 0556 決定3: 使えない host では、起動の時に理由が log に出る。伏せるのは pickup ごとの検査なので、起動は待たずに進める。試すのは work の形で、
+  // review の checkout にだけ書ける host は、ここでは分からない(決定6)
   const startupCheck = boardSandboxAvailability([], "work").then((checked) => {
     if (!checked.available) console.error(`[board-sandbox] the startup check failed, and while it fails no session gets the board sandbox's verbs: ${checked.reason}`);
     else if (!checked.browser.available) console.error(`[board-sandbox] the startup check failed for the browser, and while it fails no session gets the browser verbs: ${checked.browser.reason}`);
