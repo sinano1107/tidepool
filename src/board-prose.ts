@@ -159,7 +159,8 @@ function stageInstruction({ stage, repairsLeft }: NonNullable<ReturnType<typeof 
   }
   const exit = files ? " File what is to repair as one repair task with decompose, or complete the review if nothing is." : repairsLeft === undefined ? " Then complete the review." : "";
   return "This review is at its inspection stage: check the diff your checkout reads for the findings its last repair task was given and for defects that repair brought in, " +
-    `and do not review the deliverable again from the start. ${answers}${exit}${limit}`;
+    "and do not review the deliverable again from the start. " +
+    `Where that repair made something new or remade something, rather than only correcting what a finding named, review that part in its own right. ${answers}${exit}${limit}`;
 }
 
 /** ADR 0481 決定8: commit を置く先 —— 盤面はタスクブランチだけを読むので、detached HEAD や別のブランチの作業は記録に届かない。id は埋めない ——
