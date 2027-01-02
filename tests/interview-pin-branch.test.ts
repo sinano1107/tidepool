@@ -684,7 +684,7 @@ async function auditPickedUp(db: Db) {
 
 it("監査の pickup は root の面接室の出題の head だけを fetch した読み専用の checkout を alternates なしで作り、走る場所の reads・開いた event・sandbox の読み path はそれを名指して面接室の path を持たない —— 作業ツリーは出題の head の tree で、root のブランチは引けない(ADR 0361 決定1)", async () => {
   const db = openDb(":memory:");
-  const { root, room, head, audit, place, read } = await auditPickedUp(db);
+  const { workspace, root, room, head, audit, place, read } = await auditPickedUp(db);
 
   expect(place.reads).toEqual([{ name: root.id, path: read }]);
   expect(read === room.path || read.startsWith(`${room.path}/`)).toBe(false);
@@ -695,8 +695,8 @@ it("監査の pickup は root の面接室の出題の head だけを fetch し�
   expect(() => git(read, "cat-file", "-e", `task/${root.id}`)).toThrow();
   expect(existsSync(join(read, ".git", "objects", "info", "alternates"))).toBe(false);
   expect(runPlaceReadPaths(place)).toEqual([read]);
-  // ADR 0457 決定1: 出題の監査は差分を読む task を持たない
-  expect(git(place.path, "for-each-ref", "refs/board/")).toBe("");
+  // ADR 0457 決定1: 出題の監査は差分を読む task を持たない。ADR 0560 決定2: 実環境で走るので保護ブランチは持つ
+  expect(git(place.path, "for-each-ref", "--format=%(refname) %(objectname)", "refs/board/")).toBe(`refs/board/protected ${git(workspace.path, "rev-parse", "main")}`);
   expect(listEvents(db, audit.id).find((e) => e.payload.kind === "task_checkout_opened")!.payload).not.toHaveProperty("task_diff");
   db.close();
 });

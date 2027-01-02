@@ -31,6 +31,7 @@ import { type WebTools, webToolsOf } from "./web-tools.js";
 import type { SpawnFailure, WorkerAdapter, WorkerExit, WorkerExitClassification, WorkerExitFacts } from "./worker.js";
 import {
   placeSandboxStubs,
+  protectedBranch,
   quarantineWorkspace,
   resolveExecutionWorkspace,
   resolveOrQuarantine,
@@ -561,6 +562,7 @@ export class WorkerSessions implements WorkerAdapter {
       proxied,
       web,
       allowedDomains: workspace.allowed_domains,
+      protectedBranch: protectedBranch(workspace),
       instructionPaths: workspace.instruction_paths,
       reviewAllowedCommands: harness.reviewAllowedCommands,
       memory,

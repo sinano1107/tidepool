@@ -66,6 +66,7 @@ import {
   listEvents,
   listEventsOfKinds,
   type PairRetired,
+  PROTECTED_BRANCH_REF,
   pickupSpawn,
   RESOLVER_COUNTERPART_REF,
   RESOLVER_OURS_LABEL,
@@ -923,7 +924,7 @@ export function recheckSkillInjection(
 }
 
 /** ADR 0356 決定2: pickup ごとに task の checkout を作る。番地は worker の区画の家の領域 + task id + pickup の event id(ADR 0353 と同じ鍵)なので、
- *  前の session が残した checkout は動かさず再利用もしない。どの type でもタスクブランチとその task の取り置きを引いた複製で、閉包を全部持つ(ADR 0411 決定1 / ADR 0481 決定6)
+ *  前の session が残した checkout は動かさず再利用もしない。どの type でもタスクブランチとその task の取り置き、面接室の外では保護ブランチも引いた複製で、閉包を全部持つ(ADR 0411 決定1 / ADR 0481 決定6 / ADR 0560 決定1・2)
  *  —— Interview の役は兄弟の答案を見ない。閉包が読めない名前の場所では fetch が落ち、呼び手の quarantine へ(ADR 0411 決定5)。root の番地は面接室
  *  (基点 + root id)の外 —— 面接室の内側に checkout を置かない(ADR 0276 決定1)。開いた event は repo ができた後に書く(ADR 0329)。
  *  ADR 0414 決定1・2・6: どの役でも task の checkout と読み専用の checkout を全部作ってから固定(`fixing.fix`)を書き、作れないか固定が
@@ -966,6 +967,8 @@ function openTaskCheckout(
     try {
       // ADR 0481 決定6: 名前の場所にいまある ref だけを fetch する —— 面接室の作り直しでは ref だけが消える。
       boardRefs = listKeptRefs(named, keptWorkRefPrefix(task.id));
+      // ADR 0560 決定1・2: 面接室で走る task(root と受験者)には持たせない
+      if (role === undefined) boardRefs.push({ ref: PROTECTED_BRANCH_REF, value: requiredRef(named.path, `${exactProtectedBranchRef(named)}^{commit}`) });
       if (resolverValues) boardRefs.push({ ref: RESOLVER_COUNTERPART_REF, value: resolverValues.counterpart });
       const fresh = createCheckoutAddress(at, CHECKOUT_LAYOUT.task.parents, description, created);
       path = makeCheckout({ at: fresh, named, source, branch, description, refspecs: boardRefs.map(({ ref, value }) => `${value}:${ref}`) });

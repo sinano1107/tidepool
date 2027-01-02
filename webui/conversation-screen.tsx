@@ -53,12 +53,13 @@ function TpConversationRows({ conversations, onOpen }: { conversations: TpConver
     <div style={{ background: 'var(--surface-card)', border: '1px solid var(--border-hairline)', borderRadius: 'var(--radius-md)', overflow: 'hidden' }}>
       {conversations.map((conversation, i) => {
         const { decisions, findings, cautions } = conversation.unread;
+        const conclusion = conversation.conclusion_text ?? conversation.conclusion;
         return (
           <button key={conversation.id} type="button" onClick={() => onOpen(conversation.id)}
             style={{ display: 'block', width: '100%', padding: '12px 14px', textAlign: 'left', font: 'inherit', color: 'inherit', background: 'none', border: 'none', borderTop: i > 0 ? '1px solid var(--border-hairline)' : 'none', cursor: 'pointer' }}>
             <div style={{ ...clamped, fontSize: 'var(--text-md)', fontWeight: 600, lineHeight: 1.45, color: 'var(--text-heading)' }}>{conversation.title}</div>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', marginTop: 2, overflowWrap: 'anywhere' }}>{[tpConversationState(conversation), conversation.workspace].filter(Boolean).join(' · ')}</div>
-            {conversation.conclusion && <div style={{ ...clamped, fontSize: 'var(--text-sm)', lineHeight: 1.55, marginTop: 4 }}>{conversation.conclusion}</div>}
+            {conclusion && <div style={{ ...clamped, fontSize: 'var(--text-sm)', lineHeight: 1.55, marginTop: 4 }}>{conclusion}</div>}
             {(decisions || findings || cautions) && (
               <div style={{ display: 'flex', gap: 12, marginTop: 6, fontSize: 'var(--text-xs)', fontWeight: 500, color: 'var(--tide-4)' }}>
                 {decisions && <span>決定 {decisions}</span>}
