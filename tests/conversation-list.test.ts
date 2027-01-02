@@ -274,3 +274,16 @@ it("既読の位置は会話ごとに、表示済みの記録の一番遅い所�
   recordDisplayedEntries(db, [skipped], AT);
   expect(unreadIds(db, root)).toEqual([later]);
 });
+
+it("指摘への答えだけが未読の会話も未読の数を持つが、指摘の数には入らない。表示済みにすれば承認の分母に入る(ADR 0557 決定4)", () => {
+  const db = openDb(":memory:");
+  const root = work(db, "chart the shoals");
+  const found = says(db, root, { kind: "finding_recorded", finding: "f", handling: "repair", repair_instruction: "i" });
+  recordDisplayedEntries(db, [found], AT);
+  const answer = says(db, root, { kind: "finding_answered", answered: found, handling: "fixed", reason: "r" });
+
+  expect(listed(db)[0]!.unread).toEqual({ entries: 1 });
+  recordDisplayedEntries(db, [answer], AT);
+  expect(displayedEntries(db, [answer])).toEqual(new Set([answer]));
+  expect(listed(db)[0]!.unread).toEqual({ entries: 0 });
+});

@@ -27,7 +27,8 @@ const LANGUAGES: Record<DisplayLanguage, { human: string; recorded: string; into
   },
 };
 
-const systemPrompt = ({ human, recorded, into, text, style, terms }: (typeof LANGUAGES)[DisplayLanguage]): string =>
+/** `answersEarlier` は、指摘が文脈の側にある理由を渡すか(ADR 0432 決定4)。 */
+const systemPrompt = ({ human, recorded, into, text, style, terms }: (typeof LANGUAGES)[DisplayLanguage], answersEarlier: boolean): string =>
   [
     `You write what a worker says in a chat-style log that ${human} skims on a phone.`,
     `You get JSON items in the order they are shown. Each has an id, a kind and ${recorded}. Say the same thing in ${into}.`,
@@ -45,6 +46,9 @@ const systemPrompt = ({ human, recorded, into, text, style, terms }: (typeof LAN
     ...(terms ? [`- ${terms}`] : []),
     '- "conversation_so_far" is what the reader has already read. It is there so that you word the new items to follow it: use the same names for the same things. ' +
       'Never return, correct or repeat it, and never add anything from it to an item. Write only "items".',
+    ...(answersEarlier
+      ? ['- A handled item that does not come right after a finding item is about a finding in "conversation_so_far". The screen shows that finding right above the item, so do not restate it.']
+      : []),
   ].join("\n");
 
 /** The real ConversationTextClient: one `claude -p` call for one session. It holds no limit of its own — the board's translations have theirs in
@@ -57,7 +61,7 @@ export class ClaudeConversationTextClient implements ConversationTextClient {
       {
         exec: this.options.exec,
         label: "conversation text",
-        systemPrompt: systemPrompt(LANGUAGES[language]),
+        systemPrompt: systemPrompt(LANGUAGES[language], items.some(({ kind }, i) => kind === "handled" && items[i - 1]?.kind !== "finding")),
         prompt: JSON.stringify({ conversation_so_far: conversationSoFar, items: items.map(({ kind, text }, id) => ({ id, kind, text })) }),
         setting,
         // the setting's effort is the one the texts were compared at, so the model's reasoning stays as that effort leaves it

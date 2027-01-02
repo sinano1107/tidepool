@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { amendments, type ConversationEntry, conversationBlocks, displayedToReport, messageIds, sessionHue, unreadLineAt } from "../src/conversation-messages.js";
+import { amendments, type ConversationEntry, conversationBlocks, displayedToReport, messageIds, sessionHue, spoken, unreadLineAt, withProse } from "../src/conversation-messages.js";
 
 // 会話の記録を発言にまとめる規則と、画面に出た記録のうちどこまで表示済みと言えるか(ADR 0552 決定2・4・6)。WebUI が bundle で読む。
 
@@ -10,6 +10,8 @@ type More = Partial<Pick<ConversationEntry, "task_id" | "actor_id">> & { worker_
 const fact = (id: number, more: More = {}): ConversationEntry => ({ ...row, id, kind: "fact", fact: `fact ${id}`, worker_spawned_event_id: 1, ...more });
 const decision = (id: number, based_on?: number[], more: More = {}): ConversationEntry => ({ ...row, ...notes, id, kind: "decision", decision: `decision ${id}`, why: "because", based_on, ...more });
 const finding = (id: number, handling: "repair" | "tracked" | "left", more: More = {}): ConversationEntry => ({ ...row, ...notes, id, kind: "finding", finding: `finding ${id}`, handling, ...more });
+const answered = (id: number, handling: "repair" | "fixed" | "left", more: More = {}): ConversationEntry =>
+  ({ ...row, ...notes, id, kind: "finding_answer", answered_finding: { id: 1, finding: "finding 1" }, handling, reason: `reason ${id}`, ...more });
 const answer = (id: number): ConversationEntry => ({ ...row, id, kind: "answer", answers: ["yes"] });
 const cut = (id: number): ConversationEntry => ({ ...row, id, unread: false, kind: "session_ended", by: "usage_limit", worker_spawned_event_id: 1 });
 const session = (id: number, notes = 0, count = 0): Session => ({ id, task_id: "root", agent: "deckhand", started_at: row.created_at, provider: "anthropic", model: "opus", effort: null, notes, operations: { count, cut: false } });
@@ -20,6 +22,26 @@ const folds = (...args: Parameters<typeof blocksOf>) => blocksOf(...args).map(({
 
 it("session ごとにまとまり、その session の指摘は扱いの順の1つの発言に、決定が基づかない判明は畳みになる", () => {
   expect(shape([fact(1), fact(2), decision(3, [2]), finding(4, "left"), finding(5, "repair"), finding(6, "left")])).toEqual([[[1], [[2], [3], [5, 4, 6]]]]);
+});
+
+it("session の指摘への答えは、扱いの順の1つの発言になり、同じ session の新しい指摘はその後の別の発言になる(ADR 0557 決定5)", () => {
+  const entries = [decision(3), answered(4, "left"), answered(5, "repair"), answered(6, "left"), finding(7, "left"), finding(8, "repair")];
+  expect(shape(entries)).toEqual([[[], [[3], [5, 4, 6], [8, 7]]]]);
+  expect(blocksOf(entries)[0]!.messages.slice(1).map((message) => "groups" in message && [message.kind, message.groups.map(({ handling }) => handling)])).toEqual([
+    ["finding_answers", ["repair", "left"]], ["findings", ["repair", "left"]],
+  ]);
+  // 線は答えの発言の中に入り、表示済みは id の順に揃った分だけになる —— 指摘の箇条書きと同じ
+  expect(unreadLineAt(blocksOf(entries), new Set([6, 7, 8]))).toBe(6);
+  expect(displayedToReport(blocksOf(entries)[0]!.messages.map(messageIds), new Set([3, 5]))).toEqual([3]);
+});
+
+it("指摘への答えの文にするのは答え自身の欄だけで、元の指摘の文は、作ってあればその文で、無ければ原文で出す(ADR 0557 決定5)", () => {
+  const entry = { ...answered(9, "repair"), where: "#12", repair_instruction: "fix it" } as ConversationEntry;
+  const said: string[][] = [];
+  withProse(entry, (field, kind, text) => (said.push([field, kind, text]), text));
+  expect(said).toEqual([["reason", "handled", "reason 9"], ["where", "where", "#12"], ["repair_instruction", "repair_instruction", "fix it"]]);
+  expect(spoken(entry, { 9: { reason: "so" } })).toMatchObject({ reason: "so", answered_finding: { id: 1, finding: "finding 1" } });
+  expect(spoken(entry, { 1: { finding: "said before" } })).toMatchObject({ reason: "reason 9", answered_finding: { id: 1, finding: "said before" } });
 });
 
 it("同じ task の次の session、別の task、読むだけの記録で、まとまりが切れる", () => {

@@ -6,8 +6,10 @@ type Conversation = WireContract["GET /api/conversations/:id"];
 export type ConversationEntry = Conversation["entries"][number];
 type EntryOf<K extends ConversationEntry["kind"]> = Extract<ConversationEntry, { kind: K }>;
 
-/** 発言1つ: 記録1件か、1つの session の指摘を扱いごとに分けたもの(ADR 0552 決定4・6)。 */
-type ConversationMessage = Exclude<ConversationEntry, { kind: "finding" }> | { kind: "findings"; groups: Array<{ handling: Handling; findings: EntryOf<"finding">[] }> };
+/** 1つの session の指摘か、指摘への答えを、扱いごとに分けて1つの発言にまとめたもの。 */
+type GroupedMessage = { kind: "findings" | "finding_answers"; groups: Array<{ handling: Handling; entries: EntryOf<"finding" | "finding_answer">[] }> };
+/** 発言1つ: 記録1件か、指摘・指摘への答えのまとまり(ADR 0552 決定4・6 / ADR 0557 決定5)。 */
+type ConversationMessage = Exclude<ConversationEntry, { kind: "finding" | "finding_answer" }> | GroupedMessage;
 
 /** 1つの session の続いた記録。`first` は最初の記録で、記録の無い session では、走り始めたことが代わる(`kind` は無い)。質問と、session を言わない記録(回答・着地の結果・取りやめ)は、1件で1つ。`session` は書いた session で、人間と盤面の行には無い。
  *  `fold` は畳み(ADR 0552 決定7): `facts` は決定が基づかない判明で、メモと操作は `fold.session` が数だけを言う。 */
@@ -20,6 +22,8 @@ interface ConversationBlock {
 type BlockSession = Conversation["sessions"][number] & { hue: number };
 
 const HANDLINGS: readonly Handling[] = ["repair", "fixed", "tracked", "left", "not_a_problem"];
+
+const GROUPED = { finding: "findings", finding_answer: "finding_answers" } as const;
 
 const isKind = <K extends ConversationEntry["kind"]>(kind: K) => (entry: ConversationEntry): entry is EntryOf<K> => entry.kind === kind;
 
@@ -66,17 +70,17 @@ export function conversationBlocks({ id: rootId, sessions, entries }: Pick<Conve
   };
   const blocks = runs.map((run): ConversationBlock => {
     const session = writerOf(run[0]);
-    const findings = run.filter(isKind("finding"));
-    const groups = HANDLINGS.flatMap((handling) => {
-      const handled = findings.filter((finding) => finding.handling === handling);
-      return handled.length > 0 ? [{ handling, findings: handled }] : [];
-    });
     return {
       first: run[0],
       session,
       fold: sessionFold(run, session),
       messages: run.flatMap((entry): ConversationMessage[] => {
-        if (entry.kind === "finding") return entry === findings[0] ? [{ kind: "findings", groups }] : [];
+        if (entry.kind === "finding" || entry.kind === "finding_answer") {
+          const alike = run.filter(isKind(entry.kind));
+          if (entry !== alike[0]) return [];
+          const groups = HANDLINGS.map((handling) => ({ handling, entries: alike.filter((one) => one.handling === handling) })).filter(({ entries }) => entries.length > 0);
+          return [{ kind: GROUPED[entry.kind], groups }];
+        }
         return entry.kind === "fact" && !basis.has(entry.id) ? [] : [entry];
       }),
     };
@@ -88,7 +92,7 @@ export function conversationBlocks({ id: rootId, sessions, entries }: Pick<Conve
 }
 
 /** 発言が持つ記録を、画面に並ぶ順に。 */
-export const messageEntries = (message: ConversationMessage): ConversationEntry[] => (message.kind === "findings" ? message.groups.flatMap(({ findings }) => findings) : [message]);
+export const messageEntries = (message: ConversationMessage): ConversationEntry[] => ("groups" in message ? message.groups.flatMap(({ entries }) => entries) : [message]);
 export const messageIds = (message: ConversationMessage): number[] => messageEntries(message).map(({ id }) => id);
 
 /** 「ここから未読」の線を前に引く記録の id。最初の未読の前だが、判明は未読に数えないので(ADR 0552 決定2・10)、そのすぐ前に続く判明 —— 決定の根拠 —— の前まで戻す。 */
@@ -97,7 +101,7 @@ export function unreadLineAt(blocks: readonly ConversationBlock[], unread: Reado
     let at = messages.findIndex((message) => messageIds(message).some((id) => unread.has(id)));
     if (at < 0) continue;
     const first = messageIds(messages[at]!).find((id) => unread.has(id))!;
-    // 指摘の箇条書きの途中なら、線はその中に入る
+    // 指摘か、指摘への答えの箇条書きの途中なら、線はその中に入る
     if (first !== messageIds(messages[at]!)[0]) return first;
     while (messages[at - 1]?.kind === "fact") at--;
     return messageIds(messages[at]!)[0];
@@ -133,9 +137,11 @@ export function withProse(entry: ConversationEntry, say: (field: string, kind: P
         ...has("caution", "caution", entry.caution),
       };
     case "finding":
+    case "finding_answer":
       return {
         ...entry,
-        ...has("finding", "finding", entry.finding),
+        // 答えた指摘の文は元の指摘のもので、作り直さない(ADR 0557 決定5)
+        ...(entry.kind === "finding" && has("finding", "finding", entry.finding)),
         ...has("reason", "handled", entry.reason),
         ...has("where", "where", entry.where),
         ...has("repair_instruction", "repair_instruction", entry.repair_instruction),
@@ -159,5 +165,11 @@ export function withProse(entry: ConversationEntry, say: (field: string, kind: P
   }
 }
 
+/** 答えた指摘の文(ADR 0557 決定5): 元の指摘のために作った文で、作り直さない。無ければ原文。 */
+export const answeredFindingText = ({ answered_finding: { id, finding } }: EntryOf<"finding_answer">, texts: ConversationTexts): string => texts[id]?.finding ?? finding;
+
 /** 記録を、作った文で読む形。文の無い欄は元の記録のまま。メモは替えない。 */
-export const spoken = (entry: ConversationEntry, texts: ConversationTexts): ConversationEntry => withProse(entry, (field, _, text) => texts[entry.id]?.[field] ?? text);
+export const spoken = (entry: ConversationEntry, texts: ConversationTexts): ConversationEntry => {
+  const said = withProse(entry, (field, _, text) => texts[entry.id]?.[field] ?? text);
+  return said.kind === "finding_answer" ? { ...said, answered_finding: { ...said.answered_finding, finding: answeredFindingText(said, texts) } } : said;
+};

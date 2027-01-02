@@ -397,7 +397,7 @@ it("停止と異議の帰責の prompt は 行の id と rca_findings の review
   }
   expect(prompts[0]).toContain("The top-level actor is who wrote the objected entry");
   expect(prompts[1]).not.toContain("The top-level actor is who wrote the objected entry");
-  expect(prompts[1]).toContain("actions.decisions places the decisions and findings of task_log in that sequence");
+  expect(prompts[1]).toContain("actions.decisions places the decisions, findings and answers to findings of task_log in that sequence");
 });
 
 it.each([
@@ -545,8 +545,8 @@ it.each<[string, string, Variant, Variant, PromptName[]]>([
   // メモを指さない記録には、決めた後に読んだものも届く(ADR 0551 帰結)。起草はメモを受け取らないので、メモの語で言わない
   ["memory_read の範囲", "read before the decision, or in its whole session, also after the decision, when the objected entry names no note of its session (memory_read)", { entry: typedDecision }, {}, ["judge"]],
   ["memory_read の範囲", "read before the decision, or in its whole session, also after the decision, when the objected entry has no recorded time of decision (memory_read)", { entry: typedDecision }, {}, ["draft"]],
-  ["actions.decisions の位置", "; a decision or finding that names no note of its session is placed after the last call, which does not mean that it was decided at the end", { ...actions(0), task_log: [typedDecision] }, actions(0), ["judgeStop"]],
-  ["actions.decisions の位置", "; a decision or finding that has no recorded time of decision is placed after the last call, which does not mean that it was decided at the end", { ...actions(0), task_log: [typedDecision] }, actions(0), ["draftFromStop"]],
+  ["actions.decisions の位置", "; a decision, finding or answer to a finding that names no note of its session is placed after the last call, which does not mean that it was decided at the end", { ...actions(0), task_log: [typedDecision] }, actions(0), ["judgeStop"]],
+  ["actions.decisions の位置", "; a decision, finding or answer to a finding that has no recorded time of decision is placed after the last call, which does not mean that it was decided at the end", { ...actions(0), task_log: [typedDecision] }, actions(0), ["draftFromStop"]],
   ["commits の null", "; null when the board has not taken the session's work yet, left work of it off the task branch, or could not read the commits", { commits: null }, { commits: [] }, JUDGES],
   ["index", "; place it under an existing branch of the index when one fits", { index: "- a/ — b" }, { index: null }, DRAFTS],
   ["index の null", " (null when it could see none)", { index: null }, { index: "- a/ — b" }, DRAFTS],

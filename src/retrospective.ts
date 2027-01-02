@@ -158,8 +158,8 @@ export interface StopAttributionInput {
 /** 4本の prompt が説明する入力(起草は INDEX を足し、メモと commit を持たない)。 */
 type ExplainedInput = (AttributionInput | StopAttributionInput | BehaviorDraftInput | StopBehaviorDraftInput) & { index?: string | null };
 
-/** 作業記録の決定と指摘 —— 決めた時点を、指すメモが言う行(`decidedAt`)。1行のまま残る行は、書いた時点が決めた時点である。 */
-const datedByNotes = (row: LogRow) => "decision" in row || "finding" in row;
+/** 作業記録の決定・指摘・指摘への答え —— 決めた時点を、指すメモが言う行(`decidedAt`)。1行のまま残る行は、書いた時点が決めた時点である。 */
+const datedByNotes = (row: LogRow) => "decision" in row || "handling" in row;
 
 /** ADR 0432 決定4: 一部の入力にしか要らない説明は、入力がその値を持つときだけ出す。どの値で出すかはこの表1か所に置き、欄の record も
  *  4本の prompt も `explain` で引く。 */
@@ -268,14 +268,14 @@ const undated = (input: ExplainedInput) => ("notes" in input ? "names no note of
 
 const actionsFields = (input: ExplainedInput) => {
   const when = explain(input, {
-    log_dated_by_notes: `; a decision or finding that ${undated(input)} is placed after the last call, which does not mean that it was decided at the end`,
+    log_dated_by_notes: `; a decision, finding or answer to a finding that ${undated(input)} is placed after the last call, which does not mean that it was decided at the end`,
     decision_position_null: "; null = not placed",
     note_position_null: " (position null = not placed)",
   });
   return {
     calls: `the session's tool calls in order: ${fieldList(ACTION_CALL_FIELDS)}`,
     decisions:
-      "places the decisions and findings of task_log in that sequence, each where it was decided: " +
+      "places the decisions, findings and answers to findings of task_log in that sequence, each where it was decided: " +
       fieldList(ACTION_PLACE_FIELDS, "", { position: when.log_dated_by_notes + when.decision_position_null }),
     notes: `places the notes in it by the same fields${when.note_position_null}`,
   } satisfies Record<keyof Actions, string>;
@@ -976,7 +976,7 @@ export function listHaltedRefires(db: Db): HaltedRefire[] {
       {
         refire: t.refire,
         target,
-        entry: { id: entry_id, text: rowText(logRow(entry)) },
+        entry: { id: entry_id, text: rowText(logRow(db, entry)) },
         task: titled(t.task_id),
         // 最後の異議群が未帰責の entry は cause が空(ADR 0168 決定3 / ADR 0170 決定2)
         cause: current.get(entry_id)?.cause ?? null,

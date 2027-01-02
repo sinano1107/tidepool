@@ -246,6 +246,42 @@ test("発言を押すと元の記録と最初は出さない欄が開き、決�
   expect(text.indexOf("ここから未読")).toBeLessThan(text.indexOf("use low water"));
 });
 
+test("指摘への答えは、扱いごとに分けた1つの発言に、元の指摘の文と理由を並べ、新しい指摘はその後の別の発言に出る。元の指摘の文を押すとその指摘へ飛び、修理への指示は1枚に畳まれ、1件に異議を打てる(ADR 0557 決定5)", async ({ boot, page }) => {
+  const t = await boot();
+  const { id: root } = queueWork(t, "review the chart");
+  await gotoBoard(page, t);
+  const answers = (answered: number, handling: "repair" | "fixed", more = {}) => says(t, root, { kind: "finding_answered", answered, handling, reason: "because", ...more });
+  const datum = finds(t, root, "the datum is wrong", "repair");
+  const buoy = finds(t, root, "one buoy is gone", "repair");
+  completes(t, root, { conclusion: "looked once", checked: [], not_done: [TALL] });
+  says(t, root, { kind: "decision_logged", line: "the pilots looked" }, "human");
+  answers(datum, "fixed", { reason: "the legend names it" });
+  answers(buoy, "repair", { reason: "it is drawn on the wrong side", repair_instruction: "draw it to the north" });
+  finds(t, root, "the repair hid a wreck", "left");
+
+  await openFromBoard(page, "review the chart");
+  const message = page.getByTestId("finding-answers");
+  await expect(message).toHaveCount(1);
+  const shown = (text: string) => text.split("\n").filter((row) => /datum|legend|buoy|drawn|north|wreck/.test(row));
+  expect(shown(await message.innerText())).toEqual(["one buoy is gone ↑", "it is drawn on the wrong side", "the datum is wrong ↑", "the legend names it"]);
+  await expect(message.locator("xpath=following::*[@data-testid='findings']")).toContainText("the repair hid a wreck");
+
+  const original = page.getByTestId("findings").first().getByRole("button", { name: "one buoy is gone" });
+  await message.scrollIntoViewIfNeeded();
+  await expect(original).not.toBeInViewport();
+  await message.getByRole("button", { name: "one buoy is gone" }).click();
+  await expect(original).toBeInViewport();
+  await expect(original).toBeFocused();
+
+  await message.getByRole("button", { name: "it is drawn on the wrong side" }).click();
+  await expect(panel(page).getByText("draw it to the north")).toBeVisible();
+  await expect(panel(page).getByText("one buoy is gone")).toBeVisible();
+  await panel(page).getByRole("textbox", { name: "異議" }).fill("leave it where it is");
+  await panel(page).getByRole("button", { name: "異議を送る" }).click();
+  await expect(message.getByText("異議: 修理へ渡す前 · leave it where it is")).toBeVisible();
+  await expect.poll(() => unread(t, root)).toEqual([]);
+});
+
 test("異議が断られたら、打った文を残して断った理由を出す。1枚を閉じても、会話ごと閉じても、文は残る", async ({ boot, page }) => {
   const t = await boot();
   const { id: root } = queueWork(t, "chart the shoals");

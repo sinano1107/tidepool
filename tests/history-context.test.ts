@@ -251,8 +251,8 @@ it("get_current_task describes how to read history in English: its entries (a no
         "An interrupted_by_limit is an earlier session of the task whose history lists it, cut off by a limit before it finished: limit is usage for a model usage limit, " +
         "and otherwise names a resource: the session reached the limit the board sets on it for one session, and amount_at_that_time is that limit as it was then, which may have changed since; session_records is the records the board keeps of a session, such as its transcript. " +
         "A note is an open point this task wrote down with the note verb, or how one was answered; notes on another row are the ids of the notes it comes from. " +
-        "Each fact, each decision with its why, each finding with its handling, and each completion with what was checked and what is not_done is a record " +
-        "a session wrote when it ended, whether it completed the task or not. repair_instruction is how to fix a finding to repair, on one that no repair task was given. based_on and amends are the ids of the rows a decision rests on or changes. " +
+        "Each fact, each decision with its why, each finding with its handling, each answer to a finding with the finding it answers (answered_finding: its id and text) and its handling, and each completion with what was checked and what is not_done is a record " +
+        "a session wrote when it ended, whether it completed the task or not. repair_instruction is how to fix a finding to repair, on a finding or an answer that no repair task was given. based_on and amends are the ids of the rows a decision rests on or changes. " +
         "commits is the titles of the commits one write to the task's branch put there, one per line, oldest first; one session can leave several such rows; null means the board could not read them. " +
         "A row with child_id belongs to that child, which is done or cancelled; every other row belongs to the task whose history it is in. " +
         "not_accepted marks a completion the board did not let through, and instruction_files_reverted_by_board names the files the board put back after that completion. " +

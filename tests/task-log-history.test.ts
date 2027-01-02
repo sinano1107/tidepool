@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
-import { type EndingLog, ITEMS_TO_ANSWER } from "../src/task-log.js";
+import { type EndingLog, ITEMS_TO_ANSWER, type TaskLogInput } from "../src/task-log.js";
 import { assertCompletable, cancelTaskDirectly, completeTask, finishTask, getTask, logDecision, recordTaskLog, registerTask, reportCompletion, type Task, taskHistoryRows, writeNote } from "../src/tasks.js";
 import { completionRow, decomposeTaskViaWorker, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, WORK_COMPLETION } from "./harness.js";
 
@@ -20,14 +20,30 @@ const endedSession = (db: Db, task: Task, log: EndingLog) => {
   markPickedUp(db, task.id, at);
   recordTaskLog(db, getTask(db, task.id)!, log, "deckhand", at, "worker");
 };
-const records = (db: Db, task: Task, extra: EndingLog = {}) => assertCompletable(db, getTask(db, task.id)!, { ...WORK_COMPLETION, ...extra }, ITEMS_TO_ANSWER);
-const complete = (db: Db, task: Task, extra: EndingLog = {}) => {
+const records = (db: Db, task: Task, extra: TaskLogInput = {}) => assertCompletable(db, getTask(db, task.id)!, { ...WORK_COMPLETION, ...extra }, ITEMS_TO_ANSWER);
+const complete = (db: Db, task: Task, extra: TaskLogInput = {}) => {
   markPickedUp(db, task.id, at);
   finishTask(db, getTask(db, task.id)!, records(db, task, extra), "deckhand", at, "worker");
 };
 const history = (db: Db, task: Task, reader?: Task) => taskHistoryRows(db, task.id, reader?.id).map(({ entry }) => entry);
 const revert = (db: Db, task: Task, commit: string) =>
   appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "instruction_reverted", commit, paths: ["CLAUDE.md"], question_id: "q" } });
+
+it("指摘への答えは、自分の task の次の session にも、決着した子の分として親にも、最初の指摘の文つきで届く。修理に渡した指示は繰り返さない(ADR 0557 決定3)", () => {
+  const db = openDb(":memory:");
+  const task = register(db);
+  const [child] = split(db, task, "sound the channel");
+  endedSession(db, task, { findings: [{ finding: "the key is faded", handling: "left", reason: "legible" }] });
+  const first = history(db, task).find((entry) => "finding" in entry)!.id;
+  const answered_finding = { id: first, finding: "the key is faded" };
+  endedSession(db, child!, { finding_answers: [{ answered: first, handling: "repair", reason: "it is not legible", repair_instruction: "redraw it" }] });
+  const again = history(db, child!).find((entry) => "answered_finding" in entry)!.id;
+  expect(history(db, child!)).toContainEqual({ id: again, answered_finding, handling: "repair", reason: "it is not legible", repair_instruction: "redraw it" });
+  appendEvent(db, { taskId: child!.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "repair_filed", findings: [again] } });
+  complete(db, child!);
+
+  expect(history(db, task)).toContainEqual({ id: again, child_id: child!.id, answered_finding, handling: "repair", reason: "it is not legible" });
+});
 
 it("どの終わり方の session の作業記録も、書かれた順に1件ずつ全部の欄で並び、基づく判明は行の id で指す", () => {
   const db = openDb(":memory:");

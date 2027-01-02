@@ -2332,10 +2332,14 @@ export const writeObservations = (db: Db, taskId: string) =>
 export const readOnlyResidues = (db: Db, taskId: string) =>
   listEvents(db, taskId).map(({ payload }) => payload).filter(({ kind }) => kind === "task_checkout_read_only_residue");
 
-/** 渡された指摘と異議の項目(ADR 0551 決定4 / ADR 0552 決定8)の全部に、1つの指摘の記録で答える。項目が無ければ空。 */
+/** 渡された指摘と異議の項目(ADR 0551 決定4 / ADR 0552 決定8)の全部に答える —— 指摘には1件ずつの「指摘への答え」(ADR 0557)、異議には1つの指摘の記録で。項目が無ければ空。 */
 const answeringGiven = (items: readonly ItemToAnswer[]) => {
-  const answers = items.flatMap(({ item, finding, objection }) => (finding === undefined && objection === undefined ? [] : [item]));
-  return answers.length > 0 ? { findings: [{ finding: "what was given to repair", handling: "fixed" as const, reason: "they are repaired", answers }] } : {};
+  const finding_answers = items.flatMap(({ item, finding }) => (finding === undefined ? [] : [{ item, handling: "fixed" as const, reason: "it is repaired" }]));
+  const answers = items.flatMap(({ item, objection }) => (objection === undefined ? [] : [item]));
+  return {
+    ...(finding_answers.length > 0 && { finding_answers }),
+    ...(answers.length > 0 && { findings: [{ finding: "what was given to repair", handling: "fixed" as const, reason: "they are repaired", answers }] }),
+  };
 };
 
 /** work は作業記録を書く(ADR 0551 決定1)。修理は、渡された指摘と異議にも答える。 */
