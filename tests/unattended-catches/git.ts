@@ -6,6 +6,7 @@ export default [
   { fn: "stashEntries", sites: ["catch folds; rewraps; rethrows"], kind: "answerOnly", reason: "git's own count of the entries ends the list; the rest is rethrown, and a count that disagrees with the log is typed as an unreadable listing" },
   { fn: "readConfig", sites: ["catch folds; rethrows"], kind: "answerOnly", reason: "git's exit 1 means the key is not set; the rest is rethrown" },
   { fn: "readCheckoutRemote", sites: ["catch folds"], kind: "readAfterWrite", reason: "`remoteAgrees` runs it in the transactions that ask for a workspace's destination after their first write; `FAILED_READS.checkoutRemote` says what it counts" },
+  { fn: "runMergeTree", sites: ["catch folds; rethrows"], kind: "answerOnly", reason: "git's exit 1 means the merge is not clean; the rest is rethrown" },
   { fn: "reviewWorktreeStep", sites: ["catch reads CheckoutHostError, GitOutOfSpaceError, WorkerTreeGitTimeoutError; rewraps; rethrows"], kind: "typesAtSource", reason: "puts the unreadable checkout's type on a step in the task checkout; host failures and the time limit keep theirs (ADR 0356 決定2)" },
   { fn: "boardViewNestedRepos", sites: ["catch reads WorkerTreeGitTimeoutError; rewraps; rethrows"], kind: "typesAtSource", reason: "puts the unreadable checkout's type on the listing; the time limit keeps its own (ADR 0356 決定2)" },
   { fn: "CopyBudget.constructor", sites: ["catch rewraps"], kind: "typesAtSource", reason: "puts the host's type on a temporary directory whose free space cannot be read" },
