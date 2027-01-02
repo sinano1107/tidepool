@@ -251,7 +251,7 @@ profile:
   read outside the checkout. It runs a subset of the tests with vitest inside `codex sandbox -P tidepool-work` in the worker's shape, then in the
   same checkout with the sandbox off and the env the worker's shell gets (`HARNESS_ONLY_ENV`
   removed, `HOME` at `<task temp>/home`). Both runs go in a worker session's container, so they
-  differ only by the floor (a Board call's 64 pids cannot hold vitest's workers). A test that
+  differ only by the floor; that is the same allotment a worker gets when running tests. A test that
   passes outside but not inside (failed, left pending, or its file missing from the report) is run
   again inside, its file only. The row is 不合格 if it still does not pass, and the detail names
   it. It is also 不合格 if the inside run exits non-zero with no failing test while the outside run

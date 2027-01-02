@@ -493,6 +493,7 @@ it("開いている PR への修理の push は盤面の名義の event に残�
   commitWork(workspace.path, "feature.txt", "ready\n");
   finish(db, clock, work);
   await landing.converge();
+  const replaced = forkHead(workspace, work.id);
   await clock.advance(4 * 60_000);
   await commitThroughTaskCheckout(db, clock, workspace, work, "repair.txt", "fixed\n");
   await landing.converge();
@@ -506,7 +507,7 @@ it("開いている PR への修理の push は盤面の名義の event に残�
     {
       actor_id: BOARD_ACTOR_ID,
       origin: "board",
-      payload: { kind: "pr_branch_pushed", pr_number: 1, sha: git(workspace.path, "rev-parse", `task/${work.id}`) },
+      payload: { kind: "pr_branch_pushed", pr_number: 1, replaced_head: replaced, sha: git(workspace.path, "rev-parse", `task/${work.id}`) },
     },
   ]);
 
@@ -1321,6 +1322,7 @@ async function dropRepairOutsideBoard(pr: Awaited<ReturnType<typeof openPushedPr
   tearDownRepair(db, clock, workspace, repair);
   finish(db, clock, work);
   await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "landed", form: "open_pull_request_updated" });
+  await clock.advance(5 * 60_000);
   await pushOutsideBoard(workspace, work.id, beforeRepair);
   return repair;
 }

@@ -904,6 +904,7 @@ export async function droppedRepair(name: string) {
   const repair = await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.work.id, "dropped.txt");
   tearDownRepair(c.db, c.clock, c.workspace, repair);
   await expect(convergeOn(c.landing, c.work.id)).resolves.toMatchObject({ kind: "landed", form: "open_pull_request_updated" });
+  await c.clock.advance(5 * 60_000);
   (await outsideClone(c.workspace)).push(`${c.pushed}:refs/heads/${c.target}`);
   return { c, repair };
 }

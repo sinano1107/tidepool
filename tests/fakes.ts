@@ -614,7 +614,7 @@ export class FakeContainerRuntime implements ContainerRuntime {
   /** session の取り分。ホストの大きさを変えるテストが書き換える(ADR 0477 決定5)。 */
   readonly allotments: Record<ContainerUnit, Amounts> = {
     worker_session: { memory: 4096 * 1024 ** 2, pids: 2048 },
-    board_call: { memory: 512 * 1024 ** 2, pids: 64 },
+    board_call: { memory: 512 * 1024 ** 2, pids: 256 },
   };
   private scriptedBoardCallLimit = Number.POSITIVE_INFINITY;
   private readonly reportHit = new Map<string, (resource: keyof Amounts) => void>();

@@ -422,7 +422,7 @@ it("容器の親には worker の取り分、各容器にはその単位の sess
 
   expect(limits(paths.containers)).toEqual([7 * GIB, 13433]);
   expect(made("42", "worker_session")).toEqual([6012954215, 10747]);
-  expect(made("board-call-1", "board_call")).toEqual([GIB / 2, 64]);
+  expect(made("board-call-1", "board_call")).toEqual([GIB / 2, 256]);
   expect(runtime.boardCallLimit()).toBe(2);
 });
 
@@ -552,7 +552,7 @@ function kernelCounts(dir: string, { forksIn = dir, oldKernel = false } = {}) {
   };
 }
 
-/** 取り分を書いた Board call の容器1つ(上限は 512 MiB と 64)と、kernel の代わりに書く数のファイル。 */
+/** 取り分を書いた Board call の容器1つ(上限は 512 MiB と 256)と、kernel の代わりに書く数のファイル。 */
 async function limitedContainer({ oldKernel = false } = {}) {
   const paths = await fakeCgroupfs();
   const containers = new ProcessContainers(ready(paths), new FakeWorkerArea());
@@ -587,7 +587,7 @@ it.each([
   kernel(state, inside);
 
   expect(containers.observeAllotmentHit("call-1")).toEqual(
-    resource && { unit: "board_call", resource, amount: { memory: 512 * MIB, pids: 64 }[resource] },
+    resource && { unit: "board_call", resource, amount: { memory: 512 * MIB, pids: 256 }[resource] },
   );
   expect(killed()).toBe(resource !== undefined); // 当たった単位はその場で回収される
 });

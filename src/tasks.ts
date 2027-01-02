@@ -4502,6 +4502,7 @@ export function recordPrOpened(
   isProtected: boolean | undefined,
   mergePathReview?: HumanMergePathReview,
   referenceWarning?: () => MergeReferenceWarning | undefined,
+  replacedHead?: string,
 ): void {
   const landing = landingSurface(isProtected, isHumanAssigned(task), authority?.merge, task.risk_flag, mergePathReview !== undefined, false, landingContinuedAt(db, task.id) > 0);
   const warning = landing.surface === "merge_question" ? referenceWarning?.() : undefined;
@@ -4512,7 +4513,7 @@ export function recordPrOpened(
       taskId: task.id,
       actorId: BOARD_ACTOR_ID,
       origin: "board",
-      payload: { kind: "pr_opened", pr_number: prNumber, sha, ...(latestEventOfTask(db, task.id, "task_completed")?.payload.pr_body_omitted && { pr_body_fallback: true as const }) },
+      payload: { kind: "pr_opened", pr_number: prNumber, sha, ...(replacedHead && { replaced_head: replacedHead }), ...(latestEventOfTask(db, task.id, "task_completed")?.payload.pr_body_omitted && { pr_body_fallback: true as const }) },
       at: now,
     });
     const ask = (purpose: string) => registerMergeQuestion(db, task,

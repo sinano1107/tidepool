@@ -27,10 +27,10 @@ export type Allotments = Record<"worker" | ContainerUnit | "board_sandbox", Amou
 
 const MIB = 1024 ** 2;
 
-// 値は実測から決めた(#4473)。人間の設定で緩む口は置かない(ADR 0477 決定5 / ADR 0013)。
+// 値は実測から決めた(#4473)。ただし Board call の process 数は #5000 の実測による —— Codex のピークは最大89(スレッドを含む)で、256 はその上に余裕を残す。人間の設定で緩む口は置かない(ADR 0477 決定5 / ADR 0013)。
 // 実測は tmpfs の分を含まない —— session の置き場は worker の区画に在り、tmpfs には書かない(#4477)
 const BOARD: Amounts = { memory: 1024 * MIB, pids: 256 };
-const BOARD_CALL: Amounts = { memory: 512 * MIB, pids: 64 };
+const BOARD_CALL: Amounts = { memory: 512 * MIB, pids: 256 };
 /** worker の取り分のうち Board call に回す割合。 */
 const BOARD_CALLS_PERCENT = 20;
 

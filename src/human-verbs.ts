@@ -67,7 +67,7 @@ import {
 } from "./instruction-stop.js";
 import { ancestorWaitRefusal } from "./issue-dependencies.js";
 import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
-import { actIfGateOpen, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, closedByAbandonment, conflictedPrRoute, contentLeftBehindLocally, hasContentToLand, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, leftOnGitHub, type MergeReferenceCheck, observePrHead, ownMergeRoute, type PrHeadOrigin, prInFlightRefusal, promotionAbandoned, promotionFailureOptions, questionTip, type RootVerdict, raiseRootResolver, refuseUnaskedHead, rootPrOutcome, rootPrRecord, settledByObservation, staleCiPair, stopCiPursuit, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
+import { actIfGateOpen, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, closedByAbandonment, conflictedPrRoute, contentLeftBehindLocally, hasContentToLand, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, leftOnGitHub, type MergeReferenceCheck, observePrHead, ownMergeRoute, prHeadOrigin, prInFlightRefusal, promotionAbandoned, promotionFailureOptions, questionTip, type ResolvedPrHeadOrigin, type RootVerdict, raiseRootResolver, refuseUnaskedHead, rootPrOutcome, rootPrRecord, settledByObservation, staleCiPair, stopCiPursuit, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf, taskIdOfBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
@@ -2490,6 +2490,9 @@ export async function submitAnswer(
             deps.landing.settleReadOutcome(task, read);
             throw new QuestionClosedError();
           };
+          // spec #3273 text A10: push の後の拒否は、取り込みと push が済んだことを言う
+          let pushed = "";
+          const refuse = (message: string) => new DomainError(withNotice(`${pushed}${message}`, notice));
           const readAndCompare = async () => {
             const lastPushed = lastPushedHead(deps.db, kind.task_id);
             assertMergeRepo();
@@ -2505,6 +2508,9 @@ export async function submitAnswer(
             if (deps.landing.isMarked(kind.task_id)) throw new DomainError(beingMerged);
             settleUnlessOpen(pr);
             if (lastPushedHead(deps.db, kind.task_id) !== lastPushed) throw new DomainError(beingMerged);
+            if (prHeadOrigin(deps.db, kind.task_id, pr.head, lastPushed, now()).kind === "lagging") {
+              throw refuse(`GitHub has not yet reflected the board's last push to PR #${mergePr}. Wait a little and answer \`merge\` again.`);
+            }
             // 記録に無い head は拒否より前に刻む —— escalate の PR はキューの行を持たないので、起点はここで残す(ADR 0231 決定4)
             observePrHead(deps.db, kind.task_id, mergePr, pr.head, now());
             // ADR 0231 決定3: 積み残しは門の検査と同じ時点で、門とは別に読む
@@ -2530,15 +2536,12 @@ export async function submitAnswer(
           };
           let { pr, left, head } = await readAndCompare();
           assertQuestionOpen();
-          // spec #3273 text A10: push の後の拒否は、取り込みと push が済んだことを言う
-          let pushed = "";
-          const refuse = (message: string) => new DomainError(withNotice(`${pushed}${message}`, notice));
           const refuseIfLeftBehind = (carried: string[]) => {
             if (carried.length > 0) throw refuse(leftBehindRefusal(deps.db, mergeWorkspace, kind.task_id, `PR #${mergePr}`, carried));
           };
           // ADR 0394 決定3: question が問うていない外の部分は、書き手で立て直して拒む。question が開いていると読んだ同期区間で立て直すので、
           // 同時に走るもう一方の回答は question closed で拒まれる(ADR 0387 Status 追記 (1) を記録を足さずに保つ)
-          const refuseUnasked = (origin: Exclude<PrHeadOrigin, { kind: "pushed" }>) => {
+          const refuseUnasked = (origin: Exclude<ResolvedPrHeadOrigin, { kind: "pushed" }>) => {
             // ADR 0288 決定2(印の後): 比べる await の間に別の回答が印を取って merge していれば、その question を取り下げない
             if (deps.landing.isMarked(kind.task_id)) return new DomainError(beingMerged);
             const root = getTask(deps.db, kind.task_id)!;
