@@ -43,8 +43,7 @@ export interface PrResult {
 /** One dependency target. Closed targets only supply pickup with a delivery time. An unreadable target has no name, so each one is an entry of its own (ADR 0528 決定6). */
 export type WaitingOn = { kind: "issue"; repo: string; number: number; closedAt?: string } | { kind: "unreadable" };
 
-/** Which workspace checkout to run `gh` from, and which PR (issue #11) — the
- *  merge dial's CI-check and merge calls both key off just these two. */
+/** Which workspace checkout to run `gh` from, and which PR (issue #11). */
 export interface PrRef extends RepoRef {
   number: number;
 }
