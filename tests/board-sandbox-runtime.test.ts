@@ -178,9 +178,20 @@ it("断りの伝え方: 初めての host は、直後に殺されても伝わ�
 it("断りの伝え方: 繰り返しはまとめて回数だけを伝え、短い間に違う host が多すぎれば、あふれた分は名前を言わない", async () => {
   const told = await toldRefusals('for (let i = 0; i < 5_000; i++) refused("a.example"); for (let i = 0; i < 1_000; i++) refused(`h${i}.example`)');
   expect(told.length).toBeLessThan(150);
-  expect(Math.max(...told.map((line) => line.length))).toBeLessThanOrEqual(101);
+  expect(Math.max(...told.map((line) => line.length))).toBeLessThanOrEqual(201);
   const total = (of: (host: string | null) => boolean) => told.flat().filter(([host]) => of(host)).reduce((sum, [, count]) => sum + count, 0);
   expect([total((host) => host === "a.example"), total((host) => host === null) > 0, total(() => true)]).toEqual([5_000, true, 6_000]);
+});
+
+it("断りの伝え方: 一度伝えた host の繰り返しは、違う host があふれた間の分も、回数を落とさない", async () => {
+  const told = await toldRefusals('for (let i = 0; i < 1_000; i++) refused(`h${i}.example`); for (let i = 0; i < 5; i++) refused("h7.example")');
+  expect(told.flat().filter(([host]) => host === "h7.example")).toEqual([["h7.example", 1], ["h7.example", 5]]);
+});
+
+// 許可リストに足せない宛先の総当たりが、足せる host の場所を取らない
+it("断りの伝え方: IP は、どの綴りでも伝えない", async () => {
+  const spelled = ["93.184.216.34", "2852039166", "127.1", "0x7f.0.0.1", "10.0.0.1.", "2606:2800::1", "[2606:2800::1]"];
+  expect(await toldRefusals(`for (const host of ${JSON.stringify(spelled)}) refused(host); for (let i = 0; i < 1_000; i++) refused(\`10.0.\${i >> 8}.\${i & 255}\`); refused("a.example")`)).toEqual([[["a.example", 1]]]);
 });
 
 // 中のプログラムが伝え口を持てば、断りを騙れる
@@ -268,13 +279,17 @@ it.each([
   ["JSON でない行", "junk\n"],
   ["形の違う行", '{"host":"forged.example"}\n'],
   ["終わらない長い行", "x".repeat(1_000_001)],
-])("盤面は、断りの伝え口に%sが来たら、何も数えずに盤面の sandbox を終わりにする", async (_, written) => {
+])("盤面は、断りの伝え口に%sが来たら、記録しなかった宛先があると伝えてから、盤面の sandbox を終わりにする", async (_, written) => {
   const { box, child } = await sandboxOnFake();
   const heard: unknown[] = [];
-  box.onRefusal((host) => void heard.push(host));
+  let ended = false;
+  void box.ended.then(() => {
+    ended = true;
+  });
+  box.onRefusal((host) => void heard.push([host, ended]));
   child.fd3.write(written);
   expect(await box.ended).toBe("something in it wrote to the channel the board learns of refused destinations from");
-  expect(heard).toEqual([]);
+  expect(heard).toEqual([[null, false]]);
 });
 
 // 中のプログラムも同じ stdout に書ける(ADR 0556)—— 読み続けると、流し込みが盤面の event loop を塞ぐ

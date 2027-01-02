@@ -120,11 +120,15 @@ export const sandboxRuntimeBoardSandbox: MakeBoardSandbox = (container, spec) =>
   child.stdin!.on("error", () => {});
 
   let onRefusal: Parameters<BoardSandbox["onRefusal"]>[0] = () => {};
+  const unreadableRefusal = () => {
+    onRefusal(null, 1); // 読めなかった分があるのに、記録が全部に見えないように
+    markEnded(NOT_A_REFUSAL);
+  };
   readBoundedLines(child.fd3!, (line) => {
     const refusals = refusalsSchema.safeParse(parseStreamLine(line)).data;
-    if (!refusals) return markEnded(NOT_A_REFUSAL);
+    if (!refusals) return unreadableRefusal();
     for (const [host, count] of refusals) onRefusal(host, count);
-  }, () => markEnded(NOT_A_REFUSAL));
+  }, unreadableRefusal);
   readBoundedLines(child.stdout, (line) => {
     const message = lineSchema.safeParse(parseStreamLine(line)).data;
     if (message && "ready" in message && !isReady) {

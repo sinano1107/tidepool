@@ -2,7 +2,7 @@ import { type ErrorRequestHandler, json, type RequestHandler, type Response, Rou
 import { z } from "zod";
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import { listTranslationUsage } from "./board-call-usage.js";
-import { boardSandboxCalls } from "./board-sandbox.js";
+import { boardSandboxCalls } from "./board-sandbox-calls.js";
 import { quarantineCliAuthFailure } from "./cli-auth.js";
 import { whyInvalidClockTime } from "./clock-time.js";
 import { completionDeclarationOf, prBodyInstructions } from "./completion-declaration.js";

@@ -199,7 +199,7 @@ export interface WorkerSessionOptions {
   githubIdentity?: boolean;
   /** この許可リストとこの型の盤面の sandbox が閉じているか(ADR 0556 決定3)。`containers` と同じく**省略できない** —— 配線を忘れた盤面が、確かめずに開く。 */
   checkBoardSandbox(allowedDomains: readonly string[], taskType: Task["type"]): Promise<BoardSandboxAvailability>;
-  /** session の盤面の sandbox で拒まれた通信先(ADR 0490)。渡すのは1度だけ。**省略できない** —— 配線を忘れた盤面が、拒否を黙って落とす。 */
+  /** session の盤面の sandbox で拒まれた通信先(ADR 0490 決定3)。渡すのは1度だけ。**省略できない** —— 配線を忘れた盤面が、拒否を黙って落とす。 */
   takeBoardSandboxRefusals: BoardSandboxes["takeRefusals"];
   /** この盤面の代理 MCP の上流(ADR 0327 決定4)。spawn は名前の有無で面を決め、面に出るサーバには URL と資格情報で
    *  繋いで、上流の `tools/list` を spawn の記録に読む(決定5)。不在はどのサーバも未設定。 */

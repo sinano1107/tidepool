@@ -1,5 +1,7 @@
 # 許可リストの拒否は盤面が観測して記録し、人間が task を読む面に並べる —— 証拠は提供元の構造化されたものだけ、観測していない床は null
 
+**Status 追記: 決定2 の「提供元が構造化して返すもの」に、盤面の sandbox([ADR 0556](0556-the-board-has-its-own-sandbox-for-what-a-session-keeps-running-and-gives-workers-a-browser-in-it-through-its-own-verbs.md) 決定1)の proxy が構造化して返す断りが加わる。記録では `domain` と別の鍵 `board_sandbox` に置く。`domain` は worker 自身の sandbox の通信先で、今も `null` のまま(2027-01-02、issue #5849)。**
+
 2026-12-11 の triage → grilling(issue #4462)で決定。#1879 の門の1周で、review の worker の Bash 24 回のうち 12 回が承認待ちで拒まれ、
 テストを走らせないままレビューを終えた。拒否の大半(9回)は `npx vitest run` が `review_allowed_commands` に無かったことによる。
 値は人間が足した(registry `f1532c8`。足した後に review がテストを通せるかは #4564 で確かめる)。しかし人間がそれに気づけたのは transcript を読んだからで、盤面は拒否を1つも記録していない。

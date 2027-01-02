@@ -1,10 +1,11 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { calledBoardSandbox } from "./board-sandbox-calls.js";
 import { stderrTail } from "./child-stream.js";
 import { claudeExitFields, claudeStreamObservation, observeClaudeLine } from "./claude-stream-reader.js";
 import { codexExitFields, codexStreamObservation, observeCodexLine, parseJsonl } from "./codex-stream-reader.js";
 import type { Db } from "./db.js";
-import { appendEvent, type EventPayload, type EventRow, listEventsOfKinds, SESSION_WINDOW_KINDS, sessionWindow } from "./events.js";
+import { appendEvent, type EventPayload, type EventRow, latestEventOfTask, listEventsOfKinds, SESSION_WINDOW_KINDS, sessionWindow } from "./events.js";
 import { quarantineUnclosedSession } from "./failed-teardown.js";
 import { hasEpisodeOfAnyVersion, projectAndPersist } from "./precedent.js";
 import type { Harness } from "./registry.js";
@@ -111,6 +112,7 @@ function closeSpawned(db: Db, events: EventRow[], spawned: EventRow, opts: Recor
     db,
     () => {
       const fields = streamExitFields(harness, transcriptPath, commandFloor);
+      const sessionId = latestEventOfTask(db, taskId, "task_picked_up", spawned.id)?.id;
       return {
         taskId,
         actorId: spawned.actor_id,
@@ -123,7 +125,7 @@ function closeSpawned(db: Db, events: EventRow[], spawned: EventRow, opts: Recor
           stderr_tail: readStderrTail(`${base}.stderr.log`),
           ...fields,
           // ADR 0490 決定3: 盤面の sandbox が拒んだ通信先は、落ちた盤面の memory にしか無かった
-          ...(calledBoardSandbox(db, spawned) && { allowlist_refusals: { ...fields.allowlist_refusals, board_sandbox: null } }),
+          ...(sessionId !== undefined && calledBoardSandbox(db, sessionId) && { allowlist_refusals: { ...fields.allowlist_refusals, board_sandbox: null } }),
           worker_spawned_event_id: spawned.id,
           output_closed: false,
         },
@@ -142,13 +144,6 @@ function closeSpawned(db: Db, events: EventRow[], spawned: EventRow, opts: Recor
     project,
   );
   for (const action of actions) action();
-}
-
-/** この spawn の session が盤面の sandbox の verb を呼んだか。session の id は、spawn の前の最後の pickup の event。 */
-function calledBoardSandbox(db: Db, spawned: EventRow): boolean {
-  return db
-    .prepare("SELECT 1 FROM board_sandbox_calls WHERE task_id = ? AND session_id = (SELECT max(id) FROM events WHERE task_id = ? AND kind = 'task_picked_up' AND id < ?)")
-    .get(spawned.task_id, spawned.task_id, spawned.id) !== undefined;
 }
 
 /** live の adapter と同じ読み手に transcript の行を食わせる(ADR 0316 決定1)。読み手は投影器と同じく `worker_spawned.harness` で選ぶ。

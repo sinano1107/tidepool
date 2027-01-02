@@ -65,16 +65,15 @@ const tpRefusedSubject = (subject: string) => {
 // ADR 0490 決定5: 許可リストの拒否は完了の発言と question の本文の下に、この1つの部品で描く。観測していない床の一文は、拒否の欄を出すときだけ添える。
 function TpAllowlistRefusals({ summary }: { summary?: TpAllowlistRefusalSummary }) {
   if (!summary) return null;
-  const isShown = (floor: keyof typeof ALLOWLIST_FLOOR_LABELS) => Boolean(summary[floor]?.refused.length || summary[floor]?.unobserved);
   return (
     <div data-testid="allowlist-refusals" style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
       <div style={{ fontWeight: 600 }}>許可リストで拒まれた操作</div>
       {(['command', 'domain', 'board_sandbox'] as const).map((floor) => {
         const shown = summary[floor];
-        if (!shown || !isShown(floor)) return null;
+        if (!shown || (shown.refused.length === 0 && !shown.unobserved)) return null;
         return (
           <div key={floor}>
-            {floor === 'domain' && isShown('board_sandbox') ? '通信先（worker の sandbox）' : ALLOWLIST_FLOOR_LABELS[floor]}：
+            {floor === 'domain' && summary.board_sandbox ? '通信先（worker の sandbox）' : ALLOWLIST_FLOOR_LABELS[floor]}：
             {shown.refused.length === 0 ? '観測していません' : (
               <>
                 {shown.refused.map((r, i) => (

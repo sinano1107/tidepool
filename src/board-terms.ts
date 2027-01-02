@@ -58,7 +58,7 @@ export const BOARD_TERMS = {
   boardSandbox: {
     glossary: "Board sandbox",
     definition:
-      "The board sandbox is a sandbox the board makes for a worker session at its first use, apart from the one the worker's own shell commands run in: a browser and programs that keep running are in it, and it has its own temporary directory ($TMPDIR) and its own network",
+      "The board sandbox is a sandbox the board makes for a worker session at its first use, apart from the one the worker's own shell commands run in: what runs in it, such as a browser, keeps running between calls, and it has its own temporary directory ($TMPDIR) and its own network",
   },
   domainAllowlist: {
     glossary: "Domain allowlist",

@@ -107,7 +107,7 @@ export interface BoardSandbox {
   stop(program: number): Promise<ProgramExit>;
   /** コマンドを1つ、終わりまで動かす。 */
   run(command: BoardSandboxCommand): Promise<CommandResult>;
-  /** 許可リストに無い通信先への要求が断られたことの観測。host は綴りのまま。null は、短い間に多すぎて名前を言えなかった host。消えた後に届くこともある。 */
+  /** 許可リストに無い通信先への要求が断られたことの観測。host は綴りのまま。null は、名前を言えなかった host(短い間に多すぎたか、伝え口の行が読めなかった)。消えた後に届くこともある。 */
   onRefusal(listener: (host: string | null, count: number) => void): void;
   /** 中のものごと消す。解決は、中の process が居なくなったことの観測。 */
   remove(): Promise<void>;
@@ -183,6 +183,9 @@ interface Session {
 
 /** 1つの session が記録する、拒まれた host の数の上限。中のプログラムは、違う宛先をいくらでも拒ませられる。 */
 const KEPT_REFUSED_HOSTS = 100;
+/** 許可リストに足せば `host` が開く項目があるか: その名前か、上の階層のどれかの `*.`。loopback の名前は足せても、指すのは外ではない。 */
+const canBeOpened = (host: string) =>
+  !/(^|\.)localhost$/.test(host) && host.split(".").some((_, i, labels) => allowedDomainFault(i === 0 ? host : `*.${labels.slice(i).join(".")}`) === undefined);
 /** session の盤面の sandbox が拒んだ通信先(host → 回数)。`cut` は、ほかにも在ったが残さなかった。 */
 interface Refused {
   counts: Map<string, number>;
@@ -271,7 +274,7 @@ export class BoardSandboxes {
     return { board_sandbox: [...refused.counts].map(([subject, count]) => ({ subject, count })), ...(refused.cut && { board_sandbox_cut: true }) };
   }
 
-  /** 数えるのは、許可リストに足せば開く host だけ(ADR 0490 決定3)。loopback の名前は足せても、指すのは外ではない。 */
+  /** 数えるのは、許可リストに足せば開く host だけ(ADR 0490 決定3)。 */
   private keepRefusals(sessionId: number, box: BoardSandbox): void {
     const refused: Refused = this.refused.get(sessionId) ?? { counts: new Map() };
     this.refused.set(sessionId, refused);
@@ -281,7 +284,7 @@ export class BoardSandboxes {
         return;
       }
       const host = spelled.toLowerCase().replace(/\.$/, "");
-      if (allowedDomainFault(host) !== undefined || /(^|\.)localhost$/.test(host)) return;
+      if (!canBeOpened(host)) return;
       const before = refused.counts.get(host);
       if (before === undefined && refused.counts.size >= KEPT_REFUSED_HOSTS) refused.cut = true;
       else refused.counts.set(host, (before ?? 0) + count);
@@ -441,16 +444,4 @@ export async function runBoardSandboxVerb<A extends { pageUrl?: string }>({
     record(err instanceof DomainError && !(err instanceof BoardSandboxError) ? "refused" : "failed", err instanceof Error ? err.message : String(err));
     throw err;
   }
-}
-
-/** task の盤面の sandbox の verb の呼び出しの記録を、呼んだ順に。`session_id` はその session の `task_picked_up` の event id、`page_url` は答えた時に
- *  ブラウザが見せていたページ(ブラウザの verb だけ)。 */
-export function boardSandboxCalls(db: Db, taskId: string) {
-  const rows = db
-    .prepare(
-      `SELECT session_id, verb, arguments, outcome, detail, duration_ms, created_at, url AS page_url
-       FROM board_sandbox_calls LEFT JOIN board_sandbox_pages ON call_id = id WHERE task_id = ? ORDER BY id`,
-    )
-    .all(taskId) as Array<{ session_id: number; verb: BoardSandboxVerb; arguments: string; outcome: "ok" | "refused" | "failed"; detail: string | null; duration_ms: number; created_at: string; page_url: string | null }>;
-  return rows.map(({ page_url, ...row }) => ({ ...row, arguments: JSON.parse(row.arguments) as Record<string, unknown>, ...(page_url !== null && { page_url }) }));
 }

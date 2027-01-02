@@ -2,7 +2,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { BoardSandboxError, BoardSandboxes, type BoardSandboxSession, boardSandboxCalls, runBoardSandboxVerb } from "../src/board-sandbox.js";
+import { BoardSandboxError, BoardSandboxes, type BoardSandboxSession, runBoardSandboxVerb } from "../src/board-sandbox.js";
+import { boardSandboxCalls } from "../src/board-sandbox-calls.js";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { type Role, roleOpensBoardSandbox } from "../src/role.js";
@@ -195,7 +196,7 @@ it("盤面の sandbox を作らなかった session に拒否の鍵は無く、�
 });
 
 // ADR 0490 決定3: 数えるのは、値を足せば開く拒否だけ
-it.each(["93.184.216.34", "2852039166", "2606:2800::1", "_dmarc.example", "localhost", "app.localhost", "LOCALHOST."])("許可リストに足しても開かない宛先 %s は数えない", async (host) => {
+it.each(["93.184.216.34", "2852039166", "2606:2800::1", "_dmarc", "localhost", "app.localhost", "LOCALHOST."])("許可リストに足しても開かない宛先 %s は数えない", async (host) => {
   const { port, sandboxes, session } = ledger();
   await sandboxes.start(session, "true");
   port.made[0]!.refuse(host);
@@ -203,6 +204,14 @@ it.each(["93.184.216.34", "2852039166", "2606:2800::1", "_dmarc.example", "local
 });
 
 // 中のプログラムは、違う宛先をいくらでも拒ませられる
+// 名前そのものは許可リストに書けなくても、上の階層の `*.` なら書けて、開く
+it.each(["my_app.example.com", "a.my_app.example.com"])("自分の名前では許可リストに書けない %s も、*.example.com で開くので数える", async (host) => {
+  const { port, sandboxes, session } = ledger();
+  await sandboxes.start(session, "true");
+  port.made[0]!.refuse(host);
+  expect(sandboxes.takeRefusals(1)).toEqual({ board_sandbox: [{ subject: host, count: 1 }] });
+});
+
 it.each<[string, number, string | null, true | undefined]>([
   ["上限まで", 99, "last.example", undefined],
   ["上限を超えた host", 100, "last.example", true],

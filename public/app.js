@@ -638,11 +638,10 @@ const tpRefusedSubject = (subject) => {
 };
 function TpAllowlistRefusals({ summary }) {
   if (!summary) return null;
-  const isShown = (floor) => Boolean(summary[floor]?.refused.length || summary[floor]?.unobserved);
   return /* @__PURE__ */ React.createElement("div", { "data-testid": "allowlist-refusals", style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", lineHeight: 1.6 } }, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 600 } }, "\u8A31\u53EF\u30EA\u30B9\u30C8\u3067\u62D2\u307E\u308C\u305F\u64CD\u4F5C"), ["command", "domain", "board_sandbox"].map((floor) => {
     const shown = summary[floor];
-    if (!shown || !isShown(floor)) return null;
-    return /* @__PURE__ */ React.createElement("div", { key: floor }, floor === "domain" && isShown("board_sandbox") ? "\u901A\u4FE1\u5148\uFF08worker \u306E sandbox\uFF09" : ALLOWLIST_FLOOR_LABELS[floor], "\uFF1A", shown.refused.length === 0 ? "\u89B3\u6E2C\u3057\u3066\u3044\u307E\u305B\u3093" : /* @__PURE__ */ React.createElement(React.Fragment, null, shown.refused.map((r, i) => /* @__PURE__ */ React.createElement(React.Fragment, { key: r.subject }, i > 0 && "\u3001", /* @__PURE__ */ React.createElement("code", { title: r.subject, style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)" } }, tpRefusedSubject(r.subject)), " \xD7", r.count)), shown.cut && "\uFF08\u6570\u304C\u591A\u304F\u3001\u8A18\u9332\u3057\u306A\u304B\u3063\u305F\u901A\u4FE1\u5148\u3082\u3042\u308A\u307E\u3059\uFF09", shown.unobserved && "\uFF08\u62D2\u5426\u3092\u89B3\u6E2C\u3067\u304D\u306A\u304B\u3063\u305F session \u3082\u3042\u308A\u307E\u3059\uFF09"));
+    if (!shown || shown.refused.length === 0 && !shown.unobserved) return null;
+    return /* @__PURE__ */ React.createElement("div", { key: floor }, floor === "domain" && summary.board_sandbox ? "\u901A\u4FE1\u5148\uFF08worker \u306E sandbox\uFF09" : ALLOWLIST_FLOOR_LABELS[floor], "\uFF1A", shown.refused.length === 0 ? "\u89B3\u6E2C\u3057\u3066\u3044\u307E\u305B\u3093" : /* @__PURE__ */ React.createElement(React.Fragment, null, shown.refused.map((r, i) => /* @__PURE__ */ React.createElement(React.Fragment, { key: r.subject }, i > 0 && "\u3001", /* @__PURE__ */ React.createElement("code", { title: r.subject, style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)" } }, tpRefusedSubject(r.subject)), " \xD7", r.count)), shown.cut && "\uFF08\u6570\u304C\u591A\u304F\u3001\u8A18\u9332\u3057\u306A\u304B\u3063\u305F\u901A\u4FE1\u5148\u3082\u3042\u308A\u307E\u3059\uFF09", shown.unobserved && "\uFF08\u62D2\u5426\u3092\u89B3\u6E2C\u3067\u304D\u306A\u304B\u3063\u305F session \u3082\u3042\u308A\u307E\u3059\uFF09"));
   }));
 }
 function TpWaterline({ progress }) {
