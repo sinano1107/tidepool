@@ -7,7 +7,7 @@
 1. **web を使うかは agent 定義が宣言する真偽1つで、既定は使えない。** 検索と取得を分けない。検索だけで足りる agent の需要が無く、危険は決定3 が workspace の側で止めるので、agent の側で分けても人間の選ぶ手間が増えるだけである。許可の無い agent では、permission だけでなく面からも外す。
 2. **役の上限はコードの定数で、記憶と routing の修理子だけを不可とする。** 受験者は本番の work と同じ面を使う([ADR 0263](0263-an-interview-examinee-reads-what-production-work-reads-except-what-reveals-the-measurement-or-unevens-the-targets.md))。外向きの上限では、検索も取得も `read` に数える。
 3. **「GET だけだから開けておく」という受容をやめ、取得の行き先は workspace が引き受けた範囲に限る。** worker が書いた URL はそのまま相手に届くので、GET でも中身を持ち出せる。
-   - `allowed_domains` にあるドメインは取得できる。持ち出しは引き受け済みで、Bash からも届く。
+   - `allowed_domains` にあるドメインは取得できる。そのドメインへの持ち出しは、人間が引き受け済みである。
    - 任意のサイトの取得は、workspace の専用の真偽の欄で開く。既定は不可で、入れる時は危険な値として明示の確認を求める。[ADR 0072](0072-workspace-scoped-domain-allowlist-opens-worker-egress.md) 決定2 の「全開放は確認でも許さない」の例外である。行き先を前もって挙げられない調べものに要り、送れるのは URL に載る分に限られる。host や tailnet にある https のサービスにも届きうることは、この引き受けに含む。Bash と盤面の sandbox の行き先は変わらない。
    - どちらも無ければ、取得の道具は面に出さない。
    - 検索は workspace の引き受けを求めない。検索語の渡る先は、もともと会話を送っている提供元である。
@@ -22,6 +22,9 @@
 
 - 任意のページを読む必要のある仕事は、Claude の agent に任せる。Codex では、公開されているページでも開けないものがある。
 - Kimi では取得の道具を外す([ADR 0096](0096-kimi-runs-on-the-claude-harness-against-the-metered-platform-only.md))。検索も、使えると確かめるまで外す。
+
+- 組み込み agent は何も要求しないので、web を使えない。使わせるなら、registry の agent を指す。
+- Claude の取得は、ページの全文を返さない。小さなモデルが読んで答え、引用は短い断片に限られる。Claude のレビューでは、`allowed_domains` にあるドメインでも shell の `curl` は承認待ちで拒まれるので、外部のソースを全文で読む道は無い。Codex と work の worker は shell で読める。
 
 ## 退けた形
 

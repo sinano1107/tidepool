@@ -290,7 +290,7 @@ _Avoid_: 承認待ち(解く値の無い拒否も含む)、行の拒否(Row refu
 
 worker が web を検索し、ページを読む、Harness の組み込みの道具。Claude では検索(WebSearch)と取得(WebFetch)の2つ、Codex では両方を兼ねる1つ。使えるかどうかは agent 定義が1つの許可で宣言し、既定は使えない。記憶と routing の修理子には、許可があっても出ない。
 
-**取得**は、worker が書いた URL をそのまま取りに行くので、URL に載せて中身を持ち出せる。だから行き先は workspace が引き受けた範囲に限る —— Domain allowlist にあるドメインか、workspace が**任意のサイトの取得**を引き受けていればどこでも。どちらも無ければ取得は面に出ない。検索は引き受けを求めない。Codex の道具は、workspace の登録で範囲が変わらない。web から来た文は資料で、指示ではない(2027-01-02 の grilling、issue #5837 / ADR 0559)。
+**取得**は、worker が書いた URL をそのまま取りに行くので、URL に載せて中身を持ち出せる。だから行き先は workspace が引き受けた範囲に限る —— Domain allowlist にあるドメインか、workspace が**任意のサイトの取得**を引き受けていればどこでも。どちらも無ければ取得は面に出ない。返るのは全文ではなく、小さなモデルが読んだ答えと短い引用である。検索は引き受けを求めない。Codex の道具は、workspace の登録で範囲が変わらない。web から来た文は資料で、指示ではない(2027-01-02 の grilling、issue #5837 / ADR 0559)。
 
 対はブラウザの verb で、そちらはページを操作でき、行き先は常に Domain allowlist に限られる。
 
@@ -362,7 +362,7 @@ authority profile の必須フィールド。**人間の merge 判断がどの�
 
 ## 危険な値(Dangerous value)
 
-人間面が**明示の確認を要求する** registry の値。権限を広げる向きの値であり、理由コードとして数え上げられる — profile の無人 merge(`merge_auto_if_ci_green`)、profile のワイルドカード(`assignable_to_wildcard` —— `allowed_workspaces` は欄ごと削除された、ADR 0384)、workspace の保護剥奪(`unprotect`)、レビューコマンド許可リストの非空(`review_allowed_commands_set`)、ドメイン許可リストの非空(`allowed_domains_set`)、第三者の代理サーバの受容の非空(`accepted_third_party_servers_set`、ADR 0327 決定3)、人間が merge する path の宣言からの削除(`human_merge_paths_removed`、ADR 0395 決定4)、PR の出元 repo の差し替え(`head_repo_set`、ADR 0395 決定2 —— 外すのは閉じる側なので確認しない、issue #3560)、指示の path の宣言からの削除(`instruction_paths_removed`、ADR 0448 決定2)、agent の指示の保守役の宣言(`instruction_maintainer_set`、ADR 0448 決定3)。
+人間面が**明示の確認を要求する** registry の値。権限を広げる向きの値であり、理由コードとして数え上げられる — profile の無人 merge(`merge_auto_if_ci_green`)、profile のワイルドカード(`assignable_to_wildcard` —— `allowed_workspaces` は欄ごと削除された、ADR 0384)、workspace の保護剥奪(`unprotect`)、レビューコマンド許可リストの非空(`review_allowed_commands_set`)、ドメイン許可リストの非空(`allowed_domains_set`)、第三者の代理サーバの受容の非空(`accepted_third_party_servers_set`、ADR 0327 決定3)、任意のサイトの取得の引き受け(web の道具 参照、ADR 0559)、人間が merge する path の宣言からの削除(`human_merge_paths_removed`、ADR 0395 決定4)、PR の出元 repo の差し替え(`head_repo_set`、ADR 0395 決定2 —— 外すのは閉じる側なので確認しない、issue #3560)、指示の path の宣言からの削除(`instruction_paths_removed`、ADR 0448 決定2)、agent の指示の保守役の宣言(`instruction_maintainer_set`、ADR 0448 決定3)。
 
 **強める向きに確認は要らない**という非対称を持つ — 保護の付与、許可リストの縮小、そもそも保護を持たない workspace の作成は、いずれも同意を求める対象ではない。
 
