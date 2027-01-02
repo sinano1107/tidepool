@@ -397,7 +397,8 @@ type PickupQuestion =
   /** retry / abandon, on the head —— or, for a loop of dependencies, on the first task whose dependencies make it. */
   | { kind: "failure"; context: string; title: string; recommendation: "retry" | "abandon"; loop?: LoopStep[] }
   | { kind: "issueVersion"; owner: Task; issue: Issue; expansion: IssueExpansion; ref: IssueReadRef }
-  | { kind: "repoDisagreement"; disagreement: string };
+  /** `afterEntrance`: read in an await after the entrance, so the loop keeps the stops it chose this head under. */
+  | { kind: "repoDisagreement"; disagreement: string; afterEntrance?: true };
 
 /** task の性質の門の答え(ADR 0328 決定6): 通す / この head を理由つきで外す / question を立てて外す / GitHub が読めなかった —— 外す・計測・log と、
  *  question を書くのは heads ループが行う。drift などの資源の停止は門が記録する。task の repo の食い違いは、入口の読みも、入口の後の await で読んだ
@@ -1244,7 +1245,7 @@ export function startScheduler(deps: {
     } catch (err) {
       return settleFailure<"pickupTaskGates", GateVerdict<TaskGated>>("pickupTaskGates", err, {
         // ADR 0419 決定2: a re-registration in an await after the entrance aborts the read; it is the entrance's own question
-        repoDisagreement: ({ cause }) => ({ skip: "question", question: { kind: "repoDisagreement", disagreement: (cause as DeclaredRepoMismatchError).message } }),
+        repoDisagreement: ({ cause }) => ({ skip: "question", question: { kind: "repoDisagreement", disagreement: (cause as DeclaredRepoMismatchError).message, afterEntrance: true } }),
         skipHead: () => ({ skip: "head", because: "stop_recorded" }),
       });
     }
@@ -1635,7 +1636,8 @@ export function startScheduler(deps: {
             console.error(`[scheduler] issue expansion failed for ${id}; tasks that read GitHub sit out this poll:`, error)));
         } else {
           if (verdict.skip === "question") raisePickupQuestion(head, selectedWorkspaceName, verdict.question);
-          stopped = taskStops();
+          // 入口の後の食い違いはこの task だけの止まりで、次の head は選んだときの停止のまま選ぶ
+          if (!(verdict.skip === "question" && verdict.question.kind === "repoDisagreement" && verdict.question.afterEntrance)) stopped = taskStops();
         }
         head = nextHead();
       }
