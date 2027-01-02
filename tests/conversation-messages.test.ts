@@ -97,6 +97,16 @@ it("記録の無い session も、読むものか知らせるものがあれば�
   expect(blocksOf(entries, sessions)[1]!.first).toMatchObject({ id: 2, task_id: "root", actor_id: "deckhand", created_at: row.created_at });
 });
 
+it("畳みを持つまとまりの key は、session の最初の記録が届く前と後で同じで、ほかのまとまりの key と重ならない", () => {
+  const sessions = [session(1, 1), session(4, 1)];
+  const keys = (entries: ConversationEntry[]) => blocksOf(entries, sessions).map(({ key }) => key);
+  const other = { worker_spawned_event_id: 4 };
+  const before = keys([decision(2)]);
+  const after = keys([decision(2), decision(5, undefined, other), decision(6), answer(7)]);
+  expect(after.slice(0, 2)).toEqual(before);
+  expect(new Set(after).size).toBe(4);
+});
+
 it("人間の判明の畳みは session を持たず、盤面が session の間に書いた行も、その session のものにしない", () => {
   const notice = decision(1, undefined, { actor_id: "tidepool" });
   expect(folds([notice, decision(2), fact(3, { actor_id: "human", worker_spawned_event_id: null })], [session(1, 1)])).toEqual([

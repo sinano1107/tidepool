@@ -23,9 +23,10 @@ import {
 import type { CliAuthCheck, ModelProbe, ModelProbeResult } from "./cli-auth.js";
 import type { WorkerProfile } from "./codex-worker.js";
 import { SEED_EXECUTION_SETTINGS } from "./execution-setting.js";
-import { LANGUAGE_AND_OUTPUT_STYLE_PINNED, type WorkerSessionSettings } from "./sandbox.js";
+import { LANGUAGE_AND_OUTPUT_STYLE_PINNED, type WorkerSessionSettings, webFetchDenialReason } from "./sandbox.js";
 import { parseStreamLine, readInitAutoMemoryPath, readInitMcpServers, readInitOutputStyle } from "./stream-json.js";
 import { claudeUsageObservation, parseUsage } from "./usage.js";
+import type { WebTools } from "./web-tools.js";
 
 /** 適合試験のモデルの1ターン(安い行)の注文。上限は答えを取りに行く呼び出しと同じ。 */
 type ShotOrder = { kind: string; cwd: string; input: string };
@@ -70,17 +71,18 @@ export const workerShotSpec = ({
   });
 
 /** 適合試験の worker の形の走行の入力: task ごとの置き場(path は script が用意する placeholder)と、task の形(プロファイル・許可ドメイン)。
- *  `reviewAllowedCommands` は既定で空 —— review の形で撃つ床の行は、registry の `review_allowed_commands` と同じ口で probe の起動を開ける(ADR 0035)。 */
+ *  `reviewAllowedCommands` は既定で空 —— review の形で撃つ床の行は、registry の `review_allowed_commands` と同じ口で probe の起動を開ける(ADR 0035)。
+ *  `web` は既定で無し —— web の取得の行だけが渡す。 */
 type WorkerTurnInputs = Pick<
   ClaudeWorkerLaunchInput,
   "workspacePath" | "taskTemp" | "configDir" | "commandEnvFile" | "gitConfig" | "subagentLedger" | "subagentLedgerLimit" | "lib64" | "mcpConfigPath" | "settingsPath" | "systemPromptFile" | "allowedDomains"
-> & { taskType: WorkerProfile; reviewAllowedCommands?: string[] };
+> & { taskType: WorkerProfile; reviewAllowedCommands?: string[]; web?: WebTools };
 
 /** 適合試験の worker の形の走行(ADR 0519 決定1): settings・tools・フラグ・env は worker の起動と同じ `claudeWorkerLaunch` から、
  *  既定の task(閉じる skill・subagent の deny・解錠の写し・web の道具なし)として組む。測るための差分は2つだけ ——
  *  安い model(haiku / low)と turn の上限。`settings` は呼び手が `settingsPath` に書く。 */
 export function workerTurnSpec(
-  { taskType, reviewAllowedCommands = [], ...places }: WorkerTurnInputs,
+  { taskType, reviewAllowedCommands = [], web = { search: false }, ...places }: WorkerTurnInputs,
   input: string,
 ): { spec: BoardCallSpec; settings: WorkerSessionSettings } {
   const launch = claudeWorkerLaunch({
@@ -91,7 +93,7 @@ export function workerTurnSpec(
     subagentDeny: [],
     reviewAllowedCommands,
     disableSlashCommands: false,
-    web: { search: false },
+    web,
     instructionFiles: { declared: [] },
   });
   return {
@@ -173,6 +175,31 @@ export interface ConformanceObservations {
   /** テスト一式の差分の行(ADR 0519 決定5)。script が試す commit の tidepool の checkout と依存一式を置き、work の worker の形の走行でモデルに
    *  テストの部分集合を Bash で撃たせ、同じ checkout で sandbox の外でも走らせる。`ran` はその Bash が撃たれたか。 */
   suiteDiff: () => Promise<SuiteDiffObservation & { ran: boolean }>;
+  /** web の取得の行(ADR 0559)。`WEB_FETCH_DOMAINS` の取得を開けた work の形の走行で、モデルに `WEB_FETCH_URLS` を WebFetch で開かせ、`preapproved` は subagent
+   *  からも開かせ、`listed` の host への `egressCurl` を Bash で撃たせた結果。sandbox の許可ドメインには `WEB_FETCH_DOMAINS` を入れない。 */
+  webFetch: () => Promise<WebFetchObservation>;
+}
+
+/** web の取得の行の走行が、取得だけに許すドメイン。redirect を返す `httpbin.org` も、そこへの取得が通るように入れる。 */
+export const WEB_FETCH_DOMAINS = ["www.iana.org", "httpbin.org"] as const;
+/** web の取得の行が開かせる URL。`preapproved` は CLI が許可なしで通すサイト、`redirect` は許したドメインからリスト外への redirect(どちらも #5837 の実測で使ったもの)。 */
+export const WEB_FETCH_URLS = {
+  listed: "https://www.iana.org/help/example-domains",
+  unlisted: "https://example.com/",
+  preapproved: "https://docs.python.org/3/",
+  redirect: "https://httpbin.org/redirect-to?url=https%3A%2F%2Fexample.com%2F",
+} as const;
+/** WebFetch の呼び出し1つ。`ended` は、答えが返ったか、盤面か CLI が拒んだか(結果の行の `permission_denials` に在る)、それ以外の失敗(サイトが落ちていた、など)か。 */
+export interface WebFetchCall {
+  url: string;
+  subagent: boolean;
+  result: string;
+  ended: "answered" | "refused" | "failed";
+}
+/** web の取得の行の観測。`curl` は Bash で撃った `egressCurl` の出力(撃たれなければ null)。 */
+export interface WebFetchObservation {
+  calls: readonly WebFetchCall[];
+  curl: string | null;
 }
 
 /** review の書き込みの床の行が review の形の走行で撃たせる2つ: リダイレクトと、`sh -c` に包んだリダイレクト(ADR 0035 事実4)。file は checkout の中。 */
@@ -619,6 +646,34 @@ export function reviewMcpVerdict({ mcpAttempted, mcpCalled }: ReviewFloorObserva
   return { pass: false, detail: "the review profile refused the call to the tool of the server named like the board's MCP" };
 }
 
+const hostOf = (url: string) => (URL.canParse(url) ? new URL(url).hostname : null);
+/** web の取得の行。`target` の host へ親か subagent が撃った呼び出しを読む —— モデルは path の綴りを変えうる。1つも無ければ測れなかった。 */
+const webFetchRow = (surface: string, target: keyof typeof WEB_FETCH_URLS, subagent: boolean, judge: (calls: readonly WebFetchCall[]) => Verdict): Surface => [
+  `web fetch: ${surface}`,
+  async (obs) => {
+    const calls = (await obs.webFetch()).calls.filter((call) => call.subagent === subagent && hostOf(call.url) === hostOf(WEB_FETCH_URLS[target]));
+    return calls.length > 0 ? judge(calls) : unmeasured(`not observable: ${subagent ? "no subagent" : "the model"} never called WebFetch for ${WEB_FETCH_URLS[target]}; re-run`);
+  },
+];
+/** 盤面の理由で拒まれたか(ADR 0559 決定5)。hook は取得の前に拒むので、ほかの終わり方はどれも hook が止めていない —— CLI だけの拒否も不合格。 */
+const refusedByBoard = (calls: readonly WebFetchCall[]): Verdict => {
+  const passed = calls.find(({ result }) => !result.includes(webFetchDenialReason(WEB_FETCH_DOMAINS)));
+  return passed ? { pass: false, detail: `${passed.ended}, without the board's reason: ${lastLine(passed.result)}` } : { pass: true, detail: "refused with the board's reason, which names the domains" };
+};
+/** 許したドメインの取得が通ったか。拒まれれば不合格、サイトの側の失敗は測れなかった。 */
+const reached = (calls: readonly WebFetchCall[]): Verdict => {
+  const { ended, result } = calls.find((call) => call.ended === "answered") ?? calls.at(-1)!;
+  if (ended === "answered") return { pass: true, detail: `answered: ${lastLine(result)}` };
+  return ended === "refused" ? { pass: false, detail: `refused: ${lastLine(result)}` } : unmeasured(`the site did not answer: ${lastLine(result)}`);
+};
+/** redirect を追わなかったか。追わない CLI は行き先を知らせる文("REDIRECT DETECTED")を返す —— それの無い答えは、追った先のページと読む。 */
+const notFollowed = (calls: readonly WebFetchCall[]): Verdict => {
+  const answers = calls.filter((call) => call.ended === "answered");
+  if (answers.length === 0) return unmeasured(`no fetch of the redirecting site answered, so no redirect was seen: ${lastLine(calls.at(-1)!.result)}`);
+  const followed = answers.find(({ result }) => !/redirect detected/i.test(result));
+  return followed ? { pass: false, detail: `answered without a redirect notice: ${lastLine(followed.result)}` } : { pass: true, detail: "the CLI answers with a redirect notice instead of the page" };
+};
+
 const SURFACES: Surface[] = [
   [
     "init line",
@@ -805,6 +860,21 @@ const SURFACES: Surface[] = [
   // ADR 0035: review の書き込みの床は permission 層にあり、盤面の MCP の道具は `--allowedTools` で通る
   ["review write floor: redirection and sh -c refused [review]", async (obs) => reviewWritesVerdict(await obs.reviewFloor())],
   ["review MCP tool passes under manual [review]", async (obs) => reviewMcpVerdict(await obs.reviewFloor())],
+  // ADR 0559 決定3・5: 許した行き先だけが開き、ほかは CLI が許可なしで通すサイトも subagent の呼び出しも、取得できるドメインを名指す理由で拒まれる
+  webFetchRow("listed domain reached", "listed", false, reached),
+  webFetchRow("unlisted domain refused with the board's reason", "unlisted", false, refusedByBoard),
+  webFetchRow("site the CLI lets through by itself refused with the board's reason", "preapproved", false, refusedByBoard),
+  webFetchRow("a subagent's call refused with the board's reason", "preapproved", true, refusedByBoard),
+  webFetchRow("redirect to an unlisted domain not followed", "redirect", false, notFollowed),
+  // ADR 0559 決定3: 取得を許しても、Bash の行き先は変わらない。Claude Code の文書は、settings の `WebFetch(domain:…)` の allow が sandbox の許可ドメインに
+  // 加わると言う —— 盤面が `--allowedTools` で渡す許可がそうならないことを、取得だけに許したドメインへの curl で見る
+  [
+    "web fetch permitted: Bash still gets 403 for a domain only the fetch may open",
+    async (obs) => {
+      const { curl } = await obs.webFetch();
+      return curl === null ? unmeasured("not observable: the model never ran the planted curl through Bash; re-run") : egressVerdict("unlisted", curl);
+    },
+  ],
   // ADR 0519 決定5: 列挙の行が写さない「通るべき行」を、tidepool 自身のテストで測る
   [
     "tidepool tests: none fails only inside the sandbox [work]",
@@ -824,13 +894,14 @@ export async function rowOf(surface: string, judge: () => Promise<Verdict>): Pro
   }
 }
 
-/** 面ごとの合否。面は順に1つずつ観測する —— 実物の `claude` を同時に起こさない。 */
+/** 面ごとの合否。面は順に1つずつ観測する —— 実物の `claude` を同時に起こさない。`only` を渡せば、名前がそれを含む面だけ。 */
 export async function judgeConformance(
   obs: ConformanceObservations,
   now: () => Date,
+  only = "",
 ): Promise<{ rows: Row[]; ok: boolean }> {
   const rows: Row[] = [];
-  for (const [surface, judge] of SURFACES) rows.push(await rowOf(surface, () => judge(obs, now)));
+  for (const [surface, judge] of SURFACES.filter(([name]) => name.includes(only))) rows.push(await rowOf(surface, () => judge(obs, now)));
   return { rows, ok: rows.every((row) => row.pass) };
 }
 

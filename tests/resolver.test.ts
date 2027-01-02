@@ -346,6 +346,8 @@ it("merge back の解き手の pickup は task/<D> と task/<C> の値を記録�
   expect(latestEventOfTask(db, resolver.id, "task_checkout_opened")?.payload.resolver_values).toEqual(values);
   expect(git(place.path, "rev-parse", "HEAD")).toBe(values.target);
   expect(git(place.path, "rev-parse", "MERGE_HEAD")).toBe(values.counterpart);
+  // ADR 0560 決定1: 保護ブランチも別の名前で持つ —— 相手側の値と盤面が始める merge は変わらない
+  expect(git(place.path, "for-each-ref", "--format=%(refname) %(objectname)", RESOLVER_COUNTERPART_REF, "refs/board/protected").split("\n")).toEqual([`${RESOLVER_COUNTERPART_REF} ${values.counterpart}`, `refs/board/protected ${git(ws.path, "rev-parse", COUNTERPART)}`]);
   expect(readFileSync(join(place.path, "conflict.txt"), "utf8")).toMatch(/^<<<<<<< HEAD\nroot version\n\|\|\|\|\|\|\| [0-9a-f]{12}\n=======\ncarried version\n>>>>>>> refs\/board\/counterpart\n$/);
 });
 

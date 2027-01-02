@@ -399,7 +399,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
         "`premise_breach` and `memory_write` are one line too, and the completion of a task of such a kind has `line` in place of its fields. All of these except facts carry `objections`, every objection ever raised against the entry, each with its `id`; its `status` — `awaiting_hand_over` until the human hands the conversation's objections over to repair in the WebUI, or the board does so " + HAND_OVER_AFTER_TEXT + " after the last one, then `handed_to_repair`, or `no_repair` when no repair was filed for it; and `answers`, the ids of the records that answer it — and once one is judged `cause` and `evidence`; " +
         "`no_work_repair` means that an objection to it files no repair of the work. The other kinds are for reading only: `question` and `answer`; `landing`, whose `result` says how a landing went; `cancelled`; and `session_ended`, a session that ended before any call that ends it, with what ended it in `by`. " +
         "With session_id as well, returns that session: the same fields as in `sessions`, and `steps`, those notes and tool calls in the order they happened. A `note` is a short text the worker wrote while working, on a point still open or on what answered it; " +
-        "one whose place among the tool calls is unknown stays next to the note before it. An `operation` is one tool call, with `args` as the worker wrote them (null for a tool whose arguments the board does not copy) and whether it `failed`. " +
+        "one whose place among the tool calls is unknown stays next to the note before it. An `operation` is one tool call, with the arguments the board copies from it in `args` (null when it copies none) and whether it `failed`. " +
         nextDescription("read_decision_log", "conversations, entries or steps", "The other fields of a conversation or session come"),
         "objection", "premiseBreach", "allowlistRefusal"),
       inputSchema: {
@@ -412,7 +412,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
       readBudgeted("read_decision_log", input, (read) => {
         const { root_task_id, session_id } = read.args;
         if (root_task_id === undefined && session_id !== undefined) throw new DomainError("pass root_task_id with session_id");
-        if (root_task_id === undefined) return packItems(read, "conversations", listConversations(deps));
+        if (root_task_id === undefined) return packItems(read, "conversations", listConversations(deps, { conclusion_text: { kind: "decided", adr: "0552 決定11" } }));
         if (session_id !== undefined) {
           const session = readConversationSession(deps, root_task_id, session_id);
           if (!session) throw new DomainError(noConversationSession(root_task_id, session_id));

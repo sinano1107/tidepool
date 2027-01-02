@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { appendEvent, type TaskScopedPayload } from "../src/events.js";
+import { appendEvent, latestEventOfTask, type TaskScopedPayload } from "../src/events.js";
 import { api, completedWork, interviewExaminee, queueWork, registerQuestion, type Tidepool } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
@@ -137,4 +137,15 @@ test("Interview の会話は、一覧と会話の見出しで Interview と分�
   await expect(row(page, "add a parser")).toContainText("interview · ");
   await row(page, "add a parser").click();
   await expect(page.getByTestId("conversation").getByText(/^interview · /)).toBeVisible();
+});
+
+test("会話の一覧に根の完了の結論の文があれば、元の結論に代えて出す", async ({ boot, page }) => {
+  const t = await boot();
+  const root = completedWork(t.db, t.clock.now(), "deckhand");
+  decides(t, root.id, "use red");
+  const completion = latestEventOfTask(t.db, root.id, "completion_reported")!;
+  t.db.prepare("INSERT INTO conversation_texts VALUES (?, ?, ?)").run(completion.id, "conclusion", "測量した");
+  await page.goto(t.baseUrl);
+  await expect(row(page, root.title)).toContainText("測量した");
+  await expect(row(page, root.title)).not.toContainText("done as specified");
 });

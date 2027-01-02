@@ -103,10 +103,13 @@ describe("spawnTools", () => {
     expect(spawnTools("question", false, NO_WEB)).toEqual(spawnTools("work", false, NO_WEB));
   });
 
-  // ADR 0559: どの type でも規則の出力だけを読む。WebFetch は、取得を規則に足すまで誰の面にも出ない
-  it.each(["work", "review", "interview"] as const)("検索が使える session では、%s の面に WebSearch だけが加わる", (taskType) => {
-    const added = spawnTools(taskType, false, { search: true }).filter((tool) => !spawnTools(taskType, false, NO_WEB).includes(tool));
-    expect(added).toEqual(["WebSearch"]);
+  // ADR 0559: どの type でも規則の出力だけを読む
+  it.each((["work", "review", "interview"] as const).flatMap((taskType) => [
+    [taskType, { search: true }, ["WebSearch"]],
+    [taskType, { search: true, fetch: ["docs.example.com"] }, ["WebFetch", "WebSearch"]],
+  ] as const))("%s の面には、web の道具が %j の session で %j だけが加わる", (taskType, web, expected) => {
+    const added = spawnTools(taskType, false, web).filter((tool) => !spawnTools(taskType, false, NO_WEB).includes(tool));
+    expect(added).toEqual(expected);
   });
 
   it("落としたものは面に現れない: 人間のアカウント名義や人間の注意を直接触るツール", () => {

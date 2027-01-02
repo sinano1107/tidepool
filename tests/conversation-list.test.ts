@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { listConversations, readConversation } from "../src/conversations.js";
 import { type Db, openDb } from "../src/db.js";
-import { appendEvent, type EventOrigin, getEvent, type TaskScopedPayload } from "../src/events.js";
+import { appendEvent, type EventOrigin, getEvent, latestEventOfTask, type TaskScopedPayload } from "../src/events.js";
 import { displayedEntries } from "../src/precedent.js";
 import type { QuestionKind } from "../src/question-kind.js";
 import { cancelTaskDirectly, listChildren, logDecision, type RegisterTaskInput, recordPrOpened, registerTask, type Task } from "../src/tasks.js";
@@ -188,6 +188,19 @@ it("一覧の題と結論に、会話のどの task の checkout の在り処も
   boardSays(db, finished(db, "sound the channel", root), { kind: "task_checkout_opened", path: "/srv/checkouts/child" });
   completeOnTaskBranch(db, root, "deckhand", AT, { completion: { conclusion: "see /srv/checkouts/root/chart.txt and /srv/checkouts/child/depths.txt", checked: [{ check: "c", confidence: "high" }], not_done: [], answers: ["verification"] }, nothing_to_report: ["dead_ends", "assumptions", "constraints", "choices", "known_issues", "left_out"] });
   expect(listed(db)[0]!.conclusion).toBe("see <task checkout>/chart.txt and <task checkout>/depths.txt");
+  const completion = latestEventOfTask(db, root.id, "completion_reported")!.id;
+  db.prepare("INSERT INTO conversation_texts VALUES (?, ?, ?)").run(completion, "conclusion", "確認 /srv/checkouts/child/chart");
+  expect(listed(db)[0]).toMatchObject({ conclusion_text: "確認 <task checkout>/chart" });
+});
+
+it("作業記録のない完了は、一覧だけにその行の文を添える", () => {
+  const db = openDb(":memory:");
+  const root = finished(db);
+  const report = says(db, root, { kind: "completion_reported", completion_report: "finished" });
+  expect(listed(db)[0]).not.toHaveProperty("conclusion_text");
+  db.prepare("INSERT INTO conversation_texts VALUES (?, ?, ?)").run(report, "line", "終わった");
+  expect(listed(db)[0]).toMatchObject({ conclusion: "finished", conclusion_text: "終わった" });
+  expect(readConversation({ db }, root.id)).not.toHaveProperty("conclusion_text");
 });
 
 it("並ぶのは中身が1件はある会話だけで、最後の記録の時刻は、中身の最後の1件の時刻", () => {

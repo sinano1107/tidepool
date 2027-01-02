@@ -50,4 +50,12 @@ describe("spawnAllowedTools", () => {
     expect(spawnAllowedTools("work", [], { search: true })).toEqual(["mcp__tidepool", "WebSearch"]);
     expect(spawnAllowedTools("review", ["npm test"], { search: true })).toEqual(["mcp__tidepool", "WebSearch", "Bash(npm test*)"]);
   });
+
+  // hook が動かない時の歯止めなので、WebFetch を丸ごとは開けない
+  it("取得できる session では、どの task type でも WebFetch を列挙したドメインごとに allow する(ADR 0559 決定3)", () => {
+    const web = { search: true, fetch: ["docs.example.com", "*.example.org"] };
+    const fetches = ["WebFetch(domain:docs.example.com)", "WebFetch(domain:*.example.org)"];
+    expect(spawnAllowedTools("work", [], web)).toEqual(["mcp__tidepool", "WebSearch", ...fetches]);
+    expect(spawnAllowedTools("review", ["npm test"], web)).toEqual(["mcp__tidepool", "WebSearch", ...fetches, "Bash(npm test*)"]);
+  });
 });

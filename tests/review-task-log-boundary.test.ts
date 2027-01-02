@@ -56,6 +56,9 @@ it("レビューの分解は直す指摘から修理の task を1つ立て、分
   t = await bootTidepool();
   const { id } = await integrationReview(t);
   const file = async (verb: string, title: string, log: object) => {
+    const refused = await callAsTask(t, id, verb, { repair: { title, review_flag: false }, ...log });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toContain("review_flag");
     const result = await callAsTask(t, id, verb, { repair: { title }, shared_premise: "Lines refer to 0a46a46.", ...log });
     expect(result.isError, result.content[0].text).toBeFalsy();
     const { child_ids } = payload(result);
@@ -188,7 +191,12 @@ it("tools/list は、レビューの読み手に、分解の理由・本文・�
       expect(fields(verb)).toEqual(expect.arrayContaining(["repair", "shared_premise", "findings"]));
       expect(fields(verb).filter((field) => ["reason", "children"].includes(field))).toEqual([]);
       const { properties } = (tool(verb).inputSchema.properties as any).repair;
-      expect(Object.keys(properties)).toEqual(["title", "risk_flag", "assignee", "review_flag", "tier", "review_by", "review_tier", "priority"]);
+      expect(Object.keys(properties)).toEqual(["title", "risk_flag", "assignee", "tier", "review_by", "review_tier", "priority"]);
+      expect(tool(verb).description).not.toMatch(/review[ _]flag/i);
+      expect(JSON.stringify(tool(verb).inputSchema)).not.toMatch(/review[ _]flag/i);
+      for (const field of ["review_by", "review_tier"]) {
+        expect(properties[field].description).toContain("Accepted only on a repair carrying risk_flag");
+      }
     }
   }
 });

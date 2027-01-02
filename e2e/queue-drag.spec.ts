@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { api, quarantineTestAgent, queueWork, type Tidepool } from "../tests/harness.js";
-import { expect, test } from "./fixtures.js";
+import { expect, test, touchSender } from "./fixtures.js";
 
 // 指の操作は実ブラウザの pointer・スクロール・レイアウトにしか現れない(issue #5273)。スクロールするのは window でなく <main>。
 test.use({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true });
@@ -41,11 +41,8 @@ const title = (page: Page, name: string) => page.getByText(name, { exact: true }
 const handleOf = async (page: Page, name: string): Promise<Point> =>
   centre(page.getByTestId("queue-drag-handle").nth((await rows(page).allTextContents()).indexOf(name)));
 
-/** 指。`points` は、touchStart と touchMove ではいま触れている指の全部、touchEnd では離れる指(空なら全部)。 */
 async function fingers(page: Page) {
-  const cdp = await page.context().newCDPSession(page);
-  const send = (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", points: Point[]) =>
-    cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map((p, id) => ({ id, ...p })) });
+  const send = await touchSender(page);
   return {
     send,
     /** 1本の指を `from` から `to` へ、少しずつ動かす(離さない)。 */

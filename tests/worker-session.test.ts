@@ -408,7 +408,7 @@ describe("起動の記録(ADR 0544 決定3)", () => {
 
   // ADR 0559 決定6 / ADR 0096: 伏せる組み合わせの表は tests/web-tools.test.ts
   it.each([
-    ["web_tools: true\n", { tools: ["search"], reason: "provider_unverified" }],
+    ["web_tools: true\n", { tools: ["search", "fetch"], reason: "provider_unverified" }],
     ["", undefined],
   ])("Kimi で走る session は、agent の定義が %j なら伏せた web の道具を worker_spawned に %j と残し、Harness に渡る検索は閉じている", async (field, hidden) => {
     const { claude, running, event } = await bootScriptedHarnesses({

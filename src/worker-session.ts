@@ -31,6 +31,7 @@ import { type WebTools, webToolsOf } from "./web-tools.js";
 import type { SpawnFailure, WorkerAdapter, WorkerExit, WorkerExitClassification, WorkerExitFacts } from "./worker.js";
 import {
   placeSandboxStubs,
+  protectedBranch,
   quarantineWorkspace,
   resolveExecutionWorkspace,
   resolveOrQuarantine,
@@ -371,7 +372,7 @@ export class WorkerSessions implements WorkerAdapter {
       // ADR 0450 決定2: MCP の面と同じ材料で引き、伏せた事実は spawn の記録に残す
       github: githubVerbSurface(db, task, { requested: agent.definition.githubOperations, profile: agent.profile, workspace, identity: this.board.githubIdentity === true }),
       boardSandboxSurface: this.checkBoardSandbox(boardSandboxVerbsOf(db, task, agent.definition.boardSandbox), workspace),
-      web: webToolsOf(agent.definition.webTools, roleOfTask(db, task), setting.provider),
+      web: webToolsOf(agent.definition.webTools, roleOfTask(db, task), setting.provider, workspace.allowed_domains),
       proxied: proxiedMcpSurface(db, task, { requested: agent.definition.mcp, profile: agent.profile, servers: registry.proxiedServers, endpoints, workspace }),
       resolveCurrent: (name) => resolveExecutionWorkspace(loadRegistryOrStop(db, this.board.registry, clock), this.board.workspace, name, workspacesDir),
       live: liveSession(db, task.id),
@@ -564,6 +565,7 @@ export class WorkerSessions implements WorkerAdapter {
       proxied,
       web,
       allowedDomains: workspace.allowed_domains,
+      protectedBranch: protectedBranch(workspace),
       instructionPaths: workspace.instruction_paths,
       reviewAllowedCommands: harness.reviewAllowedCommands,
       memory,

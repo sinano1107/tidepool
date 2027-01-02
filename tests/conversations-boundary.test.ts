@@ -40,6 +40,11 @@ it("GET /api/conversations と read_decision_log は同じ一覧を、根の tas
     const { texts, missing_texts } = conversation;
     expect({ ...(await mcp({ root_task_id: root.id })), texts, missing_texts }).toEqual(conversation);
     expect(await http("/api/conversations")).toEqual(list);
+    t.db.pragma("query_only = OFF");
+    t.db.prepare("INSERT INTO conversation_texts VALUES (?, ?, ?)").run(conversation.entries[1].id, "conclusion", "測量した");
+    t.db.pragma("query_only = ON");
+    expect((await http("/api/conversations")).conversations[1].conclusion_text).toBe("測量した");
+    expect(await mcp({})).toEqual(list);
     expect((await http(`/api/tasks/${root.id}`)).conversation_id).toBe(root.id);
 
     expect(await api(baseUrl, "GET", "/api/conversations/no-such-task")).toMatchObject({ status: 404, json: { error: "no conversation holds task no-such-task" } });
