@@ -62,7 +62,7 @@ var TidepoolRules = (() => {
   var HANDLINGS = ["repair", "fixed", "tracked", "left", "not_a_problem"];
   var GROUPED = { finding: "findings", finding_answer: "finding_answers" };
   var isKind = (kind) => (entry) => entry.kind === kind;
-  var blockKey = (entry) => "worker_spawned_event_id" in entry ? `${entry.task_id} ${entry.actor_id} ${entry.worker_spawned_event_id}` : entry.id;
+  var runKey = (entry) => "worker_spawned_event_id" in entry ? `${entry.task_id} ${entry.actor_id} ${entry.worker_spawned_event_id}` : entry.id;
   function sessionHue(rootId, index) {
     const start = [...rootId].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) % 360, 0);
     return (start + index * 137.508) % 360;
@@ -84,7 +84,7 @@ var TidepoolRules = (() => {
     const runs = [];
     for (const entry of entries) {
       const run = runs.at(-1);
-      if (run && blockKey(run[0]) === blockKey(entry)) run.push(entry);
+      if (run && runKey(run[0]) === runKey(entry)) run.push(entry);
       else runs.push([entry]);
     }
     const sessionFold = (run, session) => {
@@ -95,11 +95,12 @@ var TidepoolRules = (() => {
     };
     const blocks = runs.map((run) => {
       const session = writerOf(run[0]);
+      const fold = sessionFold(run, session);
       return {
-        key: session && runs.find(([first]) => writerOf(first) === session) === run ? session.id : run[0].id,
+        key: fold?.session?.id ?? run[0].id,
         first: run[0],
         session,
-        fold: sessionFold(run, session),
+        fold,
         messages: run.flatMap((entry) => {
           if (entry.kind === "finding" || entry.kind === "finding_answer") {
             const alike = run.filter(isKind(entry.kind));
@@ -1315,14 +1316,16 @@ function tpRowsInView(view) {
 function tpKeepPlace(view, render) {
   if (!view) return;
   const before = tpRowsInView(view);
+  view.style.overflowAnchor = "none";
   ReactDOM.flushSync(render);
   for (const { row, offset, height } of before) {
     const rect = view.querySelector(`[data-row="${row}"]`)?.getBoundingClientRect();
     if (!rect) continue;
     const wanted = offset < 0 && Math.abs(rect.height - height) >= 1 ? 0 : offset;
     view.scrollTop += rect.top - view.getBoundingClientRect().top - wanted;
-    return;
+    break;
   }
+  view.style.overflowAnchor = "";
 }
 function TpEntryRecord({ entry, amended, findingAbove }) {
   const decided = (text) => amended ? /* @__PURE__ */ React.createElement("s", null, text) : text;
@@ -1422,7 +1425,7 @@ function TpOperation({ tool, args, failed }) {
     text
   );
 }
-function TpSessionFold({ rootId, fold, texts, factRow, keepPlace }) {
+function TpSessionFold({ rootId, fold, texts, factRow, keepPlace, beginQuietly }) {
   const { Button } = window.TidepoolDesignSystem_8a0ead;
   const { facts } = fold;
   const id = fold.session?.id;
@@ -1431,21 +1434,28 @@ function TpSessionFold({ rootId, fold, texts, factRow, keepPlace }) {
   const [attempt, setAttempt] = React.useState(0);
   const [read, setRead] = React.useState(null);
   const [error, setError] = React.useState(null);
-  React.useEffect(() => {
-    if (!opened || id === void 0) return;
-    let live = true;
+  const reads = React.useRef({ sent: 0, shown: 0 });
+  const readSteps = (quiet) => {
+    const n = ++reads.current.sent;
     api("GET /api/conversations/:id/sessions/:session", { params: { id: rootId, session: String(id) } }).then((session2) => {
-      if (live) keepPlace(() => {
+      if (n < reads.current.shown || quiet && !quiet()) return;
+      reads.current.shown = n;
+      keepPlace(() => {
         setRead({ ...session2, version });
         setError(null);
       });
     }).catch((err) => {
-      if (live) keepPlace(() => setError(String(err.message || err)));
+      if (!quiet && n > reads.current.shown) keepPlace(() => setError(String(err.message || err)));
     });
-    return () => {
-      live = false;
-    };
-  }, [opened, version, attempt]);
+  };
+  React.useEffect(() => {
+    if (opened && id !== void 0) readSteps();
+  }, [opened, attempt]);
+  React.useEffect(() => {
+    if (!opened || id === void 0 || read?.version === version) return;
+    const quiet = beginQuietly();
+    if (quiet) readSteps(quiet);
+  }, [fold]);
   const session = read && (opened || read.version === version) ? read : fold.session;
   const operations = session?.operations;
   const counted = operations && "count" in operations ? operations : void 0;
@@ -1508,16 +1518,24 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
   const [handOverRefusal, setHandOverRefusal] = React.useState(null);
   const scroller = React.useRef(null);
   const reads = React.useRef({ sent: 0, shown: 0 });
-  const pauses = React.useRef({ panel: false, touching: false, scrolledAt: -Infinity, moved: 0 });
-  const load = (scheduled = false) => {
+  const pauses = React.useRef({ panel: false, touching: false, scrolledAt: -Infinity, interruptions: 0, placedAt: -1 });
+  const beginQuietly = () => {
+    const { panel, touching, scrolledAt, interruptions } = pauses.current;
+    if (document.visibilityState !== "visible" || panel || touching || performance.now() - scrolledAt <= 150) return null;
+    return () => pauses.current.interruptions === interruptions;
+  };
+  const keepPlace = (render) => {
+    tpKeepPlace(scroller.current, render);
+    pauses.current.placedAt = scroller.current?.scrollTop ?? -1;
+  };
+  const load = (quiet) => {
     const read = ++reads.current.sent;
-    const { moved } = pauses.current;
     return api("GET /api/conversations/:id", { params: { id: rootId } }).then((conversation2) => {
-      if (read < reads.current.shown || scheduled && pauses.current.moved !== moved) return conversation2;
+      if (read < reads.current.shown || quiet && !quiet()) return conversation2;
       reads.current.shown = read;
       const blocks = TidepoolRules.conversationBlocks(conversation2);
       const unread = conversation2.entries.filter((entry) => entry.unread).map(({ id }) => id);
-      tpKeepPlace(scroller.current, () => {
+      keepPlace(() => {
         setShown((prev) => ({
           conversation: conversation2,
           blocks,
@@ -1529,12 +1547,12 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
       });
       return conversation2;
     }).catch((err) => {
-      if (!scheduled) setError({ read, text: String(err.message || err) });
+      if (!quiet && read > reads.current.shown) setError({ read, text: String(err.message || err) });
     });
   };
   const reread = () => {
-    const { panel, touching, scrolledAt } = pauses.current;
-    if (document.visibilityState === "visible" && !panel && !touching && performance.now() - scrolledAt > 150) load(true);
+    const quiet = beginQuietly();
+    if (quiet) load(quiet);
   };
   React.useEffect(() => {
     load().then((opened) => {
@@ -1544,33 +1562,37 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
   }, []);
   React.useEffect(() => {
     const view = scroller.current;
+    const closed = new AbortController();
+    const { signal } = closed;
     const visibility = () => {
       if (document.visibilityState === "visible") reread();
-      else pauses.current.moved++;
+      else pauses.current.interruptions++;
+    };
+    const lift = (e) => {
+      pauses.current.touching = e.touches.length > 0;
     };
     const touch = (e) => {
-      pauses.current.touching = e.touches.length > 0;
-      pauses.current.moved++;
+      pauses.current.touching = true;
+      pauses.current.interruptions++;
+      for (const type of ["touchend", "touchcancel"]) e.target.addEventListener(type, lift, { passive: true, signal });
     };
     const scroll = () => {
+      if (view.scrollTop === pauses.current.placedAt) return;
       pauses.current.scrolledAt = performance.now();
-      pauses.current.moved++;
+      pauses.current.interruptions++;
     };
-    const touches = ["touchstart", "touchend", "touchcancel"];
     const iv = setInterval(reread, 15e3);
-    document.addEventListener("visibilitychange", visibility);
-    view.addEventListener("scroll", scroll, { passive: true });
-    for (const type of touches) window.addEventListener(type, touch, { passive: true });
+    document.addEventListener("visibilitychange", visibility, { signal });
+    view.addEventListener("scroll", scroll, { passive: true, signal });
+    window.addEventListener("touchstart", touch, { passive: true, signal });
     return () => {
       clearInterval(iv);
-      document.removeEventListener("visibilitychange", visibility);
-      view.removeEventListener("scroll", scroll);
-      for (const type of touches) window.removeEventListener(type, touch);
+      closed.abort();
     };
   }, []);
   React.useLayoutEffect(() => {
     pauses.current.panel = pressed !== null;
-    pauses.current.moved++;
+    pauses.current.interruptions++;
   }, [pressed]);
   const seen = React.useRef(/* @__PURE__ */ new Set());
   const reported = React.useRef(/* @__PURE__ */ new Set());
@@ -1663,7 +1685,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
     const spoken = !first.kind || ENTRY_HAS_AUTHOR[first.kind];
     const human = TidepoolRules.writtenByHuman(first.actor_id);
     const lineBefore = (message) => shown?.line !== void 0 && TidepoolRules.messageIds(message)[0] === shown.line;
-    return /* @__PURE__ */ React.createElement("div", { key }, messages[0] && lineBefore(messages[0]) && /* @__PURE__ */ React.createElement(TpUnreadLine, null), spoken && /* @__PURE__ */ React.createElement(TpEntryAuthor, { entry: first, icon: icons[first.actor_id], taskTitle: taskTitle(first.task_id), session, style: { margin: "20px 0 6px" } }), /* @__PURE__ */ React.createElement("div", { style: spoken ? { [human ? "marginLeft" : "marginRight"]: 24 } : void 0 }, fold && /* @__PURE__ */ React.createElement(TpSessionFold, { rootId, fold, texts: shown.conversation.texts, factRow: card, keepPlace: (render) => tpKeepPlace(scroller.current, render) }), messages.map((message, i) => /* @__PURE__ */ React.createElement(React.Fragment, { key: TidepoolRules.messageIds(message)[0] }, i > 0 && lineBefore(message) && /* @__PURE__ */ React.createElement(TpUnreadLine, null), messageRow(message)))));
+    return /* @__PURE__ */ React.createElement("div", { key }, messages[0] && lineBefore(messages[0]) && /* @__PURE__ */ React.createElement(TpUnreadLine, null), spoken && /* @__PURE__ */ React.createElement(TpEntryAuthor, { entry: first, icon: icons[first.actor_id], taskTitle: taskTitle(first.task_id), session, style: { margin: "20px 0 6px" } }), /* @__PURE__ */ React.createElement("div", { style: spoken ? { [human ? "marginLeft" : "marginRight"]: 24 } : void 0 }, fold && /* @__PURE__ */ React.createElement(TpSessionFold, { rootId, fold, texts: shown.conversation.texts, factRow: card, keepPlace, beginQuietly }), messages.map((message, i) => /* @__PURE__ */ React.createElement(React.Fragment, { key: TidepoolRules.messageIds(message)[0] }, i > 0 && lineBefore(message) && /* @__PURE__ */ React.createElement(TpUnreadLine, null), messageRow(message)))));
   };
   return ReactDOM.createPortal(
     /* @__PURE__ */ React.createElement(
@@ -1677,7 +1699,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
         "data-testid": "conversation",
         style: { position: "fixed", inset: 0, zIndex: 110, outline: "none", background: "var(--rock-2)", display: "flex", justifyContent: "center" }
       },
-      /* @__PURE__ */ React.createElement("div", { ...pressedEntry && { inert: "" }, style: { width: "100%", maxWidth: 440, minWidth: 0, display: "flex", flexDirection: "column", background: "var(--surface-page)" } }, /* @__PURE__ */ React.createElement("header", { style: { display: "flex", alignItems: "flex-start", gap: 4, padding: "10px 12px 10px 4px", borderBottom: "1px solid var(--border-hairline)" } }, /* @__PURE__ */ React.createElement("button", { onClick: onClose, "aria-label": "\u4F1A\u8A71\u3092\u9589\u3058\u308B", style: { flexShrink: 0, width: 40, height: 40, background: "none", border: "none", color: "var(--tide-4)", fontSize: 24, lineHeight: 1, cursor: "pointer" } }, "\u2039"), /* @__PURE__ */ React.createElement("div", { style: { flex: 1, minWidth: 0 } }, /* @__PURE__ */ React.createElement("h1", { style: { margin: 0, fontSize: "var(--text-sm)", lineHeight: 1.4, overflowWrap: "anywhere", maxHeight: "2.8em", overflow: "hidden" } }, conversation?.title), conversation && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginTop: 2 } }, tpConversationState(conversation)), conversation?.origin && /* @__PURE__ */ React.createElement("button", { style: tpLinkButton, onClick: () => onOpenConversation(conversation.origin.conversation_id) }, "\u5206\u89E3\u5143: ", conversation.origin.title), conversation?.placed_roots.map((root) => /* @__PURE__ */ React.createElement("div", { key: root.id }, /* @__PURE__ */ React.createElement("button", { style: tpLinkButton, onClick: () => onOpenConversation(root.id) }, "\u5225\u306E workspace: ", root.title))), error && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 6 } }, /* @__PURE__ */ React.createElement(TpRefusal, { text: error.text }), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: () => load() }, "\u518D\u8AAD\u307F\u8FBC\u307F")))), /* @__PURE__ */ React.createElement("div", { ref: scroller, className: "tp-scroll", "data-testid": "conversation-entries", style: { flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", overflowAnchor: "none" } }, /* @__PURE__ */ React.createElement("div", { style: { padding: "4px 12px 48px", fontSize: "var(--text-md)", lineHeight: 1.6 } }, shown?.blocks.length === 0 && boardRow("\u767A\u8A00\u306A\u3057"), shown?.blocks.map(blockRow))), (waiting > 0 || handOverRefusal) && /* @__PURE__ */ React.createElement("footer", { style: { padding: "10px 12px", borderTop: "1px solid var(--border-hairline)" } }, handedElsewhere && /* @__PURE__ */ React.createElement("div", { style: { ...tpSecondary, margin: "0 0 8px" } }, "\u3059\u3067\u306B\u4FEE\u7406\u3078\u6E21\u3057\u3066\u3044\u308B\u3068\u3053\u308D\u3067\u3059"), handOverRefusal && /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 8 } }, /* @__PURE__ */ React.createElement(TpRefusal, { text: handOverRefusal })), /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, disabled: handingOver || waiting === 0, onClick: handOver }, handingOver ? "\u4FEE\u7406\u3078\u6E21\u3057\u3066\u3044\u307E\u3059" : `\u4FEE\u7406\u3078\u6E21\u3059(${waiting}\u4EF6)`))),
+      /* @__PURE__ */ React.createElement("div", { ...pressedEntry && { inert: "" }, style: { width: "100%", maxWidth: 440, minWidth: 0, display: "flex", flexDirection: "column", background: "var(--surface-page)" } }, /* @__PURE__ */ React.createElement("header", { style: { display: "flex", alignItems: "flex-start", gap: 4, padding: "10px 12px 10px 4px", borderBottom: "1px solid var(--border-hairline)" } }, /* @__PURE__ */ React.createElement("button", { onClick: onClose, "aria-label": "\u4F1A\u8A71\u3092\u9589\u3058\u308B", style: { flexShrink: 0, width: 40, height: 40, background: "none", border: "none", color: "var(--tide-4)", fontSize: 24, lineHeight: 1, cursor: "pointer" } }, "\u2039"), /* @__PURE__ */ React.createElement("div", { style: { flex: 1, minWidth: 0 } }, /* @__PURE__ */ React.createElement("h1", { style: { margin: 0, fontSize: "var(--text-sm)", lineHeight: 1.4, overflowWrap: "anywhere", maxHeight: "2.8em", overflow: "hidden" } }, conversation?.title), conversation && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginTop: 2 } }, tpConversationState(conversation)), conversation?.origin && /* @__PURE__ */ React.createElement("button", { style: tpLinkButton, onClick: () => onOpenConversation(conversation.origin.conversation_id) }, "\u5206\u89E3\u5143: ", conversation.origin.title), conversation?.placed_roots.map((root) => /* @__PURE__ */ React.createElement("div", { key: root.id }, /* @__PURE__ */ React.createElement("button", { style: tpLinkButton, onClick: () => onOpenConversation(root.id) }, "\u5225\u306E workspace: ", root.title))), error && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 6 } }, /* @__PURE__ */ React.createElement(TpRefusal, { text: error.text }), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: () => load() }, "\u518D\u8AAD\u307F\u8FBC\u307F")))), /* @__PURE__ */ React.createElement("div", { ref: scroller, className: "tp-scroll", "data-testid": "conversation-entries", style: { flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" } }, /* @__PURE__ */ React.createElement("div", { style: { padding: "4px 12px 48px", fontSize: "var(--text-md)", lineHeight: 1.6 } }, shown?.blocks.length === 0 && boardRow("\u767A\u8A00\u306A\u3057"), shown?.blocks.map(blockRow))), (waiting > 0 || handOverRefusal) && /* @__PURE__ */ React.createElement("footer", { style: { padding: "10px 12px", borderTop: "1px solid var(--border-hairline)" } }, handedElsewhere && /* @__PURE__ */ React.createElement("div", { style: { ...tpSecondary, margin: "0 0 8px" } }, "\u3059\u3067\u306B\u4FEE\u7406\u3078\u6E21\u3057\u3066\u3044\u308B\u3068\u3053\u308D\u3067\u3059"), handOverRefusal && /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 8 } }, /* @__PURE__ */ React.createElement(TpRefusal, { text: handOverRefusal })), /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, disabled: handingOver || waiting === 0, onClick: handOver }, handingOver ? "\u4FEE\u7406\u3078\u6E21\u3057\u3066\u3044\u307E\u3059" : `\u4FEE\u7406\u3078\u6E21\u3059(${waiting}\u4EF6)`))),
       pressedEntry && /* @__PURE__ */ React.createElement(
         TpEntryPanel,
         {

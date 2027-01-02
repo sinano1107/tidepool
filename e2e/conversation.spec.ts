@@ -7,7 +7,7 @@ import { registerQuarantine } from "../src/quarantine.js";
 import { escalateTask, getTask, listChildren, placeInAnotherWorkspace, registerTask } from "../src/tasks.js";
 import { FakeAttributionClient } from "../tests/fakes.js";
 import { api, completedWork, conversationEntry, HUMAN_WEBUI, handOver, markPickedUp, memoryAttributedObjection, object, QUIET_EXIT, queueWork, recordedSession, registerQuestion, rememberedNote, type Tidepool, toolCall, WORKER_SPAWNED } from "../tests/harness.js";
-import { expect, test } from "./fixtures.js";
+import { expect, test, touchSender } from "./fixtures.js";
 
 // 会話の画面(#5677 / ADR 0552)。会話の中身は tests/conversations.test.ts、発言のまとめ方と、どこまで表示済みと言えるかの規則は
 // tests/conversation-messages.test.ts が言う。ここは、画面に出た所までが既読になることと、押して異議を打つことだけを見る。
@@ -115,10 +115,7 @@ test("画面が消えている間に出た発言は既読にならず、戻っ�
   await settle(page);
   expect(sent).toEqual([]);
 
-  await page.evaluate(() => {
-    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
-    document.dispatchEvent(new Event("visibilitychange"));
-  });
+  await setVisibility(page, "visible");
   await expect.poll(() => unread(t, root)).toEqual([]);
   expect(sent).toEqual([[only]]);
 });
@@ -870,6 +867,22 @@ function readsOf(page: Page, root: string): string[] {
   });
   return sent;
 }
+/** `url` の次の応答1つを、返した関数を呼ぶまで届けない。関数は、届いて画面に出る機会が過ぎるまで待つ。 */
+async function holdOne(page: Page, url: string) {
+  let release = () => {};
+  const held = new Promise<void>((done) => { release = done; });
+  await page.route(url, async (route) => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  return async () => {
+    const arrived = page.waitForResponse(url);
+    release();
+    await (await arrived).finished();
+    await settle(page);
+  };
+}
 /** 定期の読みの次の回まで進める。`page.clock.install()` が要る。 */
 const nextRead = (page: Page) => page.clock.fastForward(15_000);
 
@@ -979,7 +992,7 @@ test("画面より高い発言の途中で文が短くなると、頭が画面�
   expect(await unread(t, root)).toEqual([tall, next]);
 });
 
-for (const reading of ["畳みの中のメモ", "畳みの下の決定"] as const) {
+for (const reading of ["畳みの中のメモ", "見出しと一緒に見えているメモ", "畳みの下の決定"] as const) {
   test(`開いた畳みの中身が読み直しで増えても、読んでいる位置は変わらない(${reading})`, async ({ boot, page }) => {
     const t = await boot();
     const { id: root } = queueWork(t, "chart the shoals");
@@ -989,19 +1002,25 @@ for (const reading of ["畳みの中のメモ", "畳みの下の決定"] as cons
     const finish = runningSession(t, root, "Which datum?");
     const below = decides(t, root, "use low water", TALL);
     await displayed(t, [first, below]);
+    let texts: Record<number, Record<string, string>> = {};
+    await addTexts(page, root, () => texts);
     await openFromBoard(page, "chart the shoals");
     const fold = conversation(page).getByTestId("session-fold");
     await fold.locator("summary").click();
-    const row = reading === "畳みの中のメモ" ? fold.getByText("Which datum?") : record(page, below);
+    const row = reading === "畳みの下の決定" ? record(page, below) : fold.getByText("Which datum?");
     await expect(fold.getByText("Which datum?")).toBeVisible();
-    await placeAt(page, row, 5);
+    await placeAt(page, reading === "見出しと一緒に見えているメモ" ? fold.locator("summary") : row, 5);
+    await expect(row).toBeInViewport();
+    const at = await offsetOf(row);
 
-    // 操作は、メモの上に入る
+    // 操作は、メモの上に入る。同じ回に上の発言も文に替わり、位置を戻す scroll が、続く畳みの読みを止めない
+    texts = { [first]: { why: "short" } };
     finish(Array.from({ length: 20 }, (_, i) => `make chart ${i + 1}`));
     await nextRead(page);
-    await expect(fold.getByText("Bash make chart 20")).toBeAttached();
     await settle(page);
-    expect(Math.abs((await offsetOf(row)) - 5)).toBeLessThan(1);
+    await expect(fold.getByText("Bash make chart 20")).toBeAttached({ timeout: 5000 });
+    await settle(page);
+    expect(Math.abs((await offsetOf(row)) - at)).toBeLessThan(1);
   });
 }
 
@@ -1045,14 +1064,13 @@ const setVisibility = (page: Page, state: "hidden" | "visible") =>
   }, state);
 /** 画面に触れたままにする。`pan` なら、少しスクロールしてから止める。返した関数で離す。 */
 async function touching(page: Page, pan: boolean) {
-  const cdp = await page.context().newCDPSession(page);
-  const send = (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", ...touchPoints: Array<{ x: number; y: number }>) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
-  await send("touchStart", { x: 200, y: 600 });
-  if (pan) for (const y of [580, 560, 540]) await send("touchMove", { x: 200, y });
+  const send = await touchSender(page);
+  await send("touchStart", [{ x: 200, y: 600 }]);
+  if (pan) for (const y of [580, 560, 540]) await send("touchMove", [{ x: 200, y }]);
   await settle(page);
   return async () => {
     await page.waitForTimeout(200); // 止まってから離す —— すぐ離すと、実時間で惰性のスクロールが続く
-    await send(pan ? "touchEnd" : "touchCancel"); // 動かさずに離せば、押したことになる
+    await send(pan ? "touchEnd" : "touchCancel", []); // 動かさずに離せば、押したことになる
   };
 }
 const openPanel = async (page: Page, text: string) => {
@@ -1081,7 +1099,7 @@ const PAUSES: Record<string, (page: Page) => Promise<() => Promise<unknown>>> = 
 };
 
 for (const [what, begin] of Object.entries(PAUSES)) {
-  test(`定期の読みの応答を待つ間に${what}と、その応答は画面に出ず、次の回で出る`, async ({ boot, page }) => {
+  test(`定期の読みの応答を待つ間に${what}と、その応答は画面に出ず、その間は次の読みも送られない。終われば${what === "ページが隠れる" ? "すぐ" : "次の回で"}出る`, async ({ boot, page }) => {
     const t = await boot();
     const { id: root } = queueWork(t, "chart the shoals");
     await page.clock.install();
@@ -1092,49 +1110,28 @@ for (const [what, begin] of Object.entries(PAUSES)) {
     await expect(line(page)).toBeInViewport();
     await page.clock.runFor(1000);
     decides(t, root, "skip the wreck");
-    let release = () => {};
-    const held = new Promise<void>((done) => { release = done; });
-    await page.route(`**/api/conversations/${root}`, async (route) => {
-      const response = await route.fetch();
-      await held;
-      await route.fulfill({ response });
-    }, { times: 1 });
+    const late = conversation(page).getByText("skip the wreck");
+    const release = await holdOne(page, `**/api/conversations/${root}`);
 
     await nextRead(page);
     await expect.poll(() => sent.length).toBe(2);
     const end = await begin(page);
-    const arrived = page.waitForResponse(`**/api/conversations/${root}`);
-    release();
-    await (await arrived).finished();
-    await settle(page);
-    await expect(conversation(page).getByText("skip the wreck")).toHaveCount(0);
+    await release();
+    await expect(late).toHaveCount(0);
+    // スクロールは、続けなければ次の回までに終わっている
+    if (what !== "スクロールが動く") {
+      for (let i = 0; i < 2; i++) await nextRead(page);
+      await settle(page);
+      expect(sent.length).toBe(2);
+    }
 
     await end();
-    await settle(page);
-    await page.clock.runFor(1000);
-    await nextRead(page);
-    await expect(conversation(page).getByText("skip the wreck")).toBeAttached();
-  });
-}
-
-for (const what of ["ページが隠れる", "1枚を開く", "指が触れる", "指がスクロールして止まる"]) {
-  test(`${what}間は、定期の読みが送られない${what === "ページが隠れる" ? "。見えるようになると、次の回を待たずに送られる" : ""}`, async ({ boot, page }) => {
-    const t = await boot();
-    const { id: root } = queueWork(t, "chart the shoals");
-    await page.clock.install();
-    await gotoBoard(page, t);
-    decides(t, root, "use low water", TALL);
-    const sent = readsOf(page, root);
-    await openFromBoard(page, "chart the shoals");
-    await expect(conversation(page).getByText("use low water")).toBeVisible();
-    const end = await PAUSES[what]!(page);
-    for (let i = 0; i < 3; i++) await nextRead(page);
-    await settle(page);
-    expect(sent.length).toBe(1);
-
-    await end();
-    if (what !== "ページが隠れる") await nextRead(page);
-    await expect.poll(() => sent.length).toBe(2);
+    if (what !== "ページが隠れる") {
+      await settle(page);
+      await page.clock.runFor(1000);
+      await nextRead(page);
+    }
+    await expect(late).toBeAttached();
   });
 }
 
@@ -1158,13 +1155,7 @@ test("遅れて届いた古い読みの応答は、後の異議の表示を戻�
   await gotoBoard(page, t);
   for (const what of ["use low water", "skip the wreck"]) decides(t, root, what);
   await openFromBoard(page, "chart the shoals");
-  let release = () => {};
-  const held = new Promise<void>((done) => { release = done; });
-  await page.route(`**/api/conversations/${root}`, async (route) => {
-    const response = await route.fetch();
-    await held;
-    await route.fulfill({ response });
-  }, { times: 1 });
+  const release = await holdOne(page, `**/api/conversations/${root}`);
   const objects = async (text: string, comment: string) => {
     await openPanel(page, text);
     await panel(page).getByRole("textbox", { name: "異議" }).fill(comment);
@@ -1176,10 +1167,7 @@ test("遅れて届いた古い読みの応答は、後の異議の表示を戻�
   await objects("skip the wreck", "chart it anyway");
   const later = conversation(page).getByText("修理へ渡す前 · chart it anyway");
   await expect(later).toBeVisible();
-  const arrived = page.waitForResponse(`**/api/conversations/${root}`);
-  release();
-  await (await arrived).finished();
-  await settle(page);
+  await release();
   // 待たずに見る —— 待てば、次の定期の読みが直してしまう
   expect(await later.count()).toBe(1);
   await expect(conversation(page).getByText("修理へ渡す前 · use mean water")).toBeVisible();
@@ -1223,4 +1211,149 @@ test("定期の読みの失敗は何も出さない。人間の操作で起き�
   await nextRead(page);
   await settle(page);
   expect(sent.length).toBe(closed);
+});
+
+test("画面を回しても、読んでいた記録が見え続け、見ていない記録は既読にならない", async ({ boot, page }) => {
+  const t = await boot();
+  const { id: root } = queueWork(t, "chart the shoals");
+  await gotoBoard(page, t);
+  await page.setViewportSize({ width: 375, height: 667 });
+  const ids = Array.from({ length: 20 }, (_, i) => decides(t, root, `decision ${i + 1}.`, "a reason that takes a few lines on a phone. ".repeat(8)));
+  await displayed(t, ids.slice(0, 8));
+  await openFromBoard(page, "chart the shoals");
+  await placeAt(page, record(page, ids[10]!), 5);
+  await expect.poll(() => unread(t, root)).not.toContain(ids[10]);
+  const left = await unread(t, root);
+
+  await page.setViewportSize({ width: 667, height: 375 });
+  await settle(page);
+  expect(Math.abs((await offsetOf(record(page, ids[10]!))) - 5)).toBeLessThan(1);
+  await page.waitForTimeout(300);
+  expect(await unread(t, root)).toEqual(left);
+});
+
+/** 走っている session の畳みを開いた会話。`finish` で session が終わると、次の回の後に畳みも読み直される。 */
+async function openRunningFold(t: Tidepool, page: Page) {
+  const { id: root } = queueWork(t, "chart the shoals");
+  await page.clock.install();
+  await gotoBoard(page, t);
+  const finish = runningSession(t, root, "Which datum?");
+  decides(t, root, "use low water", TALL);
+  await openFromBoard(page, "chart the shoals");
+  await expect(line(page)).toBeInViewport();
+  const fold = conversation(page).getByTestId("session-fold");
+  const steps: string[] = [];
+  page.on("request", (request) => { if (request.url().includes("/sessions/")) steps.push(request.url()); });
+  return { root, finish, fold, steps };
+}
+
+test("読み直しに続く畳みの読みも、待つ間に1枚を開けば出ず、session が変わらなくても次の回で読み直される", async ({ boot, page }) => {
+  const t = await boot();
+  const { finish, fold, steps } = await openRunningFold(t, page);
+  await fold.locator("summary").click();
+  await expect(fold.getByText("Which datum?")).toBeVisible();
+  await page.clock.runFor(1000);
+  finish();
+  const release = await holdOne(page, "**/sessions/*");
+  await nextRead(page);
+  await expect.poll(() => steps.length).toBe(2);
+  const end = await PAUSES["1枚を開く"]!(page);
+  await release();
+  await expect(fold.getByText("Bash make charts")).toHaveCount(0);
+  await end();
+  await page.clock.runFor(1000);
+  await nextRead(page);
+  await expect(fold.getByText("Bash make charts")).toBeAttached();
+});
+
+test("読み直しに続く畳みの読みが失敗しても、前の中身のまま何も出さず、次の回で読み直される", async ({ boot, page }) => {
+  const t = await boot();
+  const { finish, fold, steps } = await openRunningFold(t, page);
+  await fold.locator("summary").click();
+  await expect(fold.getByText("Which datum?")).toBeVisible();
+  await page.clock.runFor(1000);
+  finish();
+  await page.route("**/sessions/*", (route) => route.fulfill({ status: 500, json: { error: "the board is busy" } }), { times: 1 });
+  const answered = page.waitForResponse("**/sessions/*");
+  await nextRead(page);
+  await (await answered).finished();
+  await settle(page);
+  await expect(fold.getByRole("alert")).toHaveCount(0);
+  await expect(fold.getByText("Which datum?")).toBeVisible();
+  await nextRead(page);
+  await expect(fold.getByText("Bash make charts")).toBeAttached();
+  expect(steps.length).toBe(3);
+});
+
+test("人間が開いた畳みの読みは、待つ間に触れても、会話が読み直されても、届けば出る", async ({ boot, page }) => {
+  const t = await boot();
+  const { root, fold, steps } = await openRunningFold(t, page);
+  const release = await holdOne(page, "**/sessions/*");
+  await fold.locator("summary").click();
+  await expect.poll(() => steps.length).toBe(1);
+  // 会話の読み直しに続く読みは届かない
+  await page.route("**/sessions/*", (route) => (steps.length > 1 ? route.abort() : route.fallback()));
+  decides(t, root, "skip the wreck");
+  await page.clock.runFor(1000);
+  await nextRead(page);
+  await expect(conversation(page).getByText("skip the wreck")).toBeAttached();
+  await touching(page, false);
+  await release();
+  expect(await fold.getByText("Which datum?").count()).toBe(1);
+  await expect(fold.getByRole("alert")).toHaveCount(0);
+});
+
+test("触れている間にその要素が消えても、離せば定期の読みが続く", async ({ boot, page }) => {
+  const t = await boot();
+  const { id: root } = queueWork(t, "chart the shoals");
+  await page.clock.install();
+  await gotoBoard(page, t);
+  decides(t, root, "use low water");
+  await openFromBoard(page, "chart the shoals");
+  await openPanel(page, "use low water");
+  const release = await holdOne(page, "**/api/triage/objection");
+  await panel(page).getByRole("textbox", { name: "異議" }).fill("use mean water");
+  await panel(page).getByRole("button", { name: "異議を送る" }).click();
+  const at = (await panel(page).getByRole("heading", { name: "元の記録" }).boundingBox())!;
+  const send = await touchSender(page);
+  await send("touchStart", [{ x: at.x + 5, y: at.y + 5 }]);
+  await release();
+  await expect(panel(page)).toHaveCount(0);
+  await expect(conversation(page).getByText("修理へ渡す前 · use mean water")).toBeVisible();
+  const sent = readsOf(page, root);
+  await nextRead(page);
+  await settle(page);
+  expect(sent.length).toBe(0); // まだ触れている
+  await send("touchCancel", []);
+  await nextRead(page);
+  await expect.poll(() => sent.length).toBe(1);
+});
+
+test("人間の操作で起きた読みが失敗しても、後に送った読みがもう出ていれば、エラーは出ない", async ({ boot, page }) => {
+  const t = await boot();
+  const { id: root } = queueWork(t, "chart the shoals");
+  await page.clock.install();
+  await gotoBoard(page, t);
+  decides(t, root, "use low water");
+  await openFromBoard(page, "chart the shoals");
+  await openPanel(page, "use low water");
+  const url = `**/api/conversations/${root}`;
+  let fail = () => {};
+  const held = new Promise<void>((done) => { fail = done; });
+  await page.route(url, async (route) => {
+    await held;
+    await route.fulfill({ status: 500, json: { error: "the board is busy" } });
+  }, { times: 1 });
+  const sent = readsOf(page, root);
+  await panel(page).getByRole("textbox", { name: "異議" }).fill("use mean water");
+  await panel(page).getByRole("button", { name: "異議を送る" }).click();
+  await expect.poll(() => sent.length).toBe(1);
+  await page.clock.runFor(1000);
+  await nextRead(page);
+  await expect(conversation(page).getByText("修理へ渡す前 · use mean water")).toBeVisible();
+  const arrived = page.waitForResponse(url);
+  fail();
+  await (await arrived).finished();
+  await settle(page);
+  expect(await conversation(page).getByRole("alert").count()).toBe(0);
 });

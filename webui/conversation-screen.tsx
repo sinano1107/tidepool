@@ -140,6 +140,9 @@ function useHeldFocus() {
   return ref;
 }
 
+/** 人間の操作を待たない読みを送った後に、それを止めるもの(ページが隠れる、1枚を開く、指が触れる、スクロール)が1つも始まっていないか。 */
+type TpUninterrupted = () => boolean;
+
 /** 会話の画面に見えている行(`data-row`)を、上から。閉じた畳みの中の行は入らない。畳みの見出しは、開いていて中の行が1つも見えていない間だけ入る —— 開いた畳みの中身が届いた時に、
  *  その下の行を目印にすると、見出しが画面の上へ逃げる。 */
 function tpRowsInView(view: HTMLElement) {
@@ -153,18 +156,21 @@ function tpRowsInView(view: HTMLElement) {
     .map(({ row, rect }) => ({ row, offset: rect.top - top, height: rect.height }));
 }
 /** `render` が描き直しても、一番上に見えていた行を同じ高さに保つ。行が無くなれば、その次に見えていた行を使う。頭が上に隠れた行の高さが変わったら、頭を画面の上端に合わせる ——
- *  高さを保つと、読んでいる途中の発言の終わりが画面に入って、読まないまま既読になる(ADR 0552 決定2)。描画と位置合わせは同じ task で終わるので、既読を数える `look` が間に入らない。 */
+ *  高さを保つと、読んでいる途中の発言の終わりが画面に入って、読まないまま既読になる(ADR 0552 決定2)。描画と位置合わせは同じ task で終わるので、既読を数える `look` が間に入らない。
+ *  ブラウザの scroll anchoring は、この間だけ止め、位置はこちらだけが決める。ほかの時は残す: 画面を回した時に位置を保つのはそれだけである。 */
 function tpKeepPlace(view: HTMLElement | null, render: () => void) {
   if (!view) return; // 閉じた後に届いた
   const before = tpRowsInView(view);
+  view.style.overflowAnchor = 'none';
   ReactDOM.flushSync(render);
   for (const { row, offset, height } of before) {
     const rect = view.querySelector(`[data-row="${row}"]`)?.getBoundingClientRect();
     if (!rect) continue;
     const wanted = offset < 0 && Math.abs(rect.height - height) >= 1 ? 0 : offset;
     view.scrollTop += rect.top - view.getBoundingClientRect().top - wanted;
-    return;
+    break;
   }
+  view.style.overflowAnchor = '';
 }
 
 /** 異議を打つかを決めるのに要るもの(ADR 0552 決定6)—— 最初から出し、押して開く1枚では「元の記録」に元の文で出す。`amended` は後の記録が改めた決定で、決めたことの文にだけ取消線を引く。
@@ -334,12 +340,13 @@ function TpOperation({ tool, args, failed }: { tool: string; args: string | null
 
 /** session の畳み(ADR 0552 決定7): 決定が基づかない判明の後に、メモと操作を起きた順に。メモと操作は開いている間だけ読み、開くたびと、会話の読み直しで session が変わったたびに読み直す。
  *  裏で session が終われば会話の読みは古くなるので、見出しと断りも、読んだものがあればそこから取る —— 閉じている間に会話が読み直されていれば、そちらが新しい。 */
-function TpSessionFold({ rootId, fold, texts, factRow, keepPlace }: {
+function TpSessionFold({ rootId, fold, texts, factRow, keepPlace, beginQuietly }: {
   rootId: string;
   fold: NonNullable<TpConversationBlock['fold']>;
   texts: TpTexts;
   factRow: (fact: TpEntryOf<'fact'>) => React.ReactNode;
   keepPlace: (render: () => void) => void;
+  beginQuietly: () => TpUninterrupted | null;
 }) {
   const { Button } = window.TidepoolDesignSystem_8a0ead;
   const { facts } = fold;
@@ -349,14 +356,25 @@ function TpSessionFold({ rootId, fold, texts, factRow, keepPlace }: {
   const [attempt, setAttempt] = React.useState(0);
   const [read, setRead] = React.useState<(WireContract['GET /api/conversations/:id/sessions/:session'] & { version: string }) | null>(null);
   const [error, setError] = React.useState<string | null>(null);
-  React.useEffect(() => {
-    if (!opened || id === undefined) return;
-    let live = true;
+  const reads = React.useRef({ sent: 0, shown: 0 });
+  /** `quiet` が無いのは、人間の操作で起きた読み —— 捨てず、失敗も出す。 */
+  const readSteps = (quiet?: TpUninterrupted) => {
+    const n = ++reads.current.sent;
     api('GET /api/conversations/:id/sessions/:session', { params: { id: rootId, session: String(id) } })
-      .then((session) => { if (live) keepPlace(() => { setRead({ ...session, version }); setError(null); }); })
-      .catch((err) => { if (live) keepPlace(() => setError(String(err.message || err))); });
-    return () => { live = false; };
-  }, [opened, version, attempt]);
+      .then((session) => {
+        if (n < reads.current.shown || (quiet && !quiet())) return;
+        reads.current.shown = n;
+        keepPlace(() => { setRead({ ...session, version }); setError(null); });
+      })
+      .catch((err) => { if (!quiet && n > reads.current.shown) keepPlace(() => setError(String(err.message || err))); });
+  };
+  React.useEffect(() => { if (opened && id !== undefined) readSteps(); }, [opened, attempt]);
+  // `fold` は会話の読みが出るたびに新しい。中身がその session に追いつくまで、毎回読み直す
+  React.useEffect(() => {
+    if (!opened || id === undefined || read?.version === version) return;
+    const quiet = beginQuietly();
+    if (quiet) readSteps(quiet);
+  }, [fold]);
   const session = read && (opened || read.version === version) ? read : fold.session;
   const operations = session?.operations;
   const counted = operations && 'count' in operations ? operations : undefined;
@@ -500,19 +518,29 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
   const scroller = React.useRef<HTMLDivElement>(null);
   // 送った読みの数と、画面に出た読みの番号 —— 先に送った読みの応答が後から届いても、新しい表示を戻さない
   const reads = React.useRef({ sent: 0, shown: 0 });
-  // 定期の読みを止めるもの。`moved` は動きのたびに増え、読みを待つ間に増えていれば、その応答は出さない
-  const pauses = React.useRef({ panel: false, touching: false, scrolledAt: -Infinity, moved: 0 });
+  // 人間の操作を待たない読みを止めるもの。`interruptions` は、ページが隠れる・1枚を開く・指が触れる・スクロールが動くのどれかが起きた回数。`placedAt` は位置を戻した所で、その scroll は数えない
+  const pauses = React.useRef({ panel: false, touching: false, scrolledAt: -Infinity, interruptions: 0, placedAt: -1 });
+  /** 人間の操作を待たない読みを始める。止めている間は null。 */
+  const beginQuietly = (): TpUninterrupted | null => {
+    const { panel, touching, scrolledAt, interruptions } = pauses.current;
+    if (document.visibilityState !== 'visible' || panel || touching || performance.now() - scrolledAt <= 150) return null;
+    return () => pauses.current.interruptions === interruptions;
+  };
+  const keepPlace = (render: () => void) => {
+    tpKeepPlace(scroller.current, render);
+    pauses.current.placedAt = scroller.current?.scrollTop ?? -1;
+  };
 
-  const load = (scheduled = false) => {
+  /** `quiet` が無いのは、人間の操作で起きた読み —— 捨てず、失敗も出す。 */
+  const load = (quiet?: TpUninterrupted) => {
     const read = ++reads.current.sent;
-    const { moved } = pauses.current;
     return api('GET /api/conversations/:id', { params: { id: rootId } })
       .then((conversation) => {
-        if (read < reads.current.shown || (scheduled && pauses.current.moved !== moved)) return conversation;
+        if (read < reads.current.shown || (quiet && !quiet())) return conversation;
         reads.current.shown = read;
         const blocks = TidepoolRules.conversationBlocks(conversation);
         const unread = conversation.entries.filter((entry) => entry.unread).map(({ id }) => id);
-        tpKeepPlace(scroller.current, () => {
+        keepPlace(() => {
           setShown((prev) => ({
             conversation, blocks, amended: TidepoolRules.amendments(conversation.entries),
             line: prev ? prev.line : TidepoolRules.unreadLineAt(blocks, new Set(unread)),
@@ -522,12 +550,12 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
         });
         return conversation;
       })
-      .catch((err) => { if (!scheduled) setError({ read, text: String(err.message || err) }); });
+      .catch((err) => { if (!quiet && read > reads.current.shown) setError({ read, text: String(err.message || err) }); });
   };
   /** 人間の操作を待たない読み。止めている間は送らず、失敗も出さない —— 次の回が読む。 */
   const reread = () => {
-    const { panel, touching, scrolledAt } = pauses.current;
-    if (document.visibilityState === 'visible' && !panel && !touching && performance.now() - scrolledAt > 150) load(true);
+    const quiet = beginQuietly();
+    if (quiet) load(quiet);
   };
   React.useEffect(() => {
     // ADR 0552 決定4: 作れなかった文は、開いた時に1回だけ頼む。できるまでも、できなくても、元の記録で読める
@@ -536,23 +564,32 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
   // アプリ本体の更新には乗せない: あちらは triage の間は止まる
   React.useEffect(() => {
     const view = scroller.current!;
-    const visibility = () => { if (document.visibilityState === 'visible') reread(); else pauses.current.moved++; };
+    const closed = new AbortController();
+    const { signal } = closed;
+    const visibility = () => { if (document.visibilityState === 'visible') reread(); else pauses.current.interruptions++; };
     // pointer でなく touch で数える: 指がスクロールを始めると pointercancel が来て、触れたまま止めた指が見えなくなる
-    const touch = (e: TouchEvent) => { pauses.current.touching = e.touches.length > 0; pauses.current.moved++; };
-    const scroll = () => { pauses.current.scrolledAt = performance.now(); pauses.current.moved++; };
-    const touches = ['touchstart', 'touchend', 'touchcancel'] as const;
+    const lift = (e: TouchEvent) => { pauses.current.touching = e.touches.length > 0; };
+    const touch = (e: TouchEvent) => {
+      pauses.current.touching = true;
+      pauses.current.interruptions++;
+      // 離れは触れた要素で聞く: 触れている間に要素が消えると、window には届かない
+      for (const type of ['touchend', 'touchcancel'] as const) (e.target as HTMLElement).addEventListener(type, lift, { passive: true, signal });
+    };
+    const scroll = () => {
+      if (view.scrollTop === pauses.current.placedAt) return;
+      pauses.current.scrolledAt = performance.now();
+      pauses.current.interruptions++;
+    };
     const iv = setInterval(reread, 15000);
-    document.addEventListener('visibilitychange', visibility);
-    view.addEventListener('scroll', scroll, { passive: true });
-    for (const type of touches) window.addEventListener(type, touch, { passive: true });
+    document.addEventListener('visibilitychange', visibility, { signal });
+    view.addEventListener('scroll', scroll, { passive: true, signal });
+    window.addEventListener('touchstart', touch, { passive: true, signal });
     return () => {
       clearInterval(iv);
-      document.removeEventListener('visibilitychange', visibility);
-      view.removeEventListener('scroll', scroll);
-      for (const type of touches) window.removeEventListener(type, touch);
+      closed.abort();
     };
   }, []);
-  React.useLayoutEffect(() => { pauses.current.panel = pressed !== null; pauses.current.moved++; }, [pressed]);
+  React.useLayoutEffect(() => { pauses.current.panel = pressed !== null; pauses.current.interruptions++; }, [pressed]);
 
   const seen = React.useRef(new Set<number>());
   const reported = React.useRef(new Set<number>());
@@ -695,7 +732,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
         )}
         {/* 人間が書いたものは人間の側に寄せる(ADR 0552 帰結) */}
         <div style={spoken ? { [human ? 'marginLeft' : 'marginRight']: 24 } : undefined}>
-          {fold && <TpSessionFold rootId={rootId} fold={fold} texts={shown!.conversation.texts} factRow={card} keepPlace={(render) => tpKeepPlace(scroller.current, render)} />}
+          {fold && <TpSessionFold rootId={rootId} fold={fold} texts={shown!.conversation.texts} factRow={card} keepPlace={keepPlace} beginQuietly={beginQuietly} />}
           {messages.map((message, i) => (
             <React.Fragment key={TidepoolRules.messageIds(message)[0]}>
               {i > 0 && lineBefore(message) && <TpUnreadLine />}
@@ -732,7 +769,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
             )}
           </div>
         </header>
-        <div ref={scroller} className="tp-scroll" data-testid="conversation-entries" style={{ flex: 1, minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain', overflowAnchor: 'none' }}>
+        <div ref={scroller} className="tp-scroll" data-testid="conversation-entries" style={{ flex: 1, minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain' }}>
           <div style={{ padding: '4px 12px 48px', fontSize: 'var(--text-md)', lineHeight: 1.6 }}>
             {shown?.blocks.length === 0 && boardRow('発言なし')}
             {shown?.blocks.map(blockRow)}
