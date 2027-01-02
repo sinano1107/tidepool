@@ -83,7 +83,7 @@ export interface AllotmentHit {
 }
 
 /** 盤面の sandbox が自分の上限に当たった事実(ADR 0556 決定2)。session の取り分の当たりではないので、取り分の停止にはならない。 */
-export interface LimitHit {
+export interface BoardSandboxLimitHit {
   resource: keyof Amounts;
   amount: number;
 }
@@ -91,7 +91,7 @@ export interface LimitHit {
 /** 盤面の sandbox だけが入る、worker session の容器の中の容器(ADR 0556 決定1)。 */
 export interface InnerContainer extends Pick<ProcessContainer, "spawn" | "forceReclaim" | "reclaimed"> {
   /** 自分の上限に当たったことの観測。知らせるのは1度だけ。process の数の上限は、当たっても何も殺さない —— 消すのは聞いた側。 */
-  onLimitHit(listener: (hit: LimitHit) => void): void;
+  onLimitHit(listener: (hit: BoardSandboxLimitHit) => void): void;
   /** 当たったかを今読み、当たっていれば listener へ知らせる —— signal がまだ届いていない当たりを、終わりの理由が落とさないため。 */
   checkLimit(): void;
 }

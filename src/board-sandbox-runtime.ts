@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { allotmentOf } from "./allotments.js";
+import { showAmount } from "./allotments.js";
 import { TOOLCHAIN_NODE } from "./board-node.js";
 import { BoardSandboxError, type BoardSandboxSpec, KEPT_OUTPUT_CHARS, type MakeBoardSandbox, STOP_GRACE_MS } from "./board-sandbox.js";
 import { readLines, readStderrTail } from "./child-stream.js";
@@ -80,12 +80,16 @@ export const sandboxRuntimeBoardSandbox: MakeBoardSandbox = (container, spec) =>
   const ready = new Promise<void>((resolve) => {
     markReady = resolve;
   });
+  let limitReached = false;
   const ended = new Promise<string>((resolve) => {
     markEnded = (reason) => {
       inner.checkLimit(); // 上限で殺されたことは、process の終わりより後に届きうる
       resolve(reason);
     };
-    inner.onLimitHit((hit) => resolve(`it reached its limit of ${allotmentOf(hit)}`));
+    inner.onLimitHit(({ resource, amount }) => {
+      limitReached = true;
+      resolve(`it reached its limit of ${showAmount[resource](amount)}`);
+    });
   });
   const remove = () => {
     // cgroup へ入る前の process には cgroup.kill が届かないので、直の子へは signal でも送る
@@ -114,6 +118,9 @@ export const sandboxRuntimeBoardSandbox: MakeBoardSandbox = (container, spec) =>
     const call = message && "id" in message && waiting.get(message.id);
     if (!call) return markEnded(NOT_AN_ANSWER);
     waiting.delete(message.id);
+    // 上限に断られた fork の答え(EAGAIN)は、当たりの signal より先に届きうるし、監視を張れていなければ signal は来ない。`ended` が当たった上限を言う
+    inner.checkLimit();
+    if (limitReached) return;
     if ("error" in message) call.reject(new BoardSandboxError(`the program could not be handled: ${message.error}`));
     else call.resolve(message.answer);
   });

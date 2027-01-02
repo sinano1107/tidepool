@@ -13,6 +13,7 @@ import { basename, dirname, join } from "node:path";
 import { type Allotments, type Amounts, allotmentsFrom, type HostPaths, readHostSize } from "./allotments.js";
 import {
   type AllotmentHit,
+  type BoardSandboxLimitHit,
   type ContainedProcess,
   type ContainerProcess,
   type ContainerRuntime,
@@ -21,7 +22,6 @@ import {
   type ContainerUnit,
   defaultSpawn,
   isSpawnFailure,
-  type LimitHit,
   type ProcessContainer,
 } from "./process-container.js";
 import { QUIETLY, settleFailure, tryRead } from "./unattended-failure.js";
@@ -441,7 +441,7 @@ function containerAt(dir: string, unit: ContainerUnit, limits: Amounts, innerLim
       writeLimits(innerDir, innerLimits);
       // メモリが尽きたら丸ごと消える —— 一部だけ殺されると、残りが壊れたまま続く(#5842 の実測1)
       writeFileSync(join(innerDir, "memory.oom.group"), "1");
-      let onLimit: (hit: LimitHit) => void = () => {};
+      let onLimit: (hit: BoardSandboxLimitHit) => void = () => {};
       const limit = watchLimits(innerDir, innerDir, innerLimits, (resource) => onLimit({ resource, amount: innerLimits[resource] }));
       const inner = reclaimable(innerDir, innerDir, lastRead(limit));
       void reclaimed.then(limit.close);
@@ -473,7 +473,8 @@ const UNRECLAIMABLE_PERCENT = 90;
  *  `max` は page cache が回収されるだけでも増え、`oom_kill` は殺されずに止まりかけたまま続く session では増えないので、`max` は増えた時点の
  *  回収できないメモリと合わせて読む(実測の表は #4475 のコメント 7884997013)。当たりは1度だけ知らせる。
  *  `pids.events.local` の無い kernel(Raspberry Pi の 6.6 など)の `pids.events` は、fork に失敗した process の居る cgroup で数えるので、`home` の
- *  ほうを読む(kernel の文書の読みで、実機では測っていない)。 */
+ *  ほうを読む(kernel の文書の読みで、実機では測っていない)。そこでは、盤面の sandbox の中の fork が session の取り分に断られても、盤面の sandbox 自身の
+ *  上限の当たりと読む。 */
 function watchLimits(dir: string, home: string, limits: Amounts, onHit: (resource: keyof Amounts) => void) {
   const watchers: FSWatcher[] = [];
   let hit = false;
@@ -503,7 +504,8 @@ function watchLimits(dir: string, home: string, limits: Amounts, onHit: (resourc
   const check = (): void => {
     if (hit) return;
     const reached = tryRead("allotmentCounts", read);
-    // 読めないのは、もう消えた cgroup。読めないことを当たったとは言わない —— その session の exit は failure question で人間に届く
+    // 読めないのは、もう消えた cgroup。読めないことを当たったとは言わない —— 人間には session の exit の failure question が、盤面の sandbox なら
+    // worker に process の終わり方が届く
     if (!reached.ok || reached.value === undefined) return;
     hit = true;
     close();
