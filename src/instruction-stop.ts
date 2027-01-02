@@ -1,5 +1,5 @@
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
-import type { CompletionRecords } from "./completion-records.js";
+import type { CompletedFields } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { latestEventOfTask, listEvents } from "./events.js";
 import { boardGit, diffTreeEntries, entryAt, type InstructionPlace, instructionTreeAt, isAncestor, requiredRef, resolvedCommit, type TreeDeltaEntry, taskBranchesHolding, withBoardGit, workerRepoGitUntil, writeTreeWithInstructionVersions } from "./git.js";
@@ -471,7 +471,7 @@ export function raiseInstructionStop(
   place: Place,
   judged: { base: string; tip: string; untrusted: InstructionEntry[] },
   raisedAt: InstructionStopSite,
-  completionRecords: CompletionRecords | undefined,
+  completionRecords: CompletedFields | undefined,
   now: Date,
 ): Task {
   const policy = INSTRUCTION_STOP_POLICY[raisedAt];

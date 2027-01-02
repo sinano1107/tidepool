@@ -203,6 +203,17 @@ describe("loadRegistry", () => {
     expect(() => assertValidAgentDefinition("verb", registry.agents.verb!)).toThrow('agent verb: unknown GitHub operation "gh_issue_list" in github_operations');
   });
 
+  // ADR 0556 決定6: 既定は使えない
+  it("board_sandbox は真のときだけ許可になり、無い・偽の定義も門を通り、真偽でない値は読み込みが拒む", async () => {
+    const agent = (line: string) => `---\nversion: 1\nauthority: standard\nprovider: anthropic\nskills: []\ndescription: d\n${line}---\np\n`;
+    const dir = await makeRegistry({ "agents/open.md": agent("board_sandbox: true\n"), "agents/closed.md": agent("board_sandbox: false\n"), "agents/silent.md": agent("") });
+    const { agents } = loadRegistry(dir, "purely-local");
+    expect([agents.open, agents.closed, agents.silent].map((definition) => definition!.boardSandbox)).toEqual([true, undefined, undefined]);
+    for (const name of ["open", "closed", "silent"]) expect(() => assertValidAgentDefinition(name, agents[name]!)).not.toThrow();
+    const wrong = await makeRegistry({ "agents/wrong.md": agent('board_sandbox: "yes"\n') });
+    expect(() => loadRegistry(wrong, "purely-local")).toThrow(/board_sandbox/);
+  });
+
   // ADR 0327 決定3・4: 定義は registry の資源で、分類の既定は最も強い値(fail-closed)
   it("代理サーバの定義を読み込む: 分類を省いた tool は workspace_or_host_write、shared の既定は false で、4値の分類を書ける", async () => {
     const dir = await makeRegistry({

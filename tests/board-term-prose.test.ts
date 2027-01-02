@@ -3,6 +3,7 @@ import { boardDoctrine, boardProse, type PromptPart, taskPrompt } from "../src/b
 import { ClaudeAllocationClient } from "../src/claude-allocation-client.js";
 import { ClaudeAttributionClient } from "../src/claude-attribution-client.js";
 import { ClaudeBehaviorDraftClient } from "../src/claude-behavior-draft-client.js";
+import { ClaudeConversationTextClient } from "../src/claude-conversation-text-client.js";
 import { ClaudeDraftClient } from "../src/claude-draft-client.js";
 import { ClaudeTranslationClient } from "../src/claude-translation-client.js";
 import type { ExecFn } from "../src/claude-worker.js";
@@ -290,6 +291,9 @@ async function renderBoardCalls() {
   await capture("board call: child draft", () => draft.draftTask("fix the parser", "Japanese", { parentTitle: "p", parentPurpose: "p", parentCompletionCriteria: "c", siblingTitles: ["s"], decomposeReason: "r" }));
   await capture("board call: completion draft", () => draft.draftCompletion("shipped it", "English", ITEMS_TO_ANSWER));
   await capture("board call: issue inspection", () => draft.inspectIssue({ number: 1, title: "t", body: "b", url: "u", comments: [] } as never));
+  const texts = { items: [{ kind: "decision" as const, text: "use low water" }], conversationSoFar: [] };
+  // the Japanese prompt differs in its style and in its pairs of translations, which name board terms without using them
+  await capture("board call: conversation text", () => new ClaudeConversationTextClient({ exec }).write(texts, "English", { provider: "anthropic", model: "sonnet", effort: "low" }));
   await capture("board call: translation", () => new ClaudeTranslationClient({ exec }).translate(["a line"], "Japanese"));
 }
 

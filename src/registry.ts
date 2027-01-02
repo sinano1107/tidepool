@@ -89,6 +89,8 @@ export interface AgentDefinition {
   /** 使いたい代理 MCP の tool(ADR 0327 決定3 の付与): server 名 → tool 名の列。効くのは外向きの上限・役の上限との交わりだけ(ADR 0450 決定4)。
    *  名前は自由文字列のまま持ち、`*`・予約名・定義の無い server は門が拒む(ADR 0097 決定3)。 */
   mcp?: Record<string, string[]>;
+  /** 盤面の sandbox の verb を使えるか(ADR 0556 決定6)。省略は使えない。効くのは役が許すときだけ(`programVerbsOf`)。 */
+  boardSandbox?: true;
   systemPrompt: string;
   /** 組み込み agent の印(ADR 0117 決定2)。`parseAgentFile` は決して立てない ——
    *  立てるのは `loadRegistry` が名前の不在を見て synthesize する1箇所だけで、
@@ -837,6 +839,7 @@ const agentFrontmatterSchema = z.looseObject({
   github_operations: z.array(z.string()).optional(),
   // 列の代わりに書いた値(`mcp: "*"`、`blender: "*"`)も受ける —— ここで倒すと registry 全体が止まる。拒むのは門(ADR 0097 決定3)
   mcp: z.union([z.string(), z.array(z.string()), z.record(z.string(), z.union([z.string(), z.array(z.string())]))]).optional(),
+  board_sandbox: z.boolean().optional(),
 });
 
 /** ADR 0020: the branch the board reads the registry from is a code constant,
@@ -1058,6 +1061,7 @@ function parseAgentFile(name: string, raw: string): AgentDefinition {
     ...(meta.instruction_maintainer === true && { instructionMaintainer: true as const }),
     ...(meta.github_operations?.length && { githubOperations: meta.github_operations }),
     ...(meta.mcp !== undefined && { mcp: normalizeMcpGrants(meta.mcp) }),
+    ...(meta.board_sandbox === true && { boardSandbox: true as const }),
     systemPrompt: body.trim(),
   };
   assertAllowedSkillReferences(name, definition);

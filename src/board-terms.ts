@@ -55,6 +55,11 @@ export const BOARD_TERMS = {
     definition:
       "The toolchain is the language runtimes and package managers (and where they write, such as caches) a worker uses to build, test and resolve dependencies; it belongs to the host the worker runs on, not to the workspace, and the workspace's dependencies are not part of it",
   },
+  boardSandbox: {
+    glossary: "Board sandbox",
+    definition:
+      "The board sandbox is a sandbox the board makes for this session at the first use, apart from the one your own shell commands run in: it shares your checkout, and has its own temporary directory ($TMPDIR) and its own network",
+  },
   slot: { glossary: "Slot", definition: "The slot is the board's single place a worker session runs; freeing it ends this session and lets the board pick up the next task" },
   quarantine: {
     glossary: "Quarantine",

@@ -26,7 +26,7 @@ function heldCompletion(db: Db, ws: WorkspaceConfig, title: string, tip: (branch
   const branch = `task/${task.id}`;
   const value = tip(branch);
   const judged = judgeOwnInstructionChanges(db, ws, task, "deckhand", judgedTip(ws, "main", value), () => new Set());
-  const question = raiseInstructionStop(db, getTask(db, task.id)!, ws, judged, "completion_gate", { completion_report: "done", tree_context: null }, NOW);
+  const question = raiseInstructionStop(db, getTask(db, task.id)!, ws, judged, "completion_gate", {}, NOW);
   return { task, question, tip: value };
 }
 

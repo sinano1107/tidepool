@@ -25,12 +25,11 @@ it("complete_task can finish a task that writes no task log with its completion 
     expect(result.isError ?? false).toBe(false);
     const done = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json;
     expect(done.status).toBe("done");
+    expect(done).not.toHaveProperty("completion_report"); // it is read from the event
     const { json: events } = await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`);
     expect(events.find((event: any) => event.kind === "completion_reported").payload).toMatchObject({
       completion_report: "chose the SEN-0193 capacitive probe",
-      tree_context: null,
     });
-    expect(done.completion_report).toContain("SEN-0193");
   } finally {
     await client.close();
   }

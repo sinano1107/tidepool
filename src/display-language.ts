@@ -9,18 +9,20 @@ import { changeSetting } from "./setting-change.js";
  *  against this list. */
 export const SUPPORTED_DISPLAY_LANGUAGES = ["Japanese", "English"] as const;
 
-const DEFAULT_DISPLAY_LANGUAGE = "Japanese";
+export type DisplayLanguage = (typeof SUPPORTED_DISPLAY_LANGUAGES)[number];
 
-export function getDisplayLanguage(db: Db): string {
+const DEFAULT_DISPLAY_LANGUAGE: DisplayLanguage = "Japanese";
+
+export function getDisplayLanguage(db: Db): DisplayLanguage {
   const row = db.prepare("SELECT language FROM display_language WHERE id = 1").get() as
-    | { language: string }
+    | { language: DisplayLanguage }
     | undefined;
   return row?.language ?? DEFAULT_DISPLAY_LANGUAGE;
 }
 
 export function setDisplayLanguage(
   db: Db,
-  language: (typeof SUPPORTED_DISPLAY_LANGUAGES)[number],
+  language: DisplayLanguage,
   origin: EventOrigin,
   at: Date,
 ): void {

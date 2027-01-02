@@ -727,7 +727,7 @@ it("読み手が Interview の root のとき、browse・search・read の応答
 
 /** #386 のフィクスチャの session(worker_spawned 5、decision 6・7・8、完了 9)を投影した盤面と、その task の reader。 */
 async function projectedBoard() {
-  const db = seedFixtureBoard(FIXTURE_TREE_CONTEXT);
+  const db = seedFixtureBoard();
   projectAndPersist(db, {
     workerSpawnedEventId: FIXTURE_SPAWNED_EVENT_ID,
     transcriptPath: writeFixtureTranscript(await tempDir("tidepool-case-"), `${FIXTURE_TASK}.${FIXTURE_SPAWNED_EVENT_ID}.stream.jsonl`),
@@ -760,8 +760,6 @@ const citedBehavior = (db: ReturnType<typeof openDb>, title: string, source_even
 const FIXTURE_RESULT = "Created notes.md with 3 bullets on tide pools; logged 3 decisions (2 identical); used 1 subagent and 1 advisor consult.";
 /** fixture の session の記録(判断3行と完了)を case が描く文。 */
 const FIXTURE_LOG = ["kept the note to three bullets", "kept the note to three bullets", "subagent reported notes.md word count as 62", `completion report: ${FIXTURE_RESULT}`];
-/** フィクスチャの task の木の文脈(既定でない欄名)と、その描画の逐語。 */
-const FIXTURE_TREE_CONTEXT = [{ name: "verification", title: "Outcome", text: "Created notes.md." }];
 
 it("RCA が起草した Behavior の read は、帰責 event から辿った異議の decision 本文・その entry への異議の steering(event 順)・その session の記録を case に持つ", async () => {
   const { db, reader } = await projectedBoard();
@@ -850,7 +848,7 @@ it("worker_spawned を出所に持つ Behavior の case は、その session の
 });
 
 it("停止の帰責を出所に持つ Behavior の case は、止められた session の記録と停止の行(理由)で、行動列は無い(ADR 0310 決定5)", () => {
-  const db = seedFixtureBoard(FIXTURE_TREE_CONTEXT);
+  const db = seedFixtureBoard();
   const append = (payload: TaskScopedPayload) => appendEvent(db, { taskId: FIXTURE_TASK, actorId: "tako", origin: "worker", payload, at });
   const spawned = append(WORKER_SPAWNED);
   append({ kind: "decision_logged", line: "cleaned the parent directory" });
@@ -881,7 +879,7 @@ it("人間が書いた Behavior(出所 = 自身の作成 event)と Knowledge の
 });
 
 it("episode 行の無い session の decision / 完了 entry の case も、events から その session の記録を持つ", () => {
-  const db = seedFixtureBoard(FIXTURE_TREE_CONTEXT);
+  const db = seedFixtureBoard();
   const decision = citedBehavior(db, "Unprojected", 6);
   const completion = approvedBehavior(db, "Unprojected completion", { event_id: 9 });
 
@@ -892,7 +890,7 @@ it("episode 行の無い session の decision / 完了 entry の case も、even
 });
 
 it("episode 行の無い同じ task の複数 session は、それぞれの窓の decision(event id 順)と完了だけを case に持ち、前後の session と混ざらない", () => {
-  const db = seedFixtureBoard(FIXTURE_TREE_CONTEXT);
+  const db = seedFixtureBoard();
   const append = (payload: TaskScopedPayload) => appendEvent(db, { taskId: FIXTURE_TASK, actorId: "tako", origin: "worker", payload, at });
   // 2つ目の session: decision を書かずに exit
   const silent = append(WORKER_SPAWNED);
@@ -916,7 +914,7 @@ const fixtureExemplar = (db: ReturnType<typeof openDb>, source_event_id: number,
   recordExemplar(db, declared, humanEntryInput(db, { workspace: "sandbox", path: "notes", title: `Case ${source_event_id}`, addressee: null, source_event_id, annotations }), "webui", at).entry_id;
 
 it("Exemplar の read は annotations(原文を除く)と、出所の decision entry / session から描いた case を返す(ADR 0153 決定3)", () => {
-  const db = seedFixtureBoard(FIXTURE_TREE_CONTEXT);
+  const db = seedFixtureBoard();
   const avoid = { anchor: { field: "decision", quote: "three bullets" }, polarity: "avoid", text: "Three bullets is too thin for a topic note." };
   const fromSession = [{ anchor: { field: "task_log", quote: "Created notes.md" }, polarity: "imitate", text: "State the outcome first in the completion." }];
   const ids = [fixtureExemplar(db, 6, [{ ...avoid, original: "3点では薄い" }]), fixtureExemplar(db, FIXTURE_SPAWNED_EVENT_ID, fromSession)];
@@ -944,11 +942,11 @@ it("search_memory は Exemplar に注釈の text で当たる", () => {
 });
 
 it("異議を打てる記録なら、指摘も完了も事例に選べ、その文が decision の欄になる。判明は選べない(#5678)", () => {
-  const db = seedFixtureBoard(FIXTURE_TREE_CONTEXT);
+  const db = seedFixtureBoard();
   const append = (payload: TaskScopedPayload) => appendEvent(db, { taskId: FIXTURE_TASK, actorId: "tako", origin: "worker", at, payload });
   append(WORKER_SPAWNED);
   const finding = append({ kind: "finding_recorded", finding: "the legend is old", handling: "left", reason: "nobody reads it" });
-  const completion = append({ kind: "completion_reported", completion_report: null, tree_context: null, completion: { conclusion: "charted", checked: [], not_done: ["the north channel"] } });
+  const completion = append({ kind: "completion_reported", completion: { conclusion: "charted", checked: [], not_done: ["the north channel"] } });
   const fact = append({ kind: "fact_recorded", fact: "the ink is dry" });
   const quoting = (quote: string) => [{ anchor: { field: "decision", quote }, polarity: "imitate", text: "Say it like this." }];
 
@@ -962,7 +960,7 @@ it("異議を打てる記録なら、指摘も完了も事例に選べ、その�
 });
 
 it("case preview は事例に選べる event id(判断の行 / session)の描画を返し、他の event は domain error", () => {
-  const db = seedFixtureBoard(FIXTURE_TREE_CONTEXT);
+  const db = seedFixtureBoard();
   expect(previewCase(db, 6)).toEqual({ decision: "kept the note to three bullets", steering: [], task_log: FIXTURE_LOG });
   expect(previewCase(db, FIXTURE_SPAWNED_EVENT_ID)).toEqual({ task_log: FIXTURE_LOG });
   expect(() => previewCase(db, 1)).toThrow(DomainError);

@@ -61,5 +61,5 @@ it("完了の下書きは書かれた欄だけを返し、完了が拒む欠け�
     answers: { gotchas: "the glue did not hold" },
     missing: ["conclusion", "checked"],
   });
-  expect(getTask(db, task.id)).toMatchObject({ status: "todo", completion_report: null, tree_context: null });
+  expect(getTask(db, task.id)).toMatchObject({ status: "todo" });
 });

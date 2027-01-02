@@ -15,13 +15,17 @@ import type { Amounts } from "../src/allotments.js";
 import { type BoardCall, type BoardCallSpec, createBoardCalls, type InArea } from "../src/board-call.js";
 import type { BoardCallAnswer, BoardCallSetting, BoardCallUsage } from "../src/board-call-usage.js";
 import type { PromptPart } from "../src/board-prose.js";
+import { type BoardSandbox, BoardSandboxes, type BoardSandboxSpec, type MakeBoardSandbox, type ProgramExit, type ProgramOutput } from "../src/board-sandbox.js";
 import { runClaudeBoardCallJson } from "../src/claude-board-call-runner.js";
 import { type ClaudeWorkerOptions, type ExecFn, execThrough } from "../src/claude-worker.js";
 import type { Clock } from "../src/clock.js";
 import type { CodexAppServerProbeResult } from "../src/codex-app-server.js";
 import { CODEX_CLI_VERSION, CODEX_FEATURE_SNAPSHOT, CODEX_PROMPT_MARKER, createCodexCapabilityCheck } from "../src/codex-worker.js";
 import type { HumanTaskLogInput } from "../src/completion-records.js";
+import type { ConversationTextSetting } from "../src/conversation-text-setting.js";
+import type { ConversationTextClient, ConversationTextInput } from "../src/conversation-texts.js";
 import type { Db } from "../src/db.js";
+import type { DisplayLanguage } from "../src/display-language.js";
 import type {
   ChildDraftContext,
   DraftClient,
@@ -510,6 +514,82 @@ export function recordingPty() {
   };
 }
 
+/** 偽の容器は、中の容器を持たない —— 盤面の sandbox は口ごと `FakeBoardSandboxes` に差し替わる。 */
+export const noInnerContainer = (): never => {
+  throw new Error("fake container runtime: no inner container");
+};
+
+/** 盤面の sandbox 1つの偽物。プログラムは台本の出力を持つだけで、何も走らない。 */
+export class FakeBoardSandbox implements BoardSandbox {
+  readonly ready: Promise<void>;
+  readonly ended: Promise<string>;
+  /** 中で走っているプログラム(番号 → コマンド)。消えるか終わると空になる。 */
+  readonly running = new Map<number, string>();
+  /** プログラムの出力と終わり方。無ければ、動いていて何も書いていない。 */
+  readonly scripted = new Map<number, { output: string; exit?: ProgramExit }>();
+  removed = false;
+  /** 消えた時に1度呼ぶ。 */
+  onRemoved?: () => void;
+  /** sandbox が自分で終わった。 */
+  end!: (reason: string) => void;
+  private markReady!: () => void;
+
+  constructor(readonly spec: BoardSandboxSpec, ready: boolean) {
+    this.ready = new Promise((resolve) => {
+      this.markReady = resolve;
+    });
+    this.ended = new Promise((resolve) => {
+      this.end = (reason) => {
+        this.running.clear();
+        resolve(reason);
+      };
+    });
+    if (ready) this.markReady();
+  }
+
+  becomeReady(): void {
+    this.markReady();
+  }
+
+  async start(program: number, command: string): Promise<void> {
+    this.running.set(program, command);
+  }
+
+  async output(program: number, from: number): Promise<ProgramOutput> {
+    const { output, exit = null } = this.scripted.get(program) ?? { output: "" };
+    return { text: output.slice(from), from, end: output.length, exit };
+  }
+
+  async stop(program: number): Promise<ProgramExit> {
+    this.running.delete(program);
+    return { code: null, signal: "SIGTERM" };
+  }
+
+  async remove(): Promise<void> {
+    if (!this.removed) this.onRemoved?.();
+    this.removed = true;
+    this.end("removed");
+  }
+}
+
+/** 盤面の sandbox の口の偽物(ADR 0556、spec #5841)。作ったものを作った順に持つ。本物と同じく、session の容器が空になれば中のものも終わる。 */
+export class FakeBoardSandboxes {
+  readonly made: FakeBoardSandbox[] = [];
+  /** 作った sandbox を、`becomeReady` まで起き終えない形にする。 */
+  slowToStart = false;
+
+  readonly make: MakeBoardSandbox = (container, spec) => {
+    const box = new FakeBoardSandbox(spec, !this.slowToStart);
+    this.made.push(box);
+    void container.reclaimed.then(() => box.end("its container was reclaimed"));
+    return box;
+  };
+}
+
+/** MCP の口を直に組むテストが渡す、偽の口の上の盤面の sandbox の帳簿。 */
+export const fakeBoardSandboxes = (containers: ProcessContainers, clock: Clock): BoardSandboxes =>
+  new BoardSandboxes(new FakeBoardSandboxes().make, containers, clock);
+
 /** 容器機構 seam の scripted stand-in(ADR 0099 決定2)。既定の容器は
  *  強制回収を受けた時点で空になる(実機構がそう振る舞うのが正常)。空にならない
  *  容器 — 回収に失敗するホスト — は `hold` で明示的にスクリプトし、`fireEmpty`
@@ -623,6 +703,7 @@ export class FakeContainerRuntime implements ContainerRuntime {
       reclaimed,
       onAllotmentHit: (listener) => void this.reportHit.set(id, (resource) => listener({ unit, resource, amount: this.allotments[unit][resource] })),
       checkAllotment: () => {},
+      openInner: noInnerContainer,
     };
   }
 }
@@ -1758,6 +1839,22 @@ export class FakeDraftClient implements DraftClient {
   }
 }
 
+/** Scripted stand-in at the ConversationTextClient seam (ADR 0552 決定4): records every call and answers each item with `[said] <text>` after
+ *  `pending`, or fails with `failure`. */
+export class FakeConversationTextClient implements ConversationTextClient {
+  readonly calls: Array<ConversationTextInput & { language: DisplayLanguage; setting: ConversationTextSetting }> = [];
+  failure: Error | null = null;
+  pending: Promise<void> = Promise.resolve();
+  say = (text: string) => `[said] ${text}`;
+
+  async write(input: ConversationTextInput, language: DisplayLanguage, setting: ConversationTextSetting): Promise<BoardCallAnswer<string[]>> {
+    this.calls.push({ ...input, language, setting });
+    await this.pending;
+    if (this.failure) throw this.failure;
+    return { output: input.items.map(({ text }) => this.say(text)), usage: BOARD_CALL_USAGE, setting, model_swaps: [], refusals: [] };
+  }
+}
+
 /** Scripted stand-in at the TranslationClient seam (issue #47): records every
  *  (fragments, language) call it was asked to translate, in call order — tests
  *  assert on `.calls` to prove a cache hit skipped a real call and that one
@@ -1953,6 +2050,7 @@ function passthroughContainerRuntime(spawn: ContainerSpawn): ContainerRuntime {
         reclaimed,
         onAllotmentHit: () => {},
         checkAllotment: () => {},
+        openInner: noInnerContainer,
       };
     },
   };

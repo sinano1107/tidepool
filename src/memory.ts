@@ -8,7 +8,7 @@ import { type Db, MEMORY_FTS_DDL, MEMORY_FTS_TOKEN_CLASS, MEMORY_FTS_TOKENIZER, 
 import { type Declaration, type Declarations, type DeclaredSight, declaredSight, type Recorded, standingCommit } from "./declarations.js";
 import { getDisplayLanguage, SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
-import { appendEvent, currentAttributions, type EventOrigin, type EventPayload, type EventRow, type EventRowOf, getEvent, isObjectableEntry, latestEventOfTask, listEvents, listEventsOfKinds, sessionOf, sessionSpawnOf, stopJudgments } from "./events.js";
+import { appendEvent, currentAttributions, type DecisionLogEntry, type EventOrigin, type EventPayload, type EventRow, type EventRowOf, getEvent, isObjectableEntry, latestEventOfTask, listEvents, listEventsOfKinds, sessionOf, sessionSpawnOf, stopJudgments } from "./events.js";
 import { protectedCommitSource, recordedForm } from "./github-auth.js";
 import {
   attributionParts,
@@ -825,8 +825,8 @@ export function foldMemory(
       const supersedes = [...new Set([...replaces, ...carried])];
       const successor = requireEntry(db, recordKnowledge(db, deps, { scope, path, title, text, author, source, supersedes }, origin, at).entry_id);
       requireCovers(db, metaReviewId, successor, replaced);
-      const { line } = getEvent(db, based_on_decision)!.payload as Extract<EventPayload, { kind: "decision_logged" }>;
-      return { entry_id: successor.id, event_ids: [], ...raiseProposal(db, metaReviewId, approvalOf(db, declarations, successor), line, author.name, at) };
+      const reasoning = rowText(logRow(getEvent(db, based_on_decision) as DecisionLogEntry));
+      return { entry_id: successor.id, event_ids: [], ...raiseProposal(db, metaReviewId, approvalOf(db, declarations, successor), reasoning, author.name, at) };
     }
     requireCovers(db, metaReviewId, requireEntry(db, successor_id), replaced);
     return foldMemoryEntries(db, declarations, { replaces, successor_id, author }, origin, at);

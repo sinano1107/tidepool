@@ -832,7 +832,7 @@ it.each(["ready", "moved tip", "restart"] as const)("approval settles a second s
     // ADR 0448 決定4: a held completion has original completion records and a checked tip.
     const task = getTask(t.db, second.id)!;
     const judged = judgeOwnInstructionChanges(t.db, ws, task, t.worker.id, judgedTip(ws, "main", writer), () => new Set());
-    raiseInstructionStop(t.db, task, ws, judged, "completion_gate", { completion_report: "done", tree_context: null }, t.clock.now());
+    raiseInstructionStop(t.db, task, ws, judged, "completion_gate", {}, t.clock.now());
   }
   const secondStop = await stopOf(second.id);
   expect(secondStop.question_instruction_stop.entries).toMatchObject([{ path: "CLAUDE.md", commit: writer }]);

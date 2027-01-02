@@ -31,6 +31,7 @@
     "preview:settings": "node --import tsx scripts/preview-settings.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sandbox-runtime": "0.0.84",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@twemoji/parser": "^17.0.2",
     "@xterm/headless": "^6.0.0",

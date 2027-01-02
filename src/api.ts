@@ -2,10 +2,13 @@ import { type ErrorRequestHandler, json, type RequestHandler, type Response, Rou
 import { z } from "zod";
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import { listTranslationUsage } from "./board-call-usage.js";
+import { boardSandboxCalls } from "./board-sandbox.js";
 import { quarantineCliAuthFailure } from "./cli-auth.js";
 import { whyInvalidClockTime } from "./clock-time.js";
 import { completionDeclarationOf, prBodyInstructions } from "./completion-declaration.js";
 import { conversationRoots } from "./conversation-roots.js";
+import { conversationTextSettingSchema, getConversationTextSetting, setConversationTextSetting } from "./conversation-text-setting.js";
+import type { ConversationTextMaker } from "./conversation-texts.js";
 import { listConversations, noConversation, noConversationSession, readConversation, readConversationSession } from "./conversations.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import {
@@ -555,6 +558,8 @@ interface HttpOnlyDeps {
    *  POST /api/translate reports the LLM as unreachable, same 503 posture as
    *  no draftClient configured. */
   translationClient?: TranslationClient;
+  /** Words a conversation's records again when a human opens it (ADR 0552 決定4). Absent → nothing is worded. */
+  conversationTexts?: Pick<ConversationTextMaker, "opened">;
   /** What a hand-over to repair needs (ADR 0552 決定13), the one the board's own deadline uses. */
   handOver: HandOverDeps;
 }
@@ -652,7 +657,7 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     profileAdmin,
     issueContent,
   } = deps;
-  const { vapidPublicKey, hostSkills, githubTokenFile, translationClient, handOver } = http;
+  const { vapidPublicKey, hostSkills, githubTokenFile, translationClient, conversationTexts, handOver } = http;
   const memoryDoor = humanMemoryDoor(deps, "webui");
   const settingsDoor = humanSettingsDoor(deps, "webui");
   const router = Router();
@@ -1399,6 +1404,16 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     sendJson(res, steps satisfies WireContract["GET /api/conversations/:id/sessions/:session"]);
   });
 
+  // ADR 0552 決定4. Its own request because the reads write nothing; the screen sends it once when it opens, and it answers when the calls are over
+  router.post("/conversations/:id/texts", async (req, res) => {
+    if (!conversationRoots(db).has(req.params.id)) {
+      sendJson(res.status(404), { error: noConversation(req.params.id) });
+      return;
+    }
+    await conversationTexts?.opened(req.params.id);
+    sendJson(res, { ok: true } satisfies WireContract["POST /api/conversations/:id/texts"]);
+  });
+
   // ADR 0552 決定13. The judge is awaited, so the answer can take as long as a Board call does
   router.post("/conversations/:id/hand-over", async (req, res) => {
     const root = conversationRoots(db).get(req.params.id);
@@ -1674,6 +1689,22 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
     sendJson(res, { language: getDisplayLanguage(db) } satisfies WireContract["POST /api/settings/display-language"]);
   });
 
+  const conversationTextJson = () => ({ setting: getConversationTextSetting(db) });
+
+  router.get("/settings/conversation-text", (_req, res) => {
+    sendJson(res, conversationTextJson() satisfies WireContract["GET /api/settings/conversation-text"]);
+  });
+
+  router.post("/settings/conversation-text", (req, res) => {
+    const parsed = z.strictObject({ setting: conversationTextSettingSchema.nullable() }).safeParse(req.body);
+    if (!parsed.success) {
+      sendJson(res.status(400), { error: formatValidationError(parsed.error) });
+      return;
+    }
+    setConversationTextSetting(db, parsed.data.setting, "webui", clock.now());
+    sendJson(res, conversationTextJson() satisfies WireContract["POST /api/settings/conversation-text"]);
+  });
+
   // Spend-down は pause と同じ「盤面状態」応答に同乗する — UI の露出面が同格
   // (ADR 0030: settings ではなく盤面状態としての表示・操作面)
   function spendDownJson(): WireContract["GET /api/pause"]["spendDown"] {
@@ -1942,6 +1973,15 @@ export function createApiRouter(deps: HumanSurfaceDeps, http: HttpOnlyDeps): Rou
       return;
     }
     sendJson(res, proxiedMcpCalls(db, req.params.id));
+  });
+
+  // 呼び出しの数に上限が無いので、上と同じく task 詳細には載せない
+  router.get("/tasks/:id/board-sandbox-calls", (req, res) => {
+    if (!getTask(db, req.params.id)) {
+      sendJson(res.status(404), { error: "task not found" });
+      return;
+    }
+    sendJson(res, boardSandboxCalls(db, req.params.id));
   });
 
   router.get("/tasks/:id", async (req, res) => {

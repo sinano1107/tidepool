@@ -8,7 +8,7 @@ import type { QuestionKind } from "../src/question-kind.js";
 import { registerTask } from "../src/tasks.js";
 import { api, bootTidepool, HOUR, HUMAN_WEBUI, mcpClient, QUIET_EXIT, quarantineTestAgent, registerWork, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
-// ADR 0490 決定5: 許可リストの拒否は task の全 session を床ごとにまとめ、完了報告の行と worker の session を持つ task についての question に載る。
+// ADR 0490 決定5: 許可リストの拒否は task の全 session を床ごとにまとめ、完了の行と worker の session を持つ task についての question に載る。
 // まとめ方は domain の継ぎ目(allowlistRefusalSummary)で、どの行と question に載るかは server の境界で言う(ADR 0107)。
 
 let t: Tidepool | undefined;

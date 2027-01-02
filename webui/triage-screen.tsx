@@ -62,7 +62,7 @@ const tpRefusedSubject = (subject: string) => {
   return line === subject ? line : `${line}…`;
 };
 
-// ADR 0490 決定5: 許可リストの拒否は完了報告の本文と question の本文の下に、この1つの部品で描く。観測していない床の一文は、拒否の欄を出すときだけ添える。
+// ADR 0490 決定5: 許可リストの拒否は完了の発言と question の本文の下に、この1つの部品で描く。観測していない床の一文は、拒否の欄を出すときだけ添える。
 function TpAllowlistRefusals({ summary }: { summary?: TpAllowlistRefusalSummary }) {
   if (!summary) return null;
   return (

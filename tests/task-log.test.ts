@@ -135,12 +135,10 @@ it("実装の分解は、子の題から組んだ決めたことと、理由を�
   expect(written.map(({ payload }) => payload)).toEqual([
     {
       kind: "decision_logged",
-      line: 'Split the remaining work into 2 tasks: "north basin", "south basin". Why: the basins share nothing.',
       decision: { decision: 'Split the remaining work into 2 tasks: "north basin", "south basin"', why: "the basins share nothing" },
     },
     {
       kind: "decision_logged",
-      line: 'Split the remaining work into 1 task: "harbor". Why: the channel joins them.',
       decision: { decision: 'Split the remaining work into 1 task: "harbor"', why: "the channel joins them", amends: written[0]!.id },
     },
   ]);
@@ -191,9 +189,9 @@ it("記録1件が event 1つになり、決定の直前にそれが基づく判�
   expect(written.map(({ payload }) => payload)).toEqual([
     { kind: "fact_recorded", fact: "loose" },
     { kind: "fact_recorded", name: "f1", fact: "shared" },
-    { kind: "decision_logged", line: "d1. Why: w.", decision: { decision: "d1", why: "w", based_on: [id("shared")] } },
+    { kind: "decision_logged", decision: { decision: "d1", why: "w", based_on: [id("shared")] } },
     { kind: "fact_recorded", name: "f2", fact: "second" },
-    { kind: "decision_logged", line: "d2. Why: w.", decision: { decision: "d2", why: "w", based_on: [id("second"), id("shared")], amends: ids.decision, notes: [ids.note] } },
+    { kind: "decision_logged", decision: { decision: "d2", why: "w", based_on: [id("second"), id("shared")], amends: ids.decision, notes: [ids.note] } },
     { kind: "finding_recorded", finding: "leak", handling: "tracked", where: "#12" },
     expect.objectContaining({ kind: "completion_reported", completion: COMPLETION, nothing_to_report: WORK_COMPLETION.nothing_to_report }),
     { kind: "task_completed" },

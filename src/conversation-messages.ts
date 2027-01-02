@@ -1,6 +1,6 @@
 // 会話の記録を発言にまとめる規則。WebUI へは src/webui-rules.ts が届けるので、DB や fs に触れてはならない。
 import type { Handling } from "./task-log.js";
-import type { WireContract } from "./wire-contract.js";
+import type { ConversationTexts, WireContract } from "./wire-contract.js";
 
 type Conversation = WireContract["GET /api/conversations/:id"];
 export type ConversationEntry = Conversation["entries"][number];
@@ -87,8 +87,9 @@ export function conversationBlocks({ id: rootId, sessions, entries }: Pick<Conve
   return [...blocks.filter(({ fold, messages }) => fold || messages.length > 0), ...silent].sort((a, b) => a.first.id - b.first.id);
 }
 
-/** 発言が持つ記録の id を、画面に並ぶ順に。 */
-export const messageIds = (message: ConversationMessage): number[] => (message.kind === "findings" ? message.groups.flatMap(({ findings }) => findings.map(({ id }) => id)) : [message.id]);
+/** 発言が持つ記録を、画面に並ぶ順に。 */
+export const messageEntries = (message: ConversationMessage): ConversationEntry[] => (message.kind === "findings" ? message.groups.flatMap(({ findings }) => findings) : [message]);
+export const messageIds = (message: ConversationMessage): number[] => messageEntries(message).map(({ id }) => id);
 
 /** 画面に出た記録 `seen` のうち、表示済みと盤面に言えるもの。会話の既読の位置は表示済みの一番大きい id なので(ADR 0552 決定2)、指摘は、同じ発言の前の id が全部出てからか、
  *  後の発言まで進んでから言う —— 扱いごとの並びは id の順でなく、先に言えば出ていない指摘まで既読になる。`messages` は発言ごとの未読の id。 */
@@ -96,3 +97,53 @@ export function displayedToReport(messages: ReadonlyArray<readonly number[]>, se
   const furthest = messages.reduce((last, ids, at) => (ids.some((id) => seen.has(id)) ? at : last), -1);
   return messages.flatMap((ids, at) => ids.filter((id) => seen.has(id) && (at < furthest || ids.every((other) => other > id || seen.has(other)))));
 }
+
+/** 文にする欄の種類。会話の文を作る model に、その欄が何かを伝える(ADR 0552 決定4)。 */
+export type ProseKind =
+  | "fact" | "decision" | "why" | "option" | "option_why" | "caution" | "finding" | "handled" | "where" | "repair_instruction" | "conclusion" | "checked" | "not_done"
+  | "line" | "broken_premise" | "memory_write" | "note";
+
+/** 記録の中の人間が読む欄の1つずつを `say` の答えに替えた記録。欄は読まれる順に渡る。文を作る側と出す側が同じこれを通るので、片方だけが知る欄は無い。メモは自分の id を
+ *  持つ別の記録なので渡さない。worker が書かない種類は、そのまま返す。 */
+export function withProse(entry: ConversationEntry, say: (field: string, kind: ProseKind, text: string) => string): ConversationEntry {
+  const has = <K extends string>(field: K, kind: ProseKind, text: string | undefined) => (text === undefined ? {} : ({ [field]: say(field, kind, text) } as Record<K, string>));
+  switch (entry.kind) {
+    case "fact":
+      return { ...entry, ...has("fact", "fact", entry.fact) };
+    case "decision":
+      return {
+        ...entry,
+        ...has("decision", "decision", entry.decision),
+        ...has("why", "why", entry.why),
+        ...(entry.rejected && { rejected: entry.rejected.map(({ option, why }, i) => ({ option: say(`rejected.${i}.option`, "option", option), why: say(`rejected.${i}.why`, "option_why", why) })) }),
+        ...has("caution", "caution", entry.caution),
+      };
+    case "finding":
+      return {
+        ...entry,
+        ...has("finding", "finding", entry.finding),
+        ...has("reason", "handled", entry.reason),
+        ...has("where", "where", entry.where),
+        ...has("repair_instruction", "repair_instruction", entry.repair_instruction),
+      };
+    case "completion":
+      if ("line" in entry) return { ...entry, ...has("line", "line", entry.line) };
+      return {
+        ...entry,
+        ...has("conclusion", "conclusion", entry.conclusion),
+        checked: entry.checked.map((checked, i) => ({ ...checked, check: say(`checked.${i}`, "checked", checked.check) })),
+        not_done: entry.not_done.map((item, i) => say(`not_done.${i}`, "not_done", item)),
+      };
+    case "line":
+      return { ...entry, ...has("line", "line", entry.line) };
+    case "premise_breach":
+      return { ...entry, ...has("line", "broken_premise", entry.line) };
+    case "memory_write":
+      return { ...entry, ...has("line", "memory_write", entry.line) };
+    default:
+      return entry;
+  }
+}
+
+/** 記録を、作った文で読む形。文の無い欄は元の記録のまま。メモは替えない。 */
+export const spoken = (entry: ConversationEntry, texts: ConversationTexts): ConversationEntry => withProse(entry, (field, _, text) => texts[entry.id]?.[field] ?? text);

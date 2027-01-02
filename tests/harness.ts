@@ -33,8 +33,9 @@ import { type CodexAppServerProbe, codexLoginAbsence } from "../src/codex-app-se
 import { CodexWorker, type CodexWorkerOptions } from "../src/codex-worker.js";
 import { AGENT_EMAIL_DOMAIN } from "../src/commit-references.js";
 import { gateWorkerCompletion } from "../src/completion-gate.js";
-import type { CompletionInput, TreeContextField } from "../src/completion-records.js";
+import type { CompletionInput } from "../src/completion-records.js";
 import { conversationRoots } from "../src/conversation-roots.js";
+import type { ConversationTextClient } from "../src/conversation-texts.js";
 import { readConversation } from "../src/conversations.js";
 import { type Db, openDb } from "../src/db.js";
 import type { Declarations } from "../src/declarations.js";
@@ -145,6 +146,7 @@ import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
   FakeAttributionClient,
   FakeBehaviorDraftClient,
+  FakeBoardSandboxes,
   FakeClock,
   FakeContainerRuntime,
   FakeGitHubClient,
@@ -268,6 +270,8 @@ export interface Tidepool {
   containers: FakeContainerRuntime;
   /** worker の区画の fake(ADR 0477 決定4)。worker の形の process の置き場はこの下に作られる。 */
   area: FakeWorkerArea;
+  /** 盤面の sandbox の口の偽物(ADR 0556)。 */
+  boardSandboxes: FakeBoardSandboxes;
   /** 区画の中の、この盤面の家の領域(ADR 0436 決定6)。 */
   areaPath: string;
   /** The default fake, or the explicitly supplied FakeGitHubClient. */
@@ -309,7 +313,7 @@ export interface BootOptions {
    *  ADR 0009). Absent → every task runs against the single `workspace`
    *  above. */
   resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
-  /** A workspace's entry in a recorded registry commit (ADR 0453 決定4). Absent → every task takes the default tree-context fields. */
+  /** A workspace's entry in a recorded registry commit (ADR 0453 決定4). Absent → every task takes the default items to answer. */
   workspaceEntryAt?: Parameters<typeof startServer>[0]["workspaceEntryAt"];
   /** Per-task-type absolute time limits (#9). */
   watchdog?: WatchdogConfig;
@@ -352,6 +356,8 @@ export interface BootOptions {
   /** The display-time translation seam (issue #47). Absent (the default) —
    *  same "unreachable" posture as no draftClient configured. */
   translationClient?: TranslationClient;
+  /** The seam that words a conversation's records (ADR 0552 決定4). Absent → conversations show the records. */
+  conversationTextClient?: ConversationTextClient;
   /** The allocation review's Board call seam (issue #547). Absent (the
    *  default) — integration reviews complete without an annotation. */
   allocationClient?: AllocationClient;
@@ -466,6 +472,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
   createBoardHome(dir);
   const clock = new FakeClock();
   const area = options.workerArea ?? new FakeWorkerArea(join(dir, "area"));
+  const boardSandboxes = new FakeBoardSandboxes();
   const worker = new ScriptedWorker(clock, options.workerId);
   const containers =
     options.containerRuntime instanceof FakeContainerRuntime ? options.containerRuntime : new FakeContainerRuntime();
@@ -502,6 +509,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     }),
     containerRuntime: options.containerRuntime ?? containers,
     workerArea: area,
+    boardSandbox: boardSandboxes.make,
     transcripts,
     workspace: options.workspace,
     resolveWorkspace: options.resolveWorkspace,
@@ -523,6 +531,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     draftClient: options.draftClient,
     boardCallers: options.boardCallers && (() => options.boardCallers!({ db, clock })),
     translationClient: options.translationClient,
+    conversationTextClient: options.conversationTextClient,
     allocationClient: options.allocationClient,
     attributionClient: options.attributionClient,
     behaviorDraftClient: options.behaviorDraftClient,
@@ -592,6 +601,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     clock,
     worker,
     containers,
+    boardSandboxes,
     area,
     areaPath: homeWorkerArea(area, home.identifier).path,
     github,
@@ -1308,23 +1318,21 @@ export const initWithMcpServers = (mcpServers: unknown[]) => {
 
 /** #386 のフィクスチャをそのまま持つ盤面。events は id ごと写す(投影の結合は
  *  盤面が発行した event id の完全一致なので、採番が変わると意味が変わる)。
- *  workspace / assignee は events には無いので tasks 行から解決される。渡した `treeContext` は task の行と完了を出した記録に置く。 */
-export function seedFixtureBoard(treeContext: TreeContextField[] | null = null): Db {
+ *  workspace / assignee は events には無いので tasks 行から解決される。 */
+export function seedFixtureBoard(): Db {
   const db = openDb(":memory:");
   const insertTask = db.prepare(
     `INSERT INTO tasks (id, type, status, assignee, workspace, title, purpose, completion_criteria,
-       risk_flag, review_flag, sort_key, created_at, tree_context)
-     VALUES (?, 'work', 'done', ?, ?, 'fixture', 'fixture', 'fixture', 0, 0, 1, '2026-08-20T05:50:48.374Z', ?)`,
+       risk_flag, review_flag, sort_key, created_at)
+     VALUES (?, 'work', 'done', ?, ?, 'fixture', 'fixture', 'fixture', 0, 0, 1, '2026-08-20T05:50:48.374Z')`,
   );
-  insertTask.run(FIXTURE_TASK, "tako", "sandbox", treeContext && JSON.stringify(treeContext));
-  insertTask.run(FIXTURE_OTHER_TASK, "tidepool", "sandbox", null);
+  insertTask.run(FIXTURE_TASK, "tako", "sandbox");
+  insertTask.run(FIXTURE_OTHER_TASK, "tidepool", "sandbox");
   const insertEvent = db.prepare(
     "INSERT INTO events (id, task_id, actor_id, origin, kind, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
   );
   for (const e of JSON.parse(sessionFixture("events.json")) as EventRow[]) {
-    // 渡した木の文脈は task の行と、その session が完了を出した記録の両方に置く(ADR 0466 決定1: session の読み手は記録から読む)
-    const payload = treeContext && e.payload.kind === "completion_reported" ? { ...e.payload, tree_context: treeContext } : e.payload;
-    insertEvent.run(e.id, e.task_id, e.actor_id, e.origin, e.kind, JSON.stringify(payload), e.created_at);
+    insertEvent.run(e.id, e.task_id, e.actor_id, e.origin, e.kind, JSON.stringify(e.payload), e.created_at);
   }
   return db;
 }
@@ -2035,7 +2043,7 @@ export async function completedInterviewRoot(db: Db, name: string, at: Date) {
   openTestInterviewRoom(db, registered);
   commitWork(recordedInterviewRoom(db, registered.id)!.path, "README.md", "workspace\n");
   const picked = await pickUpInterviewRoot(db, registered, workspace);
-  const root = finishTask(db, registered, { completion_report: WORK_COMPLETION.completion.conclusion, tree_context: null }, "worker", at, "worker");
+  const root = finishTask(db, registered, { completion_report: "done" }, "worker", at, "worker");
   return { workspace, root, ...picked };
 }
 
@@ -2330,7 +2338,7 @@ const answeringGiven = (items: readonly ItemToAnswer[]) => {
   return answers.length > 0 ? { findings: [{ finding: "what was given to repair", handling: "fixed" as const, reason: "they are repaired", answers }] } : {};
 };
 
-/** work は木の文脈も書く(ADR 0453 決定2)。修理は、渡された指摘と異議にも答える。 */
+/** work は作業記録を書く(ADR 0551 決定1)。修理は、渡された指摘と異議にも答える。 */
 export async function completeViaMcp(t: Tidepool, taskId: string, work = true): Promise<any> {
   return callAsTask(t, taskId, "complete_task", work ? { ...WORK_COMPLETION, ...answeringGiven(givenItems(t.db, getTask(t.db, taskId)!)) } : REPORT_ONLY_COMPLETION);
 }
@@ -2654,9 +2662,6 @@ export const workCompletion = (conclusion: string, check: string) => ({
 export const WORK_COMPLETION = workCompletion(REPORT_ONLY_COMPLETION.completion_report, "checked against the completion criteria");
 /** `completion` を history が運ぶ完了の行の欄(`id` は別に言う)。 */
 export const completionRow = ({ completion: { conclusion, ...rest } }: Pick<ReturnType<typeof workCompletion>, "completion">) => ({ completion: conclusion, ...rest });
-/** BRIDGE(#5682): `workCompletion` から盤面が描く木の文脈と、その描画。 */
-export const bridgedTreeContext = (check: string): TreeContextField[] => [{ name: "checked", title: "Checked", text: `- ${check} (confidence: high)` }];
-export const bridgedTreeContextRendered = (check: string) => `## Checked\n\n- ${check} (confidence: high)`;
 /** 担当に合わせた、言うことの無い work の完了。 */
 const completionFor = (db: Db, task: Task): CompletionInput =>
   task.assignee === HUMAN_ACTOR_ID ? HUMAN_WORK_COMPLETION : task.type === "review" && writesTaskLog(db, task) ? reviewCompletion(db, task) : WORK_COMPLETION;
@@ -2684,30 +2689,9 @@ export function completeAtGate(db: Db, task: Task, tip: string, now: Date, actor
 /** setup のみ: 旧版の盤面が書いた完了 —— 完了の記録が記録の tip を持たない(ADR 0478 決定6)。今の完了の出口はタスクブランチを持つ work を
  *  記録の tip 無しには完了させない(決定5)ので、task の行と完了の記録を直に書く。 */
 export function completeAsEarlierVersion(db: Db, task: Task, now: Date): Task {
-  db.prepare("UPDATE tasks SET status = 'done', completion_report = ? WHERE id = ?").run(WORK_COMPLETION.completion.conclusion, task.id);
+  db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(task.id);
   appendEvent(db, { taskId: task.id, actorId: "worker", origin: "worker", payload: { kind: "task_completed" }, at: now });
   return getTask(db, task.id)!;
-}
-
-/** WORK_COMPLETION の木の文脈を、既定でない欄名で保存し直したもの —— 読み手が保存した欄名を描くかを測る(ADR 0453 決定4)。 */
-export const STORED_TREE_CONTEXT: TreeContextField[] = [{ name: "verification", title: "Checked by hand", text: "checked against the completion criteria" }];
-/** STORED_TREE_CONTEXT の描画(期待値は描画器を通さない逐語)。 */
-export const STORED_TREE_CONTEXT_RENDERED = "## Checked by hand\n\nchecked against the completion criteria";
-
-/** setup: 完了した task の木の文脈を `treeContext` で保存し直し(既定の STORED_TREE_CONTEXT は欄名が既定の宣言と違う)、`completion_reported` の木の文脈も
- *  合わせる —— 読み手が宣言でなく保存した欄名を読むかを測る(ADR 0453 決定4)。events は append-only なので trigger を外して書き、戻す。 */
-export function rewriteTreeContext(db: Db, taskId: string, treeContext: TreeContextField[] | null = STORED_TREE_CONTEXT): void {
-  db.prepare("UPDATE tasks SET tree_context = ? WHERE id = ?").run(treeContext && JSON.stringify(treeContext), taskId);
-  const { sql } = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'events_no_update'").get() as { sql: string };
-  db.exec("DROP TRIGGER events_no_update");
-  try {
-    db.prepare(
-      `UPDATE events SET payload = json_set(payload, '$.tree_context', json(?))
-        WHERE task_id = ? AND kind = 'completion_reported'`,
-    ).run(JSON.stringify(treeContext), taskId);
-  } finally {
-    db.exec(sql);
-  }
 }
 
 /** 盤面の完了時レビューをすべて決着させる —— 着地の門を、fixture の子だけが閉じる形にする。 */

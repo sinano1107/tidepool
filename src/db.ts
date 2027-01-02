@@ -195,7 +195,6 @@ function initializeDb(db: Db): void {
       premise_breach_decision INTEGER,
       sort_key            REAL NOT NULL,
       completion_report   TEXT,
-      tree_context        TEXT,
       -- ADR 0466 決定9: 報告の後に盤面が戻した指示の file({ commit, paths } の JSON)—— task が完了した側で instruction_reverted から写す。無ければ null。
       instruction_files_reverted_by_board TEXT,
       -- ADR 0453 決定6: the landing root's declared PR body (#4151 writes it); null when none was written.
@@ -602,6 +601,22 @@ function initializeDb(db: Db): void {
       language TEXT NOT NULL DEFAULT 'Japanese'
     );
 
+    -- what the texts of a conversation are made with (ADR 0552 決定5): JSON null is "do not make them". No row means never configured —
+    -- conversation-text-setting.ts falls back to the seed.
+    CREATE TABLE IF NOT EXISTS conversation_text_setting (
+      id      INTEGER PRIMARY KEY CHECK (id = 1),
+      setting TEXT NOT NULL
+    );
+
+    -- the text a human reads in place of one prose field of a worker's record (ADR 0552 決定4): keyed by the record, because the same words read
+    -- differently after different ones. Written once, all of a session's in one transaction, and never changed.
+    CREATE TABLE IF NOT EXISTS conversation_texts (
+      event_id INTEGER NOT NULL REFERENCES events(id),
+      field    TEXT NOT NULL,
+      text     TEXT NOT NULL,
+      PRIMARY KEY (event_id, field)
+    );
+
     -- display-time translation cache (issue #47 / ADR 0015): keyed by a hash
     -- of the source fragment (not an event id) so every translation target —
     -- question purpose/item, memory entry, the wording a human types — shares one
@@ -623,7 +638,7 @@ function initializeDb(db: Db): void {
     -- concrete id that answered; a null effort is "none", a null cost is
     -- "not measurable" (Codex on ChatGPT auth returns none), never 0.
     CREATE TABLE IF NOT EXISTS board_calls (
-      use                   TEXT NOT NULL CHECK (use IN ('translation', 'task_draft', 'child_draft', 'completion_draft',
+      use                   TEXT NOT NULL CHECK (use IN ('translation', 'conversation_text', 'task_draft', 'child_draft', 'completion_draft',
                               'issue_inspection', 'allocation_review', 'attribution', 'behavior_draft',
                               'cli_auth_probe', 'model_probe', 'nested_discovery_probe')),
       provider              TEXT NOT NULL CHECK (provider IN ('anthropic', 'openai', 'moonshot')),
@@ -690,6 +705,20 @@ function initializeDb(db: Db): void {
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS proxied_mcp_calls_task ON proxied_mcp_calls (task_id);
+    -- 盤面の sandbox の verb の1呼び出し1行(ADR 0556、spec #5841「記録」)。session_id と detail は github_verb_calls と同じ。created_at は
+    -- 呼ばれた時刻で、duration_ms はそこから答えが決まるまで。
+    CREATE TABLE IF NOT EXISTS board_sandbox_calls (
+      id          INTEGER PRIMARY KEY,
+      task_id     TEXT NOT NULL REFERENCES tasks(id),
+      session_id  INTEGER NOT NULL REFERENCES events(id),
+      verb        TEXT NOT NULL,
+      arguments   TEXT NOT NULL,
+      outcome     TEXT NOT NULL CHECK (outcome IN ('ok', 'refused', 'failed')),
+      detail      TEXT CHECK ((outcome = 'ok') = (detail IS NULL)),
+      duration_ms INTEGER NOT NULL,
+      created_at  TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS board_sandbox_calls_task ON board_sandbox_calls (task_id);
     CREATE TABLE IF NOT EXISTS github_comment_edits (
       call_id INTEGER PRIMARY KEY REFERENCES github_verb_calls(id),
       edited_at TEXT NOT NULL,
@@ -752,10 +781,6 @@ function initializeDb(db: Db): void {
       -- transcript を書いた CLI の版(Claude は init 行、Codex は worker_spawned.cli_version)。未知行の増減が投影器の変更か
       -- CLI の変更かを分ける唯一の手がかり(ADR 0083 追記 2 決定7)。
       cli_version             TEXT,
-      -- 完了の outcome。null = この session では完了していない(木の文脈の
-      -- 有無と完了報告の有無は別なので、完了したかどうかは木の文脈の有無の列で見る)。
-      completed_tree_context_present INTEGER,
-      completed_completion_report    TEXT,
       exit_code               INTEGER,
       signal                  TEXT,
       -- session 単位の消費の正本への参照。トークンは写さない(ADR 0083 追記 2)。

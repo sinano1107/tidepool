@@ -59,7 +59,7 @@ test("会話を選ぶと、異議を打てる記録はどの種類も「This ent
   const spawned = says(WORKER_SPAWNED);
   says({ kind: "fact_recorded", name: "f1", fact: "the ink is dry" });
   const finding = says({ kind: "finding_recorded", finding: "the datum is wrong", handling: "left", reason: "not ours" });
-  const completion = says({ kind: "completion_reported", completion_report: null, tree_context: null, completion: { conclusion: "charted", checked: [], not_done: [] } });
+  const completion = says({ kind: "completion_reported", completion: { conclusion: "charted", checked: [], not_done: [] } });
 
   await openExemplarForm(page, t.baseUrl);
   await openCaseConversation(page, "chart the shoals");

@@ -8,6 +8,7 @@ import { allotmentOf } from "./allotments.js";
 import { createApiRouter } from "./api.js";
 import { createHumanSurfaceAuth, type HumanCredential } from "./auth.js";
 import { type BoardCall, createBoardCalls } from "./board-call.js";
+import { BoardSandboxes, type MakeBoardSandbox } from "./board-sandbox.js";
 import type { BoardState, BoardStatePath } from "./board-state.js";
 import type { NestedDiscoveryProbeResult } from "./claude-nested-discovery-probe.js";
 import {
@@ -26,6 +27,7 @@ import {
   HUMAN_SURFACE_PROBE_PATH,
   quarantineContainment,
 } from "./containment.js";
+import { type ConversationTextClient, createConversationTexts } from "./conversation-texts.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
@@ -325,6 +327,8 @@ export interface ServerOptions {
   /** The display-time translation seam (issue #47 / ADR 0015). Absent →
    *  POST /api/translate reports the LLM as unreachable. */
   translationClient?: TranslationClient;
+  /** The seam that words a session's records for a conversation (ADR 0552 決定4). Absent → conversations show the records as written. */
+  conversationTextClient?: ConversationTextClient;
   /** The allocation review's Board call seam (ADR 0111 決定4 / ADR 0172): only
    *  the poll's sweep fires it. Absent → no allocation annotation is written. */
   allocationClient?: AllocationClient;
@@ -360,6 +364,8 @@ export interface ServerOptions {
   /** worker の区画(ADR 0477 決定4)。`containerRuntime` と同じく**省略できない** —— 既定を持つと、配線を忘れた盤面が worker の置き場を
    *  盤面の置き場と同じ filesystem に作る。 */
   workerArea: WorkerArea;
+  /** 盤面の sandbox を作る口(ADR 0556)。`containerRuntime` と同じく**省略できない** —— テストの盤面が黙って本物を動かさない。 */
+  boardSandbox: MakeBoardSandbox;
   /** transcript の器(ADR 0149 決定5)。`containerRuntime` と同じく**省略できない** ——
    *  既定を持つと、失敗の一撃が配線されない器で黙って走る。 */
   transcripts: TranscriptStore;
@@ -373,6 +379,7 @@ export type BoardCallers = Pick<
   ServerOptions,
   | "draftClient"
   | "translationClient"
+  | "conversationTextClient"
   | "allocationClient"
   | "attributionClient"
   | "behaviorDraftClient"
@@ -544,6 +551,8 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   app.use(auth.require);
   // credential の**後**に置く: 無認証リクエストは 415 ではなく 401 で落ちる
   app.use(auth.requireJsonContentType);
+  const conversationTexts = options.conversationTextClient &&
+    createConversationTexts({ db, clock: options.clock, workspace: options.workspace, resolveWorkspace: options.resolveWorkspace, client: options.conversationTextClient });
   // exit の観測・分類は時限の設定によらず watchdog が受ける(ADR 0309)。
   let watchdog: Watchdog | undefined;
   const sessionTeardown: TeardownDeps = {
@@ -574,7 +583,12 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     onRecordContainerFailed,
     onPickupStopped: (taskId, sessionId, payload) => onPickupStopped(taskId, sessionId, payload),
     // ADR 0145: watchdog は worker の後に組まれるので、遅延で引く。exit は pickup の後でしか来ず pickup は組み上がった後に始まる —— 無ければ束の書く step を黙って落とさず投げる
-    onWorkerExited: (taskId, exit, facts) => watchdog!.onWorkerExited(taskId, exit, facts),
+    onWorkerExited: (taskId, exit, facts) =>
+      watchdog!.onWorkerExited(taskId, exit, {
+        ...facts,
+        // ADR 0552 決定4: session の記録が exit まで書き終わってから始め、待たない
+        writes: [...facts.writes, () => conversationTexts?.sessionEnded(facts.workerSpawnedEventId, taskId)],
+      }),
     onSessionCloseStep: (taskId, spawnId, step) => runTeardownSteps(sessionTeardown, taskId, ...sessionCloseSteps(spawnId, [step])),
     transcripts: options.transcripts,
   });
@@ -969,6 +983,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       hostSkills: options.hostSkills && (() => options.hostSkills!(boardCalls.call)),
       githubTokenFile: options.githubTokenFile,
       translationClient: options.translationClient,
+      conversationTexts,
       handOver,
     }),
   );
@@ -984,6 +999,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     // ADR 0109 決定1: 最終 verb の後の解放は、この supervisor の回収済み観測の
     // 後ろでしか走らない
     containers,
+    boardSandboxes: new BoardSandboxes(options.boardSandbox, containers, options.clock),
     subagentLedgers: options.subagentLedgers,
     // ADR 0099 決定3: 梯子の底へ落ちた session の解放の門は確認 question ただ1つ ——
     // 遅れて届いた回収済み観測が跨がないよう、watchdog の保留を後始末が読む

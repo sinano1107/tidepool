@@ -1,5 +1,7 @@
 # worker の床は、どの Harness でも path を持つ unix socket を開けない
 
+**Status 追記: この決定は worker の床についてのもので、盤面が自分で作る sandbox には掛からない。盤面の sandbox は unix socket を許す代わりに、worker の task temp を見せない([ADR 0556](0556-the-board-has-its-own-sandbox-for-what-a-session-keeps-running-and-gives-workers-a-browser-in-it-through-its-own-verbs.md) 決定2、2027-01-02、issue #4860)。**
+
 2026-12-21 の grilling(issue #4910)で決定。worker の sandbox の中で、名前付きの unix socket を listen するツールが `EPERM` で落ちる。tidepool ではテストが `npm run` で起こす tsx の CLI が IPC の pipe を listen して落ち、CI では通るテストが21件落ちた。
 床は unix socket について何も決めていなかった。Claude は CLI の既定(Linux の seccomp)のまま塞がり、Codex は task temp を開ける行を書いていたが、worker の spawn の形(network proxy あり)では効いていなかった。TCP の loopback の listen は「worker が自分で立てるサーバーは正当な作業」として開けている([ADR 0033](0033-worker-containment-via-harness-sandbox.md) の #146 追記)。
 測定は issue #4910 にある。

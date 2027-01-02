@@ -239,7 +239,7 @@ import { RegistryUnreadableError } from "./registry-unreadable-error.js";
 import { removeTree } from "./remove-tree.js";
 import { repairRepoAccess, repositoryLabel, sameRepository } from "./repo-access.js";
 import { hasResolverConflictMarkers, pathsNeedingReview } from "./resolution-review.js";
-import { humanOnlyPathChanges, isHumanOnlyPath, PROJECT_SETTINGS_PATHS, recordedSettingsDisposition, SANDBOX_STUB_PATHS } from "./sandbox.js";
+import { EXPECT_FILES_OUTSIDE_OF_PATTERNS, humanOnlyPathChanges, isHumanOnlyPath, PROJECT_SETTINGS_PATHS, recordedSettingsDisposition, SANDBOX_STUB_DIRS, SANDBOX_STUB_PATHS } from "./sandbox.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
 import { assertCheckoutInjectionSkills, checkoutSkillInjection, deliveredSkillNames, MissingInjectionSkillsError, ownSkillKeyViolations, ownSkillNameOverlaps, permittedSkillKeyViolations, SKILL_NAME_PLACES, type SkillColumns, SkillNameOverlapError } from "./skill-injection.js";
 import { isSettled, unsettledSql } from "./task-status.js";
@@ -3427,7 +3427,7 @@ export function orHumanWorkRefusal<T>(named: WorkspaceConfig, step: () => T): T 
 }
 
 /** ADR 0374 決定5〜7 / spec #3273 group C: 完了を伴わない取り込み(`take_in_work`)の、準備の後の同期区間 —— 作業台の tip を `task/<H>` へ
- *  取り込み、作業台を残してその branch を包む commit へ進め(`advanceKeptWorkbench`)、text C6 を返す。完了報告も `done` も merge back も
+ *  取り込み、作業台を残してその branch を包む commit へ進め(`advanceKeptWorkbench`)、text C6 を返す。作業記録の完了も `done` も merge back も
  *  無く、子孫の後始末が済んでいなくても拒まない。拒否(text C8・C2e・C2a・C2d、作りかけは ADR 0382 決定6 で C2e)は task に何も書かない。 */
 export function takeInHumanWork(db: Db, named: WorkspaceConfig, task: Task, base: string, caller: Answerer, now: Date): string {
   const target = taskBranch(task.id);
@@ -5759,6 +5759,20 @@ function knownPresence(workspace: WorkspaceConfig, sha: string): boolean {
 /** 1つの workspace の基準に束ねた1本の口(`writeBoardRefs` の1本の形)。 */
 export function boardRefWriter(db: Db, workspace: WorkspaceConfig, cause: RefWriteCause): RefWriter {
   return (ref, newValue, write) => writeBoardRefs(db, workspace, [[ref, newValue]], write, cause);
+}
+
+/** ADR 0556 決定2: 盤面の sandbox を使える session の checkout に、sandbox が stub を置く path の空のファイルか dir を、worker が起きる前に置く。worker の
+ *  コマンドの sandbox と盤面の sandbox が重なると、stub を作った側が先に終わって消した時に、残った側の書き込みの拒否が外れる(#5842 の実測)。元から
+ *  在るファイルはどちらも消さない。git には見えず(`openTaskCheckout` の exclude)、解放は残骸として扱う(`taskCheckoutRemnants`)。 */
+export function placeSandboxStubs(checkout: string): void {
+  for (const path of SANDBOX_STUB_PATHS) {
+    // "obstructed": `.claude` が dir でない。symlink の先へ書かない
+    if (checkoutPathStat(checkout, path) !== undefined) continue;
+    mkdirSync(SANDBOX_STUB_DIRS.has(path) ? join(checkout, path) : dirname(join(checkout, path)), { recursive: true });
+    if (!SANDBOX_STUB_DIRS.has(path)) writeFileSync(join(checkout, path), "", { flag: "wx" });
+  }
+  // 隠した settings(ADR 0360 決定2)の場所にも置く。worker の env は同じ設定を運ぶが、CLI が session の始めに撃つ git は env の設定を読まず、変更と報告する
+  git(checkout, "config", EXPECT_FILES_OUTSIDE_OF_PATTERNS.key, EXPECT_FILES_OUTSIDE_OF_PATTERNS.value);
 }
 
 /** ADR 0069 の3条件 —— **既知パス・untracked・0 バイト**をすべて満たすファイルだけが

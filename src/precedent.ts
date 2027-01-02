@@ -195,7 +195,6 @@ export interface Episode {
   cliVersion: string | null;
   /** session 単位の outcome のうち、exit の時点で確定しているもの。あとから
    *  届く事実(PR merge、異議、表示済み)は投影に焼かず読み出し時に結ぶ。 */
-  completed: { completionReport: string | null; treeContextPresent: boolean } | null;
   exitCode: number | null;
   signal: string | null;
   /** session 単位の消費の正本への参照(`worker_exited.usage`)。行動行にも
@@ -551,7 +550,7 @@ export function projectEpisode(input: ProjectEpisodeInput): Episode {
       : readClaudeLines(input.transcriptLines);
 
   // anchor が spawn 自身なら sessionOf はその session を返す(窓の外になりえない)
-  const { exited, inSession, completed } = sessionOf(input.events, spawned)!;
+  const { exited, inSession } = sessionOf(input.events, spawned)!;
   const exitPayload = exited?.payload.kind === "worker_exited" ? exited.payload : null;
   const notes = boundMarkers("note", input.events, inSession, notedAt, lines.cut);
   markers.push(
@@ -575,7 +574,6 @@ export function projectEpisode(input: ProjectEpisodeInput): Episode {
     definitionVersion: spawned.payload.definition_version,
     extractorVersion: input.extractorVersion,
     cliVersion,
-    completed: completed ? { completionReport: completed.payload.completion_report, treeContextPresent: completed.payload.tree_context !== null } : null,
     exitCode: exitPayload?.exit_code ?? null,
     signal: exitPayload?.signal ?? null,
     workerExitedEventId: exited?.id ?? null,
@@ -670,7 +668,7 @@ const WRITE_TOOL = new RegExp(
 
 /** 投影器の版(ADR 0083 追記 2 決定7)。読み方を変えたらここを上げる — 派生表は
  *  記録から何度でも作り直せるので、古い版の Episode を消す必要はない。 */
-export const EXTRACTOR_VERSION = "12";
+export const EXTRACTOR_VERSION = "13";
 
 /** 投影待ちの session(issue #2570): transcript を開いた時点から、その投影が決着する(行を書いた・書かなかった・throw した)まで立つ印。
  *  停止の帰責の門はこの間開かない。開いた書き込みストリームはこのプロセスにしか無いので in-memory —— 再起動で消えてよい。
@@ -743,9 +741,9 @@ export function projectAndPersist(
     const { changes, lastInsertRowid } = db
       .prepare(
         `INSERT INTO episodes (worker_spawned_event_id, extractor_version, task_id, workspace, agent,
-           registry_commit, definition_version, cli_version, completed_tree_context_present, completed_completion_report,
+           registry_commit, definition_version, cli_version,
            exit_code, signal, worker_exited_event_id, lines, unrecognized_format, skills_seen)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (worker_spawned_event_id, extractor_version) DO NOTHING`,
       )
       .run(
@@ -757,8 +755,6 @@ export function projectAndPersist(
         episode.registryCommit,
         episode.definitionVersion,
         episode.cliVersion,
-        episode.completed ? Number(episode.completed.treeContextPresent) : null,
-        episode.completed?.completionReport ?? null,
         episode.exitCode,
         episode.signal,
         episode.workerExitedEventId,
@@ -940,11 +936,9 @@ export function entriesSeenBefore(
 /** 読み出し時に結ぶ outcome を持つマーカー。表示済み・異議は投影のあとに届く
  *  ので派生表には焼かない(ADR 0083 決定7: 正の信号は「表示済み・異議なし」から
  *  機械導出する — 分母は Displayed)。 */
-type DecisionOutcome = Pick<StoredMarker, "line" | "displayed" | "objections" | "cause" | "wrong_memory_entries">;
+type DecisionOutcome = Pick<StoredMarker, "displayed" | "objections" | "cause" | "wrong_memory_entries">;
 
 export interface StoredMarker extends EpisodeMarker {
-  /** decision の文言。transcript と events が正本なので、読み出し時に引く。 */
-  line: string | null;
   displayed: boolean;
   objections: string[];
   cause: Cause | null;
@@ -1019,10 +1013,6 @@ export function listEpisodes(
     definitionVersion: row.definition_version,
     extractorVersion: row.extractor_version,
     cliVersion: row.cli_version,
-    completed:
-      row.completed_tree_context_present === null
-        ? null
-        : { completionReport: row.completed_completion_report, treeContextPresent: row.completed_tree_context_present === 1 },
     exitCode: row.exit_code,
     signal: row.signal,
     workerExitedEventId: row.worker_exited_event_id,
@@ -1146,7 +1136,7 @@ export function displayedEntries(db: Db, ids: readonly number[]): Set<number> {
 
 /** decision 以外のマーカーの outcome。`decisionOutcomes` が decision の初期値にも使い、events の行で上書きする。
  *  `objections` は積まれるので、共有せず毎回新しく作る。 */
-const noOutcome = (): DecisionOutcome => ({ line: null, displayed: false, objections: [], cause: null, wrong_memory_entries: null });
+const noOutcome = (): DecisionOutcome => ({ displayed: false, objections: [], cause: null, wrong_memory_entries: null });
 
 /** decision マーカーの outcome — 表示済み(異議の分母)と異議の本文。会話の読みと
  *  同じ形で `entry_id` で引く: エントリを指す id であって task_id ではないので、
@@ -1155,14 +1145,7 @@ function decisionOutcomes(db: Db, markerRows: MarkerRow[]): Map<number, Decision
   const ids = [...new Set(markerRows.map((m) => m.event_id).filter((id) => id !== null))];
   const out = new Map<number, DecisionOutcome>();
   if (ids.length === 0) return out;
-  const placeholders = ids.map(() => "?").join(", ");
   for (const id of ids) out.set(id, noOutcome());
-  for (const row of db
-    .prepare(`SELECT id, json_extract(payload, '$.line') AS line FROM events WHERE id IN (${placeholders})`)
-    .all(...ids) as Array<{ id: number; line: string | null }>) {
-    const entry = out.get(row.id);
-    if (entry) entry.line = row.line;
-  }
   for (const o of entryObjections(db, ids)) out.get(o.entry_id)!.objections.push(o.comment);
   for (const id of displayedEntries(db, ids)) out.get(id)!.displayed = true;
   // cause は entry の今の判定 —— 最後の異議群の判定(ADR 0170 決定2)
@@ -1180,8 +1163,6 @@ interface EpisodeRow {
   registry_commit: string | null;
   definition_version: string | null;
   cli_version: string | null;
-  completed_tree_context_present: number | null;
-  completed_completion_report: string | null;
   exit_code: number | null;
   signal: string | null;
   worker_exited_event_id: number | null;

@@ -2165,6 +2165,20 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(boardText(f.process.calls[0]!.args)).not.toContain("gh_*");
   });
 
+  // ADR 0556 決定6: 盤面の sandbox の verb も、MCP の面と同じ材料で宣言する
+  it("盤面の sandbox を許す agent の work task でも、spawn が Codex に宣言する enabled_tools と盤面の server が出す verb が集合として一致する(ADR 0125 決定2)", async () => {
+    const f = await fixture(undefined, undefined, undefined, { registryFiles: { "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: []\nboard_sandbox: true\n---\nYou are the Codex worker." } });
+    await f.start(task(f.db));
+    t = await bootTidepool({ agentAdmin: { list: () => [{ name: "codex-agent", boardSandbox: true } as AgentView] }, workerId: "codex-agent" });
+    const client = await mcpClient(t.mcpBaseUrl, task(t.db).id);
+    try {
+      expect(enabledTools(f.process.calls[0]!.args)).toEqual(expect.arrayContaining(["program_start", "program_output", "program_stop"]));
+      expect(enabledTools(f.process.calls[0]!.args).sort()).toEqual((await client.listTools()).tools.map((tool) => tool.name).sort());
+    } finally {
+      await client.close();
+    }
+  });
+
   it("GitHub の verb が面に出る agent の盤面の文は、gh_* を名指す(ADR 0455 決定7 / issue #4255)", async () => {
     const f = await fixture(undefined, undefined, undefined, { registryFiles: GITHUB_AGENT, repo: GITHUB_REPO, githubIdentity: true });
     await f.start(task(f.db));

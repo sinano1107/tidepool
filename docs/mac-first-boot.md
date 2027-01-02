@@ -131,6 +131,10 @@ refuses to start on any other version; to change it, follow
 commands run on, at the version `~/tidepool/toolchain-node-version` names. To change that version,
 follow [toolchain-node-version-bump.md](toolchain-node-version-bump.md).
 
+It also installs ripgrep, bubblewrap and socat when one is missing: the board needs them to run a
+program that an agent starts and keeps running. An update runs the script that was there before it,
+so the update that first brings this step in does not run it; run the line once more.
+
 Every authority profile now needs an `outward_ceiling`: how far outside the board its agents may
 act. The board cannot read a registry with a profile that lacks one, so add it before you start
 the board again. This line gives every profile without one the narrowest value, `read`, and

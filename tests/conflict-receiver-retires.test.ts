@@ -392,7 +392,7 @@ it("指示の file を変えて完了が止まった解き手への `approve` �
   const tip = placeUngatedTip(db, place, resolver.id);
   const base = git(workspace.path, "merge-base", exactProtectedBranchRef(workspace), tip);
   const judged = judgeOwnInstructionChanges(db, workspace, resolver, "worker", judgedTip(workspace, base, tip), () => new Set());
-  const question = raiseInstructionStop(db, getTask(db, resolver.id)!, workspace, judged, "completion_gate", { completion_report: "done", tree_context: null }, clock.now());
+  const question = raiseInstructionStop(db, getTask(db, resolver.id)!, workspace, judged, "completion_gate", {}, clock.now());
   vi.spyOn(console, "error").mockImplementation(() => {});
   garbage(workspace, `refs/heads/task/${repair.id}`);
 

@@ -48,7 +48,7 @@ const work = (db: Db, title: string, more: Partial<RegisterTaskInput> = {}): Tas
   registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c", ...more }, AT, ...HUMAN_WEBUI);
 const says = (db: Db, task: { id: string }, payload: TaskScopedPayload, actorId = "deckhand", origin: EventOrigin = "worker") =>
   appendEvent(db, { taskId: task.id, actorId, origin, at: AT, payload });
-const decision = (what: string, more: { caution?: string } = {}) => ({ kind: "decision_logged" as const, line: what, decision: { decision: what, why: "because", ...more } });
+const decision = (what: string, more: { caution?: string } = {}) => ({ kind: "decision_logged" as const, decision: { decision: what, why: "because", ...more } });
 const entriesOf = (db: Db, task: { id: string }) => readConversation({ db }, task.id)!.entries;
 
 it("1つの会話に、根とその下の task の作業記録が、書かれた順に1件ずつ入る。別の根の記録は入らず、中のどの task からも同じ会話が開く", () => {
@@ -123,7 +123,7 @@ it("木の下の質問と、親を持たずに task を名指す質問が、そ�
   expect(readConversation({ db }, openQuarantineQuestion(db, "ghVersion", null)!.id)).toBeUndefined();
 });
 
-it("盤面の告知・続行の判断・人間が分解した理由・前提の破綻・記憶の書き込み・移っていない種類の行と完了が、1行ずつ、異議の注釈と一緒に入る", () => {
+it("盤面の告知・続行の判断・人間が分解した理由・前提の破綻・記憶の書き込み・作業記録を書かない種類の task の行と完了が、1行ずつ、異議の注釈と一緒に入る", () => {
   const db = openDb(":memory:");
   const root = work(db, "chart the shoals");
   humanDecomposeTaskViaWebui(db, root, { reason: "two channels", children: [{ title: "north", purpose: "p", completion_criteria: "c" }] }, AT);
@@ -132,7 +132,7 @@ it("盤面の告知・続行の判断・人間が分解した理由・前提の�
   const kept = says(db, root, { kind: "decision_logged", line: "carry on with the split" });
   const breach = says(db, child, { kind: "premise_breached", line: "there is one channel", based_on_decision: 1 });
   const written = says(db, child, { kind: "memory_written", line: "wrote knowledge", created: [40], invalidated: [12] });
-  const reported = says(db, child, { kind: "completion_reported", completion_report: "root cause found", tree_context: null });
+  const reported = says(db, child, { kind: "completion_reported", completion_report: "root cause found" });
   attributedObjection(db, root.id, kept, AT, "split it again");
 
   expect(entriesOf(db, root)).toEqual([
@@ -287,7 +287,7 @@ it("完了に、門を通ったかと、許可リストの拒否と、その完�
   commits("release", "Survey the channel");
   markPickedUp(db, root.id, AT);
   commits("completion_gate", "Draw the chart", "Name the buoys");
-  says(db, root, { kind: "completion_reported", completion_report: null, tree_context: null, completion: { conclusion: "first try", checked: [], not_done: ["the north side"] } });
+  says(db, root, { kind: "completion_reported", completion: { conclusion: "first try", checked: [], not_done: ["the north side"] } });
   markPickedUp(db, root.id, AT);
   says(db, root, { kind: "worker_exited", ...QUIET_EXIT, model_swaps: [], refusals: [], usage: null, output_closed: true, worker_spawned_event_id: 0, allowlist_refusals: refusals }, "deckhand", "board");
   commits("merge_back", "Someone else's chart");

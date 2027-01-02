@@ -9,7 +9,7 @@ import { expect, test } from "./fixtures.js";
 const PHONE = { width: 390, height: 844 };
 const says = (t: Tidepool, taskId: string, payload: TaskScopedPayload) => appendEvent(t.db, { taskId, actorId: "deckhand", origin: "worker", at: t.clock.now(), payload });
 const decides = (t: Tidepool, taskId: string, what: string, more: { caution?: string } = {}) =>
-  says(t, taskId, { kind: "decision_logged", line: what, decision: { decision: what, why: "because", ...more } });
+  says(t, taskId, { kind: "decision_logged", decision: { decision: what, why: "because", ...more } });
 const unread = async (t: Tidepool) =>
   (await api(t.baseUrl, "GET", "/api/conversations")).json.conversations.filter((c: any) => c.unread.entries > 0).map((c: any) => c.title);
 

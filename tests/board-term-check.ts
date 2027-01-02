@@ -208,7 +208,6 @@ export const TERM_EXCEPTIONS: Readonly<Record<string, string>> = {
   Status: "(d) 平叙の英語「状態」: task の status の値を返す欄名",
   Teardown: "(d) 平叙の英語「片付け」: list_queue の欄名(teardown)の説明",
   Episode: "(d) 平叙の英語「出来事」: record_behavior の欄が event id で何を引くかを言う",
-  "Tree context": "(d) complete_task の欄名(tree_context)で、欄の説明が中身を言う",
   Harness: "(d) 平叙の英語: worker を走らせる CLI(doctrine の拒否の出所)",
   Role: "(d) 平叙の英語「役」: 欄の record の「board's reviewer role」で、誰に割り当てたかの事実として言う",
   "Issue-backed task": "(d) 平叙の英語: GitHub issue に連動した task として、登録の門の prompt が自分で言う",

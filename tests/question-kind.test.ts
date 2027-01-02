@@ -43,7 +43,7 @@ const examples: { [K in QuestionKind["kind"]]: Extract<QuestionKind, { kind: K }
   instruction_approval: [
     {
       kind: "instruction_approval",
-      stop: { raised_at: "completion_gate", task_id: "t-3", workspace: "sandbox", tip: "b".repeat(40), base: "a".repeat(40), entries: [{ path: "CLAUDE.md", version: null, commit: "b".repeat(40) }], moves: [], completion_records: { completion_report: "o", tree_context: null } },
+      stop: { raised_at: "completion_gate", task_id: "t-3", workspace: "sandbox", tip: "b".repeat(40), base: "a".repeat(40), entries: [{ path: "CLAUDE.md", version: null, commit: "b".repeat(40) }], moves: [], completion_records: { fork_source: "a".repeat(40) } },
     },
     // ③は failure question と同じ cancel option の列を持つ(held と abandon の範囲)
     {

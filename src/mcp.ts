@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { McpServer, type ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolRequestSchema, type CallToolResult, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { Router } from "express";
@@ -6,6 +7,7 @@ import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { AgentAdmin, AgentView } from "./agent-create.js";
 import { assertAssigneeCanTake } from "./assignee.js";
 import { ON_TASK_BRANCH, rosterOf } from "./board-prose.js";
+import { type BoardSandboxes, isProgramVerb, KEPT_OUTPUT_CHARS, type ProgramVerb, type ProgramVerbInput, programVerbsOf, runProgramVerb, STOP_GRACE_MS, type WorkerFloor } from "./board-sandbox.js";
 import { authorityScope, BOARD_TERMS, type BoardTerm, withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
 import { commitIdOf, taskLogOfCommit } from "./commit-task-log.js";
@@ -158,9 +160,11 @@ import {
   type RunPlace,
   resolveUnlessDrifted,
   resolveWorkspacesBaseDir,
+  runPlaceReadPaths,
   TASK_RETRY,
   type TaskCheckoutPlace,
   taskCheckoutCommit,
+  taskRunPlace,
   taskRunPlaceForBoard,
   UnknownWorkspaceError,
   type WorkspaceConfig,
@@ -219,6 +223,8 @@ export interface McpDeps {
    *  **回収済み観測**の後ろでしか走らない(ADR 0109 決定1)。Absent → 容器を
    *  持たない盤面なので、観測は即座に解決したものとして扱う。 */
   containers?: ProcessContainers;
+  /** session ごとの盤面の sandbox(ADR 0556)。 */
+  boardSandboxes: BoardSandboxes;
   /** ADR 0452 決定3: Harness ごとの、session の台帳から走っている subagent を読む口。台帳を持つ Harness の session は、口が無ければ
    *  確かめられないので回収される。 */
   subagentLedgers?: Partial<Record<Harness, (taskId: string, sessionId: number) => SubagentCount>>;
@@ -385,17 +391,31 @@ function attributedProfile(deps: ProfileDeps, task: Task): AuthorityProfile | un
   return deps.resolveAuthority?.(attributedActorId(deps, task), task.type) ?? deps.authority;
 }
 
+/** 帰属する agent の、registry の今の定義。registry の無い盤面には無い。 */
+const attributedAgent = (deps: ActorDeps & Pick<McpDeps, "agentAdmin">, task: Task) => {
+  const attributed = attributedActorId(deps, task);
+  return deps.agentAdmin?.list?.().find((view) => view.name === attributed);
+};
+
 /** GitHub の verb の面の材料: 帰属する agent の定義の要求と profile(ADR 0450 決定4)、task の workspace の宣言と盤面の GitHub 身元 —— client の有無で、
  *  本番は身元があるときだけ client を組む(ADR 0450 決定2)。書き込みの帰属に名指す、session が帰属する agent の名前と icon も同じ読みから取る。 */
 function githubVerbInputs(deps: GitHubVerbDeps, task: Task, profile: AuthorityProfile | undefined): GitHubVerbCallInputs {
-  const attributed = attributedActorId(deps, task);
-  const agent = deps.agentAdmin?.list?.().find((view) => view.name === attributed);
+  const agent = attributedAgent(deps, task);
   return {
     requested: agent?.githubOperations,
-    author: { name: attributed, ...(agent?.icon !== undefined && { icon: agent.icon }) },
+    author: { name: attributedActorId(deps, task), ...(agent?.icon !== undefined && { icon: agent.icon }) },
     profile,
     workspace: buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(task.workspace),
     identity: deps.github !== undefined,
+  };
+}
+
+/** MCP の要求の body が、tool の一覧を求めるかと、名指して呼ぶ tool の名前。 */
+function requestedTools(body: unknown): { lists: boolean; called: unknown[] } {
+  const messages = [body].flat() as Array<{ method?: unknown; params?: { name?: unknown } } | null | undefined>;
+  return {
+    lists: messages.some((message) => message?.method === "tools/list"),
+    called: messages.flatMap((message) => (message?.method === "tools/call" ? [message.params?.name] : [])),
   };
 }
 
@@ -403,10 +423,32 @@ function githubVerbInputs(deps: GitHubVerbDeps, task: Task, profile: AuthorityPr
  *  `tools/call` は名指された verb の操作を面に依らず
  *  すべて登録し、handler の床が拒否・記録・回収を決める —— 「知らない tool」で落とさない。他の verb の要求では材料を読まない。 */
 function registeredGitHubOperations(deps: McpDeps, taskId: string, body: unknown): GitHubOperation[] {
-  const messages = [body].flat() as Array<{ method?: unknown; params?: { name?: unknown } } | null | undefined>;
-  const called = messages.flatMap((message) => (message?.method === "tools/call" && isGitHubVerb(message.params?.name) ? GITHUB_VERB_OPERATIONS[message.params.name] : []));
-  const listed = messages.some((message) => message?.method === "tools/list") ? surfacedGitHubOperations(deps, getTask(deps.db, taskId)) : [];
-  return [...new Set([...listed, ...called])];
+  const { lists, called } = requestedTools(body);
+  const listed = lists ? surfacedGitHubOperations(deps, getTask(deps.db, taskId)) : [];
+  return [...new Set([...listed, ...called.filter(isGitHubVerb).flatMap((verb) => GITHUB_VERB_OPERATIONS[verb])])];
+}
+
+/** 帰属する agent の定義が盤面の sandbox を許すか(ADR 0556 決定6)。 */
+const permitsBoardSandbox = (deps: McpDeps, task: Task): true | undefined => attributedAgent(deps, task)?.boardSandbox;
+
+/** 要求に応じて登録するプログラムの verb。`registeredGitHubOperations` と同じ分け方: `tools/list` は面に出るものだけを、`tools/call` は名指された
+ *  verb を面に依らず登録し、拒否と記録は handler の床が決める。 */
+function registeredProgramVerbs(deps: McpDeps, taskId: string, body: unknown): ReadonlySet<ProgramVerb> {
+  const { lists, called } = requestedTools(body);
+  const task = lists ? getTask(deps.db, taskId) : undefined;
+  const listed = tryRead("verbSurface", () => (!task || task.type === "question" ? [] : programVerbsOf(deps.db, task, permitsBoardSandbox(deps, task))));
+  return new Set([...(listed.ok ? listed.value : []), ...called.filter(isProgramVerb)]);
+}
+
+/** その task の worker の床のうち、盤面の sandbox の材料になるもの(ADR 0556 決定2)—— 走る場所と読む場所は spawn と同じ引き方。許可リストは、worker の床と
+ *  同じく spawn の時点のもの(記録した registry の commit のエントリ)—— 今の registry を読むと、走っている間に足したドメインが worker の床を越えて届く。 */
+function workerFloorOf(deps: McpDeps, task: Task): WorkerFloor {
+  const workspace = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(task.workspace);
+  if (!workspace) throw new DomainError("this board has no workspace, so it cannot make a board sandbox");
+  const place = taskRunPlace(deps.db, task, workspace);
+  const commit = pickupSpawn(deps.db, task.id)?.payload.registry_commit;
+  const declared = commit !== undefined && deps.workspaceEntryAt ? deps.workspaceEntryAt(commit, workspace.name) : workspace;
+  return { taskType: task.type, checkout: realpathSync(place.path), readPaths: runPlaceReadPaths(place), allowedDomains: declared?.allowed_domains ?? [] };
 }
 
 /** union の全員を満たす型。 */
@@ -429,7 +471,7 @@ const EDIT_SCOPE_WRITERS = { session: "this session", task: "this task", agent: 
 /** ADR 0451 決定4: pickup uses the same surface as tools/list, limited to the repo of the issue it is showing. */
 export function surfacedGitHubOperations(deps: GitHubVerbDeps, task: Task | undefined, issueRepo?: string): GitHubOperation[] {
   if (!task || task.type === "question") return [];
-  const surface = tryRead("githubOperationSurface", () => {
+  const surface = tryRead("verbSurface", () => {
     const inputs = githubVerbInputs(deps, task, attributedProfile(deps, task));
     if (issueRepo !== undefined && (!inputs.workspace || issueRepoOf(inputs.workspace) !== issueRepo)) return [];
     return githubVerbSurface(deps.db, task, inputs).operations;
@@ -741,40 +783,61 @@ function finalVerbRegistrar(server: McpServer, deps: McpDeps, attributedTaskId: 
       if (reply) return reply;
       const [recordsDeliverable, verb, gate] = prepareRelease(first);
       let task = first;
+      const session = deps.slot.currentSessionId;
+      /** 待ちの間に人間の停止・並行の解放系 verb の着地・枠の主の交代がありうる —— 帰属・session・task を読み直す。 */
+      const attributedStill = () => {
+        const again = resolveAttributedTask(deps, attributedTaskId, session);
+        if ("error" in again) throw new DomainError(again.error);
+        return again.task;
+      };
+      const refuseRunningWork = () => {
+        const still = runningWork(deps, task);
+        if (still.length > 0) throw stillRunningRefusal(name, still, resolverMarkOf(deps.db, task.id) !== undefined);
+      };
       // ADR 0452 決定2: 走っている作業が見えたら短く待って判定し直す(exit の観測が届く前の偽の拒否を避ける)。待ちは event loop を
       // 塞がない。待ちは着地の前だけで、着地は final MCP call の中のまま worker の exit を待たない(ADR 0109 決定1)。何も見えなければ
       // await を挟まず、今までどおり同期に着地する
       if (recordsDeliverable && runningWork(deps, task).length > 0) {
-        const session = deps.slot.currentSessionId;
         await new Promise<void>((resolve) => deps.clock.setTimeout(resolve, WORK_PROCESS_SETTLE_MS));
-        // 待ちの間に人間の停止・並行の解放系 verb の着地・枠の主の交代がありうる —— 帰属・session・task を読み直してから判定する
-        const again = resolveAttributedTask(deps, attributedTaskId, session);
-        if ("error" in again) throw new DomainError(again.error);
-        task = again.task;
-        const still = runningWork(deps, task);
-        if (still.length > 0) throw stillRunningRefusal(name, still, resolverMarkOf(deps.db, task.id) !== undefined);
+        task = attributedStill();
+        refuseRunningWork();
       }
-      // ここから記録の transaction まで await を挟まない —— 門の検査と記録の間に作業ツリーが動かない
-      const workspace = gate?.(task);
-      // `verb(task)` は transaction の外: 拒否でも残す副作用(authority の quarantine)はここに置き、返す記録だけが中で走る
-      const record = verb(task);
-      // 後始末に入った(GLOSSARY.md「後始末」)。枠を握っているのは task ではなく
-      // session であり、この事実は再起動をまたぐので行にも持つ(ADR 0109 決定5)。
-      // 記録と印は同じ transaction(issue #2025)—— 間で落ちると印の無い決着済み session が残る。
-      const result: object = deps.db.transaction(() => {
-        const now = deps.clock.now();
-        const recorded = record(attributedActorId(deps, task), now);
-        // ADR 0363 決定3: 完了の門が掛かる task を門なしに `done` へ決着させた verb は、tip を記録へ置かずに完了させるので記録ごと巻き戻す
-        if (!gate && completionTreeGateApplies(task) && getTask(deps.db, task.id)?.status === "done") {
-          throw new Error(`task ${task.id}: a verb settled it done without the completion gate`);
+      // ADR 0556 決定1: 盤面の sandbox のプログラムは checkout に書けるので、成果を取り込む前に消す。上の拒否より後なのは、走っている作業の拒否で
+      // プログラムを失わせないため。消すものが無ければ await を挟まない
+      const removal = deps.boardSandboxes.end(session!);
+      const reopen = removal && (await removal);
+      try {
+        if (reopen) {
+          task = attributedStill();
+          // 消えるのを待つ間にも worker のコマンドは始まりうる
+          if (recordsDeliverable) refuseRunningWork();
         }
-        markTeardown(deps.db, task.id, now);
-        return recorded;
-      })();
-      deps.slot.enterTeardown();
-      const reclaimed = deps.containers?.reclaimed(String(deps.slot.currentSessionId)) ?? Promise.resolve();
-      void reclaimed.then(() => runTeardown(teardownDeps(deps), task.id, { ...teardownStep(deps.db, task.id), workspace: workspace && placeForTeardown(deps, workspace) }));
-      return { ...result, session_over: SESSION_OVER_NOTICE };
+        // ここから記録の transaction まで await を挟まない —— 門の検査と記録の間に作業ツリーが動かない
+        const workspace = gate?.(task);
+        // `verb(task)` は transaction の外: 拒否でも残す副作用(authority の quarantine)はここに置き、返す記録だけが中で走る
+        const record = verb(task);
+        // 後始末に入った(GLOSSARY.md「後始末」)。枠を握っているのは task ではなく
+        // session であり、この事実は再起動をまたぐので行にも持つ(ADR 0109 決定5)。
+        // 記録と印は同じ transaction(issue #2025)—— 間で落ちると印の無い決着済み session が残る。
+        const result: object = deps.db.transaction(() => {
+          const now = deps.clock.now();
+          const recorded = record(attributedActorId(deps, task), now);
+          // ADR 0363 決定3: 完了の門が掛かる task を門なしに `done` へ決着させた verb は、tip を記録へ置かずに完了させるので記録ごと巻き戻す
+          if (!gate && completionTreeGateApplies(task) && getTask(deps.db, task.id)?.status === "done") {
+            throw new Error(`task ${task.id}: a verb settled it done without the completion gate`);
+          }
+          markTeardown(deps.db, task.id, now);
+          return recorded;
+        })();
+        deps.slot.enterTeardown();
+        const reclaimed = deps.containers?.reclaimed(String(deps.slot.currentSessionId)) ?? Promise.resolve();
+        void reclaimed.then(() => runTeardown(teardownDeps(deps), task.id, { ...teardownStep(deps.db, task.id), workspace: workspace && placeForTeardown(deps, workspace) }));
+        return { ...result, session_over: SESSION_OVER_NOTICE };
+      } catch (err) {
+        // 拒まれて session が続く
+        reopen?.();
+        throw err;
+      }
     });
   }
 
@@ -1087,7 +1150,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "failure is null, or says why the board could not confirm that field or edge: after a timeout it may still have been written. " +
         "This session's own writes are not listed, a number or url the board could not read is null, and a response with no such row has no github_writes. " +
         "A decision whose children continue into the next response repeats its " +
-        "line there, and once the parent's rows are all read a response carries no parent. " +
+        "fields there, and once the parent's rows are all read a response carries no parent. " +
         nextDescription("get_current_task", "rows", "The task and the parent's other fields come"), "objection", "slot"),
       inputSchema: { next },
     },
@@ -1108,7 +1171,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           ...taskHistoryRows(deps.db, task.id, undefined, subjects).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "history" as const })),
         ];
         const rowOf = new Map(rows.map((row) => [row.entry, row]));
-        // 対象の一覧は出題の前に読むためのもの。受験者が居れば採点の読み手から伏せる(伏せた完了報告と木の文脈、ADR 0111 決定6)
+        // 対象の一覧は出題の前に読むためのもの。受験者が居れば採点の読み手から伏せる(伏せた作業記録、ADR 0111 決定6)
         const targets = listExaminees(deps.db, task.id).length === 0 && interviewTargets(deps.db, task.id);
         const envelope =
           read.at === undefined && {
@@ -1838,6 +1901,65 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         },
       },
       async (args) => githubVerb({ verb: "gh_issue_edit", args }),
+    );
+  }
+
+  const programVerbs = attributedTaskId === null ? new Set<ProgramVerb>() : registeredProgramVerbs(deps, attributedTaskId, body);
+  const programVerb = (call: ProgramVerbInput) =>
+    runVerb(deps, attributedTaskId, call.verb, (task) =>
+      runProgramVerb({
+        db: deps.db,
+        sandboxes: deps.boardSandboxes,
+        task,
+        caller: { id: deps.slot.currentSessionId!, taskId: task.id, floor: () => workerFloorOf(deps, task) },
+        permitted: () => permitsBoardSandbox(deps, task),
+        call,
+        now: () => deps.clock.now(),
+      }),
+    );
+  const program_id = z.number().int().positive();
+  if (programVerbs.has("program_start")) {
+    server.registerTool(
+      "program_start",
+      {
+        description: withDefinitions(
+          "Start a program in this session's board sandbox and leave it running; returns its program_id. command runs with `bash -c` in your checkout. " +
+            "Programs started here reach each other over loopback, and your own shell commands do not reach them: to call a server you started, start a second program that calls it. " +
+            "Outside hosts are limited to the workspace's allowed domains. " +
+            "A program keeps running until it exits, program_stop stops it, or the session ends. " +
+            "It counts as ended once the shell that runs command exits, so a server that command puts in the background with `&` reads as ended while it still runs. " +
+            "A call to a verb that ends the session removes the board sandbox with every program in it, and if the board then refuses that call, the programs are gone and the next program_start makes a new board sandbox.",
+          "boardSandbox",
+        ),
+        inputSchema: { command: requiredTextSchema },
+      },
+      async (args) => programVerb({ verb: "program_start", args }),
+    );
+  }
+  if (programVerbs.has("program_output")) {
+    server.registerTool(
+      "program_output",
+      {
+        description:
+          "Read what a program started with program_start has written to stdout and stderr, in the order it arrived, and whether it is still running; once it has ended, exit_code and signal say how. " +
+          "Output that does not fit in one response comes in pieces: `remaining` is how many characters are not returned yet, and program_output with only `next` returns what follows. " +
+          "While the program runs, a response carries `next` even when nothing remains, and that `next` returns what the program writes afterwards. " +
+          `The board keeps at least the last ${KEPT_OUTPUT_CHARS} characters of a program's output; \`skipped\` is how many characters before this piece are no longer kept.`,
+        inputSchema: { program_id: program_id.optional(), next },
+      },
+      async (args) => programVerb({ verb: "program_output", args }),
+    );
+  }
+  if (programVerbs.has("program_stop")) {
+    server.registerTool(
+      "program_stop",
+      {
+        description:
+          `Stop a program started with program_start and every process in its process group: SIGTERM, then SIGKILL to what is still running ${STOP_GRACE_MS / 1000} seconds later. ` +
+          "Returns its exit_code and signal. Its output stays readable with program_output.",
+        inputSchema: { program_id },
+      },
+      async (args) => programVerb({ verb: "program_stop", args }),
     );
   }
 

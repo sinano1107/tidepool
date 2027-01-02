@@ -12,6 +12,7 @@ import {
 } from "./agent-create.js";
 import type { HumanCredential } from "./auth.js";
 import type { BoardCall } from "./board-call.js";
+import { sandboxRuntimeBoardSandbox } from "./board-sandbox-runtime.js";
 import type { BoardStatePath } from "./board-state.js";
 import { boardContainerRuntimeFor } from "./cgroup-container.js";
 import { ClaudeAllocationClient } from "./claude-allocation-client.js";
@@ -25,6 +26,7 @@ import {
   createMoonshotCliAuthCheck,
   createMoonshotModelProbe,
 } from "./claude-cli-auth.js";
+import { ClaudeConversationTextClient } from "./claude-conversation-text-client.js";
 import { ClaudeDraftClient } from "./claude-draft-client.js";
 import { claudeNestedDiscoveryProbeThrough } from "./claude-nested-discovery-probe.js";
 import {
@@ -792,6 +794,8 @@ function boardCallers(board: BoardComposition, call: BoardCall, db: Db): BoardCa
   return {
     draftClient: draftClientFactory(board, call, db),
     translationClient: board.translationClient(call),
+    // ADR 0552 決定5: 会話の文。registry にも GLOSSARY.md にも依らず `claude` CLI だけで組める
+    conversationTextClient: new ClaudeConversationTextClient({ exec: execThrough(call, "conversation text") }),
     // ADR 0111 決定4: 配分評価の Board call。registry にも GLOSSARY.md にも依らず
     // `claude` CLI だけで組めるので、翻訳と同じく常に配線する
     allocationClient: new ClaudeAllocationClient({ exec: execThrough(call, "allocation review") }),
@@ -937,6 +941,7 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
     // 止める(macOS の実測は #465)。盤面が死んだとき容器を殺す platform supervisor の
     // 検査はここでだけ足す(ADR 0318 決定1)。
     containerRuntime: boardContainerRuntimeFor(platform, board.boardHomeId),
+    boardSandbox: sandboxRuntimeBoardSandbox,
     // ADR 0477 決定4: worker の形の process の置き場。盤面のどの置き場とも別の filesystem であることを前提検査が確かめる
     workerArea: workerArea([...board.boardState, { label: "workspaces base directory (TIDEPOOL_WORKSPACES_DIR)", path: board.workspacesDir }]),
     // ADR 0149: worker session の transcript の器。置き場は worker ログの dir

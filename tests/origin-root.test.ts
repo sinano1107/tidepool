@@ -245,7 +245,7 @@ it("付帯子の work が完了しても、そこから置いた根には分解�
   expect(parent.history).toContainEqual({ id: expect.any(Number), completion: HUMAN_WORK_COMPLETION.conclusion, checked: HUMAN_WORK_COMPLETION.checked.map((check) => ({ check })), not_done: [] });
 });
 
-it("付帯子の review から置いた根も、分解元の文面・history を parent に受け、work でない分解元の木の文脈は null(ADR 0384 決定5 / ADR 0453 決定2)", async () => {
+it("付帯子の review から置いた根も、分解元の文面・history を parent に受け、作業記録を書く分解元の parent に完了報告の欄は無い(ADR 0384 決定5)", async () => {
   const t = await twoWorkspaces();
   const done = registerTask(t.db, { type: "work", title: "shipped work", purpose: "p", completion_criteria: "c" }, t.clock.now(), ...HUMAN_WEBUI);
   pickupTask(t.db, done, "fake-worker", t.clock.now());
@@ -257,9 +257,10 @@ it("付帯子の review から置いた根も、分解元の文面・history を
 
   const { parent } = await context(root.id);
   expect(parent).toMatchObject({
-    id: review.id, title: "review the shipped work", purpose: "find what is missing", completion_criteria: "reviewed", tree_context: null,
+    id: review.id, title: "review the shipped work", purpose: "find what is missing", completion_criteria: "reviewed",
     history: [{ decision: "the fix belongs to the registry", children: [] }],
   });
+  expect(parent).not.toHaveProperty("completion_report");
 });
 
 // 着地の根を引く述語(landing.ts の landingRootOf)は export されていないので、着地は盤面を通して言う
@@ -433,7 +434,7 @@ it("計画の委譲の cancel と abandon の表示は倒れる根を題つき�
   expect(fallingRoots(db, question!)).toEqual([{ id: root.id, title: ROOT.title }, { id: leaf.id, title: "leaf" }]);
 });
 
-it("分解元の完了時レビュアーには別の workspace の根の木の文脈を渡さず、着地もそのレビューを待たない", () => {
+it("分解元の完了時レビュアーには別の workspace の根の記録を渡さず、着地もそのレビューを待たない", () => {
   db = openDb(":memory:");
   const plan = work("plan");
   const root = pickupTask(db, place(plan), "fake-worker", at)!;

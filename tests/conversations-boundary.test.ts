@@ -11,7 +11,7 @@ afterEach(async () => {
   t = undefined;
 });
 
-it("GET /api/conversations と read_decision_log は同じ一覧を、根の task を渡すと同じ中身を返す。どちらも盤面に書かず、読んでも未読のまま。会話を持たない id は 404 と tool の拒否", async () => {
+it("GET /api/conversations と read_decision_log は同じ一覧を、根の task を渡すと、作った文のほかは同じ中身を返す。どちらも盤面に書かず、読んでも未読のまま。会話を持たない id は 404 と tool の拒否", async () => {
   t = await bootTidepool({ workspace: await makeWorkspace("reef") });
   const root = await registerWork(t, "chart the shoals");
   await t.clock.advance(HOUR);
@@ -36,7 +36,9 @@ it("GET /api/conversations と read_decision_log は同じ一覧を、根の tas
     const conversation = await http(`/api/conversations/${root.id}`);
     // 既定の workspace の repo から commit の題を読めている(読めなければ null)
     expect(conversation.entries[1]).toMatchObject({ passed_completion: true, allowlist_refusals: null, commits: [] });
-    expect(await mcp({ root_task_id: root.id })).toEqual(conversation);
+    // 作った文を返さないことは tests/conversation-texts.test.ts
+    const { texts, missing_texts } = conversation;
+    expect({ ...(await mcp({ root_task_id: root.id })), texts, missing_texts }).toEqual(conversation);
     expect(await http("/api/conversations")).toEqual(list);
     expect((await http(`/api/tasks/${root.id}`)).conversation_id).toBe(root.id);
 

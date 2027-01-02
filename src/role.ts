@@ -28,6 +28,19 @@ const ROLE_CEILINGS: Record<Role, { guidance?: string; assignable_to?: string[];
   routing_repair: { guidance: REPAIR_NOTICES.routing_repair, githubOperation: "none", proxiedMcp: "read" },
 };
 
+/** プログラムを起こす verb を見せる役(ADR 0556 決定6)。記憶と routing の修理には見せない。review と出題の監査は #5848 が開く ——
+ *  成果物を書き換えられないことを盤面の sandbox が保証してから。 */
+const PROGRAM_VERBS: Record<Role, boolean> = {
+  work: true,
+  examinee: true,
+  interview_root: true,
+  review: false,
+  probe_audit: false,
+  memory_repair: false,
+  routing_repair: false,
+};
+export const roleOpensPrograms = (role: Role): boolean => PROGRAM_VERBS[role];
+
 export interface EffectiveAuthority {
   guidance: string;
   assignable_to: string[] | undefined;

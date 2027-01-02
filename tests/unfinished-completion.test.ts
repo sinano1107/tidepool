@@ -74,7 +74,7 @@ const breached = (db: Db) => {
 
 it.each<[string, (db: Db) => Task, (db: Db, task: Task) => unknown]>([
   ["complete_task", (db) => work(db, "t"), (db, task) => completeTask(db, task, WORK_COMPLETION, "deckhand", at, "worker")],
-  ["指示の承認を待つ complete_task", (db) => work(db, "t"), (db, task) => reportCompletion(db, task, { completion_report: "done", tree_context: null }, "deckhand", at, "worker")],
+  ["指示の承認を待つ complete_task", (db) => work(db, "t"), (db, task) => reportCompletion(db, task, { task_log: WORK_COMPLETION }, "deckhand", at, "worker")],
   ["escalate", (db) => work(db, "t"), (db, task) => escalateTask(db, task, { context: "c", questions: [{ title: "which?", options: ["a", "b"], recommendation: "a" }] }, "deckhand", at, "worker")],
   ["decompose", (db) => work(db, "t"), (db, task) => decomposeTaskViaWorker(db, task, { reason: "r", children: [spec("A")] }, "deckhand", at)],
   ["子が全部承認待ちの decompose", (db) => work(db, "t"), (db, task) => expect(decomposeTaskViaWorker(db, task, { reason: "r", children: [{ ...spec("A"), assignee: HUMAN_ACTOR_ID }] }, "deckhand", at, { authority: { assignable_to: [] } })).toEqual([])],

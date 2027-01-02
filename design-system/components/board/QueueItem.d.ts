@@ -27,6 +27,8 @@ export interface QueueItemProps {
   isHead?: boolean;
   /** Shows the drag handle when this row can be reordered. */
   draggable?: boolean;
+  /** The handle was pressed — start the drag here. Nothing else on the row starts one. */
+  onHandlePointerDown?: (e: React.PointerEvent<HTMLSpanElement>) => void;
   /** Shows the hover "↑ front" action. */
   onFront?: () => void;
   style?: React.CSSProperties;

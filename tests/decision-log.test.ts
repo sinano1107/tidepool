@@ -62,7 +62,7 @@ it("decompose stamps each child with the registering worker and the decision it 
   // the reason itself is a decision-log entry on the parent
   const decisions = (await api(t.baseUrl, "GET", `/api/tasks/${parent.id}/events`)).json.filter((e: any) => e.kind === "decision_logged");
   expect(decisions).toHaveLength(1);
-  expect(decisions[0].payload.line).toContain(decomposition.reason);
+  expect(decisions[0].payload.decision.why).toBe(decomposition.reason);
 
   // every child records who registered it and which decision it rests on
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
@@ -116,7 +116,7 @@ it("when every child is done the parent resumes and completes by decomposition",
   ]);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${other.id}`)).json.status).toBe("todo");
 
-  // decompose-completion: the child list + reason land in the deliverables field
+  // decompose-completion: the child list + reason land in the task log
   const res = await completeVia(
     t,
     parent.id,
@@ -125,7 +125,8 @@ it("when every child is done the parent resumes and completes by decomposition",
   expect(res.isError ?? false).toBe(false);
   const done = (await api(t.baseUrl, "GET", `/api/tasks/${parent.id}`)).json;
   expect(done.status).toBe("done");
-  expect(done.tree_context).toContainEqual(expect.objectContaining({ name: "checked", text: expect.stringContaining("build the lexer") }));
+  const { json: events } = await api(t.baseUrl, "GET", `/api/tasks/${parent.id}/events`);
+  expect(events.find((e: any) => e.kind === "completion_reported").payload.completion.checked).toEqual([expect.objectContaining({ check: expect.stringContaining("build the lexer") })]);
 });
 
 it("a task with an unfinished child cannot complete — completion criteria cover the whole", async () => {

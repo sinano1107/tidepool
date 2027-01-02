@@ -1876,7 +1876,7 @@ export class CodexWorker implements HarnessAdapter {
   }
 
   check(pickup: SessionPickup): ReturnType<HarnessAdapter["check"]> {
-    const { task, sessionId, workspace, place, agent, setting, verbs, probeAccepted, github, proxied, areaPath, sessionDirs, live } = pickup;
+    const { task, sessionId, workspace, place, agent, setting, verbs, probeAccepted, github, programs, proxied, areaPath, sessionDirs, live } = pickup;
     // The board routes by provider; keep the adapter's vendor boundary explicit so a future direct caller cannot
     // silently mask it. ADR 0098(Codex の正準経路、Harness の fallback なし)
     if (setting.provider !== "openai") {
@@ -1911,6 +1911,8 @@ export class CodexWorker implements HarnessAdapter {
         ...verbs,
         // ADR 0450 決定2: MCP の面に出る GitHub の verb
         ...github.verbs,
+        // ADR 0556 決定6: 許可があり役が許すときだけ出る
+        ...programs,
       ],
       proxied: proxied.map((grant) => ({ server: grant.server, tools: [...grant.tools, READ_NEXT_TOOL.name], url: proxiedMcpUrl(this.options.mcpUrl, grant.server, task.id) })),
       workspace: workspacePath,

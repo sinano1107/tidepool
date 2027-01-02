@@ -8,7 +8,7 @@ import type { Cause } from "./cause.js";
 import type { CiFailureLogs } from "./ci-log.js";
 import { isClaudeModelAlias } from "./claude-model-alias.js";
 import type { MergeReferenceWarning } from "./commit-references.js";
-import { type CompletionInput, type CompletionRecords, completionReportRecords, type HumanTaskLogInput, type InstructionFilesReverted, type PassedCompletion, type PassedCompletionView, passedCompletionView, type TreeContextField } from "./completion-records.js";
+import { type CompletedFields, type CompletionInput, type CompletionRecords, completionReportRecords, type HumanTaskLogInput, type InstructionFilesReverted, revertedFiles } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
@@ -31,7 +31,6 @@ import { RegistryUnreadableError } from "./registry-unreadable-error.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
 import { CONSTRAINTS_ITEM, type CompletionRecord, checkEndingLog, checkTaskLog, type DecisionRecord, displayOrder, type EndingLog, type FactRecord, type FindingRecord, ITEMS_TO_ANSWER, type ItemToAnswer, NEEDS_REPAIR_ITEM, objectionItemName, type ReviewLogRules, type TaskLog, type TaskLogContext, type TaskLogInput, type TaskLogVerb, unknownItem } from "./task-log.js";
-import { bridgedCompletion, bridgedHumanCompletion, decisionLine } from "./task-log-bridge.js";
 import { type LogRow, logRow, rowText, sessionNoteRows, taskLogRows, withoutNotes } from "./task-log-rows.js";
 import { isSettled, type TaskStatus, unsettledSql } from "./task-status.js";
 import { assertKnownTier, liveTierId, PRIORITIES, type Priority, proposalTierNames, type Tier, type TierId, tierNames } from "./tier.js";
@@ -157,8 +156,8 @@ export interface Task {
   /** 開いている前提の破綻が指す分解判断(ADR 0121)。閉じていれば null。 */
   premise_breach_decision: number | null;
   sort_key: number;
+  /** 通した完了報告(ADR 0466 決定6)。作業記録で完了した task では null —— 中身は event の記録が持つ(ADR 0551 決定1)。 */
   completion_report: string | null;
-  tree_context: TreeContextField[] | null;
   /** ADR 0466 決定9: 報告の後に盤面が戻した指示の file。task が完了した側で写す。 */
   instruction_files_reverted_by_board: InstructionFilesReverted | null;
   /** ADR 0453 決定6: 着地する根が書いた PR 本文。書いていなければ null。 */
@@ -411,9 +410,8 @@ export type PendingChildSpec = (
  *  boundary. */
 export type TaskRow = Omit<
   Task,
-  "question_items" | "question_answer" | "question_pending_child" | "question_recipient_reason" | "question_proposal" | "question_pr_merge_missing_branches" | "question_instruction_stop" | "question_issue_version" | "title" | "purpose" | "completion_criteria" | "review_by" | "tree_context" | "instruction_files_reverted_by_board"
+  "question_items" | "question_answer" | "question_pending_child" | "question_recipient_reason" | "question_proposal" | "question_pr_merge_missing_branches" | "question_instruction_stop" | "question_issue_version" | "title" | "purpose" | "completion_criteria" | "review_by" | "instruction_files_reverted_by_board"
 > & {
-  tree_context: string | null;
   instruction_files_reverted_by_board: string | null;
   question_instruction_stop: string | null;
   question_issue_version: string | null;
@@ -480,7 +478,6 @@ export function rowToTask({
 }: TaskRow): Task {
   return {
     ...fillContentPlaceholder(row),
-    tree_context: parseJson<TreeContextField[]>(row.tree_context),
     instruction_files_reverted_by_board: parseJson<InstructionFilesReverted>(row.instruction_files_reverted_by_board),
     review_by: parseJson<string[]>(row.review_by),
     question_items: parseJson<QuestionItem[]>(row.question_items),
@@ -1792,7 +1789,6 @@ export function registerTask(
     premise_breach_decision: null,
     sort_key: 0, // written in the transaction below, once the parent is settled
     completion_report: null,
-    tree_context: null,
     instruction_files_reverted_by_board: null,
     pr_body: null,
     pr_number: null,
@@ -2093,8 +2089,6 @@ function taskLogRecords(db: Db, task: Task, { pr_body: given, ...input }: Comple
   const refused = [...violations, ...(body.refused === undefined ? [] : [body.refused]), ...(body.missing ? ["completion requires: pr_body"] : [])];
   if (log === undefined || refused.length > 0) throw taskLogRefusal("complete_task", refused);
   return {
-    // BRIDGE(#5682): まだ移っていない読み手が読む完了報告と木の文脈
-    ...bridgedCompletion(log),
     task_log: log,
     ...body.record,
   };
@@ -2114,8 +2108,6 @@ export function checkHumanCompletion(db: Db, task: Task, input: HumanTaskLogInpu
   const body = prBodyRecord(input.pr_body, prBody);
   return {
     records: {
-      // BRIDGE(#5682): まだ移っていない読み手が読む完了報告と木の文脈
-      ...bridgedHumanCompletion(task.type, task_log),
       task_log,
       ...body.record,
     },
@@ -2170,7 +2162,7 @@ export function finishTask(
 }
 
 /** 作業記録の「決定」1件の event。 */
-const decisionLogged = (decision: DecisionRecord) => ({ kind: "decision_logged" as const, line: decisionLine(decision) /* BRIDGE(#5682) */, decision });
+const decisionLogged = (decision: DecisionRecord) => ({ kind: "decision_logged" as const, decision });
 
 /** 作業記録の判明・決定・指摘を、記録1件を event 1つにして表示する順に書く(ADR 0551 決定1)。呼び手は、session を終える効果と同じ transaction で、
  *  その前に呼ぶ。「該当なし」は書かない —— 残すのは完了を出した記録だけで、ほかの終わり方では答えの無い項目と同じ「worker は書かなかった」になる(決定4)。 */
@@ -2189,17 +2181,17 @@ export function recordTaskLog(db: Db, task: Task, log: EndingLog, actorId: strin
   for (const finding of log.findings ?? []) append({ kind: "finding_recorded", ...finding });
 }
 
-/** ADR 0466 決定1: 完了を出した記録 —— 出した主体の名義で、完了報告と書いたときの木の文脈を持つ。完了の門が止めた呼び出しはこれだけを書く。
- *  作業記録(ADR 0551)で出した完了は、完了を出した記録が最後に作業記録の「完了」を持つ。 */
-export function reportCompletion(db: Db, task: Task, { completion_report, tree_context, task_log }: CompletionRecords, actorId: string, now: Date, origin: EventOrigin): void {
+/** ADR 0466 決定1: 完了を出した記録 —— 出した主体の名義で書く。完了の門が止めた呼び出しはこれだけを書く。
+ *  作業記録(ADR 0551)で出した完了は、作業記録の「完了」を最後に書くこの記録が持ち、ほかの種類の task の完了は完了報告を持つ。 */
+export function reportCompletion(db: Db, task: Task, { completion_report, task_log }: CompletionRecords, actorId: string, now: Date, origin: EventOrigin): void {
   const append = (payload: TaskScopedPayload) => appendEvent(db, { taskId: task.id, actorId, origin, payload, at: now });
   db.transaction(() => {
-    if (!task_log) return append({ kind: "completion_reported", completion_report, tree_context });
+    if (!task_log) return append({ kind: "completion_reported", completion_report });
     const { completion, nothing_to_report, needs_repair } = task_log;
     recordTaskLog(db, task, task_log, actorId, now, origin);
     // 人間は「直すものがあるか」を訊かれないので、受理の値を導かない
     const review_outcome = task.type === "review" && writesTaskLog(db, task) ? reviewOutcome(db, task.id, needs_repair) : undefined;
-    append({ kind: "completion_reported", completion_report, tree_context, completion, ...(nothing_to_report && { nothing_to_report }), ...(review_outcome && { review_outcome }) });
+    append({ kind: "completion_reported", completion, ...(nothing_to_report && { nothing_to_report }), ...(review_outcome && { review_outcome }) });
   })();
 }
 
@@ -2208,7 +2200,7 @@ export function reportCompletion(db: Db, task: Task, { completion_report, tree_c
 export function completeReportedTask(
   db: Db,
   task: Task,
-  records: CompletionRecords,
+  records: CompletedFields & Pick<CompletionRecords, "completion_report">,
   actorId: string,
   now: Date,
   origin: EventOrigin,
@@ -2217,7 +2209,7 @@ export function completeReportedTask(
   db.transaction(() => {
     task = getTask(db, task.id)!;
     assertCompletionState(db, task);
-    const { completion_report, tree_context, pr_body, pr_body_omitted, fork_source, recorded_tip } = records;
+    const { completion_report = null, pr_body, pr_body_omitted, fork_source, recorded_tip } = records;
     // ADR 0478 決定5: 出口の名前でなく性質で決める —— タスクブランチを持つ work の完了は、どの出口から来ても記録の tip を持つ
     if (task.type === "work" && hasTaskBranch(db, task.id) && recorded_tip === undefined) {
       throw new Error(`task ${task.id} is work with a task branch, so its completion must carry the recorded tip`);
@@ -2225,9 +2217,8 @@ export function completeReportedTask(
     const reported = latestEventOfTask(db, task.id, "completion_reported")?.id ?? 0;
     const reverted = latestEventOfTask(db, task.id, "instruction_reverted");
     const revertedAfterReport = reverted && reverted.id > reported ? { commit: reverted.payload.commit, paths: reverted.payload.paths } : null;
-    db.prepare("UPDATE tasks SET status = 'done', completion_report = ?, tree_context = ?, pr_body = ?, instruction_files_reverted_by_board = ? WHERE id = ?").run(
+    db.prepare("UPDATE tasks SET status = 'done', completion_report = ?, pr_body = ?, instruction_files_reverted_by_board = ? WHERE id = ?").run(
       completion_report,
-      tree_context === null ? null : JSON.stringify(tree_context),
       pr_body ?? null,
       revertedAfterReport && JSON.stringify(revertedAfterReport),
       task.id,
@@ -6484,7 +6475,7 @@ export function hasUnfinishedChildren(db: Db, taskId: string, besidesKeptWork = 
  *  children, `held` from an ancestor's unanswered question. Presentation
  *  only — the stored status stays one of the four persisted values. `blocked`
  *  takes precedence when both apply: it names the more local reason. */
-export type BoardTask = Omit<Task, "status" | "question_proposal" | keyof PassedCompletion | "pr_body" | typeof storedRow> & {
+export type BoardTask = Omit<Task, "status" | "question_proposal" | "completion_report" | "instruction_files_reverted_by_board" | "pr_body" | typeof storedRow> & {
   /** 提案の段はいまの名前(issue #1436)。 */
   question_proposal: QuestionProposal<Tier> | null;
   /** Every integration review generated at completion is done (ADR 0111). */
@@ -6637,9 +6628,7 @@ export function presentTask(
   // ADR 0374 決定2 / spec #3273: 完了の dialog はタスクブランチの有無と着手済みで出し分ける
   return {
     ...toBoardTask(db, row!),
-    // ADR 0453 決定1: 単体の読みだけが3つの記録を運ぶ —— 一覧の行には載せない
-    completion_report: row!.completion_report,
-    tree_context: parseJson<TreeContextField[]>(row!.tree_context),
+    // ADR 0453 決定1: 単体の読みだけが運ぶ —— 一覧の行には載せない
     instruction_files_reverted_by_board: parseJson<InstructionFilesReverted>(row!.instruction_files_reverted_by_board),
     pr_body: row!.pr_body,
     has_task_branch: hasTaskBranch(db, task.id),
@@ -6770,7 +6759,7 @@ function boardRows(
 /** 提案の段は id で持つので、外へ見せる前にいまの名前へ引く(issue #1436)。 */
 function toBoardTask(db: Db, {
   tier_id: _tierId, review_tier_id: _reviewTierId, declared_repo: _declaredRepo, declared_commit: _declaredCommit, head_repo: _headRepo, interview_waiting,
-  completion_report: _completionReport, tree_context: _treeContext, instruction_files_reverted_by_board: _reverted, pr_body: _prBody, ...row
+  completion_report: _completionReport, instruction_files_reverted_by_board: _reverted, pr_body: _prBody, ...row
 }: BoardRow) {
   const proposal = parseJson<QuestionProposal>(row.question_proposal);
   const items = parseJson<QuestionItem[]>(row.question_items);
@@ -6895,7 +6884,8 @@ export function latestChild(db: Db, parentId: string): Task | undefined {
  *  (exactly one `origin_*` key). HistoryChildContext
  *  inherits this shape so replacing the old settled-only bundle cannot drop
  *  a field. */
-interface SettledChildContext extends Pick<PassedCompletionView, "instruction_files_reverted_by_board"> {
+interface SettledChildContext {
+  instruction_files_reverted_by_board?: InstructionFilesReverted;
   title: string;
   status: "done" | "cancelled";
   /** A done question's bundle (issue #30), one per item, in item order. */
@@ -6934,12 +6924,17 @@ function auditVerdict(db: Db, taskId: string): { audit?: AuditVerdict } {
   return { audit };
 }
 
-/** 判断ログの人間向けの行(HUMAN_FACING_KINDS)の history の行。 */
+/** 作業記録の記録でない、1行の文を持つ判断ログの行。 */
+type LineEntry = Omit<DecisionLogEntry, "payload"> & { payload: Exclude<DecisionLogEntry["payload"], { decision: DecisionRecord } | { completion: CompletionRecord }> };
+const isLineEntry = (event: EventRow): event is LineEntry =>
+  isDecisionLogEntry(event) && !(event.payload.kind === "decision_logged" && event.payload.decision) && !(event.payload.kind === "completion_reported" && event.payload.completion);
+
+/** 1行の判断ログの行の history の行。 */
 type LogHistoryEntry = { id: number } & ({ decision: string } | { completion: string | null } | { memory_written: string } | { premise_breached: string });
 
-/** 判断ログの人間向けの行を history の行にする唯一の builder(ADR 0322 追記)。worker の history も Interview の根拠 history もこれを通る ——
+/** 1行の判断ログの行を history の行にする唯一の builder(ADR 0322 追記)。worker の history も Interview の根拠 history もこれを通る ——
  *  HUMAN_FACING_KINDS に種が増えて case が無ければ戻り値の型で落ちる。 */
-function logHistoryEntry({ id, payload }: DecisionLogEntry): LogHistoryEntry {
+function logHistoryEntry({ id, payload }: LineEntry): LogHistoryEntry {
   switch (payload.kind) {
     case "decision_logged":
       return { id, decision: payload.line };
@@ -7041,9 +7036,11 @@ function taskLogEntries(db: Db, task: Task, commitSubjects: CommitSubjects | und
   });
 }
 
-/** 親の欄に置く、history の行が運ばない成果 —— work と、作業記録で完了した task の成果は、history の行が全部運ぶ。 */
-export function completionOutsideHistory(db: Db, task: Task): Partial<PassedCompletionView> {
-  return task.type === "work" || latestEventOfTask(db, task.id, "completion_reported")?.payload.completion ? {} : passedCompletionView(task);
+/** 親の欄に置く、作業記録を書かない種類の task の通した完了報告と、その後に盤面が戻した指示の file(ADR 0466 決定9)。作業記録で完了する task
+ *  (人間が担当する task も)の成果は、history の行が全部運ぶ。 */
+export function completionOutsideHistory(db: Db, task: Task): Partial<Pick<Task, "completion_report"> & Pick<SettledChildContext, "instruction_files_reverted_by_board">> {
+  if (task.assignee === HUMAN_ACTOR_ID || writesTaskLog(db, task)) return {};
+  return { completion_report: task.completion_report, ...revertedFiles(task) };
 }
 
 /** 行の `id` はその行の event id(ADR 0322 決定2): 判断は decision_logged、停止と上限による中断とメモと作業記録と commit の題はその event、retry は interview_retried、分解外の子は登録 event。 */
@@ -7089,30 +7086,23 @@ const wholeLogWithoutNotes = (db: Db, taskId: string): LogRow[] => withoutNotes(
 
 /** 採点される答案(ADR 0253 決定4): 完了した受験者の作業記録と、完了の後に盤面が戻した指示の file(ADR 0466 決定9)。 */
 function scoredLog(db: Db, examinee: Task): Pick<HistoryChildContext, "task_log" | "instruction_files_reverted_by_board"> {
-  const reverted = examinee.instruction_files_reverted_by_board;
-  return examinee.status === "done" ? { task_log: wholeLogWithoutNotes(db, examinee.id), ...(reverted && { instruction_files_reverted_by_board: reverted }) } : {};
+  return examinee.status === "done" ? { task_log: wholeLogWithoutNotes(db, examinee.id), ...revertedFiles(examinee) } : {};
 }
 
-/** 根拠の task の history(ADR 0273 決定9): その task 自身の判断ログの行と作業記録(1行の完了は描いた木の文脈つき)・配分評価の行を event の順に。子や
+/** 根拠の task の history(ADR 0273 決定9): その task 自身の判断ログの行と作業記録・配分評価の行を event の順に。子や
  *  受験者の行は載せない。Interview の根拠でない task は拒む。 */
 export function evidenceHistoryRows(db: Db, rootId: string, taskId: string) {
   const evidence = interviewFields(db, rootId)?.evidence_task_ids ?? [];
   if (!evidence.includes(taskId)) throw new DomainError(`${taskId} is not an evidence task of this Interview — one of ${evidence.join(", ")}`);
-  // ADR 0466 決定9: task の行が持つ報告の完了の行にだけ、task の行の通した完了(木の文脈と、報告の後に盤面が戻した指示の file)を付ける ——
-  // 完了報告は行が運ぶ。通らなかった報告(rework や queue に戻す前の session)の行には付けない
+  // ADR 0466 決定9: 通した完了の行にだけ、報告の後に盤面が戻した指示の file を付ける。通らなかった報告(rework や queue に戻す前の session)の行には付けない
   const task = getTask(db, taskId)!;
   const passed = passedCompletionId(db, task);
-  const { completion_report: _, ...view } = passedCompletionView(task);
-  const { tree_context: __, ...reverted } = view;
   const log = new Map(wholeLogWithoutNotes(db, taskId).map((row) => [row.id, row]));
   return listEvents(db, taskId).flatMap((event): Array<{ id: number; entry: object }> => {
     const { id, payload } = event;
     const record = log.get(id);
-    if (record && !("line" in record)) return [{ id, entry: id === passed ? { ...record, ...reverted } : record }];
-    if (isDecisionLogEntry(event)) {
-      const entry = logHistoryEntry(event);
-      return [{ id, entry: id === passed ? { ...entry, ...view } : entry }];
-    }
+    const entry = isLineEntry(event) ? logHistoryEntry(event) : record;
+    if (entry) return [{ id, entry: id === passed ? { ...entry, ...revertedFiles(task) } : entry }];
     if (payload.kind === "allocation_reviewed") return [{ id, entry: { id, allocation_review: { allocation: payload.allocation, cause: payload.cause, evidence: payload.evidence } } }];
     return [];
   });
@@ -7137,27 +7127,23 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string,
   const decisions = new Map<number, WorkingDecision>();
   // 受験者は出題の判断の下に並べる(対象 → root で引く、ADR 0267 決定1)
   let posed: number | undefined;
-  const recorded = new Map(taskLogEntries(db, getTask(db, taskId)!, commitSubjects, readingChildId !== undefined).map((entry) => [entry.id, entry]));
-  for (const event of taskDecisionLog(db, taskId)) {
-    const entry = recorded.get(event.id) ?? logHistoryEntry(event);
-    recorded.delete(event.id);
+  const events = listEvents(db, taskId);
+  const lines = events.filter(isLineEntry);
+  for (const { id, payload } of lines) if (payload.kind === "decision_logged" && payload.interview_probe) posed = id;
+  for (const entry of [...taskLogEntries(db, getTask(db, taskId)!, commitSubjects, readingChildId !== undefined), ...lines.map(logHistoryEntry)]) {
     if ("decision" in entry) {
       const decision = { ...entry, children: [] };
-      decisions.set(event.id, decision);
-      if (event.payload.kind === "decision_logged" && event.payload.interview_probe) posed = event.id;
-      timeline.push({ eventId: event.id, kind: "decision", value: decision });
+      decisions.set(entry.id, decision);
+      timeline.push({ eventId: entry.id, kind: "decision", value: decision });
     } else {
-      timeline.push({ eventId: event.id, kind: "entry", value: entry });
+      timeline.push({ eventId: entry.id, kind: "entry", value: entry });
     }
   }
-  // 判断ログの行でない、判明・指摘・commit の題
-  for (const entry of recorded.values()) timeline.push({ eventId: entry.id, kind: "entry", value: entry });
   const retried = latestEventOfTask(db, taskId, "interview_retried");
   if (retried) {
     const { kind: _, ...retry_of } = retried.payload;
     timeline.push({ eventId: retried.id, kind: "entry", value: { id: retried.id, retry_of } });
   }
-  const events = listEvents(db, taskId);
   for (const { id, kind } of events) {
     if (kind !== "repair_filed") continue;
     const decision = { id, decision: "Filed the findings to repair as one repair task.", children: [] };
@@ -7194,7 +7180,7 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string,
       completion_criteria: child.completion_criteria,
       status: presentTask(db, child).status,
       ...(child.id === readingChildId && { you: true as const }),
-      // 誰がどの model で走ったかは載せない(伏せた完了報告と木の文脈は agent / model を伏せる、ADR 0111 決定6)。id は伏せない(ADR 0322 決定1)
+      // 誰がどの model で走ったかは載せない(伏せた作業記録は agent / model を伏せる、ADR 0111 決定6)。id は伏せない(ADR 0322 決定1)
       id: child.id,
       ...(child.premise_breach_decision !== null && { premise_breach: premiseBreachReason(db, child.id) }),
       ...(child.interview_target_id !== null && scoredLog(db, child)),
@@ -7263,7 +7249,7 @@ function cancelOrigin(
   // ADR 0385 決定3: 面接室の Quarantine への回答が倒した RCA の配下は、欠けていた出題の head も見せる
   if ("missing_head" in payload) return { origin_question: { title: question.title, ...answer, missing_head: payload.missing_head } };
   if (!REFUSED_TARGET_KINDS.includes(question.question_quarantine_kind ?? "")) return { origin_question: { title: question.title, ...answer } };
-  // 断られた対象の question の題は model を名指すので、統合復帰の history には伏せた文と証拠の種類だけを見せる(伏せた完了報告と木の文脈、
+  // 断られた対象の question の題は model を名指すので、統合復帰の history には伏せた文と証拠の種類だけを見せる(伏せた作業記録、
   // ADR 0111 決定6 / ADR 0199 決定4)。別の子の拒否で開いた question に spawn 前から止められた子には自身の証拠が無い
   const cause = latestEventOfTask(db, taskId, "target_refused")?.payload.cause;
   return { origin_question: { title: "the provider refused this child's Interview target", ...answer, ...(cause && { cause }) } };

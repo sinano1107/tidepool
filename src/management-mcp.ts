@@ -250,7 +250,7 @@ export async function readBudgeted<A extends Record<string, unknown>, R>(
   return domainResult(() => read(next === undefined ? { verb, args: args as unknown as A } : readNext<A>(verb, next)));
 }
 
-/** 書き込みの ack に載せる task の識別と状態(ADR 0195)。本文(purpose・完了基準・完了報告など)は呼び手が持っているか get_task で読む。 */
+/** 書き込みの ack に載せる task の識別と状態(ADR 0195)。本文(purpose・完了基準など)は呼び手が持っているか get_task で読む。 */
 const taskAck = ({ id, type, status, assignee, raw_assignee }: BoardTask) => ({ id, type, status, assignee, raw_assignee });
 /** ADR 0516 決定8: 赤と分かっているのは変更ごとの知識なので、workspace でなく根に付ける。 */
 const LEAVE_CI_RED =
@@ -353,7 +353,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
     "get_task",
     {
       description: withDefinitions(`Get a task and its event history, newest first (event id descending). ${nextDescription("get_task", "events", "The task itself comes", getTaskResumesByKey)} ` +
-        "A completion_reported event is a completion the actor reported, with its completion report and tree context. The fact_recorded and finding_recorded events, and the decision_logged events that carry a decision field, are the facts, findings and decisions of a task log, written by the call that ended a worker's session, whether or not it completed the task, or by the human's completion. When a worker completes a review, completion_reported also carries review_outcome (nothing_to_repair, repaired or repair_not_completed), and repair_filed names the finding_recorded events the review passed to its repair task. task_completed only records " +
+        "A completion_reported event is a completion the actor reported: its completion field is the completion record of a task log, and a task of a kind that writes no task log has the text in completion_report instead. The fact_recorded and finding_recorded events, and the decision_logged events that carry a decision field, are the facts, findings and decisions of a task log, written by the call that ended a worker's session, whether or not it completed the task, or by the human's completion. When a worker completes a review, completion_reported also carries review_outcome (nothing_to_repair, repaired or repair_not_completed), and repair_filed names the finding_recorded events the review passed to its repair task. task_completed only records " +
         `that the task became done — the board writes it alone when a human lets through a completion it stopped. \`items_to_answer\`, on an unsettled task assigned to the human that is not a question, lists the items that complete_task's answers can take, each with its question; it is null while the workspace's declaration in the registry is invalid or cannot be read. \`pr_body_form\`, on such a task when it is a root that lands through a pull request and its workspace declares one, is the form of complete_task's pr_body: \`text\`, or the \`skill\` in the workspace's repository to follow. ${WAITING_ON_DESCRIPTION} ` +
         TASK_ANNOTATIONS_DESCRIPTION, "tier", "settled", "objection", "premiseBreach", "quarantine", "interview", "attachedChild", "heldCheckout"),
       inputSchema: { task_id: z.string().optional(), next: z.string().optional() },
@@ -419,7 +419,8 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
           const { steps, ...envelope } = session;
           return packItems(read, "steps", steps, envelope, { keyOf: (step) => (step.kind === "note" ? `note ${step.id}` : `operation ${step.index}`) });
         }
-        const conversation = readConversation(deps, root_task_id);
+        // what an agent reads is the records themselves, in English (ADR 0015)
+        const conversation = readConversation(deps, root_task_id, { texts: { kind: "decided", adr: "0552 決定11" }, missing_texts: { kind: "decided", adr: "0552 決定11" } });
         if (!conversation) throw new DomainError(noConversation(root_task_id));
         const { entries, ...envelope } = conversation;
         return packItems(read, "entries", entries, envelope);
@@ -536,7 +537,7 @@ function buildManagementMcpServer(deps: HumanSurfaceDeps): McpServer {
           .describe(
             "The form of the PR bodies in this workspace, written by the root task that lands: exactly one of `skill` (the name of a skill in the workspace's " +
               "repository, whose text the root is given) or `text` (the instructions themselves). null removes the declaration, so the board renders the PR " +
-              "body from the completion report and tree context.",
+              "body from the task log.",
           ),
       }),
     },

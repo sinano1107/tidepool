@@ -187,10 +187,11 @@ reset_case
 remote_commit README.md "new"
 run_update
 assert_eq "inactive: exits 0" "0" "$rc"
-assert_eq "inactive: asks about the board, installs the declared board and toolchain nodes, then installs from the lock on the board's" \
+assert_eq "inactive: asks about the board, installs the declared board and toolchain nodes and the board sandbox's tools, then installs from the lock on the board's" \
   "systemctl --user is-active tidepool-board
 sudo $CHECKOUT/scripts/install-node.sh $CHECKOUT/board-node-version $BOARD_NODE $CHECKOUT/.nvmrc
 sudo $CHECKOUT/scripts/install-toolchain-node.sh
+sudo $CHECKOUT/scripts/install-board-sandbox-tools.sh
 npm ci" "$log"
 assert_eq "inactive: pulls the remote's main" "$(head_of "$REMOTE")" "$(head_of "$CHECKOUT")"
 assert_eq "inactive: leaves the checkout clean" "" "$(git -C "$CHECKOUT" status --porcelain)"
@@ -218,10 +219,10 @@ assert_not_contains "pull fails: does not run npm" "npm" "$log"
 assert_eq "pull fails: leaves HEAD where it was" "$before" "$(head_of "$CHECKOUT")"
 assert_eq "pull fails: leaves node_modules alone" "old" "$(ls "$CHECKOUT/node_modules")"
 
-# --- installing a node fails ------------------------------------------------------
+# --- installing a node or the board sandbox's tools fails --------------------------
 # The pull may have raised .nvmrc; node_modules built for the old node stays until both installs succeed.
 
-for installer in install-node.sh install-toolchain-node.sh; do
+for installer in install-node.sh install-toolchain-node.sh install-board-sandbox-tools.sh; do
   reset_case
   remote_commit README.md "new"
   SUDO_FAILS=$installer

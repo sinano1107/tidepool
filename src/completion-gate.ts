@@ -57,7 +57,7 @@ export function gateWorkerCompletion(
       // ADR 0448 決定4 ①: 拒まず承認 question に —— 完了の拒否(記録の欠け・未完了の子)は先に掛け、worker には今の成功の応答を返す(worker は待たない)。
       // ADR 0466 決定1・2: 完了を出した記録は受け取ったここで書く。ADR 0478 決定5: 記録の tip は載せない(答えの時点の値を書く)
       reportCompletion(db, task, records, agent, at, "worker");
-      const { task_log: _, ...passed } = records;
+      const { task_log: _, completion_report: __, ...passed } = records;
       raiseInstructionStop(db, task, namedPlace, instructions, "completion_gate", passed, at);
       return { id: task.id, status: "done" };
     }

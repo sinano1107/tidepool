@@ -2,7 +2,7 @@ import type { Allocation } from "./allocation-review.js";
 import type { BeyondBranchItem, BoardRef } from "./beyond-branch.js";
 import type { BoardRevision } from "./board-revision.js";
 import type { Cause } from "./cause.js";
-import type { TreeContextField } from "./completion-records.js";
+import type { ConversationTextSetting } from "./conversation-text-setting.js";
 import type { Db } from "./db.js";
 import type { ExecutionSetting, ExecutionSettingRow, ExecutionSettingsChange, routingPinChanges } from "./execution-setting.js";
 import type { ProtectedBranchWaitReason } from "./github.js";
@@ -177,9 +177,9 @@ export type EventPayload =
   // judgment: 完了の verb が運ぶ判断(ADR 0278 決定4)。line は盤面が組む文で、読み手は今までどおり line を読む
   | { kind: "decision_logged"; line: string; interview_probe?: undefined; head?: undefined; judgment?: Judgment; decision?: undefined }
   | { kind: "decision_logged"; line: string; interview_probe: InterviewProbe; head: string; judgment?: undefined; decision?: undefined }
-  // 作業記録の決定(ADR 0551 決定1): `decision` が記録。BRIDGE(#5682): `line` は盤面がそこから描いた文で、新しい読み手は読まない
-  | { kind: "decision_logged"; line: string; decision: DecisionRecord; interview_probe?: undefined; head?: undefined; judgment?: undefined }
-  // 作業記録の判明と指摘(ADR 0551 決定1): session を終える呼び出しと、task を完了する人間の呼び出しが、終わる効果の記録の前に書く。人間の判明は、`answers` が名指す項目への答え。まだ判断ログの行ではない
+  // 作業記録の決定(ADR 0551 決定1): `decision` が記録で、1行の文は持たない
+  | { kind: "decision_logged"; line?: undefined; decision: DecisionRecord; interview_probe?: undefined; head?: undefined; judgment?: undefined }
+  // 作業記録の判明と指摘(ADR 0551 決定1): session を終える呼び出しと、task を完了する人間の呼び出しが、終わる効果の記録の前に書く。人間の判明は、`answers` が名指す項目への答え。判断ログの行になるのは指摘で、判明は読むだけで異議を打てない
   | ({ kind: "fact_recorded" } & FactRecord)
   | ({ kind: "finding_recorded" } & FindingRecord)
   // レビューの worker が修理の task を立てた分解の判断(ADR 0551 決定11): 子の based_on_decision が指すだけで、判断ログの行ではない。findings は
@@ -189,7 +189,7 @@ export type EventPayload =
   | { kind: "note_written"; body: string }
   // session を終える verb の1回目の呼び出し(ADR 0551 決定3): 盤面がメモと答える項目を返し、session は続く。同じ session の次の呼び出しが2回目
   | { kind: "items_to_answer_returned"; verb: TaskLogVerb }
-  // Interview の採点(ADR 0111 決定6 / ADR 0253 決定4 / ADR 0181 決定4): interview の root が統合復帰で、伏せた完了報告と木の文脈を rubric で採点した結果。task_id は
+  // Interview の採点(ADR 0111 決定6 / ADR 0253 決定4 / ADR 0181 決定4): interview の root が統合復帰で、伏せた作業記録を rubric で採点した結果。task_id は
   // 採点された受験者、worker は root の agent。root が done なら、学習器は受理をその対象と root の段の種に読む(ADR 0273 決定7、loadSeeds)。
   | { kind: "interview_scored"; verdict: InterviewVerdict }
   // Interview の監査(ADR 0273 決定3・4): 監査 review が出題を受理したか却下したかと findings。task_id は監査 review
@@ -218,11 +218,11 @@ export type EventPayload =
   | { kind: "task_work_started"; registry_commit?: string }
   | { kind: "task_moved"; after: string | null }
   // ADR 0466 決定1: 完了を出した記録 —— 盤面が完了の呼び出しを受け取った(完了の門が止めた呼び出しも含む、拒んだ呼び出しは含まない)。
-  // 完了報告と書いたときの木の文脈を持ち、session の読み手はここから読む。主体は event の actor と origin。盤面は書かない(決定2)
+  // 主体は event の actor と origin。盤面は書かない(決定2)。作業記録を書かない種類の task の完了は `completion_report` を持つ
+  | { kind: "completion_reported"; completion_report: string | null; completion?: undefined; nothing_to_report?: undefined; review_outcome?: undefined }
   // 作業記録(ADR 0551)で完了を出した呼び出し(work とレビューを完了する worker と、人間)では、`completion` が記録で、`nothing_to_report` は worker が「該当なし」と答えた項目(worker は書かなかった、と読む)。
-  // `review_outcome` はレビューを完了した worker の分だけが持つ受理の値。
-  // BRIDGE(#5682): そのとき `completion_report` と `tree_context` は盤面が記録から描いた文で、新しい読み手は読まない
-  | { kind: "completion_reported"; completion_report: string | null; tree_context: TreeContextField[] | null; completion?: CompletionRecord; nothing_to_report?: string[]; review_outcome?: ReviewOutcome }
+  // `review_outcome` はレビューを完了した worker の分だけが持つ受理の値
+  | { kind: "completion_reported"; completion: CompletionRecord; nothing_to_report?: string[]; review_outcome?: ReviewOutcome; completion_report?: undefined }
   // ADR 0466 決定2: task が完了した状態の移り変わりだけ。fork_source は work の完了の門が判じた fork 元 —— 親のブランチへ戻す前に解いた値で、
   // task の差分の始点を凍らせる(ADR 0457 決定2)。完了後の task の差分の始点は、これとタスクブランチを切った commit(最新の task_branch_created)から取る(ADR 0479 決定3)。
   // recorded_tip は記録の tip —— タスクブランチを持つ work の完了だけが持ち、門のある完了の解放はこれを運ぶ(ADR 0478 決定5・6)
@@ -900,6 +900,8 @@ export type EventPayload =
   | ({ kind: "human_share_changed" } & HumanShare)
   | ({ kind: "quiet_hours_changed" } & QuietHoursConfig)
   | { kind: "display_language_changed"; language: string }
+  // ADR 0552 決定5: null は「作らない」。その間に終わった session の文は後からも作らず(spec #5662「発言の文」)、どれがそうかはこの記録から引く(`conversationTextsOffAt`)
+  | { kind: "conversation_text_setting_changed"; setting: ConversationTextSetting | null }
   // ADR 0550 決定2: Spend-down の行を書き換えた4つの出来事 —— 有効化(押し直しも)・窓への結び付け・解除・失効。resets_at は結んだ窓の reset で、
   // 未確定なら null。observed_resets_at は、結んだ窓と違うと分かった窓の reset。bound と expired の event の時刻は、盤面が観測で気づいた時刻である ——
   // 線が戻った時刻ではない(それは expired の resets_at)。使用量は候補があるときしか読まないので、何時間もずれうる
@@ -1172,6 +1174,7 @@ const BOARD_SCOPED_KINDS = [
   "human_share_changed",
   "quiet_hours_changed",
   "display_language_changed",
+  "conversation_text_setting_changed",
   "spend_down_changed",
   "response_truncated",
   "baseline_restored",
@@ -1413,7 +1416,7 @@ export function latestEventOfTask<K extends EventKind>(
   return row === undefined ? undefined : (parseEventRow(row) as EventRowOf<K>);
 }
 
-/** task の行が持つ報告の完了を出した記録(ADR 0466 決定6): done の task の最新の completion_reported。完了していなければ無い。 */
+/** 通した完了を出した記録(ADR 0466 決定6): done の task の最新の completion_reported。完了していなければ無い。 */
 export function passedCompletionId(db: Db, task: { id: string; status: TaskStatus }): number | undefined {
   return task.status === "done" ? latestEventOfTask(db, task.id, "completion_reported")?.id : undefined;
 }

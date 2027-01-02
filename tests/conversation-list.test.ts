@@ -18,7 +18,7 @@ const work = (db: Db, title: string, more: Partial<RegisterTaskInput> = {}): Tas
 const says = (db: Db, task: { id: string }, payload: TaskScopedPayload, actorId = "deckhand", origin: EventOrigin = "worker") =>
   appendEvent(db, { taskId: task.id, actorId, origin, at: AT, payload });
 const boardSays = (db: Db, task: Task, payload: TaskScopedPayload) => says(db, task, payload, BOARD_ACTOR_ID, "board");
-const decision = (what: string, more: { caution?: string } = {}) => ({ kind: "decision_logged" as const, line: what, decision: { decision: what, why: "because", ...more } });
+const decision = (what: string, more: { caution?: string } = {}) => ({ kind: "decision_logged" as const, decision: { decision: what, why: "because", ...more } });
 const listed = (db: Db) => listConversations({ db });
 
 /** `task` を完了し、完了時レビューも済ませる。 */
@@ -162,7 +162,7 @@ it("一覧の1件は、題・workspace・取りやめ・根の task 自身の完
   const db = openDb(":memory:");
   const root = work(db, "chart the shoals", { workspace: "reef" });
   const child = work(db, "sound the channel", { parent_id: root.id });
-  says(db, child, { kind: "completion_reported", completion_report: null, tree_context: null, completion: { conclusion: "a child's own conclusion", checked: [], not_done: [] } });
+  says(db, child, { kind: "completion_reported", completion: { conclusion: "a child's own conclusion", checked: [], not_done: [] } });
   says(db, root, { kind: "fact_recorded", fact: "f" });
   says(db, root, decision("d"));
   says(db, root, decision("d", { caution: "careful" }));
@@ -213,7 +213,7 @@ it("並ぶのは中身が1件はある会話だけで、最後の記録の時刻
   expect(lastOf(cut)).toBe(minute(2).toISOString());
 
   const root = work(db, "chart the shoals");
-  session(4, root, () => saysAt(3, root, { kind: "completion_reported", completion_report: "r", tree_context: null }));
+  session(4, root, () => saysAt(3, root, { kind: "completion_reported", completion_report: "r" }));
   expect(lastOf(root)).toBe(minute(3).toISOString());
   saysAt(5, root, { kind: "pr_merged", pr_number: 1, head: "h" });
   saysAt(6, root, { kind: "landing_finished", pr_number: 1, basis: "merge", landed_tip: "h" });
@@ -232,13 +232,13 @@ it("未読に数えるのは、worker の決定・指摘・完了と、盤面の
   const counted = [
     says(db, root, decision("d")),
     says(db, root, { kind: "finding_recorded", finding: "f", handling: "tracked", where: "docs" }),
-    says(db, root, { kind: "completion_reported", completion_report: "r", tree_context: null }),
+    says(db, root, { kind: "completion_reported", completion_report: "r" }),
     says(db, root, { kind: "memory_written", line: "wrote", created: [1], invalidated: [] }),
     says(db, root, { kind: "premise_breached", line: "false", based_on_decision: 1 }),
     boardSays(db, root, { kind: "decision_logged", line: "PR #1 was closed outside the board" }),
   ];
   logDecision(db, root, "my own reason", HUMAN_ACTOR_ID, AT, "webui");
-  says(db, root, { kind: "completion_reported", completion_report: "I did it", tree_context: null }, HUMAN_ACTOR_ID, "webui");
+  says(db, root, { kind: "completion_reported", completion_report: "I did it" }, HUMAN_ACTOR_ID, "webui");
   says(db, root, { kind: "fact_recorded", fact: "f" });
   answerQuestionViaWebui(db, failureQuestion(db, root.id, AT), ["retry"], AT);
   boardSays(db, root, { kind: "pr_close_observed", pr_number: 1 });

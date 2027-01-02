@@ -213,6 +213,23 @@ describe("updateAgent: no-change 編集(issue #70 — workspace-create の porce
     expect(loadRegistry(registryDir, "purely-local").agents.crab).toMatchObject({ description: "d2", githubOperations: ["issue_list", "issue_view"] });
   });
 
+  // ADR 0556 決定6: 扉は board_sandbox を運ばない —— 編集で許可が消えると、盤面の sandbox の verb が黙って面から落ちる
+  it("description の編集は board_sandbox を持ち越し、同じ再送は commit しない", async () => {
+    const registryDir = await makeMainRegistry({
+      "agents/crab.md": "---\nversion: 3\nauthority: standard\nprovider: anthropic\nskills:\n  - '*'\ndescription: d\nboard_sandbox: true\n---\np\n",
+    });
+    const edit = () =>
+      updateAgent(
+        { name: "crab", authority: "standard", provider: "anthropic", description: "d2", skills: ["*"], systemPrompt: "p" },
+        { db, clock, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+      );
+
+    await edit();
+    expect(loadRegistry(registryDir, "purely-local").agents.crab).toMatchObject({ version: "4", description: "d2", boardSandbox: true });
+    await edit();
+    expect(loadRegistry(registryDir, "purely-local").agents.crab).toMatchObject({ version: "4", boardSandbox: true });
+  });
+
   // 人間の扉が mcp: を編集するのは #2714 —— それまで編集は保存側の付与を持ち越し、成立しない付与は書き直しで落とす
   it("description の編集は mcp の付与を持ち越し、定義の無いサーバと * の付与だけを落とす", async () => {
     const registryDir = await makeMainRegistry({
