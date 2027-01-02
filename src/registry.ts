@@ -91,6 +91,8 @@ export interface AgentDefinition {
   mcp?: Record<string, string[]>;
   /** 盤面の sandbox の verb を使えるか(ADR 0556 決定6)。省略は使えない。効くのは役が許すときだけ(`programVerbsOf`)。 */
   boardSandbox?: true;
+  /** web の道具を使えるか(ADR 0559 決定1)。省略は使えない。効くのは役と提供元が許すときだけ(`webToolsOf`)。 */
+  webTools?: true;
   systemPrompt: string;
   /** 組み込み agent の印(ADR 0117 決定2)。`parseAgentFile` は決して立てない ——
    *  立てるのは `loadRegistry` が名前の不在を見て synthesize する1箇所だけで、
@@ -840,6 +842,7 @@ const agentFrontmatterSchema = z.looseObject({
   // 列の代わりに書いた値(`mcp: "*"`、`blender: "*"`)も受ける —— ここで倒すと registry 全体が止まる。拒むのは門(ADR 0097 決定3)
   mcp: z.union([z.string(), z.array(z.string()), z.record(z.string(), z.union([z.string(), z.array(z.string())]))]).optional(),
   board_sandbox: z.boolean().optional(),
+  web_tools: z.boolean().optional(),
 });
 
 /** ADR 0020: the branch the board reads the registry from is a code constant,
@@ -1062,6 +1065,7 @@ function parseAgentFile(name: string, raw: string): AgentDefinition {
     ...(meta.github_operations?.length && { githubOperations: meta.github_operations }),
     ...(meta.mcp !== undefined && { mcp: normalizeMcpGrants(meta.mcp) }),
     ...(meta.board_sandbox === true && { boardSandbox: true as const }),
+    ...(meta.web_tools === true && { webTools: true as const }),
     systemPrompt: body.trim(),
   };
   assertAllowedSkillReferences(name, definition);

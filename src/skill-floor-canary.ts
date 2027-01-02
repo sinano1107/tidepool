@@ -50,6 +50,7 @@ export function skillFloorSpawn(
     subagentDeny: input.subagentDeny,
     reviewAllowedCommands: [],
     disableSlashCommands: false,
+    web: { search: false },
     // `--mcp-config` は path の代わりに JSON の文字列も受ける
     mcpConfigPath: JSON.stringify({ mcpServers: {} }),
     settingsPath: input.settingsFile,

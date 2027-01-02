@@ -23,6 +23,7 @@ import type { TaskStatus } from "./task-status.js";
 import type { MemoryProposal, ProposalAmendment, TaskType } from "./tasks.js";
 import type { ProviderUsageObservation } from "./throttle.js";
 import type { TierId } from "./tier.js";
+import type { WebToolsHidden } from "./web-tools.js";
 import type { AllowlistRefusalSummary } from "./wire-contract.js";
 
 /** 盤面が閉じてよい昇格失敗の question を立てた側(ADR 0553 決定7)。 */
@@ -594,6 +595,8 @@ export type EventPayload =
       unlock_dropped_keys?: { name: string; keys: string[] }[];
       /** ADR 0450 決定2 / ADR 0495 決定2: the GitHub operations request ∩ ceilings gave this session but the board hid from it, and why. Absent when none was. */
       github_operations_hidden?: GitHubOperationsHidden;
+      /** ADR 0559 決定6: the web tools the agent's grant and the task's role gave this session but the board hid from it, and why. Absent when none was. */
+      web_tools_hidden?: WebToolsHidden;
       /** ADR 0536 決定5: the instructions the board delivered from the conflict resolver's own branch before the merge (HEAD) because the merge left
        *  conflicts in them —— a skill by its name in the agent's columns and the directory of its place, a root instruction file by its path.
        *  Absent when none was, and on records written before it. */

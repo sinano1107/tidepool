@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { type BoardCall, type CallOutput, NO_PLACE_IN_AREA, readOutput } from "./board-call.js";
 import { CLAUDE_PROBE_SETTING, probeBoardCall } from "./claude-cli-auth.js";
 import { claudeExitFields, claudeStreamObservation, observeClaudeLine, pairedToolResults, skillDiscoveryReason } from "./claude-stream-reader.js";
-import { atSandboxedProbeDir, pinnedModelFlags, spawnTools } from "./claude-worker.js";
+import { atSandboxedProbeDir, pinnedModelFlags, WORKER_TOOLS } from "./claude-worker.js";
 import type { ProbeBoardCall } from "./cli-auth.js";
 import type { ContainmentCapability } from "./containment.js";
 import { git } from "./git.js";
@@ -106,7 +106,7 @@ export const claudeNestedDiscoveryProbeThrough =
             "--permission-mode",
             "acceptEdits",
             "--tools",
-            spawnTools("work", false).join(","),
+            WORKER_TOOLS.join(","),
           ],
           limitMs: LIMIT_MS,
         }),

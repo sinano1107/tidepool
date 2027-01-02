@@ -444,7 +444,7 @@ function spawnedTools(args: string[]): string[] {
 
 /** 盤面が宣言するツール面(ADR 0039 決定1)。**実装を import せず独立した literal**
  *  で書く — import して組み立て直すとコードが計算する通りに期待値も計算するトートロジー
- *  になる(tests/review-tool-denials.test.ts の線)。review の13本も「work から3本
+ *  になる(tests/review-tool-denials.test.ts の線)。review の11本も「work から3本
  *  引いた」ではなく手で全量を綴る。この2つはこのファイル内の spawn 引数の主張と
  *  init 行の主張が共有する — 同じ literal をテストごとに書き写すと、リストを1本
  *  足したときに直す場所がテスト本文の数だけ増える。 */
@@ -458,8 +458,6 @@ const WORK_SURFACE = [
   "Grep",
   "Skill",
   "Task",
-  "WebFetch",
-  "WebSearch",
   "TaskCreate",
   "TaskGet",
   "TaskList",
@@ -474,8 +472,6 @@ const REVIEW_SURFACE = [
   "Grep",
   "Skill",
   "Task",
-  "WebFetch",
-  "WebSearch",
   "TaskCreate",
   "TaskGet",
   "TaskList",
@@ -494,8 +490,6 @@ const WORK_SURFACE_WITHOUT_SKILL = [
   "Glob",
   "Grep",
   "Task",
-  "WebFetch",
-  "WebSearch",
   "TaskCreate",
   "TaskGet",
   "TaskList",
@@ -1232,14 +1226,14 @@ describe("ClaudeCodeWorker", () => {
   // 独立した literal で書く(tests/spawn-tools.test.ts と同じ線): ここが確かめるのは
   // 「盤面が emit するフラグ列」までで、面が実際にそうなったかは実セッションの init
   // 行しか答えられない(ADR 0027)。
-  it("work タスクの spawn は --tools に work の16本を渡す(ADR 0039 決定1)", async () => {
+  it("work タスクの spawn は --tools に work の14本を渡す(ADR 0039 決定1)", async () => {
     const { start, calls } = await makeWorker();
     start("task-work-tools", null, "deckhand", "work");
     await vi.waitFor(() => expect(calls).toHaveLength(1));
     expect(spawnedTools(calls[0]!.args)).toEqual(WORK_SURFACE);
   });
 
-  it("review タスクの spawn は --tools に review の13本を渡す — 編集系が面から消える(ADR 0039 決定2)", async () => {
+  it("review タスクの spawn は --tools に review の11本を渡す — 編集系が面から消える(ADR 0039 決定2)", async () => {
     const { start, calls } = await makeWorker();
     start("task-review-tools", null, "deckhand", "review");
     await vi.waitFor(() => expect(calls).toHaveLength(1));
@@ -4140,16 +4134,16 @@ You are Kipper, the tidepool board's Kimi work agent.
 });
 
 describe("上限到達による中断(issue #467 / ADR 0104)", () => {
+  /** 記録した session。init 行の web の道具は除く —— 記録は今の probe と同じ2つとも在る面で、許可の無い agent の session の面には出ない(ADR 0559)。 */
+  const recordedSession = (name: string) =>
+    readFileSync(join(import.meta.dirname, "fixtures", `${name}.stream.jsonl`), "utf8").replace('"WebFetch","WebSearch",', "");
   /** #447 のライブ検証(2026-08-24、Claude Code 2.1.241)の逐語。判定の根拠は
    *  最終行 `result` の `api_error_status: 429` 一点で、その手前の
    *  `rate_limit_event` や本文の「session limit」は見ない。ただし init 行の
    *  `memory_paths` は除いてある — auto-memory を閉じた今の spawn 形では出ない項目で、
    *  残すと再生のたびに封じ込めが不成立になる(ADR 0156、#994)。`tools` の `TaskOutput` も
    *  同じ理由で除いた — 2.1.284 以降の CLI は面に出さず、盤面の宣言からも外した(#1269)。 */
-  const CAP_STREAM = readFileSync(
-    join(import.meta.dirname, "fixtures", "worker-session-cap-429.stream.jsonl"),
-    "utf8",
-  );
+  const CAP_STREAM = recordedSession("worker-session-cap-429");
   /** 記録の init 行と同じ集合を答える2本の ping —— 盤面の列挙が worker の init に一致する形(#4597 の R5)。既定の空の ping のままだと、
    *  記録の `skills` が skill の面の過剰になる(ADR 0501 決定2) */
   const pingsMatching = (stream: string) => {
@@ -4258,7 +4252,7 @@ describe("上限到達による中断(issue #467 / ADR 0104)", () => {
   });
 
   it("rate_limit_event を含むだけの正常な session では何も起きない(既存 fixture の回帰)", async () => {
-    const stream = readFileSync(join(import.meta.dirname, "fixtures", "worker-session-2.1.237.stream.jsonl"), "utf8");
+    const stream = recordedSession("worker-session-2.1.237");
     const { start, processes, emitExit, db } = await makeWorker({}, pingsMatching(stream));
     const task = start("task-not-capped");
     await vi.waitFor(() => expect(processes).toHaveLength(1));
