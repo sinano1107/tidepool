@@ -24,7 +24,7 @@ import {
 } from "../src/auth.js";
 import type { BoardCall } from "../src/board-call.js";
 import { createBoardHome, openBoardHome, resolveBoardPlaces, startBoardOnHome } from "../src/board-home.js";
-import type { ProgramVerb } from "../src/board-sandbox.js";
+import type { BoardSandboxVerb, BrowserVerb, ProgramVerb } from "../src/board-sandbox.js";
 import type { BoardStatePath } from "../src/board-state.js";
 import type { Cause } from "../src/cause.js";
 import { ClaudeCodeWorker, type ClaudeWorkerOptions, moonshotKeyAbsence } from "../src/claude-worker.js";
@@ -667,7 +667,7 @@ const boardCallbacks = (given: Partial<BoardCallbacks>): BoardCallbacks => ({
   onPickupStopped: given.onPickupStopped ?? (() => {}),
   onWorkerExited: given.onWorkerExited ?? ((_taskId, _exit, facts) => fireWrites(facts)),
   onSessionCloseStep: given.onSessionCloseStep ?? ((_taskId, _spawnId, step) => step()),
-  checkBoardSandbox: given.checkBoardSandbox ?? (async () => ({ available: true })),
+  checkBoardSandbox: given.checkBoardSandbox ?? (async () => ({ available: true, browser: { available: true } })),
 });
 
 /** worker session の module に `harnesses` を差す。テストが module を作る場所はここだけ(#5446)で、例外は合成の option を検査する
@@ -2776,6 +2776,10 @@ export const WORKER_SPAWNED: Extract<EventPayload, { kind: "worker_spawned" }> =
 
 /** 盤面の sandbox でプログラムを起こす verb の全部。 */
 export const PROGRAM_VERBS: readonly ProgramVerb[] = ["program_start", "program_output", "program_stop"];
+/** ブラウザの verb の全部。 */
+export const BROWSER_VERBS: readonly BrowserVerb[] = ["browser_open", "browser_read", "browser_screenshot"];
+/** 盤面の sandbox の verb の全部。 */
+export const BOARD_SANDBOX_VERBS: readonly BoardSandboxVerb[] = [...PROGRAM_VERBS, ...BROWSER_VERBS];
 
 /** transcript の tool 呼び出し1回 = tool_use と、event_id を返した tool_result の2行(投影器のテストの setup)。 */
 export const toolCall = (n: number, name: string, eventId: number | null) => [

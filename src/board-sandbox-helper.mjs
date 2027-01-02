@@ -1,6 +1,6 @@
 // Makes one board sandbox with sandbox-runtime and stays as its parent (ADR 0556 決定4). sandbox-runtime keeps its state per process, so each
-// session's sandbox has a process of its own. It runs outside the sandbox with the checkout as its cwd, so it is plain JavaScript started by
-// `node` alone: `--import tsx` would read the checkout's tsconfig.json, which a worker can write.
+// session's sandbox has a process of its own. It runs outside the sandbox in a directory a worker can write (the checkout, or the sandbox's own
+// temporary directory), so it is plain JavaScript started by `node` alone: `--import tsx` would read a tsconfig.json there.
 import { spawn } from "node:child_process";
 import { SandboxManager } from "@anthropic-ai/sandbox-runtime";
 

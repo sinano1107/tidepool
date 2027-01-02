@@ -1,6 +1,6 @@
-/** 盤面の sandbox が閉じているかの検査(ADR 0556 決定3): session と同じ形のものを使い捨ての場所に実際に作り、中から試す。閉じていると言えない
- *  答えはどれも不成立で、投げない —— 伏せるのは verb だけで、pickup は止めず question も立てない。例外は1つで、検査の容器が空になったことを回収
- *  timeout まで観測できなければ、ほかの容器と同じく盤面全体が止まる(ADR 0099 決定4 / ADR 0136 決定6)。
+/** 盤面の sandbox が閉じているかの検査(ADR 0556 決定3): session と同じ形のものを使い捨ての場所に実際に作り、中から試す。閉じていれば、ブラウザも
+ *  起こしてみる。閉じていると言えない答えはどれも不成立で、投げない —— 伏せるのは verb だけで、pickup は止めず question も立てない。例外は1つで、
+ *  検査の容器が空になったことを回収 timeout まで観測できなければ、ほかの容器と同じく盤面全体が止まる(ADR 0099 決定4 / ADR 0136 決定6)。
  *
  *  vsock は試さない: それを塞ぐ socket の filter を読み込めない host では sandbox が起きず(#5843)、ここでは「作れない」になる。塞がっていることの行は
  *  scripts/board-sandbox-conformance.ts が持つ。 */
@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { BoardCalls } from "./board-call.js";
 import { type BoardSandbox, boardSandboxSpec, type MakeBoardSandbox, REMOVE_LIMIT_MS, within } from "./board-sandbox.js";
+import { startBrowser } from "./browser-verbs.js";
 import type { Clock } from "./clock.js";
 import type { ProcessContainers } from "./process-container.js";
 import type { SandboxCapability } from "./sandbox.js";
@@ -60,8 +61,13 @@ export interface BoardSandboxCheckInput {
   allowedDomains: readonly string[];
 }
 
+/** 閉じているか。閉じていれば、ブラウザが起きるかも。 */
+export type BoardSandboxAvailability = Extract<SandboxCapability, { available: false }> | { available: true; browser: SandboxCapability };
+
 /** 作って答えが揃うまでの上限。使い捨ての checkout は空なので、本物の checkout より速く起きる。 */
 const CHECK_LIMIT_MS = 30_000;
+/** 閉じていると分かった後、ブラウザが起きるまでの上限。 */
+const BROWSER_LIMIT_MS = 30_000;
 const POLL_MS = 50;
 const PROGRAM = 1;
 /** 中から試したことの終わり方。時間切れや、proxy の断りでない失敗は `unclear` —— 断られたと数えない。 */
@@ -71,12 +77,12 @@ const LOOPBACK = "127.0.0.1";
 
 let checks = 0;
 
-export async function checkBoardSandbox(input: BoardSandboxCheckInput): Promise<SandboxCapability> {
+export async function checkBoardSandbox(input: BoardSandboxCheckInput): Promise<BoardSandboxAvailability> {
   const checked = await tryReadAsync("boardSandboxCheck", () => check(input));
   return checked.ok ? checked.value : { available: false, reason: `the board could not tell whether its sandbox is closed: ${(checked.reason as Error).message}` };
 }
 
-async function check(input: BoardSandboxCheckInput): Promise<SandboxCapability> {
+async function check(input: BoardSandboxCheckInput): Promise<BoardSandboxAvailability> {
   // 外のサーバに頼らず、盤面自身が listen する2つの port で言う: 片方だけを許可リストに足す
   const [allowed, refused] = [createServer(), createServer()];
   try {
@@ -98,14 +104,14 @@ async function listen(server: Server): Promise<number> {
 async function inThrowawaySandbox(
   { make, containers, clock, watchReclaim, credentialFiles, surfaces, allowedDomains }: BoardSandboxCheckInput,
   ports: { allowed: number; refused: number },
-): Promise<SandboxCapability> {
+): Promise<BoardSandboxAvailability> {
   if (!surfaces) throw new Error("the board is not listening yet");
   // ADR 0099 決定5: 容器の機構前提が成立しない host では、検査の process も起こさない
   const preflight = containers.preflight();
   if (!preflight.available) throw new Error(preflight.reason);
   const id = `${BOARD_SANDBOX_CHECK}-${++checks}`;
   // session の容器の中には作れない —— 中の最後の process が終わると、その容器は空になったと数えられる。大きさは Board call のものを借りる:
-  // 空の checkout の検査には足り、worker session の大きさにすると、尽きた区画を埋めたのがこの検査だと読まれる(`ProcessContainers.attribute`)
+  // 空の checkout の検査とブラウザ1つには足り、worker session の大きさにすると、尽きた区画を埋めたのがこの検査だと読まれる(`ProcessContainers.attribute`)
   const container = containers.open(id, "board_call");
   let dir: string | undefined;
   let box: BoardSandbox | undefined;
@@ -125,7 +131,8 @@ async function inThrowawaySandbox(
     const [endings] = await within(clock, Promise.race([answered, ended]), CHECK_LIMIT_MS, () => {
       throw new Error(`it gave no answer within ${CHECK_LIMIT_MS / 1000} seconds`);
     });
-    return verdict(attempts, endings);
+    const closed = verdict(attempts, endings);
+    return closed.available ? { available: true, browser: await browserStarts(box, clock, ended) } : closed;
   } finally {
     over = true;
     void box?.remove(); // 容器へ入る前の process には容器の強制回収が届かない
@@ -214,6 +221,16 @@ async function runProbe(box: BoardSandbox, clock: Clock, attempts: readonly Atte
     await new Promise<void>((resolve) => void clock.setTimeout(resolve, POLL_MS));
   }
   return [];
+}
+
+/** ブラウザが中で起きるか。起きなくても、閉じていることは変わらない。 */
+async function browserStarts(box: BoardSandbox, clock: Clock, ended: Promise<never>): Promise<SandboxCapability> {
+  const started = await tryReadAsync("boardSandboxCheck", () =>
+    within(clock, Promise.race([startBrowser((command) => box.run(command)), ended]), BROWSER_LIMIT_MS, () => {
+      throw new Error(`it gave no answer within ${BROWSER_LIMIT_MS / 1000} seconds`);
+    }),
+  );
+  return started.ok ? { available: true } : { available: false, reason: `no browser started in the board sandbox: ${(started.reason as Error).message}` };
 }
 
 function verdict(attempts: readonly Attempt[], endings: Endings): SandboxCapability {

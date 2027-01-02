@@ -89,7 +89,7 @@ export interface AgentDefinition {
   /** 使いたい代理 MCP の tool(ADR 0327 決定3 の付与): server 名 → tool 名の列。効くのは外向きの上限・役の上限との交わりだけ(ADR 0450 決定4)。
    *  名前は自由文字列のまま持ち、`*`・予約名・定義の無い server は門が拒む(ADR 0097 決定3)。 */
   mcp?: Record<string, string[]>;
-  /** 盤面の sandbox の verb を使えるか(ADR 0556 決定6)。省略は使えない。効くのは役が許すときだけ(`programVerbsOf`)。 */
+  /** 盤面の sandbox の verb を使えるか(ADR 0556 決定6)。省略は使えない。効くのは役が許すときだけ(`boardSandboxVerbsOf`)。 */
   boardSandbox?: true;
   /** web の道具を使えるか(ADR 0559 決定1)。省略は使えない。効くのは役と提供元が許すときだけ(`webToolsOf`)。 */
   webTools?: true;

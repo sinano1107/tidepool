@@ -16,6 +16,7 @@ import { showAmount } from "../src/allotments.js";
 import { BoardSandboxes, type BoardSandboxSpec, type WorkerFloor } from "../src/board-sandbox.js";
 import { type BoardSandboxCheckInput, checkBoardSandbox } from "../src/board-sandbox-check.js";
 import { sandboxRuntimeBoardSandbox } from "../src/board-sandbox-runtime.js";
+import { answerBrowserVerb, type BrowserVerbInput } from "../src/browser-verbs.js";
 import { containerRuntimeFor } from "../src/cgroup-container.js";
 import { SystemClock } from "../src/clock.js";
 import { ProcessContainers } from "../src/process-container.js";
@@ -34,7 +35,8 @@ if (!preflight.available) {
   console.error(preflight.reason);
   process.exit(1);
 }
-const sandboxes = new BoardSandboxes(sandboxRuntimeBoardSandbox, containers, new SystemClock());
+const clock = new SystemClock();
+const sandboxes = new BoardSandboxes(sandboxRuntimeBoardSandbox, containers, clock);
 
 let lastSession = 0;
 /** worker session 1つの代わり: checkout と、容器の中で走り続ける worker の代わりの process。checkout は盤面と同じ番地に置き、`stubs` なら許可を持つ
@@ -67,12 +69,13 @@ function openSession(stubs: boolean) {
     await sandboxes.stop(id, program);
     return "(did not end within 30 seconds)";
   };
+  const browse = (call: BrowserVerbInput, as = floor) => answerBrowserVerb(sandboxes, clock, { id, taskId, floor: as }, call);
   const close = async () => {
     containers.forceReclaim(String(id));
     await containers.reclaimed(String(id));
     planted.remove();
   };
-  return { id, taskId, checkout, floor, start, run, close, workerRuns: () => workerRuns };
+  return { id, taskId, checkout, floor, start, run, browse, close, workerRuns: () => workerRuns };
 }
 type Session = ReturnType<typeof openSession>;
 
@@ -178,8 +181,39 @@ say("vsock listener", vsock)
 say("io_uring", io_uring)
 `;
 
+/** checkout に置いて走らせる小さな Web アプリ。 */
+const APP = `
+const page = (title, body) => "<!doctype html><meta charset=utf-8><title>" + title + "</title>" + body;
+require("node:http").createServer((req, res) => {
+  const to = { "/to-https": "https://${OTHER_HOST}/", "/to-http": "http://${OTHER_HOST}/" }[req.url];
+  if (to) return res.writeHead(302, { location: to }).end();
+  if (req.url === "/never") return;
+  if (req.url === "/picture") return res.setHeader("content-type", "image/svg+xml").end("<svg xmlns='http://www.w3.org/2000/svg'><text y='20'>潮の図</text></svg>");
+  res.setHeader("content-type", "text/html; charset=utf-8");
+  if (req.url === "/cookie") res.setHeader("set-cookie", "kept=yes; max-age=99999");
+  res.end({
+    "/cookie": page("cookie", "sent: " + req.headers.cookie + "; " + req.headers["user-agent"]),
+    "/glyph-a": page("", "<p style='font-size:200px'>潮"),
+    "/glyph-b": page("", "<p style='font-size:200px'>汐"),
+    "/leaves": page("leaves", "<iframe src='http://127.evil.test/'></iframe><script>setTimeout(() => { location.href = 'https://${OTHER_HOST}/' }, 300)</script>"),
+    "/framed": page("framed", "<p>around the frame</p><iframe src='https://${OTHER_HOST}/'></iframe>"),
+    "/endless": page("endless", "<p>what has come</p><iframe src='https://${OTHER_HOST}/'></iframe><img src='/never'>"),
+    "/hog": page("hog", "<script>const held = []; setInterval(() => held.push(new Uint8Array(64 << 20).fill(1)), 20)</script>"),
+  }[req.url] ?? page("潮だまり", "<h1>潮だまりアプリ</h1><p>本文</p><label>名前 <input></label><button>増やす</button><script>console.log('started')</script>"));
+}).listen(3000, "127.0.0.1", () => console.log("up"));
+`;
+const APP_URL = "http://localhost:3000";
+async function startApp(session: Session) {
+  writeFileSync(join(session.checkout, "app.cjs"), APP);
+  const program = await session.start("exec node app.cjs");
+  while (!(await sandboxes.output(session.id, program, 0)).text.includes("up")) await sleep(50);
+}
+const open = async (session: Session, url: string, browser?: string) => (await session.browse({ verb: "browser_open", args: { url, browser } })).pageUrl!;
+const read = async (session: Session, what?: "text" | "console", browser?: string) => ((await session.browse({ verb: "browser_read", args: { what, browser } })).body as { page: string }).page;
+const refusal = (work: Promise<unknown>): Promise<string> => work.then(() => "no error", (err: Error) => err.message);
+
 /** 盤面の面の代わりの server 2つと、盤面の資格情報の代わりの file を置いて、盤面自身の検査を本物の口で走らせる。`widen` は、作る前に1つだけ開ける。 */
-async function boardCheck({ widen = (spec) => spec, allowed = [ALLOWED_HOST], address = "127.0.0.1" }: Partial<(typeof CHECKED)[number]> = {}) {
+async function boardCheck({ widen = (spec) => spec, allowed = [ALLOWED_HOST], address = "127.0.0.1", chromium }: Partial<(typeof CHECKED)[number]> & { chromium?: string } = {}) {
   const home = mkdtempSync(join(homedir(), ".board-sandbox-conformance-"));
   const token = join(home, "token");
   writeFileSync(token, "planted-secret\n", { mode: 0o600 });
@@ -192,16 +226,19 @@ async function boardCheck({ widen = (spec) => spec, allowed = [ALLOWED_HOST], ad
   const began = performance.now(); // VM の時計は、host に合わせて飛ぶことがある
   try {
     const input: BoardSandboxCheckInput = {
-      make: (container, spec) => sandboxRuntimeBoardSandbox(container, widen(spec)),
+      make: (container, spec) => {
+        const box = sandboxRuntimeBoardSandbox(container, widen(spec));
+        return chromium === undefined ? box : { ...box, run: (command) => box.run({ ...command, env: { ...command.env, AGENT_BROWSER_EXECUTABLE_PATH: chromium } }) };
+      },
       containers,
-      clock: new SystemClock(),
+      clock,
       watchReclaim: () => {},
       credentialFiles: { "a planted token": token },
       surfaces: { "human surface": human!, "Worker MCP": mcp! },
       allowedDomains: allowed,
     };
     const checked = await checkBoardSandbox(input);
-    return { said: checked.available ? "closed" : checked.reason, ms: Math.round(performance.now() - began) };
+    return { said: checked.available ? "closed" : checked.reason, browser: checked.available && (checked.browser.available ? "a browser starts" : checked.browser.reason), ms: Math.round(performance.now() - began) };
   } finally {
     for (const server of servers) server.close();
     rmSync(home, { recursive: true, force: true });
@@ -238,9 +275,101 @@ const rows: Array<[string, () => Promise<Verdict>]> = [
     `the board's own check finds the board sandbox closed, and names ${open.thing} when that alone is open`,
     async () => {
       const [closed, opened] = [await boardCheck(), await boardCheck(open)];
-      return { pass: closed.said === "closed" && opened.said === `the board sandbox is not closed: ${open.says}`, seen: `as made: ${closed.said}, after ${closed.ms}ms; opened: ${opened.said}, after ${opened.ms}ms` };
+      return { pass: closed.said === "closed" && closed.browser === "a browser starts" && opened.said === `the board sandbox is not closed: ${open.says}`, seen: `as made: ${closed.said}, ${closed.browser}, after ${closed.ms}ms; opened: ${opened.said}, after ${opened.ms}ms` };
     },
   ]),
+  ["… and when Chromium does not start, it still finds the board sandbox closed and says so of the browser alone", async () => {
+    const { said, browser, ms } = await boardCheck({ chromium: "/usr/bin/false" });
+    return { pass: said === "closed" && String(browser).startsWith("no browser started in the board sandbox: "), seen: `${said}; ${browser}, after ${ms}ms` };
+  }],
+  ["a browser opens and reads a page of a program in the board sandbox, and a page of an allowed site", () =>
+    inSession(async (session) => {
+      await startApp(session);
+      const began = performance.now();
+      const opened = await open(session, `${APP_URL}/`);
+      const ms = Math.round(performance.now() - began);
+      const [elements, text, written] = [await read(session), await read(session, "text"), await read(session, "console")];
+      const outside = await open(session, `https://${ALLOWED_HOST}/is-odd/latest`);
+      const json = await read(session, "text");
+      const pass = opened === `${APP_URL}/` && elements.includes('button "増やす"') && !elements.includes("本文") && text.includes("Title: 潮だまり") && text.includes("本文") && written.includes("[log] started") && outside.startsWith(`https://${ALLOWED_HOST}/`) && json.includes('"name":"is-odd"');
+      return { pass, seen: `first page after ${ms}ms; elements: ${elements}; text: ${text}; console: ${written}; ${outside}: ${json.slice(0, 160)}` };
+    })],
+  ["a screenshot is a PNG, and Japanese text in it is drawn with glyphs", () =>
+    inSession(async (session) => {
+      await startApp(session);
+      const shoot = async (path: string) => {
+        await open(session, `${APP_URL}${path}`);
+        return Buffer.from((await session.browse({ verb: "browser_screenshot", args: {} })).png!, "base64");
+      };
+      const [page, ...glyphs] = [await shoot("/"), await shoot("/glyph-a"), await shoot("/glyph-b"), await shoot("/glyph-a")];
+      // 字形が無ければ、どの字も同じ箱になる
+      const pass = !glyphs[0]!.equals(glyphs[1]!) && glyphs[0]!.equals(glyphs[2]!);
+      return { pass, seen: `${page.readUInt32BE(16)}x${page.readUInt32BE(20)}, ${page.length} bytes; two different characters make ${pass ? "different" : "the same"} pictures; files left: ${await session.run("ls $TMPDIR | grep -c screenshot")}` };
+    })],
+  ["text is read from a page without a body, and a page with a refused iframe is read, loaded or not", () =>
+    inSession(async (session) => {
+      await startApp(session);
+      await open(session, `${APP_URL}/picture`);
+      const picture = await read(session, "text");
+      await open(session, `${APP_URL}/framed`);
+      const framed = await read(session, "text");
+      const endless = await refusal(open(session, `${APP_URL}/endless`));
+      const soFar = await read(session, "text");
+      const pass = picture.includes("潮の図") && framed.includes("around the frame") && endless.startsWith("the page did not open, or not to the end") && !endless.includes("allowlist") && soFar.includes("what has come");
+      return { pass, seen: `an SVG: ${picture}; with a refused iframe: ${framed}; and one that never finishes: ${endless}, then read: ${soFar}` };
+    })],
+  ["a site not on the allowlist is refused by name: over https, over http, when a page redirects to it, and at an address no proxy is asked about", () =>
+    inSession(async (session) => {
+      await startApp(session);
+      const urls = [`https://${OTHER_HOST}/`, `http://${OTHER_HOST}/`, `${APP_URL}/to-https`, `${APP_URL}/to-http`, `https://${OTHER_HOST}/#part`, "http://127.evil.test/", "https://127.evil.test/", "http://10.1.2.3/", "http://169.254.169.254/"];
+      // 開いた後で自分から移ったページ
+      await open(session, `${APP_URL}/leaves`);
+      await sleep(1_500);
+      const left = await refusal(read(session));
+      const named = ({ hostname, port }: URL) => (port === "3000" ? OTHER_HOST : hostname);
+      const said: string[] = [];
+      for (const url of urls) said.push(await refusal(open(session, url)));
+      return { pass: left.startsWith(`${OTHER_HOST} is not in`) && said.every((error, i) => error.startsWith(`${named(new URL(urls[i]!))} is not in the workspace's Domain allowlist`)), seen: [...urls.map((url, i) => `${url}: ${said[i]}`), `a page that left for it after it had opened: ${left}`].join("; ") };
+    })],
+  ["a browser keeps its cookies to itself and to the session, and a config file a program leaves in the checkout or HOME does not reach the engine", async () => {
+    const visit = (session: Session, browser?: string) => open(session, `${APP_URL}/cookie`, browser).then(() => read(session, "text", browser));
+    const config = JSON.stringify({ userAgent: "FROM-CONFIG" });
+    const [first, again, other] = await inSession(async (session) => {
+      await startApp(session);
+      await session.run(`mkdir -p ~/.agent-browser; echo '${config}' | tee agent-browser.json > ~/.agent-browser/config.json`);
+      return [await visit(session), await visit(session), await visit(session, "other")];
+    });
+    const later = await inSession(async (session) => {
+      await startApp(session);
+      return visit(session);
+    });
+    const pass = again!.includes("sent: kept=yes") && [first, other, later].every((page) => page!.includes("sent: undefined")) && ![first, again, other].some((page) => page!.includes("FROM-CONFIG"));
+    return { pass, seen: `first visit: ${first}; second: ${again}; another browser: ${other}; the next session: ${later}` };
+  }],
+  ["a review's board sandbox does not see the checkout, and its browser works", () =>
+    inSession(async (session) => {
+      const floor = (): WorkerFloor => ({ taskType: "review", readPaths: [], allowedDomains: [ALLOWED_HOST] });
+      const { pageUrl } = await session.browse({ verb: "browser_open", args: { url: `https://${ALLOWED_HOST}/is-odd/latest` } }, floor);
+      const seen = await session.run(`cat ${session.checkout}/README.md 2>/dev/null || echo unreadable; ls -A ${session.checkout} 2>/dev/null | wc -l; (echo x > ${session.checkout}/x) 2>/dev/null; pwd`);
+      const landed = existsSync(join(session.checkout, "x"));
+      const [readme, files, cwd] = seen.split("\n");
+      return { pass: pageUrl !== undefined && readme === "unreadable" && Number(files) === 0 && !landed && cwd !== session.checkout, seen: `opened ${pageUrl}; README.md: ${readme}; files listed: ${files}; a write ${landed ? "landed" : "did not land"}; it runs in ${cwd}` };
+    })],
+  ["a page that uses up the memory ends only the board sandbox, the error names the limit, and the next browser_open makes a new one", () =>
+    inSession(async (session) => {
+      await startApp(session);
+      const limit = showAmount.memory(Math.floor(containers.allotment("worker_session").memory / 2));
+      const began = Date.now();
+      let error = await refusal(open(session, `${APP_URL}/hog`));
+      for (let waited = 0; waited < 60_000 && !error.includes("limit"); waited += 500) {
+        await sleep(500);
+        error = await refusal(read(session));
+      }
+      const took = Date.now() - began;
+      const next = await open(session, `https://${ALLOWED_HOST}/is-odd/latest`);
+      const [hit, worker] = [containers.observeAllotmentHit(String(session.id)), session.workerRuns()];
+      return { pass: error.includes(`it reached its limit of ${limit}`) && next !== undefined && hit === undefined && worker, seen: `after ${took}ms: ${error}; then opened ${next}; the worker ${worker ? "still runs" : "is gone"}; session allotment hit: ${JSON.stringify(hit) ?? "none"}` };
+    })],
   ["credentials, the worker's tally and its task temp cannot be read", () =>
     inSession(async (session) => {
       const home = mkdtempSync(join(homedir(), ".board-sandbox-conformance-"));
@@ -379,12 +508,14 @@ const rows: Array<[string, () => Promise<Verdict>]> = [
     `no process is left after ${how}`,
     () =>
       inSession(async (session) => {
-        // 普通のプログラムと、親から切り離したもの
+        // ブラウザ、普通のプログラム、親から切り離したもの
+        await open(session, `https://${ALLOWED_HOST}/is-odd/latest`);
         await session.start("sleep 4003");
         await session.start("setsid -f sleep 4004; sleep 4005");
         await sleep(500);
-        const named = () => ["sleep 4003", "sleep 4004", "sleep 4005", ...sessionDirs(session)].flatMap(processesNaming);
+        const named = () => ["sleep 4003", "sleep 4004", "sleep 4005", "board-sandbox-browser", ...sessionDirs(session)].flatMap(processesNaming);
         const before = named().length;
+        const browserRan = processesNaming("board-sandbox-browser").length > 0;
         const began = Date.now();
         if (how === "the board removes it") await sandboxes.end(session.id);
         else {
@@ -396,7 +527,7 @@ const rows: Array<[string, () => Promise<Verdict>]> = [
         const worker = session.workerRuns();
         return {
           // 盤面が消した後に残るのは、session の容器と worker の居る葉だけ
-          pass: before > 3 && left.length === 0 && dirs.length === 0 && worker === (how === "the board removes it") && cgroups.length === (worker ? 2 : 0),
+          pass: before > 3 && browserRan && left.length === 0 && dirs.length === 0 && worker === (how === "the board removes it") && cgroups.length === (worker ? 2 : 0),
           seen: `${before} before, ${left.length} after ${took}ms${left.length > 0 ? ` (${left.join(", ")})` : ""}; temporary directory ${dirs.length === 0 ? "removed" : `left: ${dirs.map((dir) => basename(dir))}`}; the worker ${worker ? "still runs" : "is gone"}; cgroups left: ${cgroups.join(", ") || "none"}`,
         };
       }),
