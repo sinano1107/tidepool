@@ -24,7 +24,7 @@
 - Kimi では取得の道具を外す([ADR 0096](0096-kimi-runs-on-the-claude-harness-against-the-metered-platform-only.md))。検索も、使えると確かめるまで外す。
 
 - 組み込み agent は何も要求しないので、web を使えない。使わせるなら、registry の agent を指す。
-- Claude の取得は、ページの全文を返さない。小さなモデルが読んで答え、引用は短い断片に限られる。Claude のレビューでは、`allowed_domains` にあるドメインでも shell の `curl` は承認待ちで拒まれるので、外部のソースを全文で読む道は無い。Codex と work の worker は shell で読める。
+- Claude の取得は、ページの全文を返さない。小さなモデルが読んで答え、引用は短い断片に限られる。Claude のレビューでは、`allowed_domains` にあるドメインでも shell の `curl` は承認待ちで拒まれるので、外部のソースを全文で読むには盤面の sandbox が要る —— そこで開くページと起こすプログラムは、レビューでも `allowed_domains` に届く(ADR 0556)。Codex と work の worker は shell で読める。
 
 ## 退けた形
 
