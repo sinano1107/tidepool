@@ -27,8 +27,10 @@ import { NamedPlaceSideError } from "../src/workspace.js";
 import { FORMS } from "./broken-refs.js";
 import { type FakeBroker, issuedToken, startFakeBroker } from "./fake-broker.js";
 import { stallLocalRemote, startDenyingHttpRemote, startGitHttpRemote, startRecordingHttpRemote, tripwire } from "./git-http-remote.js";
-import { git, makeLandingWorkspace, shimGit } from "./harness.js";
+import { GIT_FIXTURE_TEST_TIMEOUT, git, makeLandingWorkspace, shimGit } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
+
+vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 const brokers: FakeBroker[] = [];
 let savedGhToken: string | undefined;

@@ -3,11 +3,11 @@ import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
 import type { TaskLogVerb } from "../src/task-log.js";
-import { completeTask, continueDecomposition, declarePremiseBreach, escalateTask, getTask, listChildren, logDecision, recordResolverHandoff, redecompose, registerFailureQuestion, registerTask, reportCompletion, returnToQueue, type Task, writeNote } from "../src/tasks.js";
-import { boardReaders } from "./board-term-check.js";
+import { continueDecomposition, declarePremiseBreach, escalateTask, getTask, listChildren, logDecision, redecompose, registerFailureQuestion, registerTask, reportCompletion, returnToQueue, type Task, writeNote } from "../src/tasks.js";
 import { decomposeTaskViaWorker, HUMAN_WEBUI, markPickedUp, WORK_COMPLETION } from "./harness.js";
 
 // 失敗の質問が、終える verb の1回目だけで終わった session をどう言うか(spec #5662「session を終える verb」)。盤面の再起動をまたぐことは tests/task-log-boundary.test.ts。
+// 決着済みの task に失敗の質問は立たない(ADR 0304)ので、task を決着させる complete_task と hand_conflict_to_human を session の終わりと読むことは tests/conversations.test.ts。
 
 const at = new Date("2026-12-30T00:00:00.000Z");
 const SAID = "The session had made the first call of complete_task, which returns its notes and the items to answer, but no second call was accepted, so no task log was recorded.";
@@ -73,7 +73,6 @@ const breached = (db: Db) => {
 };
 
 it.each<[string, (db: Db) => Task, (db: Db, task: Task) => unknown]>([
-  ["complete_task", (db) => work(db, "t"), (db, task) => completeTask(db, task, WORK_COMPLETION, "deckhand", at, "worker")],
   ["指示の承認を待つ complete_task", (db) => work(db, "t"), (db, task) => reportCompletion(db, task, { task_log: WORK_COMPLETION }, "deckhand", at, "worker")],
   ["escalate", (db) => work(db, "t"), (db, task) => escalateTask(db, task, { context: "c", questions: [{ title: "which?", options: ["a", "b"], recommendation: "a" }] }, "deckhand", at, "worker")],
   ["decompose", (db) => work(db, "t"), (db, task) => decomposeTaskViaWorker(db, task, { reason: "r", children: [spec("A")] }, "deckhand", at)],
@@ -81,7 +80,6 @@ it.each<[string, (db: Db) => Task, (db: Db, task: Task) => unknown]>([
   ["declare_premise_breach", (db) => split(db).child, (db, task) => declarePremiseBreach(db, task, "module M is broken", "deckhand", at, "worker")],
   ["continue_decomposition", breached, (db, task) => continueDecomposition(db, task, "M is fine", "deckhand", at, "worker")],
   ["redecompose", breached, (db, task) => redecompose(db, task, { reason: "replan", children: [spec("B")] }, "deckhand", at, undefined, undefined, "worker", {})],
-  ["hand_conflict_to_human", (db) => new Map(boardReaders(db, at)).get("conflict resolver")!, (db, task) => recordResolverHandoff(db, task.id, work(db, "question").id, "a".repeat(40), "deckhand", at)],
 ])("%s で終わった session のことは、後始末の後も次の pickup まで言わない", (_verb, make, end) => {
   const db = openDb(":memory:");
   const { task } = afterFirstCall(db, make(db));
