@@ -783,3 +783,71 @@ it("作業記録の決定・指摘・指摘への答えは、指すこの sessio
   expect(skills(20)).toEqual(["tdd"]);
   expect(skills(21)).toEqual(["tdd"]);
 });
+
+const claudeToolUse = (n: number, name: string, input: unknown) =>
+  JSON.stringify({ type: "assistant", uuid: `a${n}`, message: { content: [{ type: "tool_use", id: `t${n}`, name, input }] } });
+
+it("Claude の WebSearch の行動の引数は検索語(ADR 0559 決定6)", () => {
+  const episode = projectSkills([claudeToolUse(1, "WebSearch", { query: "example domain iana" })]);
+
+  expect(episode.actions.map((a) => [a.tool, a.args])).toEqual([["WebSearch", "example domain iana"]]);
+});
+
+it("Claude の WebFetch の行動の引数は URL と依頼の文の2行で、依頼の文が無ければ URL だけ", () => {
+  const episode = projectSkills([
+    claudeToolUse(1, "WebFetch", { url: "https://httpbin.org/uuid", prompt: "What is the uuid?" }),
+    claudeToolUse(2, "WebFetch", { url: "https://example.com/" }),
+  ]);
+
+  expect(episode.actions.map((a) => a.args)).toEqual(["https://httpbin.org/uuid\nWhat is the uuid?", "https://example.com/"]);
+});
+
+// 2027-01-02 に Lima VM で採った Codex 0.174.0 の行(issue #5872、`results` は省いた)。`item` に `id` が2回ある行を逐語で置く
+const CODEX_WEB_LINES = [
+  '{"type":"item.started","item":{"id":"item_1","type":"web_search","id":"exec-3fd2…","query":"","action":{"type":"other"}}}',
+  '{"type":"item.completed","item":{"id":"item_1","type":"web_search","id":"exec-3fd2…","query":"example domain iana","action":{"type":"search","query":"example domain iana"}}}',
+  '{"type":"item.completed","item":{"id":"item_1","type":"web_search","id":"exec-b9f2…","query":"https://httpbin.org/uuid","action":{"type":"open_page","url":"https://httpbin.org/uuid"}}}',
+];
+
+it("Codex の web_search の行は操作の種類と検索語・URL を引数に持つ行動で、それだけの session は未知の形式でない(ADR 0559 決定6)", () => {
+  const episode = projectCodex(CODEX_WEB_LINES);
+
+  expect(episode.actions.map((a) => [a.tool, a.args, a.failed, a.toolUseId])).toEqual([
+    ["web_search", "search: example domain iana", false, "exec-3fd2…"],
+    ["web_search", "open_page: https://httpbin.org/uuid", false, "exec-b9f2…"],
+  ]);
+  expect(episode.lines).toEqual({ total: 3, interpreted: 2, ignored: 1, unknown: 0, unknownKinds: {} });
+  expect(episode.unrecognizedFormat).toBe(false);
+});
+
+// 2027-01-02 に Lima VM で採った Codex 0.174.0 の行。参照の open・find と開けなかった行は逐語、search の2行は `results` を要る件と欄に削った
+it("Codex の web_search の引数は操作ごとに1行で、参照で開いたページの URL は view の結果から読み、検索の当たりは並べない", () => {
+  const episode = projectCodex([
+    '{"type":"item.completed","item":{"id":"item_2","type":"web_search","id":"exec-5e63da4f-0184-4430-af92-8bd04b350d4a","query":"","action":{"type":"other"},"results":[{"type":"text_result","domain":"www.iana.org","ref_id":"turn1view0","snippet":"Total lines: 42","title":"Example Domains","url":"https://www.iana.org/help/example-domains"}]}}',
+    "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_3\",\"type\":\"web_search\",\"id\":\"exec-d9db845e-532c-4a9f-81ec-58076464f781\",\"query\":\"'domain'\",\"action\":{\"type\":\"find_in_page\",\"pattern\":\"domain\"},\"results\":[{\"type\":\"text_result\",\"domain\":\"www.iana.org\",\"ref_id\":\"turn2view0\",\"snippet\":\"Total lines: 42\",\"title\":\"Example Domains\",\"url\":\"https://www.iana.org/help/example-domains\"}]}}",
+    '{"type":"item.completed","item":{"id":"item_4","type":"web_search","id":"exec-3521dfdf-4f4b-4434-9824-6bebee3f9837","query":"tide pools ...","action":{"type":"search","queries":["tide pools","octopus habitat"]},"results":[{"type":"text_result","ref_id":"turn3search0","url":"https://oceanservice.noaa.gov/facts/tide-pool.html"}]}}',
+    '{"type":"item.completed","item":{"id":"item_2","type":"web_search","id":"exec-a51bff9a-e13c-4658-a790-957d0145a128","query":"tide pools","action":{"type":"search","query":"tide pools"},"results":[{"type":"text_result","ref_id":"turn1search0","url":"https://oceanservice.noaa.gov/facts/tide-pool.html"},{"type":"text_result","ref_id":"turn1view0","url":"https://www.iana.org/help/example-domains"},{"type":"text_result","ref_id":"turn1view1","url":"https://www.iana.org/help/example-domains?a=b"}]}}',
+    '{"type":"item.completed","item":{"id":"item_3","type":"web_search","id":"exec-e0221317-fafe-4688-8acf-0dff23b53597","query":"https://httpbin.org/anything/zq81","action":{"type":"open_page","url":"https://httpbin.org/anything/zq81"},"results":[{"type":"text_result","ref_id":"turn2view0","title":"Internal Error"}]}}',
+  ]);
+
+  expect(episode.actions.map((a) => [a.args, a.failed])).toEqual([
+    ["open_page: https://www.iana.org/help/example-domains", false],
+    ["find_in_page: 'domain'\nopen_page: https://www.iana.org/help/example-domains", false],
+    ["search: tide pools\nsearch: octopus habitat", false],
+    ["search: tide pools\nopen_page: https://www.iana.org/help/example-domains\nopen_page: https://www.iana.org/help/example-domains?a=b", false],
+    ["open_page: https://httpbin.org/anything/zq81", false],
+  ]);
+});
+
+// 採れていない組み合わせ(行の形は rust-v0.174.0 の `WebSearchAction` から組んだ)
+it("Codex の web_search の検索語は query と queries の和で、action が持つ URL は繰り返さず、書くものの無い行は null", () => {
+  const row = (action: unknown, results?: unknown) => JSON.stringify({ type: "item.completed", item: { id: "w", type: "web_search", query: (action as { url?: string }).url ?? "", action, results } });
+  const url = "https://httpbin.org/uuid";
+  const episode = projectCodex([
+    row({ type: "search", query: "tide pools", queries: ["tide pools", "octopus habitat"] }),
+    row({ type: "open_page", url }, [{ ref_id: "turn0view0", url }]),
+    row({ type: "other" }),
+  ]);
+
+  expect(episode.actions.map((a) => a.args)).toEqual(["search: tide pools\nsearch: octopus habitat", `open_page: ${url}`, null]);
+});

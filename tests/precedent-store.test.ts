@@ -169,7 +169,7 @@ it("decision マーカーの outcome は読み出し時に entry_id で結ばれ
 
   const [episode] = listEpisodes(db, { workspace: "sandbox", agent: "tako" });
   const decisions = episode!.markers.filter((m) => m.kind === "decision");
-  expect(episode!.extractorVersion).toBe("13");
+  expect(episode!.extractorVersion).toBe("14");
   expect(decisions.map((m) => [m.eventId, m.displayed, m.objections, m.cause])).toEqual([
     [6, true, [], null],
     [7, true, ["2回目は要らない"], "preference"],
