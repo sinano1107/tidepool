@@ -480,8 +480,8 @@ it.each(["broken", "intact"] as const)("root 配下の監査 review は比べら
     await expect(entering).rejects.toMatchObject({ place: { name: root.id } });
     expect(openQuestions(db, audit)).toEqual([]);
   } else {
-    await expect(entering).resolves.toEqual({ outcome: "stopped" });
-    expect(openQuestions(db, audit).map(({ purpose }) => purpose)).toEqual([expect.stringContaining(`now declares repo ${moved.repo}`)]);
+    await expect(entering).resolves.toEqual({ outcome: "disagrees", disagreement: expect.stringContaining(`now declares repo ${moved.repo}`) });
+    expect(openQuestions(db, audit)).toEqual([]);
   }
 });
 

@@ -1131,7 +1131,11 @@ export async function withTasksSetAside<T>(db: Db, tasks: Task[], run: () => Pro
   try {
     return await run();
   } finally {
+    // 決着済みの行は trigger が戻させない(ADR 0304)ので、戻す間だけ外す
+    const { sql } = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'tasks_settled_status_kept'").get() as { sql: string };
+    db.exec("DROP TRIGGER tasks_settled_status_kept");
     for (const task of tasks) updateStatus.run(task.status, task.id);
+    db.exec(sql);
   }
 }
 

@@ -1,9 +1,10 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
-import { IssueGoneError } from "../src/github.js";
-import { registerTask } from "../src/tasks.js";
+import { IssueGoneError, type WaitingOn } from "../src/github.js";
+import { logDecision, registerTask, type Task } from "../src/tasks.js";
 import { awaitWindow, healthyOpenai } from "./fakes.js";
-import { api, bootTidepool, defaultingTo, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, makeIssueWorkspace, makeWorkspace, queueWork, type Tidepool } from "./harness.js";
+import { api, bootTidepool, defaultingTo, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, makeIssueWorkspace, makeWorkspace, questions, queueWork, seedTaskBranch, type Tidepool } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -137,4 +138,137 @@ it.each([
   expect((await api(t.baseUrl, "GET", "/api/tasks")).json.filter((x: any) => x.parent_id === head.id)).toEqual([]);
   const events = (await api(t.baseUrl, "GET", `/api/tasks/${head.id}/events`)).json;
   expect(events.some((e: any) => e.kind === "task_escalated")).toBe(false);
+});
+
+/** 登録の後に信頼できない書き手が本文を編集した issue(ADR 0451 決定6)。 */
+const editedByStranger = { title: "t", body: "b", author: "stranger", editor: "stranger", lastEditedAt: "2026-12-02T00:00:00Z", comments: [], roles: { stranger: "read" } };
+const openQuestions = async () => (await questions(t)).filter(({ status }) => status === "todo");
+const escalatedOf = async (id: string) =>
+  (await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json.filter(({ kind }: { kind: string }) => kind === "task_escalated").length;
+
+describe.each(["head 自身", "親"])("信頼できない版の %s の issue を読む窓で", (reads) => {
+  it.each<[string, ((id: string) => Promise<{ status: number }>) | undefined, number]>([
+    ["何も起きなければ、版の question が1枚立つ", undefined, 1],
+    ["head を直接 cancel すると、question も task_escalated も書かれない", (id) => api(t.baseUrl, "POST", `/api/tasks/${id}/cancel`, {}), 0],
+    ["head の assignee を付け替えると、question も task_escalated も書かれない", (id) => api(t.baseUrl, "PATCH", `/api/tasks/${id}`, { assignee: "human" }), 0],
+  ])("%s", async (_, change, raised) => {
+    const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+    t = await bootTidepool({ workspace });
+    // 親は human 担当にする —— 子が外れた後に、親自身が head になって正しく question を立てないように
+    const owner = registerTask(
+      t.db,
+      { type: "work", workspace: "tidepool", github_issue_number: 49, issue_repo, ...(reads === "親" && { assignee: "human" }) },
+      t.clock.now(),
+      ...HUMAN_WEBUI,
+    );
+    const head = reads === "親"
+      ? humanDecomposeTaskViaWebui(t.db, owner, { reason: "split", children: [{ title: "child", purpose: "p", completion_criteria: "c" }] }, t.clock.now())[0]!
+      : owner;
+    t.github.scriptIssue(49, editedByStranger);
+    let release!: () => void;
+    t.github.scriptIssueGate(new Promise((r) => (release = r)));
+
+    const tick = t.clock.advance(HOUR);
+    await vi.waitFor(() => expect(t.github.issueFetches.length).toBe(1));
+    t.github.scriptIssueGate(null);
+    if (change) expect((await change(head.id)).status).toBe(200);
+    release();
+    await tick;
+    await new Promise((r) => setImmediate(r));
+
+    expect(t.worker.started).toEqual([]);
+    expect((await openQuestions()).map(({ parent_id }) => parent_id)).toEqual(raised ? [owner.id] : []);
+    expect(await escalatedOf(owner.id)).toBe(raised);
+  });
+});
+
+// 輪は head を通り、付ける先は head の親(ADR 0528 決定5)。輪の task を読んだ後に、輪の途中の task の祖先の依存を読む await が残る
+it.each<[string, "head" | "middle" | undefined, number]>([
+  ["何も起きなければ、輪の question が1枚立つ", undefined, 1],
+  ["head を直接 cancel すると、輪の question はどの task にも立たない", "head", 0],
+  ["輪の途中の task を直接 cancel すると、輪の question はどの task にも立たない", "middle", 0],
+])("依存を読む窓で%s", async (_, cancelled, raised) => {
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  const issueTask = (number: number, parent?: Task) => {
+    t.github.scriptIssue(number, { title: `issue ${number}`, body: "b", comments: [] });
+    const task = registerTask(
+      t.db,
+      { type: "work", workspace: "tidepool", github_issue_number: number, issue_repo, ...(parent && { parent_id: parent.id, decompose_reason: "split" }) },
+      t.clock.now(),
+      ...HUMAN_WEBUI,
+    );
+    if (!parent) seedTaskBranch(t.db, workspace, task.id);
+    return task;
+  };
+  const owner = issueTask(1);
+  const head = issueTask(2, owner);
+  const middle = issueTask(3, issueTask(4));
+  const on = (number: number): WaitingOn[] => [{ kind: "issue", repo: issue_repo, number }];
+  t.github.scriptWaitingOn(1, on(3));
+  t.github.scriptWaitingOn(3, on(2));
+  const window = awaitWindow();
+  const waitingOn = t.github.waitingOn.bind(t.github);
+  vi.spyOn(t.github, "waitingOn").mockImplementation(async (ref) => {
+    if (ref.number === 4) await window.hold();
+    return waitingOn(ref);
+  });
+
+  const tick = t.clock.advance(HOUR);
+  await window.entered;
+  try {
+    const target = cancelled && { head, middle }[cancelled];
+    if (target) expect((await api(t.baseUrl, "POST", `/api/tasks/${target.id}/cancel`, {})).status).toBe(200);
+  } finally {
+    window.open();
+  }
+  await tick;
+  await new Promise((r) => setImmediate(r));
+
+  expect((await openQuestions()).map(({ parent_id }) => parent_id)).toEqual(raised ? [owner.id] : []);
+});
+
+// 選んだ側と今の行の両方に既定の名前を当てて比べる —— 片側だけなら、列が空の task はいつも「変わった」になる
+it.each([
+  ["消えた issue", () => t.github.scriptIssueFailure(new IssueGoneError({ number: 49 }, "closed")), "issue reference is gone"],
+  ["信頼できない版の issue", () => {}, "issue version awaits approval"],
+])("workspace の列が空で既定の workspace で走る head にも、%sの question が立つ", async (_, script, title) => {
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  const head = registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: 49, issue_repo }, t.clock.now(), ...HUMAN_WEBUI);
+  // 今の登録は issue つきの task に workspace を求めるので、列が空の行は直接作る
+  t.db.prepare("UPDATE tasks SET workspace = NULL WHERE id = ?").run(head.id);
+  t.github.scriptIssue(49, editedByStranger);
+  script();
+
+  await t.clock.advance(HOUR);
+
+  expect(await openQuestions()).toEqual([expect.objectContaining({ parent_id: head.id, title: expect.stringContaining(title) })]);
+});
+
+// RCA の子は親の cancel を生き延びて親の issue を読む(ADR 0458 決定5)
+it("cancel 済みの issue つきの task の下に残る RCA の子は、親の issue の版が信頼できなければ、親の下の question を1枚待つ", async () => {
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  const owner = registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: 49, issue_repo }, t.clock.now(), ...HUMAN_WEBUI);
+  const decision = logDecision(t.db, owner, "a decision", HUMAN_WEBUI[0], t.clock.now(), "webui");
+  const rca = registerTask(
+    t.db,
+    { type: "review", title: "rca", purpose: "p", completion_criteria: "c", parent_id: owner.id, opened_on_event_ids: [decision] },
+    t.clock.now(),
+    BOARD_ACTOR_ID,
+    "board",
+  );
+  t.github.scriptIssue(49, editedByStranger);
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${owner.id}/cancel`, {})).status).toBe(200);
+
+  await t.clock.advance(HOUR);
+  await t.clock.advance(HOUR);
+
+  expect(t.worker.started).toEqual([]);
+  const open = await openQuestions();
+  expect(open.map(({ parent_id }) => parent_id)).toEqual([owner.id]);
+  const row = (await api(t.baseUrl, "GET", "/api/queue")).json.tasks.find(({ id }: { id: string }) => id === rca.id);
+  expect(row).toMatchObject({ status: "held", awaiting_issue_version: { task_id: owner.id, question_id: open[0].id } });
+  expect(await escalatedOf(owner.id)).toBe(0);
 });

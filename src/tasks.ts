@@ -2405,14 +2405,14 @@ const ISSUE_VERSION_REREAD = "fix the issue and reread";
 const ISSUE_VERSION_CANCEL = "cancel";
 
 /** ADR 0451 決定6 / ADR 0458 決定5: an untrusted edit of `task`'s issue title or body stopped a pickup —— its own, or a reader of its
- *  text. One question in the board's name as `task`'s child, binding the version the board read; its readers wait held. Nothing is
+ *  text. Answers whether it raised one. One question in the board's name as `task`'s child, binding the version the board read; its readers wait held. Nothing is
  *  written while one is open, nor while `task` runs: a question child would refuse that session's complete_task, and the pickup after
  *  it ends asks. A settled `task` takes it with its status untouched (no todo, no `task_escalated`) and without cancel: a cancel under
  *  it would fell an unsettled completion review and land unreviewed (ADR 0198 決定3). The question names the reference and the
  *  writers, never the untrusted text —— its title and purpose reach agents through task history (ADR 0451 決定1); the task detail
  *  shows the text, marked. */
-export function raiseIssueVersionQuestion(db: Db, task: Task, issue: Issue, expansion: IssueExpansion, now: Date, onRaised?: () => void): void {
-  const raised = db.transaction(() => {
+export function raiseIssueVersionQuestion(db: Db, task: Task, issue: Issue, expansion: IssueExpansion, now: Date): boolean {
+  return db.transaction(() => {
     const status = getTask(db, task.id)?.status;
     if (status === undefined || status === "in_progress" || hasOpenIssueVersionQuestion(db, task.id)) return false;
     const settled = isSettled(status);
@@ -2437,7 +2437,6 @@ export function raiseIssueVersionQuestion(db: Db, task: Task, issue: Issue, expa
     else escalateTask(db, task, input, BOARD_ACTOR_ID, now, "board");
     return true;
   })();
-  if (raised) onRaised?.();
 }
 
 /** ADR 0485 決定2: the answers a kept-work question takes while the board holds its pickup's task checkout —— neither closes it. */
@@ -2584,17 +2583,6 @@ export function registerFailureQuestion(
  *  only exit —— a retry reads the same records, and undoing the re-registration needs the delete door, which refuses this unsettled task. */
 export function registerRepoDisagreementQuestion(db: Db, task: Task, disagreement: string, now: Date): void {
   registerFailureQuestion(db, task, `the workspace's repo changed under this task: ${task.title}`, disagreement, now, null);
-}
-
-/** The pickup's stop for `candidate`, read for workspace `workspaceName` before `pickupTask` (the entrance, or an issue read after it).
- *  An await separated the read from this write, so a human door that changed the head meanwhile —— its status, assignee, or the
- *  workspace it runs in —— leaves nothing written and the next poll reads it again (issue #973). */
-export function stopForRepoDisagreement(db: Db, candidate: Task, workspaceName: string | undefined, disagreement: string, now: Date): void {
-  db.transaction(() => {
-    const row = getTask(db, candidate.id);
-    if (row?.status !== "todo" || row.assignee !== candidate.assignee || derivedWorkspace(db, row) !== workspaceName) return;
-    registerRepoDisagreementQuestion(db, row, disagreement, now);
-  })();
 }
 
 /** The unfinished-descendants sweep shared by both cancel paths (ADR 0006 /

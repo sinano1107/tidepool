@@ -31,7 +31,7 @@ import { type GitHubClient, type Issue, IssueGoneError, type IssueReadRef, Issue
 import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import { type HarnessContainmentCheck, harnessContainmentPickupBlocked, UnhideableTaskSettingsError } from "./harness-containment.js";
 import { judgeSpawnLine, maintainerNames, raiseInstructionStop } from "./instruction-stop.js";
-import { type DependencyReads, dependencyLoop, dependencyWaits, loopExplanation, loopOwners, type MetDependency } from "./issue-dependencies.js";
+import { type DependencyReads, dependencyLoop, dependencyWaits, type LoopStep, loopExplanation, loopOwners, type MetDependency } from "./issue-dependencies.js";
 import type { IssueExpansion } from "./issue-trust.js";
 import { blockingRootOf, resolverPickupAwaits } from "./landing.js";
 import { causeMessage, createRemoteFailures, extendStreak, type FailureStreak, isPastQuestionLine, type RemoteFailures, type RemoteRecheck } from "./lasting-failures.js";
@@ -72,6 +72,7 @@ import { type RetrospectiveCallDeps, refireRetrospectiveCalls } from "./retrospe
 import { assertCheckoutInjectionSkills, assertNoSkillNameOverlap, MissingInjectionSkillsError, SkillNameOverlapError, SpawnSkillNameOverlapError } from "./skill-injection.js";
 import { type ParentBriefing, REVIEWED_TASK_REQUEST_ABOUT, type Slot, type TaskText } from "./slot.js";
 import { expireSpendDown } from "./spend-down.js";
+import { isSettled } from "./task-status.js";
 import {
   abandonConsequence,
   type BlockingRootOf,
@@ -95,12 +96,12 @@ import {
   pickupTask,
   raiseIssueVersionQuestion,
   recordPrTitle,
+  registerRepoDisagreementQuestion,
   releasePickup,
   resolverMarkOf,
   resolveTaskAgent,
   reviewTargetOf,
   settleQuestionAsObserved,
-  stopForRepoDisagreement,
   type Task,
   type TaskContent,
   taskCheckoutPath,
@@ -388,13 +389,20 @@ type HeadSkip =
   | "resolver_cancelled"
   /** The PR of the resolver's root could not be confirmed just before pickup: logged, or the root is stopped. */
   | "resolver_unconfirmed"
-  /** A human door changed the head while its gate waited. */
+  /** A human door changed the head, or a task its question is about, while its gate waited. */
   | "head_changed";
 
-/** task の性質の門の答え(ADR 0328 決定6): 通す / この head を理由つきで外す / GitHub が読めなかった —— 外す・計測・log は heads ループが行う。
- *  drift と Gone は門が記録する。task の repo の食い違いは入口の読みが記録し、`repo` は入口の後の await で読んだ食い違いの中断だけ ——
- *  loop がそれを入口と同じ止まり(`stopForRepoDisagreement`)にする(ADR 0419 決定1・2)。 */
-type GateVerdict<T> = { pass: T } | { skip: "head"; because: HeadSkip } | { skip: "gitHub"; ref: FailedIssueRef; error: unknown } | { skip: "repo"; error: DeclaredRepoMismatchError };
+/** A question a gate wants on the board. The heads loop writes it (`raisePickupQuestion`), so a gate cannot skip the recheck of the head. */
+type PickupQuestion =
+  /** retry / abandon, on the head —— or, for a loop of dependencies, on the first task whose dependencies make it. */
+  | { kind: "failure"; context: string; title: string; recommendation: "retry" | "abandon"; loop?: LoopStep[] }
+  | { kind: "issueVersion"; owner: Task; issue: Issue; expansion: IssueExpansion; ref: IssueReadRef }
+  | { kind: "repoDisagreement"; disagreement: string };
+
+/** task の性質の門の答え(ADR 0328 決定6): 通す / この head を理由つきで外す / question を立てて外す / GitHub が読めなかった —— 外す・計測・log と、
+ *  question を書くのは heads ループが行う。drift などの資源の停止は門が記録する。task の repo の食い違いは、入口の読みも、入口の後の await で読んだ
+ *  中断も、同じ question の値で返る(ADR 0419 決定1・2)。 */
+type GateVerdict<T> = { pass: T } | { skip: "head"; because: HeadSkip } | { skip: "question"; question: PickupQuestion } | { skip: "gitHub"; ref: FailedIssueRef; error: unknown };
 /** A gate that reads the head's named place. undefined: it lets the head through. */
 type PlaceGate = (named: WorkspaceConfig) => HeadSkip | undefined | Promise<HeadSkip | undefined>;
 /** What stopping a place, or waiting for its remote, answers: the stop, or undefined when the session is over. */
@@ -703,6 +711,7 @@ export function startScheduler(deps: {
     try {
       const entrance = await pickupEntrance(db, head, resolve, resolveWorkspacesBaseDir(workspacesDir), () => clock.now(), boardState);
       if (entrance.outcome === "stopped") return { skip: "head", because: "stop_recorded" };
+      if (entrance.outcome === "disagrees") return { skip: "question", question: { kind: "repoDisagreement", disagreement: entrance.disagreement } };
       return { pass: entrance.outcome === "compared" ? entrance.entered : undefined };
     } catch (err) {
       await settleFailure("pickupEntrance", err, stopPlace());
@@ -1041,12 +1050,16 @@ export function startScheduler(deps: {
       }
       const owners = loop && loopOwners(loop);
       if (owners && !owners.some(({ id }) => hasOpenFailureQuestion(db, id))) {
-        return issueFailureQuestion(
-          owners[0]!,
-          `${loopExplanation(loop)}\n\nRemove one of these blocked-by dependencies on GitHub, then answer "retry": the board reads the dependencies again and starts the tasks in order. `,
-          `dependencies that can never be met: ${owners[0]!.title}`,
-          "retry",
-        );
+        return {
+          skip: "question",
+          question: {
+            kind: "failure",
+            context: `${loopExplanation(loop)}\n\nRemove one of these blocked-by dependencies on GitHub, then answer "retry": the board reads the dependencies again and starts the tasks in order. `,
+            title: `dependencies that can never be met: ${owners[0]!.title}`,
+            recommendation: "retry",
+            loop,
+          },
+        };
       }
       waiting.add(head.id);
       return { skip: "head", because: "waits_for_dependency" };
@@ -1064,9 +1077,8 @@ export function startScheduler(deps: {
    *  of this poll (ADR 0328 決定2). Ordinary tasks pass straight through with
    *  `{}`. Passes the expanded content the spawn carries (spawn is a
    *  use-moment of the issue expansion — the "#N" placeholder never reaches the
-   *  worker or its memory injection). The gone-branch skips the head after
-   *  registering the failure question, unless a human door changed the head
-   *  meanwhile. */
+   *  worker or its memory injection). The gone-branch skips the head with
+   *  its failure question. */
   async function issuePickupGate(head: Task, entered: EnteredPlace | undefined): Promise<GateVerdict<Partial<TaskContent>>> {
     const resolve = buildWorkspaceResolver(resolveWorkspace, workspace);
     // resolver が無ければ GitHub は読まれず、spawn は行の保存済みの文面(`#N`)を運ぶ —— 答えた会計に数えない
@@ -1086,16 +1098,20 @@ export function startScheduler(deps: {
     if (!(err instanceof IssueGoneError)) return { skip: "gitHub", ref: { issueRepo: ref.issueRepo, owner: head.id }, error: err };
     // 確定的失敗 (ADR 0016): the reference is dead for good, not this
     // cycle's weather
-    return issueFailureQuestion(
-      head,
-      `the GitHub issue this task references is gone ` +
-        `(${err.reason === "closed" ? "already closed" : "not found"}) — ` +
-        `its content cannot be expanded for spawn.\n\n` +
-        `"retry" re-reads the issue and restarts this task from the queue head — ` +
-        `pick it after reopening or restoring the issue. `,
-      `issue reference is gone: ${head.title}`,
-      "retry",
-    );
+    return {
+      skip: "question",
+      question: {
+        kind: "failure",
+        context:
+          `the GitHub issue this task references is gone ` +
+          `(${err.reason === "closed" ? "already closed" : "not found"}) — ` +
+          `its content cannot be expanded for spawn.\n\n` +
+          `"retry" re-reads the issue and restarts this task from the queue head — ` +
+          `pick it after reopening or restoring the issue. `,
+        title: `issue reference is gone: ${head.title}`,
+        recommendation: "retry",
+      },
+    };
   }
 
   /** ADR 0430 決定2 / #3885 の spec 決定2: the own issue is not read —— a task with no record (registered without a GitHub read, or before
@@ -1106,37 +1122,68 @@ export function startScheduler(deps: {
     const exit = err.recorded === null
       ? `"retry" cannot make it readable: the board records an issue's repo only when the issue is registered, so abandon this task and register the issue again as a new task. `
       : `"retry" restarts this task from the queue head, and reads the issue only if the workspace declares ${err.recorded} again. `;
-    return issueFailureQuestion(
-      head,
-      `${err.message} — the board does not read it, so its content cannot be expanded for spawn.\n\n${exit}`,
-      `issue reference is not read: ${head.title}`,
-      err.recorded === null ? "abandon" : "retry",
-    );
+    return {
+      skip: "question",
+      question: {
+        kind: "failure",
+        context: `${err.message} — the board does not read it, so its content cannot be expanded for spawn.\n\n${exit}`,
+        title: `issue reference is not read: ${head.title}`,
+        recommendation: err.recorded === null ? "abandon" : "retry",
+      },
+    };
   }
 
-  /** The same watchdog-shaped retry/abandon question as registerFailureQuestion, minus the teardown (nothing was acquired yet). The
-   *  unanswered question holds the task out of nextSlotTask, so the gate never re-fires for it until a human answers.
-   *  取得の await の間に人間の扉が head を書き換えた(cancel・付け替え)なら何も記録せず、次の poll に任せる —— 確かめと記録は同じ
-   *  transaction で(issue #973) */
-  function issueFailureQuestion(head: Task, context: string, title: string, recommendation: "retry" | "abandon"): GateVerdict<never> {
-    const because = db.transaction((): HeadSkip => {
+  const workspaceNameOf = (task: Task) => derivedWorkspace(db, task) ?? workspace?.name;
+
+  /** ADR 0328 決定6: the one place that writes a question a gate asked for. An await separated the gate's read from this write, so what a human door
+   *  changed meanwhile is read again in the write's own transaction: a head that is no longer as it was selected (`workspaceName`: where it ran
+   *  then), or a loop that may have come apart, leaves nothing written and the next poll reads again (issue #973). */
+  function raisePickupQuestion(head: Task, workspaceName: string | undefined, question: PickupQuestion): HeadSkip {
+    const written = db.transaction((): { versionRaised?: boolean } | undefined => {
       const row = getTask(db, head.id);
-      if (row?.status !== "todo" || row.assignee !== head.assignee) return "head_changed";
-      escalateTask(
-        db,
-        head,
-        {
-          context: context + abandonConsequence(db, head),
-          questions: [{ title, options: ["retry", "abandon"], recommendation }],
-          question_kind: { kind: "failure", cancel_option: "abandon" },
-        },
-        BOARD_ACTOR_ID,
-        clock.now(),
-        "board",
-      );
-      return "question_raised";
+      if (row?.status !== "todo" || row.assignee !== head.assignee || workspaceNameOf(row) !== workspaceName) return undefined;
+      const now = clock.now();
+      switch (question.kind) {
+        case "issueVersion":
+          return { versionRaised: raiseIssueVersionQuestion(db, question.owner, question.issue, question.expansion, now) };
+        case "repoDisagreement":
+          registerRepoDisagreementQuestion(db, row, question.disagreement, now);
+          return {};
+        case "failure": {
+          const target = question.loop ? loopQuestionTarget(question.loop) : row;
+          if (!target) return undefined;
+          // registerFailureQuestion's retry/abandon shape, minus the teardown: nothing was acquired yet. While it is open, `nextSlotTask` holds the task out
+          escalateTask(
+            db,
+            target,
+            {
+              context: question.context + abandonConsequence(db, target),
+              questions: [{ title: question.title, options: ["retry", "abandon"], recommendation: question.recommendation }],
+              question_kind: { kind: "failure", cancel_option: "abandon" },
+            },
+            BOARD_ACTOR_ID,
+            now,
+            "board",
+          );
+          return {};
+        }
+      }
     })();
-    return { skip: "head", because };
+    if (!written) return "head_changed";
+    // Not a record: it drops the cached text of the issue, so it follows the commit
+    if (question.kind === "issueVersion" && written.versionRaised) issueReadRecorded?.(question.ref);
+    return "question_raised";
+  }
+
+  /** The task that takes the question about `loop`, as it is now. undefined: it is not todo, a task of the loop settled after the loop was read
+   *  (one that was already done stays in it —— its work is on its way), or a failure question is open on the loop (ADR 0528 決定5). */
+  function loopQuestionTarget(loop: LoopStep[]): Task | undefined {
+    const tasks = loop.flatMap((step): Task[] => [step.kind === "dependency" ? step.owner : step.from, step.to]);
+    if (tasks.some(({ id, status }) => !isSettled(status) && isSettled(getTask(db, id)?.status))) return undefined;
+    const owners = loopOwners(loop);
+    if (owners.some(({ id }) => hasOpenFailureQuestion(db, id))) return undefined;
+    const target = getTask(db, owners[0]!.id);
+    return target?.status === "todo" ? target : undefined;
   }
 
   /** 入口を通った head の名前の場所で `read` を読み、head を外すならその理由を返す。名前が registry から消えていればその名前を Quarantine にして外す。
@@ -1196,8 +1243,8 @@ export function startScheduler(deps: {
       return { pass: { content: content.pass, parentBriefing: parentBriefing.pass, entered } };
     } catch (err) {
       return settleFailure<"pickupTaskGates", GateVerdict<TaskGated>>("pickupTaskGates", err, {
-        // ADR 0419 決定2: a re-registration in an await after the entrance aborts the read; the loop writes the entrance's stop for it
-        repoDisagreement: ({ cause }) => ({ skip: "repo", error: cause as DeclaredRepoMismatchError }),
+        // ADR 0419 決定2: a re-registration in an await after the entrance aborts the read; it is the entrance's own question
+        repoDisagreement: ({ cause }) => ({ skip: "question", question: { kind: "repoDisagreement", disagreement: (cause as DeclaredRepoMismatchError).message } }),
         skipHead: () => ({ skip: "head", because: "stop_recorded" }),
       });
     }
@@ -1271,8 +1318,7 @@ export function startScheduler(deps: {
     const readerWorkspace = derivedWorkspace(db, reader) ?? workspace?.name ?? null;
     const expansion = expandIssue(db, issue, ref, owner.id, issueViewVisible?.({ ...reader, workspace: readerWorkspace }, ref.issueRepo));
     if (!expansion.texts.some(({ awaiting_approval }) => awaiting_approval)) return pass(expansion);
-    raiseIssueVersionQuestion(db, owner, issue, expansion, clock.now(), () => issueReadRecorded?.(ref));
-    return { skip: "head", because: "question_raised" };
+    return { skip: "question", question: { kind: "issueVersion", owner, issue, expansion, ref } };
   }
 
   async function observeProviderUsage(provider: Provider): Promise<ProviderUsageObservation> {
@@ -1440,7 +1486,6 @@ export function startScheduler(deps: {
       let gated: TaskGated | undefined;
       let chosen: ExecutionSetting | undefined;
       let candidates: ExecutionSetting[] = [];
-      const workspaceNameOf = (task: Task) => derivedWorkspace(db, task) ?? workspace?.name;
       let selectedWorkspaceName: string | undefined;
       const workspaceStillSelected = (task: Task) => {
         const current = getTask(db, task.id);
@@ -1580,7 +1625,7 @@ export function startScheduler(deps: {
           chosen = setting;
           break;
         }
-        // 外す・計測・log はここだけ(ADR 0328 決定6)。drift は workspace を quarantine したので止まった資源を引き直す
+        // 外す・計測・log と、門の question を書くのはここだけ(ADR 0328 決定6)。drift は workspace を quarantine したので止まった資源を引き直す
         excludedTasks.push(head.id);
         if (verdict.skip === "gitHub") {
           gitHubUnreadable = true;
@@ -1588,9 +1633,10 @@ export function startScheduler(deps: {
           const { id } = head;
           settleFailure("issueExpansion", verdict.error, issueReadHands(issueRepo, { head: id, ...read }, ({ error }) =>
             console.error(`[scheduler] issue expansion failed for ${id}; tasks that read GitHub sit out this poll:`, error)));
-        } else if (verdict.skip === "repo") {
-          stopForRepoDisagreement(db, head, selectedWorkspaceName, verdict.error.message, clock.now());
-        } else stopped = taskStops();
+        } else {
+          if (verdict.skip === "question") raisePickupQuestion(head, selectedWorkspaceName, verdict.question);
+          stopped = taskStops();
+        }
         head = nextHead();
       }
       if (!head || !chosen || !gated) return SUCCEEDED;
