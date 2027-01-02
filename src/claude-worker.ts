@@ -426,6 +426,13 @@ const AUTOUPDATER_DISABLE_ENV = "DISABLE_AUTOUPDATER";
  *  外すと async の Task が戻り、走っている subagent の門(ADR 0452 決定3)が台帳の hook だけを頼る。外す前に #4229、外したら #4280 の版上げの検査も外す。 */
 const BACKGROUND_TASKS_DISABLE_ENV = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS";
 
+/** WebFetch を専用の subagent `web-fetch` へ移す CLI の切り替えを閉じる env(ADR 0186 の Status 追記、#4040)。提供元の機能フラグが
+ *  固定版のまま入れうる。入ると init 行の `tools` から WebFetch が消え、ツール面の probe が封じ込め能力の不成立と答えて pickup が止まる。
+ *  worker の spawn とその probe だけが載せる —— `boardCallEnv` は答えの Board call にも届く。worker の形のほかの呼び出しは init 行の
+ *  `tools` を読まないので要らない: MCP 到達性は `mcp_servers` を読み、入れ子の探索は Read の結果と skill の発見で判定し、skill 列挙は `agents` も
+ *  読むが、`web-fetch` が載っても worker に無い名前を deny に足すだけである(`checkoutSubagentDeny`)。 */
+const WEB_FETCH_AGENT_CLOSED = { CLAUDE_CODE_WEB_FETCH_AGENT: "0" } as const;
+
 /** 前面の Bash 1回の上限(#4035)。CLI の既定の上限は10分で、背景 task を閉じた worker では10分を超える
  *  テストを走らせる道が無くなる。60分は work の watchdog(90分、ADR 0041)の内側に置く。既定の timeout
  *  (2分)は変えない —— 止まったコマンドを早く落とし、長く走らせるときは model が `timeout` を渡す。
@@ -642,6 +649,9 @@ export function prepareClaudeCommandHome(taskTemp: string, configDir: string): s
  *     lines the CLI runs ahead of every Bash command: it gives the commands a
  *     writable `HOME` in the task temp, while the CLI's own `HOME` stays the
  *     board's, where its credentials live (ADR 0521 決定1).
+ *  11. `WEB_FETCH_AGENT_CLOSED` — the CLI does not move WebFetch to its own
+ *     subagent `web-fetch`, whatever the vendor's feature flags say (ADR 0186,
+ *     #4040).
  *
  *  Not in the enumeration, so whatever the host exports never arrives: the
  *  refusal-swap stoppers (a refusal's same-model retry and model swap stay
@@ -685,6 +695,7 @@ export function workerSpawnEnv(
     API_TIMEOUT_MS: String(STREAM_IDLE_TIMEOUT_MS),
     [AUTOUPDATER_DISABLE_ENV]: "1",
     [BACKGROUND_TASKS_DISABLE_ENV]: "1",
+    ...WEB_FETCH_AGENT_CLOSED,
     BASH_MAX_TIMEOUT_MS: String(BASH_MAX_TIMEOUT_MS),
     [MCP_DESCRIPTION_LENGTH_ENV]: String(MCP_DESCRIPTION_LENGTH),
     [ADVISOR_DISABLE_ENV]: "1",
@@ -1132,7 +1143,7 @@ export const toolSurfaceProbeSpec = (cwd: string, configDir: string): BoardCallS
     command: "claude",
     args: TOOL_SURFACE_PROBE_ARGS,
     cwd,
-    env: boardCallEnv(),
+    env: { ...boardCallEnv(), ...WEB_FETCH_AGENT_CLOSED },
     limitMs: TOOL_SURFACE_PROBE_TIMEOUT_MS,
   });
 

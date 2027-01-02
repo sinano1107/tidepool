@@ -3875,6 +3875,7 @@ You are Kipper, the tidepool board's Kimi work agent.
       API_TIMEOUT_MS: "600000",
       DISABLE_AUTOUPDATER: "1",
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+      CLAUDE_CODE_WEB_FETCH_AGENT: "0",
       BASH_MAX_TIMEOUT_MS: "3600000",
       CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH: "16384",
       CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1",
@@ -3937,6 +3938,7 @@ You are Kipper, the tidepool board's Kimi work agent.
       API_TIMEOUT_MS: "600000",
       DISABLE_AUTOUPDATER: "1",
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+      CLAUDE_CODE_WEB_FETCH_AGENT: "0",
       BASH_MAX_TIMEOUT_MS: "3600000",
       CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH: "16384",
       CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1",
@@ -4364,6 +4366,13 @@ describe("Claude の Board call は姿勢を名指す(ADR 0341)", () => {
         "--permission-mode", "acceptEdits", "--setting-sources", "project", "--strict-mcp-config", "--settings", settings, "--tools", tools,
       ].sort(),
     );
+  });
+
+  // ADR 0186 の Status 追記 / #4040: 切り替えが入ると init 行の tools から WebFetch が消え、probe が封じ込め能力の不成立と答える。worker の spawn env は完全一致のテストが言う
+  it("tool-surface probe の env は worker と同じく、WebFetch を専用の subagent へ移す CLI の切り替えを閉じる", () => {
+    const { env } = toolSurfaceProbeSpec("/tmp/tidepool-tools-neutral", "/tmp/tidepool-claude-config-neutral");
+
+    expect(env.CLAUDE_CODE_WEB_FETCH_AGENT).toBe("0");
   });
 
   it("答えを取りに行く呼び出しは --safe-mode と --setting-sources \"\" を姿勢で運ぶ(ADR 0303 決定1)", async () => {

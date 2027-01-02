@@ -256,6 +256,69 @@ limactl shell tidepool -- bash -lc 'B=~/.local/share/claude/versions/<new versio
 If either is 0, find out how the new version spells that setting, then change the env in the same PR
 as the pin.
 
+Then check that `CLAUDE_CODE_WEB_FETCH_AGENT=0`, which the worker's env sets, still stops the CLI from
+moving WebFetch to its own subagent `web-fetch` (#4040). A vendor feature flag can turn that move on
+without a version change. WebFetch then leaves the init line's `tools` in the containment probe, the
+probe fails, and Claude pickup stops. The command launches `/usage` three times with that probe's own
+arguments, taken from the VM checkout, and judges the init lines. No model is called. Expect
+`CLAUDE_CODE_WEB_FETCH_AGENT works` and exit code 0.
+
+```bash
+limactl shell tidepool -- bash -s -- '<new version>' <<'BASH'
+set -euo pipefail
+export PATH="$HOME/.local/bin:$PATH"
+cli="$HOME/.local/share/claude/versions/$1"
+probe=$(mktemp -d)
+trap 'rm -rf "$probe"' EXIT
+mkdir "$probe/work" "$probe/config"
+cd "$HOME/tidepool"
+node --import tsx --input-type=module -e 'import { toolSurfaceProbeSpec } from "./src/claude-worker.ts";
+  process.stdout.write(toolSurfaceProbeSpec("", "").args.join("\0"));' < /dev/null > "$probe/args"
+mapfile -d '' args < "$probe/args"
+cd "$probe/work"
+launch() {
+  out="$probe/$1.jsonl"
+  shift
+  env "$@" "$cli" "${args[@]}" < /dev/null > "$out"
+}
+launch 'default dir, no env'
+launch 'default dir, =0' CLAUDE_CODE_WEB_FETCH_AGENT=0
+launch 'new dir, =1' CLAUDE_CODE_WEB_FETCH_AGENT=1 CLAUDE_CONFIG_DIR="$probe/config" CLAUDE_SECURESTORAGE_CONFIG_DIR=
+python3 - "$probe" <<'PYTHON'
+import json
+import sys
+
+def observe(launch):
+    with open(f"{sys.argv[1]}/{launch}.jsonl") as stream:
+        rows = [json.loads(line) for line in stream]
+    init = next(row for row in rows if row.get("type") == "system" and row.get("subtype") == "init")
+    seen = ("WebFetch" in init["tools"], "web-fetch" in init["agents"])
+    print(f"{launch}: WebFetch tool {seen[0]}, web-fetch agent {seen[1]}", flush=True)
+    return seen
+
+kept, moved = (True, False), (False, True)
+control = observe("default dir, no env")
+off = observe("default dir, =0")
+on = observe("new dir, =1")
+broken = [value for value, holds in (("=0", off == kept), ("=1", on == moved)) if not holds]
+if broken:
+    sys.exit(f"FAILED: CLAUDE_CODE_WEB_FETCH_AGENT {' and '.join(broken)} no longer works")
+if control != moved:
+    print("NOT MEASURED: the flag is not on in the default dir, so =0 was not tested; =1 works")
+    sys.exit(2)
+print("CLAUDE_CODE_WEB_FETCH_AGENT works")
+PYTHON
+BASH
+```
+
+The launch with no env is the control: the VM's default config dir has the vendor's flags cached, so the
+move is on there. Do not measure `=0` in a new config dir: it has no cached flags and keeps WebFetch
+even if `=0` has stopped working.
+
+- `NOT MEASURED` (exit code 2) is not a pass. Write in the PR that `=0` was not measured.
+- `FAILED` (exit code 1): find out how the new version spells the switch, then change the env in the
+  same PR as the pin.
+
 Then check that `--plugin-dir` still loads and advertises an unlocked skill as `repo:<name>` while
 the original is off (ADR 0497 決定2・8 / ADR 0501 決定1). The copy carries the board's `name` and an
 allowed `description`. The per-task `--settings` file switches off the bare `probe` name. The
