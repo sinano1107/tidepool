@@ -74,6 +74,22 @@ test("会話は未読の線から開き、画面に出た所までが既読に�
   expect([reopened.indexOf(`decision ${ids.indexOf(next!)}.`) < at, at < reopened.indexOf(`decision ${ids.indexOf(next!) + 1}.`)]).toEqual([true, true]);
 });
 
+test("根拠の判明で始まる session が未読なら、線は書いた人の上に出て、書いた人と判明が見える所から開く", async ({ boot, page }) => {
+  const t = await boot();
+  const { id: root } = queueWork(t, "chart the shoals");
+  await gotoBoard(page, t);
+  await displayed(t, [decides(t, root, "skip the wreck", TALL)]);
+  const basis = appendEvent(t.db, { taskId: root, actorId: "surveyor", origin: "worker", at: t.clock.now(), payload: { kind: "fact_recorded", fact: "the pilots read low water" } });
+  says(t, root, { kind: "decision_logged", decision: { decision: "use low water", why: TALL, based_on: [basis] } }, "surveyor");
+
+  await openFromBoard(page, "chart the shoals");
+  await expect(line(page)).toBeInViewport();
+  await expect(scrolled(page).getByText("surveyor")).toBeInViewport();
+  await expect(scrolled(page).getByText("the pilots read low water")).toBeInViewport();
+  const text = await scrolled(page).evaluate((el) => el.textContent!);
+  expect(text.indexOf("ここから未読")).toBeLessThan(text.indexOf("surveyor"));
+});
+
 /** 表示済みの報告を送った順に記録する。 */
 function reports(page: Page): number[][] {
   const sent: number[][] = [];

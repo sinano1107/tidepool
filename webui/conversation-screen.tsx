@@ -447,7 +447,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
 }) {
   const { Button } = window.TidepoolDesignSystem_8a0ead;
   const held = useHeldFocus();
-  // `line` は線を引く未読の記録で、開いた時のまま変えない。`unread` は表示済みを報告する記録で、読み直して初めて届いた未読を足す
+  // `line` は線を前に引く記録で、開いた時のまま変えない。`unread` は表示済みを報告する記録で、読み直して初めて届いた未読を足す
   const [shown, setShown] = React.useState<{ conversation: TpConversation; blocks: TpConversationBlock[]; amended: ReadonlyMap<number, number[]>; line: number | undefined; unread: ReadonlySet<number> } | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [pressed, setPressed] = React.useState<number | null>(null);
@@ -462,7 +462,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
       const unread = conversation.entries.filter((entry) => entry.unread).map(({ id }) => id);
       setShown((prev) => ({
         conversation, blocks, amended: TidepoolRules.amendments(conversation.entries),
-        line: prev ? prev.line : blocks.flatMap((block) => block.messages.flatMap(TidepoolRules.messageIds)).find((id) => unread.includes(id)),
+        line: prev ? prev.line : TidepoolRules.unreadLineAt(blocks, new Set(unread)),
         unread: new Set([...(prev?.unread ?? []), ...unread]),
       }));
       setError(null);

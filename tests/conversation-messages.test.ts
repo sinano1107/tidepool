@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { amendments, type ConversationEntry, conversationBlocks, displayedToReport, messageIds, sessionHue } from "../src/conversation-messages.js";
+import { amendments, type ConversationEntry, conversationBlocks, displayedToReport, messageIds, sessionHue, unreadLineAt } from "../src/conversation-messages.js";
 
 // 会話の記録を発言にまとめる規則と、画面に出た記録のうちどこまで表示済みと言えるか(ADR 0552 決定2・4・6)。WebUI が bundle で読む。
 
@@ -119,5 +119,19 @@ describe("表示済みと言える記録", () => {
     ["前の発言を飛ばしても、見たものを言う", [4], [4]],
   ])("%s", (_name, seen, reported) => {
     expect(displayedToReport(messages, new Set(seen))).toEqual(reported);
+  });
+});
+
+describe("「ここから未読」の線を前に引く記録", () => {
+  const blocks = blocksOf([decision(1, undefined, { worker_spawned_event_id: 9 }), fact(2), fact(3), decision(4, [2, 3]), fact(5), decision(6, [5]), finding(7, "left"), finding(8, "repair")]);
+
+  it.each([
+    ["session の先頭の決定が未読なら、根拠の判明の前 —— 書いた人の上になる", [4, 6, 7, 8], 2],
+    ["session の途中の決定が未読なら、その根拠の判明の前", [6, 7, 8], 5],
+    ["判明が前に無ければ、未読の記録の前", [1, 4], 1],
+    ["指摘は、画面に並ぶ順で最初の未読の前", [7], 7],
+    ["未読が無ければ引かない", [], undefined],
+  ])("%s", (_name, unread, at) => {
+    expect(unreadLineAt(blocks, new Set(unread))).toBe(at);
   });
 });

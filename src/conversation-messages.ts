@@ -91,6 +91,20 @@ export function conversationBlocks({ id: rootId, sessions, entries }: Pick<Conve
 export const messageEntries = (message: ConversationMessage): ConversationEntry[] => (message.kind === "findings" ? message.groups.flatMap(({ findings }) => findings) : [message]);
 export const messageIds = (message: ConversationMessage): number[] => messageEntries(message).map(({ id }) => id);
 
+/** 「ここから未読」の線を前に引く記録の id。最初の未読の前だが、判明は未読に数えないので(ADR 0552 決定2・10)、そのすぐ前に続く判明 —— 決定の根拠 —— の前まで戻す。 */
+export function unreadLineAt(blocks: readonly ConversationBlock[], unread: ReadonlySet<number>): number | undefined {
+  for (const { messages } of blocks) {
+    let at = messages.findIndex((message) => messageIds(message).some((id) => unread.has(id)));
+    if (at < 0) continue;
+    const first = messageIds(messages[at]!).find((id) => unread.has(id))!;
+    // 指摘の箇条書きの途中なら、線はその中に入る
+    if (first !== messageIds(messages[at]!)[0]) return first;
+    while (messages[at - 1]?.kind === "fact") at--;
+    return messageIds(messages[at]!)[0];
+  }
+  return undefined;
+}
+
 /** 画面に出た記録 `seen` のうち、表示済みと盤面に言えるもの。会話の既読の位置は表示済みの一番大きい id なので(ADR 0552 決定2)、指摘は、同じ発言の前の id が全部出てからか、
  *  後の発言まで進んでから言う —— 扱いごとの並びは id の順でなく、先に言えば出ていない指摘まで既読になる。`messages` は発言ごとの未読の id。 */
 export function displayedToReport(messages: ReadonlyArray<readonly number[]>, seen: ReadonlySet<number>): number[] {
