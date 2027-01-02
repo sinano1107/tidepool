@@ -1,6 +1,6 @@
 # 書き手の帰属を判じる比較は盤面が保証した commit の集合から相手を取り、今その場で解き直した1つの値だけで比べない
 
-**Status 追記: 決定2 の「tip に近い方」は、tip が含む盤面が保証した値をすべて機械的に合わせたものに替わる。集合には pickup が記録した保護ブランチの値が加わり、解き手の始点もこの定義の一例になる。決定1・3・4 は変わらない([ADR 0561](0561-a-task-diff-starts-from-the-mechanical-merge-of-every-board-vouched-value-the-tip-contains-not-from-the-nearest-one.md) 決定1〜3、2027-01-02、issue #5897)。**
+**Status 追記: 決定2 の「tip に近い方」は、盤面が保証した値それぞれと tip の merge-base をすべて機械的に合わせたものに替わる。集合には pickup が記録した保護ブランチの値が加わり、解き手の始点もこの定義の一例になる。決定1・3・4 は変わらない([ADR 0561](0561-a-task-diff-starts-from-the-mechanical-merge-of-every-board-vouched-value-the-tip-contains-not-from-the-nearest-one.md) 決定1〜4、2027-01-02、issue #5897)。**
 
 **Status 追記: 決定4 が挙げる「指示の file の判じ直し」は①には無くなった —— 答えの時点で tip が動いていれば、①は判じ直さず task を queue へ戻し、次の完了の門がこの始点で判じる([ADR 0483](0483-a-completion-stopped-for-instruction-approval-releases-like-a-completion-and-a-moved-tip-goes-back-to-the-queue.md) 決定2、2026-12-10、issue #4203)。**
 
