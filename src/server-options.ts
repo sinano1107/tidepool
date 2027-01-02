@@ -1,4 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { platform } from "node:process";
 import { promisify } from "node:util";
 import { resolveExecutionAgent } from "./agent.js";
@@ -12,6 +14,7 @@ import {
 } from "./agent-create.js";
 import type { HumanCredential } from "./auth.js";
 import type { BoardCall } from "./board-call.js";
+import type { BoardHomePlaces } from "./board-home.js";
 import { sandboxRuntimeBoardSandbox } from "./board-sandbox-runtime.js";
 import type { BoardStatePath } from "./board-state.js";
 import { boardContainerRuntimeFor } from "./cgroup-container.js";
@@ -220,6 +223,8 @@ export interface BoardComposition {
   codexExecutable: string;
   /** false: codex was not on PATH and `codexExecutable` is synthetic (#683). */
   codexOnPath: boolean;
+  /** 盤面の家の中の資格情報の file。 */
+  homeCredentials: Pick<BoardHomePlaces, "apiTokenFile" | "hostRelaySecretFile" | "proxiedMcpTokensFile">;
   /** ADR 0024 / issue #50: 盤面の GitHub 識別情報。ファイルの読み取りは合成 root
    *  側の I/O なので、ここには解決済みの値だけが来る。未設定 → GitHub 機能は
    *  すべて fail-closed で off。 */
@@ -293,6 +298,7 @@ export function buildWorkerSessionOptions(
     workspacesDir: resolveWorkspacesBaseDir(board.workspacesDir),
     // ADR 0450 決定2: 盤面の GitHub 身元(MCP と同じ client の有無)
     githubIdentity: session.githubIdentity,
+    checkBoardSandbox: session.checkBoardSandbox,
     proxiedEndpoints: board.proxiedEndpoints,
     // ADR 0040: 床そのもの — 重なっている workspace では spawn せず quarantine
     boardState: board.boardState,
@@ -843,6 +849,17 @@ function boardCallers(board: BoardComposition, call: BoardCall, db: Db): BoardCa
   };
 }
 
+/** 盤面と Harness の資格情報の file(ADR 0556 決定3)。file の置き場を足したら、ここにも足す。 */
+const credentialFiles = (board: BoardComposition): Record<string, string> => ({
+  "the human surface's token file": board.homeCredentials.apiTokenFile,
+  "the host relay's secret": board.homeCredentials.hostRelaySecretFile,
+  "the proxied MCP servers' tokens": board.homeCredentials.proxiedMcpTokensFile,
+  ...(board.githubTokenFile !== undefined && { "the GitHub token": board.githubTokenFile }),
+  "the Moonshot API key": board.moonshotApiKeyFile,
+  "the Codex login": join(board.codexHome, "auth.json"),
+  "the Claude login": join(homedir(), ".claude", ".credentials.json"),
+});
+
 /** 盤面1台ぶんの ServerOptions を組み立てる。**口の一覧を持つ唯一の場所**であり、
  *  そのために存在する(ADR 0041 / issue #172): main.ts は top-level await の
  *  スクリプトで、import した瞬間に盤面が起動する — 組み立てが向こうにある限り、
@@ -942,6 +959,7 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
     // 検査はここでだけ足す(ADR 0318 決定1)。
     containerRuntime: boardContainerRuntimeFor(platform, board.boardHomeId),
     boardSandbox: sandboxRuntimeBoardSandbox,
+    credentialFiles: credentialFiles(board),
     // ADR 0477 決定4: worker の形の process の置き場。盤面のどの置き場とも別の filesystem であることを前提検査が確かめる
     workerArea: workerArea([...board.boardState, { label: "workspaces base directory (TIDEPOOL_WORKSPACES_DIR)", path: board.workspacesDir }]),
     // ADR 0149: worker session の transcript の器。置き場は worker ログの dir

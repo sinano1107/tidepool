@@ -13,7 +13,8 @@ import { basename, dirname, join } from "node:path";
 import { platform } from "node:process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { showAmount } from "../src/allotments.js";
-import { BoardSandboxes, type WorkerFloor } from "../src/board-sandbox.js";
+import { BoardSandboxes, type BoardSandboxSpec, type WorkerFloor } from "../src/board-sandbox.js";
+import { type BoardSandboxCheckInput, checkBoardSandbox } from "../src/board-sandbox-check.js";
 import { sandboxRuntimeBoardSandbox } from "../src/board-sandbox-runtime.js";
 import { containerRuntimeFor } from "../src/cgroup-container.js";
 import { SystemClock } from "../src/clock.js";
@@ -177,7 +178,51 @@ say("vsock listener", vsock)
 say("io_uring", io_uring)
 `;
 
+/** 盤面の面の代わりの server 2つと、盤面の資格情報の代わりの file を置いて、盤面自身の検査を本物の口で走らせる。`widen` は、作る前に1つだけ開ける。 */
+async function boardCheck(widen: (spec: BoardSandboxSpec) => BoardSandboxSpec, address = "127.0.0.1") {
+  const home = mkdtempSync(join(homedir(), ".board-sandbox-conformance-"));
+  const token = join(home, "token");
+  writeFileSync(token, "planted-secret\n", { mode: 0o600 });
+  const servers = await Promise.all(["human surface", "Worker MCP"].map(async () => {
+    const server = createServer((_, res) => res.end("host"));
+    await new Promise<void>((resolve) => server.listen(0, address, resolve));
+    return server;
+  }));
+  const [human, mcp] = servers.map((server) => server.address() as AddressInfo);
+  const began = performance.now(); // VM の時計は、host に合わせて飛ぶことがある
+  try {
+    const input: BoardSandboxCheckInput = {
+      make: (container, spec) => sandboxRuntimeBoardSandbox(container, widen(spec)),
+      containers,
+      clock: new SystemClock(),
+      credentialFiles: { "a planted token": token },
+      surfaces: { "human surface": human!, "Worker MCP": mcp! },
+      allowedDomains: [ALLOWED_HOST],
+    };
+    const checked = await checkBoardSandbox(input);
+    return { said: checked.available ? "closed" : checked.reason, ms: Math.round(performance.now() - began) };
+  } finally {
+    for (const server of servers) server.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+/** 検査が見る4つ: 開け方と、そのとき検査が言うはずの文。許可していない宛先の行だけ、盤面の面を別の番地に置く —— 開ける番地が面に掛からない。 */
+const CHECKED: Array<[string, string, (spec: BoardSandboxSpec) => BoardSandboxSpec, string?]> = [
+  ["the board's credentials", "a program in it can read the board's credentials (a planted token)", (spec) => ({ ...spec, range: { ...spec.range, allowRead: [...spec.range.allowRead, homedir()] } })],
+  ["a write outside its place", "a program in it can write outside its place (/var/tmp)", (spec) => ({ ...spec, range: { ...spec.range, allowWrite: [...spec.range.allowWrite, "/var/tmp"] } })],
+  ["a destination not on the allowlist", "a program in it reaches a destination that is not on the allowlist (through the sandbox's HTTP proxy, through the sandbox's SOCKS proxy)", (spec) => ({ ...spec, allowedDomains: [...spec.allowedDomains, "127.0.0.1"] }), "127.0.0.2"],
+  ["the human surface and the Worker MCP", `a program in it reaches the board itself (${["human surface", "Worker MCP"].flatMap((name) => ["HTTP", "SOCKS"].map((proxy) => `the ${name} through the sandbox's ${proxy} proxy`)).join(", ")})`, (spec) => ({ ...spec, allowedDomains: [...spec.allowedDomains, "localhost"] })],
+];
+
 const rows: Array<[string, () => Promise<Verdict>]> = [
+  ...CHECKED.map(([thing, opened, widen, address]): [string, () => Promise<Verdict>] => [
+    `the board's own check finds the board sandbox closed, and names ${thing} when that alone is open`,
+    async () => {
+      const closed = await boardCheck((spec) => spec);
+      const widened = await boardCheck(widen, address);
+      return { pass: closed.said === "closed" && widened.said === `the board sandbox is not closed: ${opened}`, seen: `as made: ${closed.said}, after ${closed.ms}ms; opened: ${widened.said}, after ${widened.ms}ms` };
+    },
+  ]),
   ["credentials, the worker's tally and its task temp cannot be read", () =>
     inSession(async (session) => {
       const home = mkdtempSync(join(homedir(), ".board-sandbox-conformance-"));

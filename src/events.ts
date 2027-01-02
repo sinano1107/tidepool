@@ -1,6 +1,7 @@
 import type { Allocation } from "./allocation-review.js";
 import type { BeyondBranchItem, BoardRef } from "./beyond-branch.js";
 import type { BoardRevision } from "./board-revision.js";
+import type { BoardSandboxVerbsHidden, ProgramVerb } from "./board-sandbox.js";
 import type { Cause } from "./cause.js";
 import type { ConversationTextSetting } from "./conversation-text-setting.js";
 import type { Db } from "./db.js";
@@ -594,6 +595,12 @@ export type EventPayload =
       unlock_dropped_keys?: { name: string; keys: string[] }[];
       /** ADR 0450 決定2 / ADR 0495 決定2: the GitHub operations request ∩ ceilings gave this session but the board hid from it, and why. Absent when none was. */
       github_operations_hidden?: GitHubOperationsHidden;
+      /** ADR 0556 決定3: the board sandbox's verbs on this session's surface —— its agent's definition permits them, its role opens them, and the board
+       *  sandbox made at this pickup was found closed. The Worker MCP opens no other. Absent when there are none, and on records written before it. */
+      board_sandbox_verbs?: readonly ProgramVerb[];
+      /** ADR 0556 決定3: the board sandbox's verbs the definition and the role gave this session but the board hid, because the board sandbox made at this
+       *  pickup was not found closed, and why. Absent when none was. */
+      board_sandbox_verbs_hidden?: BoardSandboxVerbsHidden;
       /** ADR 0536 決定5: the instructions the board delivered from the conflict resolver's own branch before the merge (HEAD) because the merge left
        *  conflicts in them —— a skill by its name in the agent's columns and the directory of its place, a root instruction file by its path.
        *  Absent when none was, and on records written before it. */

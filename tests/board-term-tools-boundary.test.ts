@@ -1,10 +1,12 @@
 import { afterAll, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
+import { PROGRAM_VERBS } from "../src/board-sandbox.js";
 import { workerSpawnEnv } from "../src/claude-worker.js";
+import { appendEvent } from "../src/events.js";
 import type { AuthorityProfile } from "../src/registry.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { boardReaders, leaks, once, variantSet } from "./board-term-check.js";
-import { bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeWorkspace, managementMcpClient, mcpClient, queueWork, type Tidepool } from "./harness.js";
+import { bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeWorkspace, managementMcpClient, mcpClient, queueWork, type Tidepool, WORKER_SPAWNED } from "./harness.js";
 import { finalVerbNames, registeredNames } from "./registered-names.js";
 
 /** 盤面の語の守り(ADR 0438 決定6)のうち tool の説明: buildMcpServer は private で読み手ごとに登録を変えるので、tools/list でしか描けない。
@@ -64,6 +66,8 @@ const renderAll = once(async () => {
   // GitHub の verb は拾った後に repo を宣言した task の面に出る(tests/github-verbs.test.ts と同じ形)
   const github = queueWork(t, "read issues");
   await t.clock.advance(HOUR);
+  // 盤面の sandbox の verb は、pickup の検査に合格した spawn の記録がある session の面に出る
+  appendEvent(t.db, { taskId: github.id, actorId: t.worker.id, origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, board_sandbox_verbs: PROGRAM_VERBS } });
   current = { ...local, repo: "https://github.com/acme/widget.git" };
   for (const [name, task] of [["github", github] as const, ...boardReaders(t.db, t.clock.now())]) await render(worker, name, await mcpClient(t.mcpBaseUrl, task.id));
   await render(management, "management", await managementMcpClient(t.baseUrl));

@@ -6,6 +6,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import express from "express";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import type { AgentView } from "../src/agent-create.js";
+import { PROGRAM_VERBS } from "../src/board-sandbox.js";
 import { UnhideableTaskSettingsError } from "../src/harness-containment.js";
 import { invalidateMemoryEntry, recordKnowledge } from "../src/memory.js";
 import { workspaceContainmentValue } from "../src/quarantine.js";
@@ -15,7 +17,7 @@ import { registerTask } from "../src/tasks.js";
 import type { CheckAnswer, HarnessSession, SessionPickup } from "../src/worker-session.js";
 import { UnknownWorkspaceError } from "../src/workspace.js";
 import { fixtureMemoryWrites } from "./declared.js";
-import { FakeTranslationClient, type ScriptedHarness } from "./fakes.js";
+import { checkAnswer, FakeBoardSandbox, FakeBoardSandboxes, FakeTranslationClient, type ScriptedCheck, type ScriptedHarness } from "./fakes.js";
 import {
   api,
   bootScriptedHarnesses,
@@ -108,22 +110,104 @@ it("盤面が選んだ実行設定の Provider の正準 Harness だけに、そ
 const agentMd = (name: string, version = "1.0.0", fields = "") =>
   `---\nversion: ${version}\nauthority: standard\nprovider: anthropic\nskills: []\ndescription: ${name} agent\n${fields}---\nYou are ${name}.\n`;
 
-describe("盤面の sandbox の許可(ADR 0556 決定6)", () => {
+const PERMITTED = agentMd("deckhand", "1.0.0", "board_sandbox: true\n");
+
+describe("盤面の sandbox の許可と、閉じているかの検査(ADR 0556 決定3・6)", () => {
   // stub は worker の最初のコマンドより前に在る必要がある(#5842 の実測)—— process が起きた時には checkout に在る
   it.each([
     ["work", "board_sandbox: true\n", ["program_start", "program_output", "program_stop"]],
     ["work", "", []],
     ["review", "board_sandbox: true\n", []], // 役が許さない側。ほかの役の表は board-sandbox-domain.test.ts
-  ] as const)("%s を拾った agent の定義が %j なら Harness に渡る verb は %j で、verb があるときだけ sandbox の stub を先に置く", async (type, field, programs) => {
-    const { t, proc, claude } = await bootScriptedHarnesses({ auditorName: "keeper", registryFiles: { "agents/keeper.md": agentMd("keeper", "1.0.0", field), "agents/deckhand.md": agentMd("deckhand", "1.0.0", field) } });
+  ] as const)("%s を拾った agent の定義が %j なら Harness に渡る verb は %j で、verb があるときだけ盤面の sandbox を確かめて stub を先に置く", async (type, field, programs) => {
+    const { t, proc, claude, event } = await bootScriptedHarnesses({ auditorName: "keeper", registryFiles: { "agents/keeper.md": agentMd("keeper", "1.0.0", field), "agents/deckhand.md": agentMd("deckhand", "1.0.0", field) } });
     const task = registerTask(t.db, { type, title: "t", purpose: "p", completion_criteria: "c" }, t.clock.now(), ...HUMAN_WEBUI);
     await t.clock.advance(HOUR);
     await until(() => expect(proc.calls).toHaveLength(1));
 
-    expect(claude.checked[0]!.programs).toEqual(programs);
+    expect((await claude.checked[0]!.programs).verbs).toEqual(programs);
+    expect(t.boardSandboxes.checked).toHaveLength(programs.length > 0 ? 2 : 1); // 1つは盤面の起動時のもの
+    const [{ payload }] = await event(task.id, "worker_spawned");
+    expect(payload.board_sandbox_verbs).toEqual(programs.length > 0 ? programs : undefined);
+    expect(payload).not.toHaveProperty("board_sandbox_verbs_hidden");
     const checkout = checkoutOf(t.db, task.id);
     expect(SANDBOX_STUB_PATHS.filter((path) => existsSync(join(checkout, path)))).toEqual(programs.length > 0 ? SANDBOX_STUB_PATHS : []);
     expect(git(checkout, "status", "--porcelain")).toBe("");
+  });
+});
+
+describe("閉じていると言えない盤面の sandbox(ADR 0556 決定3)", () => {
+  const permitting = () => bootScriptedHarnesses({ registryFiles: { "agents/deckhand.md": PERMITTED }, agentAdmin: { list: () => [{ name: "deckhand", boardSandbox: true } as AgentView] } });
+
+  it.each<[string, ScriptedCheck, string]>([
+    ["開いている", checkAnswer(({ opens }) => opens === "surfaces"), "the board sandbox is not closed: a program in it reaches the board itself"],
+    ["答えない", () => {}, "the board could not tell whether its sandbox is closed: it gave no answer within 30 seconds"],
+  ])("%s なら、program_* は面に出ず名指しても拒まれ、理由が spawn の記録に残り、session は question も停止も無く走る", async (_name, check, reason) => {
+    const { t, proc, event } = await permitting();
+    t.boardSandboxes.check = check;
+    const task = queueWork(t, "runs without programs");
+    await t.clock.advance(HOUR);
+    await until(() => expect(t.boardSandboxes.checked).toHaveLength(2));
+    await t.clock.advance(30_000);
+    await until(() => expect(proc.calls).toHaveLength(1));
+
+    const [{ payload }] = await event(task.id, "worker_spawned");
+    expect(payload.board_sandbox_verbs_hidden).toEqual({ verbs: PROGRAM_VERBS, reason: expect.stringContaining(reason) });
+    expect(payload).not.toHaveProperty("board_sandbox_verbs");
+    const checkout = checkoutOf(t.db, task.id);
+    expect(SANDBOX_STUB_PATHS.filter((path) => existsSync(join(checkout, path)))).toEqual([]);
+    const client = await mcpClient(t.mcpBaseUrl, task.id);
+    try {
+      expect((await client.listTools()).tools.filter(({ name }) => name.startsWith("program_"))).toEqual([]);
+      const refused: any = await client.callTool({ name: "program_start", arguments: { command: "true" } });
+      expect([refused.isError, refused.content[0].text]).toEqual([true, "program_start is not available in this session"]);
+    } finally {
+      await client.close();
+    }
+    expect(t.boardSandboxes.made).toEqual([]);
+    expect(await questions(t)).toEqual([]);
+    expect((await api(t.baseUrl, "GET", "/api/queue")).json.halts).toEqual([]);
+  });
+
+  it("確かめるのは、その session の workspace の許可リストで作ったもの", async () => {
+    const { t, registryDir, running } = await permitting();
+    setWorkspaceEntry(registryDir, "sandbox", "allowed_domains", ["example.com"]);
+    await running("fetches");
+    expect(t.boardSandboxes.checked.map(({ spec }) => spec.allowedDomains.includes("example.com"))).toEqual([false, true]);
+  });
+
+  it("盤面の sandbox だけを待つ間に人間が止めた task は、記録も process も一時 dir も増やさない(#1973)", async () => {
+    const { t, proc, claude, kinds, stopByHuman } = await permitting();
+    let answer!: () => void;
+    t.boardSandboxes.check = (box, program, attempts) => {
+      box.output = async () => {
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        return FakeBoardSandbox.prototype.output.call(box, program, 0);
+      };
+      checkAnswer()(box, program, attempts);
+    };
+    const task = queueWork(t, "stopped while checked");
+    await t.clock.advance(HOUR);
+    await until(() => expect(answer).toBeDefined());
+    await stopByHuman(task.id);
+    const before = await kinds(task.id);
+
+    answer();
+    await until(() => expect(claude.leftDirs(task.id)).toEqual([]));
+
+    expect(await kinds(task.id)).toEqual(before);
+    expect(before).not.toContain("worker_spawned");
+    expect(proc.calls).toEqual([]);
+  });
+
+  it("盤面の起動は、閉じていないと分かっても止まらず、理由を log に残す", async () => {
+    const said = silenceErrors();
+    const boardSandboxes = new FakeBoardSandboxes();
+    boardSandboxes.check = checkAnswer(({ opens }) => opens === "destinations");
+    const { t } = await bootScriptedHarnesses({ boardSandboxes });
+    expect(said.mock.calls.flat().join("\n")).toContain("[board-sandbox] the startup check failed, and while it fails no session gets the program verbs: the board sandbox is not closed: a program in it reaches a destination that is not on the allowlist");
+    expect(await questions(t)).toEqual([]);
   });
 });
 

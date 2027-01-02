@@ -131,6 +131,7 @@ describe("再起動中断の後始末が task.workspace を解決する", () => 
       containerRuntime: new FakeContainerRuntime(),
       workerArea: new FakeWorkerArea(),
       boardSandbox: new FakeBoardSandboxes().make,
+      credentialFiles: {},
       transcripts: new TranscriptStore(boardDir),
       // 家を通らない盤面 —— 在らない置き場は復旧が読み飛ばす
       codexHomesDir: "/nonexistent/codex-homes",

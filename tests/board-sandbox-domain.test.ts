@@ -163,7 +163,7 @@ it("許可の読みが落ちた呼び出しも、失敗の1行を残してその
     throw new Error("the registry cannot be read");
   };
 
-  await expect(runProgramVerb({ db, sandboxes, task, caller, permitted: unreadable, call: { verb: "program_start", args: { command: "true" } }, now: () => clock.now() })).rejects.toThrow("the registry cannot be read");
+  await expect(runProgramVerb({ db, sandboxes, task, caller, surfaced: unreadable, call: { verb: "program_start", args: { command: "true" } }, now: () => clock.now() })).rejects.toThrow("the registry cannot be read");
 
   expect(boardSandboxCalls(db, task.id)).toMatchObject([{ session_id: caller.id, verb: "program_start", outcome: "failed", detail: "the registry cannot be read" }]);
 });

@@ -9,6 +9,7 @@ import { createApiRouter } from "./api.js";
 import { createHumanSurfaceAuth, type HumanCredential } from "./auth.js";
 import { type BoardCall, createBoardCalls } from "./board-call.js";
 import { BoardSandboxes, type MakeBoardSandbox } from "./board-sandbox.js";
+import { type BoardSandboxCheckInput, checkBoardSandbox } from "./board-sandbox-check.js";
 import type { BoardState, BoardStatePath } from "./board-state.js";
 import type { NestedDiscoveryProbeResult } from "./claude-nested-discovery-probe.js";
 import {
@@ -69,6 +70,7 @@ import {
 import { RegistryUnreadableError } from "./registry-unreadable.js";
 import type { RegistryRemote } from "./registry-wait.js";
 import type { AttributionClient, BehaviorDraftClient, RetrospectiveCallDeps } from "./retrospective.js";
+import type { SandboxCapability } from "./sandbox.js";
 import { type Scheduler, startScheduler, type TaskExecutionCandidates } from "./scheduler.js";
 import { closeSessionFromRecord, closeUnclosedSessions } from "./session-close.js";
 import { Slot } from "./slot.js";
@@ -112,6 +114,8 @@ export type WorkerFactory = (deps: {
   boardCall: BoardCall;
   /** 盤面に GitHub 身元があるか —— MCP と同じ、GitHub の client の有無(ADR 0093 / ADR 0450 決定2)。 */
   githubIdentity: boolean;
+  /** この許可リストの盤面の sandbox を実際に作って、閉じているかを確かめる(ADR 0556 決定3)。投げない。 */
+  checkBoardSandbox: (allowedDomains: readonly string[]) => Promise<SandboxCapability>;
   /** ADR 0261 決定1: Codex adapter が `turn.failed` の exit の直後に使用量を読み直す口 —— pickup の観測と同じ probe。
    *  任意の口にしない: 渡し忘れは型で落ちる(合成側に probe が無い盤面だけが undefined を渡す)。 */
   openaiUsage: CodexAppServerProbe | undefined;
@@ -366,6 +370,9 @@ export interface ServerOptions {
   workerArea: WorkerArea;
   /** 盤面の sandbox を作る口(ADR 0556)。`containerRuntime` と同じく**省略できない** —— テストの盤面が黙って本物を動かさない。 */
   boardSandbox: MakeBoardSandbox;
+  /** 盤面と Harness の資格情報の file。盤面の sandbox の中から読めないことを確かめる(ADR 0556 決定3)。`boardSandbox` と同じく**省略できない** ——
+   *  配線を忘れた盤面が、確かめないまま閉じていると答えない。 */
+  credentialFiles: BoardSandboxCheckInput["credentialFiles"];
   /** transcript の器(ADR 0149 決定5)。`containerRuntime` と同じく**省略できない** ——
    *  既定を持つと、失敗の一撃が配線されない器で黙って走る。 */
   transcripts: TranscriptStore;
@@ -571,6 +578,10 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   const onRecordContainerFailed = recordContainerHaltHandler(sessionTeardown, containers);
   // ADR 0149: 走ってから transcript が書けなくなった session の一撃
   options.transcripts.onFailed = transcriptFailureHandler(sessionTeardown, containers);
+  // ADR 0556 決定3: 盤面の面へ届かないことは、bind した実 port で確かめる。port は listen の後に決まる
+  let boardSurfaces: BoardSandboxCheckInput["surfaces"];
+  const sandboxClosed = (allowedDomains: readonly string[]) =>
+    checkBoardSandbox({ make: options.boardSandbox, containers, clock: options.clock, credentialFiles: options.credentialFiles, surfaces: boardSurfaces, allowedDomains });
   const worker = options.worker({
     db,
     clock: options.clock,
@@ -578,6 +589,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     containers,
     boardCall: boardCalls.call,
     githubIdentity: options.github !== undefined,
+    checkBoardSandbox: sandboxClosed,
     openaiUsage: options.openaiUsage,
     onSpawnFailed,
     onRecordContainerFailed,
@@ -1037,8 +1049,11 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     throw err;
   });
 
-  const humanPort = (listener.address() as AddressInfo).port;
-  const mcpPort = (mcpListener.address() as AddressInfo).port;
+  const human = listener.address() as AddressInfo;
+  const mcp = mcpListener.address() as AddressInfo;
+  boardSurfaces = { "human surface": human, "Worker MCP": mcp } satisfies Record<Surface, AddressInfo>;
+  const humanPort = human.port;
+  const mcpPort = mcp.port;
   workerMcpUrl = `http://127.0.0.1:${mcpPort}/mcp`;
   // 自己検査を arm するのは**ここ**(listen の後)。ADR 0036 が測れと言っている
   // のは「token ファイルが読めたか」ではなく「組み上がった実物が無認証を断るか」
@@ -1066,6 +1081,9 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       await harnessContainmentPickupBlocked(db, harness, harnessContainment, () => options.clock.now(), containmentRechecks.arm);
     }
   }
+  // ADR 0556 決定3: 使えない host では、起動の時に理由が log に出る。伏せるのは pickup ごとの検査で、ここは何も止めない
+  const sandboxAtStart = await sandboxClosed([]);
+  if (!sandboxAtStart.available) console.error(`[board-sandbox] the startup check failed, and while it fails no session gets the program verbs: ${sandboxAtStart.reason}`);
   const cliAuthExpiresAt = options.cliAuthExpiresAt;
   const { claudeLoginExpiry } = options;
   // ADR 0542 決定2: `/login` の期限は CLI に尋ねる。答えを待たずに起動を進め、読めなくても知らせないだけにする

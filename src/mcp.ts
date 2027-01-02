@@ -431,12 +431,19 @@ function registeredGitHubOperations(deps: McpDeps, taskId: string, body: unknown
 /** 帰属する agent の定義が盤面の sandbox を許すか(ADR 0556 決定6)。 */
 const permitsBoardSandbox = (deps: McpDeps, task: Task): true | undefined => attributedAgent(deps, task)?.boardSandbox;
 
+/** この session の面に出るプログラムの verb: spawn が記録したもの —— pickup の検査が閉じていると答えたものだけで、記録が無ければ1つも無い
+ *  (ADR 0556 決定3)—— のうち、今の定義と役がまだ開くもの。 */
+function surfacedProgramVerbs(deps: McpDeps, task: Task): readonly ProgramVerb[] {
+  const checked = pickupSpawn(deps.db, task.id)?.payload.board_sandbox_verbs ?? [];
+  return checked.length === 0 ? [] : programVerbsOf(deps.db, task, permitsBoardSandbox(deps, task)).filter((verb) => checked.includes(verb));
+}
+
 /** 要求に応じて登録するプログラムの verb。`registeredGitHubOperations` と同じ分け方: `tools/list` は面に出るものだけを、`tools/call` は名指された
  *  verb を面に依らず登録し、拒否と記録は handler の床が決める。 */
 function registeredProgramVerbs(deps: McpDeps, taskId: string, body: unknown): ReadonlySet<ProgramVerb> {
   const { lists, called } = requestedTools(body);
   const task = lists ? getTask(deps.db, taskId) : undefined;
-  const listed = tryRead("verbSurface", () => (!task || task.type === "question" ? [] : programVerbsOf(deps.db, task, permitsBoardSandbox(deps, task))));
+  const listed = tryRead("verbSurface", () => (!task || task.type === "question" ? [] : surfacedProgramVerbs(deps, task)));
   return new Set([...(listed.ok ? listed.value : []), ...called.filter(isProgramVerb)]);
 }
 
@@ -1912,7 +1919,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         sandboxes: deps.boardSandboxes,
         task,
         caller: { id: deps.slot.currentSessionId!, taskId: task.id, floor: () => workerFloorOf(deps, task) },
-        permitted: () => permitsBoardSandbox(deps, task),
+        surfaced: () => surfacedProgramVerbs(deps, task),
         call,
         now: () => deps.clock.now(),
       }),

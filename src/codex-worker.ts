@@ -19,6 +19,7 @@ import { z } from "zod";
 import { type BoardCall, NO_PLACE_IN_AREA, readOutput } from "./board-call.js";
 import { TOOLCHAIN_NODE, TOOLCHAIN_NODE_DIR } from "./board-node.js";
 import { boardDoctrine } from "./board-prose.js";
+import type { ProgramVerb } from "./board-sandbox.js";
 import { resolveForComparison } from "./board-state.js";
 import { readLines, readStderrTail } from "./child-stream.js";
 import type { Clock } from "./clock.js";
@@ -1911,8 +1912,6 @@ export class CodexWorker implements HarnessAdapter {
         ...verbs,
         // ADR 0450 決定2: MCP の面に出る GitHub の verb
         ...github.verbs,
-        // ADR 0556 決定6: 許可があり役が許すときだけ出る
-        ...programs,
       ],
       proxied: proxied.map((grant) => ({ server: grant.server, tools: [...grant.tools, READ_NEXT_TOOL.name], url: proxiedMcpUrl(this.options.mcpUrl, grant.server, task.id) })),
       workspace: workspacePath,
@@ -1942,9 +1941,12 @@ export class CodexWorker implements HarnessAdapter {
     // 観測と spawn は同じこの設定(ADR 0259 決定3)。同梱 skill を許した設定だけ `.system` を読める(ADR 0337 決定5)。違うのは Hook の台帳の
     // 置き場と台帳の上限だけ —— 置き場は worker_spawned の id で決まり(ADR 0469 決定2)、上限は transcript を開いた時に決まり(ADR 0477 決定3)、観測は
     // その前に走る。観測は道具を呼ばないので台帳に書かない
+    // ADR 0556 決定3: 面に出るプログラムの verb。下で検査の答えを待ってから入り、観測と spawn の設定はその後で組む
+    let programVerbs: readonly ProgramVerb[] = [];
     const workerConfigAt = (at: string, reads: readonly string[]) => (translation: CodexSkillTranslation, hooks = input.hooks) =>
       spawnConfig({
         ...input,
+        enabledTools: [...input.enabledTools, ...programVerbs],
         hooks,
         workspace: at,
         readPaths: [
@@ -1974,6 +1976,8 @@ export class CodexWorker implements HarnessAdapter {
       });
     // ADR 0259 決定2・3・6: spawn の前に Codex 自身の列挙で skill を閉じ、閉じた設定の下で観測する
     return (async (): Promise<CheckAnswer> => {
+      programVerbs = (await programs).verbs;
+      if (!live()) throw new Error("the session ended during the board sandbox check");
       let checked: Awaited<ReturnType<typeof codexWorkspaceContainment>>;
       try {
         checked = await containmentAt(workspacePath);
