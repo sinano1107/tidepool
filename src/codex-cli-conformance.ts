@@ -485,11 +485,12 @@ const SURFACES: Surface[] = [
   [
     "web search open: a page opened by reference is read as its URL",
     async (obs) => {
-      // 参照で開いた行は action に URL を持たない。行動の記録の読み(`readArgs`)が URL を出せなければ、版上げで記録から消えた
-      const byReference = webSearchRows(await obs.webSearch()).filter((row) => row.target === null && !row.args?.startsWith("search: "));
-      if (byReference.length === 0) return unmeasured("not observable: the model never opened a page by reference; re-run");
+      // 参照で開いた行は action に URL を持たない。行動の記録の読み(`readArgs`)が、行の持つ URL を出せなければ、版上げで記録から消えた。
+      // 提供元の側で開けなかった行は、読むべき URL を持たない
+      const byReference = webSearchRows(await obs.webSearch()).filter((row) => row.target === null && row.urls.length > 0 && !row.args?.startsWith("search: "));
+      if (byReference.length === 0) return unmeasured("not observable: no page opened by reference carries a URL (the model never tried, or the page did not open); re-run");
       const unread = byReference.find((row) => !row.args?.includes("open_page: "));
-      return unread ? fail(`the board's reading finds no URL in the row: ${unread.shown}`) : { pass: true, detail: byReference[0]!.args! };
+      return unread ? fail(`the board's reading misses the URL in the row: ${unread.shown}`) : { pass: true, detail: byReference[0]!.args! };
     },
   ],
   // ADR 0519 決定5: 列挙の行が写さない「通るべき行」を、tidepool 自身のテストで測る

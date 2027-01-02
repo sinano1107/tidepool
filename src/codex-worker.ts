@@ -917,6 +917,8 @@ export function boardMcpConfig(mcpUrl: string, enabledTools: readonly string[]):
 /** ADR 0098 決定3: rust-v0.174.0 の exec は root の `--ask-for-approval never` を写さず、既定の on-request で走る(#4036 の実測)。
  *  worker と同じ形の exec はみなこれを渡す。 */
 export const APPROVAL_NEVER = 'approval_policy="never"';
+/** ADR 0559 決定4: web の検索の閉じ。設定が無ければ Codex は検索を開くので、許可のある worker 以外の exec はみなこれを渡す。 */
+export const WEB_SEARCH_CLOSED = 'web_search="disabled"';
 /** 閉じる名前は導出する(ADR 0135 決定1): snapshot の全名 − 開ける名前 − `=false` が届かない名前。
  *  既定が false のものにも明示的に閉じる値を渡す。値は `=false` で、`code_mode` だけは欄を運ぶ table の `enabled=false`
  *  (ADR 0467 決定3 —— 同じ key は1度しか書けない)。開ける側を `-c` に書かないのは、それが版の宣言に当たるからである(ADR 0134 決定2)。
@@ -930,7 +932,7 @@ export function closedSurfaceConfig(web: WebTools = { search: false }): string[]
       .map((name) => (name === "code_mode" ? directOnlyCodeMode(BOARD_MCP_SERVER) : `features.${name}=false`)),
     // `web_search` の値は feature(`web_search_*`)より先に読まれるので、閉じた feature は動かさない。`tools.web_search` の真偽を 0.174.0 は読み捨てる(config_toml.rs)——
     // 開ける時は、読む版が来ても閉じないように渡さない
-    ...(web.search ? ['web_search="cached"'] : ['web_search="disabled"', "tools.web_search=false"]),
+    ...(web.search ? ['web_search="cached"'] : [WEB_SEARCH_CLOSED, "tools.web_search=false"]),
     "project_doc_max_bytes=0",
     APPROVAL_NEVER,
   ];

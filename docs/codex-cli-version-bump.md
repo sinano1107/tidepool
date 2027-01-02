@@ -255,7 +255,8 @@ profile:
     already indexed does open, so only the random value shows this
   - a search result opened by its reference id. Such a row has no URL in `action`, only in `results[].url` beside a `ref_id`
     like `turn1view0`, and the row goes through the reading the behaviour record uses (`readArgs` in `src/precedent.ts`).
-    不合格 if that reading finds no URL: the record would silently lose which page a worker opened
+    不合格 if the row carries a URL and that reading misses it: the record would silently lose which page a worker opened.
+    測れなかった if no such row carries a URL, because the page did not open or the model never tried
 
   A row is 測れなかった when the model never made the call; run the rows again. If it never makes any web call, check whether
   `web_search="cached"` still puts the tool on the surface. All four are 不合格 when the turn does not complete

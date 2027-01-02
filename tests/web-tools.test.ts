@@ -37,6 +37,10 @@ it.each(OPEN_ROLES.flatMap((role) => [
   expect(webToolsOf(true, role, provider, workspace)).toEqual(expected);
 });
 
+it("規則の知らない提供元では、許可があっても両方を伏せる —— 足した提供元が Claude の規則で開いて始まらない", () => {
+  expect(webToolsOf(true, "work", "unlisted" as Provider, ANY_SITE)).toEqual(KIMI);
+});
+
 const OPENED = { ...LISTED, ...ANY_SITE };
 it.each(CLOSED_ROLES.flatMap((role) => PROVIDERS.map((provider) => [role, provider] as const)))("許可があっても役 %s は %s で何も使えず、伏せたとも残さない", (role, provider) => {
   expect(webToolsOf(true, role, provider, OPENED)).toEqual(CLOSED);

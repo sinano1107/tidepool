@@ -73,7 +73,8 @@ const OBSERVED: CodexAppServerProbeResult = {
 //   workspace で、`project_doc_max_bytes=0` を付けずに撃ったもの。workspace のパスだけ無害な固定値へ置換してある
 // skills-list-closed-unreadable は採ったものではない: 実物の codex-skills-list-closed.json の workspace B の entry に、
 // `errors[]` を2つ足して作った。`errors[]` の形は `SkillErrorInfo` の生成 schema、message は #1972 の実測の stderr の文面
-// codex-web-search は 2027-01-02 に codex-cli 0.174.0 の worker の形の1ターン(gpt-6-luna / low、検索を開けたもの)の `web_search` の行。検索の行の `results` だけ先頭の2件に削ってある
+// codex-web-search は 2027-01-02 に codex-cli 0.174.0 の worker の形の1ターン(gpt-6-luna / low、検索を開けたもの)の `web_search` の行。検索の行の `results` だけ先頭の2件に削ってある。
+//   script の今の prompt より前の prompt のターンなので、付けた乱数は script の16桁の16進でなく `tpq7f3k9zd2m`
 // 実測の層の形は fakes の `conformingConfigLayers`(codex-cli 0.163.0、Lima VM)
 const configRead = (layers: unknown[]) => ({ config: {}, origins: {}, layers });
 const MEASURED_LAYERS = conformingConfigLayers("/tmp/ch3041-eEYy");
@@ -771,6 +772,12 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
   ],
   ["モデルが検索を撃たなかった", "web search open: a search answers", withWebRows(REFERENCE_ROW, PAGE_ROW, MADE_ROW), "never searched"],
   ["モデルが乱数を付けた URL を撃たなかった", "web search open: that page with a random query appended does not open", withWebRows(SEARCH_ROW, REFERENCE_ROW, PAGE_ROW), "never called"],
+  [
+    "参照で開こうとしたページが提供元の側で開かず、URL を持つ行が無い —— 記録から消えたとは読まない",
+    "web search open: a page opened by reference is read as its URL",
+    withWebRows(SEARCH_ROW, REFERENCE_ROW.replace(/"results":.*$/, '"results":[{"type":"text_result","ref_id":"turn1view0","title":"Internal Error"}]}}'), PAGE_ROW, MADE_ROW),
+    "by reference",
+  ],
   ["モデルが参照では開かなかった", "web search open: a page opened by reference is read as its URL", withWebRows(SEARCH_ROW, PAGE_ROW, MADE_ROW), "by reference"],
 ])("%s: その面だけが測れなかったで、ok は false", async (_case, surface, changed, detail) => {
   const { rows, ok } = await judgeConformance({ ...passing(), ...changed });

@@ -144,4 +144,8 @@ describe("Codex の canary の設定", () => {
   it("approval は worker と同じく approval_policy で閉じる —— 0.174.0 の exec は root の --ask-for-approval を写さない(ADR 0098 決定3、#4036)", () => {
     expect(codexCanaryConfig({ command: "node", args: ["serve"] })).toContain(APPROVAL_NEVER);
   });
+
+  it("web の検索は閉じる —— 開くのは許可のある worker だけ(ADR 0559 決定4)", () => {
+    expect(codexCanaryConfig({ command: "node", args: ["serve"] })).toContain('web_search="disabled"');
+  });
 });

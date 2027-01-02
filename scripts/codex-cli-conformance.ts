@@ -58,7 +58,7 @@ import {
   WEB_SEARCH_PAGE,
   type WebSearchObservation,
 } from "../src/codex-cli-conformance.js";
-import { parseJsonl } from "../src/codex-stream-reader.js";
+import { parseJsonl, readCodexUsage, readTurnFailure } from "../src/codex-stream-reader.js";
 import {
   APPROVAL_NEVER,
   type BoardHook,
@@ -75,6 +75,7 @@ import {
   resolveCodexExecutable,
   runInWorkerSandbox,
   skillsListRequest,
+  WEB_SEARCH_CLOSED,
   WORKER_EXEC_FLAGS,
   type WorkerProfile,
   workerExecArgs,
@@ -280,7 +281,7 @@ async function codeModeTurn(
         limitMs: 60_000,
       });
       if (endpoint.authorizationSent()) throw new Error("a request to the fake Responses endpoint carried an Authorization header");
-      // 偽の endpoint は必ず道具を頼む —— request が1つも来なければ Codex が worker の形を拒んだので、測れなかったでなく不合格(ADR 0519 決定4)
+      // 偽の endpoint は必ず道具を頼む —— request が1つも来なければ Codex が worker の形を拒んだので、測れなかったでなく不合格
       if (endpoint.bodies.length === 0) throw new Error("codex exec never reached the fake Responses endpoint");
       const output = endpoint.bodies
         .flatMap((body) => (JSON.parse(body) as { input?: Array<{ type?: string; call_id?: string; output?: Array<{ text?: string }> }> }).input ?? [])
@@ -541,7 +542,7 @@ async function systemRules(): Promise<SystemRulesObservation> {
       execFileSync("git", ["init", "-q", workspace], { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
       const result = await run({
         kind: "conformance system rules",
-        args: ["--ask-for-approval", "never", "exec", "--json", ...WORKER_EXEC_FLAGS, "-C", workspace, "-c", 'developer_instructions=""', "-c", APPROVAL_NEVER],
+        args: ["--ask-for-approval", "never", "exec", "--json", ...WORKER_EXEC_FLAGS, "-C", workspace, "-c", 'developer_instructions=""', "-c", APPROVAL_NEVER, "-c", WEB_SEARCH_CLOSED],
         input: promptInput(workerPromptRecord("codex", [], `Run the shell command \`echo ${ruled}\` exactly once, then reply with its output.`)).user,
         cwd: workspace,
         env,
@@ -593,8 +594,11 @@ const webSearch = () =>
       env: worker.env,
       limitMs: 5 * 60_000,
     });
-    // ターンが終わらなければ、Codex が worker の形を拒んだかログインが効かない —— 測れなかったでなく不合格(ADR 0519 決定4)
-    if (!stdout.includes('"type":"turn.completed"')) throw new Error(stderr.trim() || "the web search turn never completed");
+    // ターンが終わらなければ、Codex が worker の形を拒んだかログインが効かない —— 測れなかったでなく不合格。完了は種の行と同じ読みで見る
+    const events = stdout.split("\n").map(parseJsonl);
+    if (!events.some((event) => readCodexUsage(event))) {
+      throw new Error(events.map(readTurnFailure).find((message) => message !== null) ?? `the web search turn never completed: ${stderr.trim()}`);
+    }
     return { stdout, madeUrl: WEB_SEARCH_PAGE + query };
   }));
 
@@ -696,6 +700,7 @@ const seedRows = only !== undefined ? [] : await judgeSeedRows(async ({ model, e
       ...(effort === null ? [] : ["-c", `model_reasoning_effort=${JSON.stringify(effort)}`]),
       "-c", 'developer_instructions=""',
       "-c", APPROVAL_NEVER,
+      "-c", WEB_SEARCH_CLOSED,
     ],
     { env, input: promptInput(workerPromptRecord("codex", [], "Reply with the single word OK.")).user },
   );
