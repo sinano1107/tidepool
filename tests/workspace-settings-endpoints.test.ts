@@ -123,6 +123,25 @@ it("PATCH は accepted_third_party_servers を confirm ごと updateWorkspace �
 });
 
 // ADR 0395 決定2: 出元 repo の値の検査と危険な値の門 —— 本物の扉(updateWorkspace)を fake の GitHub client で束ねる
+it("PATCH は任意のサイトの取得を確認なしでは 409 と理由コードで拒み、確認すれば書き、外すのは確認なしで通る(ADR 0559 決定3)", async () => {
+  const registryDir = await makeRegistry({ "workspaces.yaml": "lagoon: {}\n" });
+  const registry = { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME };
+  t = await bootTidepool({ workspaceAdmin: { update: (input) => updateWorkspace(input, { db: t.db, clock: t.clock, registry, workspacesBaseDir: t.dir }) } });
+  const patch = (body: object) => api(t.baseUrl, "PATCH", "/api/workspaces/lagoon", body);
+  const accepted = () => loadRegistry(registryDir, "purely-local").workspaces.lagoon!.web_fetch_any_site;
+
+  const unconfirmed = await patch({ web_fetch_any_site: true });
+  expect(unconfirmed.status).toBe(409);
+  expect(unconfirmed.json).toMatchObject({ confirm_required: true, dangerous_values: ["web_fetch_any_site_set"] });
+  expect(accepted()).toBeUndefined();
+
+  expect((await patch({ web_fetch_any_site: true, confirm: true })).status).toBe(200);
+  expect(accepted()).toBe(true);
+
+  expect((await patch({ web_fetch_any_site: false })).status).toBe(200);
+  expect(accepted()).toBeUndefined();
+});
+
 describe("出元 repo の宣言(ADR 0395 決定2)", () => {
   async function headRepoBoard() {
     const checkout = await makeWorkspace("lagoon");

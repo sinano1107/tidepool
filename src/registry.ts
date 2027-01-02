@@ -489,6 +489,9 @@ const workspaceEntrySchema = z.object({
   /** Domains this workspace's worker sessions may reach through the sandbox
    *  network proxy (issue #321 / ADR 0072). Absent keeps egress closed. */
   allowed_domains: z.array(z.string()).optional(),
+  /** ADR 0559 決定3: whether the web fetch tool may open any site for this workspace's sessions. Absent accepts only `allowed_domains`.
+   *  It opens nothing to Bash or the board sandbox, and nothing to an agent without `web_tools`. */
+  web_fetch_any_site: z.boolean().optional(),
   /** The third-party proxied servers this workspace accepts (ADR 0327 決定3). Absent accepts none. A name with no definition opens nothing. */
   accepted_third_party_servers: z.array(z.string()).optional(),
   /** The PR head repo (ADR 0395 決定2): the fork of `repo` task branches go to, as `owner/name`. Changed only through the

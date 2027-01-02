@@ -33,7 +33,7 @@ describe("resolveWorkspacesBaseDir", () => {
 const registry_commit = "0".repeat(40);
 
 function makeRegistry(
-  workspaces: Record<string, { path?: string; branch?: string; allowed_domains?: string[] }>,
+  workspaces: Record<string, { path?: string; branch?: string; allowed_domains?: string[]; web_fetch_any_site?: boolean }>,
 ): Registry {
   return {
     commit: registry_commit,
@@ -73,11 +73,12 @@ describe("resolveExecutionWorkspace", () => {
     expect(resolved).toEqual({ name: "sandbox", path: "/home/pi/work/sandbox", branch: "master", registry_commit });
   });
 
-  it("workspace entry の allowed_domains は worker session 設定へ渡せる形で解決される(ADR 0072)", () => {
+  it("workspace entry の、外へ届く範囲の2つの欄は worker session 設定へ渡せる形で解決される(ADR 0072 / ADR 0559)", () => {
     const registry = makeRegistry({
       sandbox: {
         path: "/home/pi/work/sandbox",
         allowed_domains: ["registry.npmjs.org"],
+        web_fetch_any_site: true,
       },
     });
 
@@ -85,6 +86,7 @@ describe("resolveExecutionWorkspace", () => {
       name: "sandbox",
       path: "/home/pi/work/sandbox",
       allowed_domains: ["registry.npmjs.org"],
+      web_fetch_any_site: true,
       registry_commit,
     });
   });

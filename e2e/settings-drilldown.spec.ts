@@ -1,4 +1,5 @@
 import { DeletionConfirmationRequiredError } from "../src/registry-write.js";
+import { WorkspaceConfirmationRequiredError } from "../src/workspace-create.js";
 import { api } from "../tests/harness.js";
 import { expect, test, workspaceList } from "./fixtures.js";
 
@@ -187,6 +188,49 @@ test("状態の label の切り替えは repo を宣言した workspace にだ�
 
   await open("tidepool");
   await expect(on).toBeVisible();
+});
+
+test("任意のサイトの取得の切り替えは引き受けるものを添え、入れる時だけ確認を通して保存され、外す時は確認なしに保存される", async ({ boot, page }) => {
+  let declared: Array<{ name: string }> = WORKSPACES;
+  const updates: unknown[] = [];
+  const t = await boot({
+    ...seams,
+    workspaceAdmin: {
+      list: () => workspaceList(declared) as any,
+      update: async (input: any) => {
+        if (input.web_fetch_any_site && !input.confirm) throw new WorkspaceConfirmationRequiredError(input.name, ["web_fetch_any_site_set"]);
+        updates.push(input);
+        declared = declared.map((ws) => (ws.name === input.name ? { ...ws, ...input } : ws));
+      },
+    },
+  });
+  await page.goto(t.baseUrl);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByTestId("settings-section-workspaces").click();
+  await page.getByTestId("settings-record-workspaces-sandbox").click();
+  const off = page.getByText("the web fetch tool opens only the allowed domains");
+  const toggle = page.locator("label", { hasText: "fetch any site" }).getByRole("switch");
+  const save = page.getByRole("button", { name: "Save — commits to the registry" });
+  await expect(off).toBeVisible();
+
+  await page.getByRole("button", { name: "Edit" }).click();
+  for (const said of ["send this workspace's content out in a URL", "https services on this host or your tailnet", "no effect on Codex"]) {
+    await expect(page.getByTestId("fetch-any-site-note")).toContainText(said);
+  }
+  await toggle.click();
+  await save.click();
+  await expect(page.getByRole("dialog")).toContainText("can send this workspace's content out in a URL");
+  await page.getByRole("button", { name: "Save anyway" }).click();
+  await expect(page.getByText("the web fetch tool may open any site")).toBeVisible();
+
+  await page.getByRole("button", { name: "Edit" }).click();
+  await toggle.click();
+  await save.click();
+  await expect(off).toBeVisible();
+  expect(updates).toEqual([
+    { name: "sandbox", notes: "", web_fetch_any_site: true, confirm: true },
+    { name: "sandbox", notes: "", web_fetch_any_site: false },
+  ]);
 });
 
 test("workspace を消した後、状態の label が残る issue と手で外す必要を、閉じるまで見せる", async ({ boot, page }) => {

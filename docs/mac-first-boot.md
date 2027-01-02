@@ -345,6 +345,32 @@ Every task of an agent waits while one of the agent's servers cannot be used, an
 - Another running task is using the server. A server takes one task at a time unless its definition says `shared: true`; say so only
   for a server that keeps nothing from one task that another could see.
 
+## Let an agent use the web
+
+An agent cannot use the web until you allow it. Add one line to the top part of its `agents/<agent>.md` on the registry's `main`:
+
+```yaml
+web_tools: true
+```
+
+An agent that runs on Claude can then search the web. It can also fetch pages, but only where the workspace of its task allows:
+
+- **Nothing set** — search only.
+- **Allowed domains** — pages on those domains. Commands that workers run there reach the same domains.
+- **Fetch any site** — pages on any site. Commands still reach only the allowed domains.
+
+Both are in the WebUI's **Settings** tab, in the workspace's card, and the WebUI asks you to confirm before it opens either. In
+`workspaces.yaml` they are `allowed_domains` and `web_fetch_any_site: true`.
+
+Turning on **Fetch any site** accepts two things for that workspace:
+
+- A worker can send the workspace's content to anyone, by putting it in the URL it opens. Leave it off where the content must not
+  leave.
+- A worker may reach https services on the machine the board runs on, or on your tailnet if you use Tailscale.
+
+It changes nothing for an agent that runs on Codex. Turning it off needs no confirmation. Either change applies to sessions that start
+after it.
+
 ## Checklist
 
 In a second terminal on the Mac, with the board still running:

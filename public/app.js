@@ -2172,6 +2172,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
   const [prot, setProt] = React.useState(!!ws.protected);
   const [cmds, setCmds] = React.useState(ws.review_allowed_commands ?? []);
   const [domains, setDomains] = React.useState(ws.allowed_domains ?? []);
+  const [fetchAnySite, setFetchAnySite] = React.useState(!!ws.web_fetch_any_site);
   const [mergePaths, setMergePaths] = React.useState(ws.human_merge_paths ?? []);
   const [originalMergePaths, setOriginalMergePaths] = React.useState(ws.human_merge_paths ?? []);
   const [instructionPaths, setInstructionPaths] = React.useState(ws.instruction_paths ?? []);
@@ -2185,7 +2186,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
   const sendHeadRepo = headRepo.trim() !== (ws.head_repo ?? "") || headRepoTouched && headRepo.trim() !== "";
   const [stateLabels, setStateLabels] = React.useState(!!ws.issue_state_labels);
   const origin = ws.repo ?? ws.path;
-  const dirty = notes.trim() !== (ws.notes ?? "") || prot !== !!ws.protected || !sameStrings(cmds, ws.review_allowed_commands ?? []) || !sameStrings(domains, ws.allowed_domains ?? []) || !sameStrings(mergePaths, originalMergePaths) || !sameStrings(instructionPaths, originalInstructionPaths) || items !== null || prBody !== null || stateLabels !== !!ws.issue_state_labels || sendHeadRepo;
+  const dirty = notes.trim() !== (ws.notes ?? "") || prot !== !!ws.protected || !sameStrings(cmds, ws.review_allowed_commands ?? []) || !sameStrings(domains, ws.allowed_domains ?? []) || fetchAnySite !== !!ws.web_fetch_any_site || !sameStrings(mergePaths, originalMergePaths) || !sameStrings(instructionPaths, originalInstructionPaths) || items !== null || prBody !== null || stateLabels !== !!ws.issue_state_labels || sendHeadRepo;
   useDirtySignal(edit, open, dirty);
   const { busy, save: submit, dialog } = useWorkspaceSave(say, async () => {
     edit.close();
@@ -2196,6 +2197,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
     setProt(!!ws.protected);
     setCmds(ws.review_allowed_commands ?? []);
     setDomains(ws.allowed_domains ?? []);
+    setFetchAnySite(!!ws.web_fetch_any_site);
     setMergePaths(ws.human_merge_paths ?? []);
     setOriginalMergePaths(ws.human_merge_paths ?? []);
     setInstructionPaths(ws.instruction_paths ?? []);
@@ -2211,6 +2213,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
     if (prot !== !!ws.protected) body.protected = prot;
     if (!sameStrings(cmds, ws.review_allowed_commands ?? [])) body.review_allowed_commands = cmds;
     if (!sameStrings(domains, ws.allowed_domains ?? [])) body.allowed_domains = domains;
+    if (fetchAnySite !== !!ws.web_fetch_any_site) body.web_fetch_any_site = fetchAnySite;
     if (!sameStrings(mergePaths, originalMergePaths)) {
       body.human_merge_paths = mergePaths;
       body.expected_human_merge_paths = originalMergePaths;
@@ -2261,7 +2264,16 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
       label: "allowed domains",
       kind: (ws.allowed_domains ?? []).length ? "tags" : "unset",
       tags: ws.allowed_domains ?? [],
-      unsetLabel: "external fetches unavailable"
+      unsetLabel: "no external domain opened"
+    }
+  ), /* @__PURE__ */ React.createElement(
+    FieldRow,
+    {
+      label: "fetch any site",
+      kind: "bool",
+      checked: !!ws.web_fetch_any_site,
+      onLabel: "the web fetch tool may open any site",
+      offLabel: "the web fetch tool opens only the allowed domains"
     }
   ), /* @__PURE__ */ React.createElement(
     FieldRow,
@@ -2334,10 +2346,18 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
       values: domains,
       onChange: setDomains,
       label: "Allowed domains",
-      description: "domains this workspace's worker sessions may reach. Empty keeps external fetches closed (confirmed on save if non-empty).",
+      description: "domains this workspace's worker sessions may reach. Empty opens none (confirmed on save if non-empty).",
       placeholder: 'domain \u2014 e.g. "registry.npmjs.org"'
     }
-  ), /* @__PURE__ */ React.createElement(
+  ), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, /* @__PURE__ */ React.createElement(
+    Switch,
+    {
+      label: "fetch any site \u2014 agents that may use the web can open a page on any site with the web fetch tool",
+      checked: fetchAnySite,
+      disabled: busy,
+      onChange: setFetchAnySite
+    }
+  ), /* @__PURE__ */ React.createElement("p", { "data-testid": "fetch-any-site-note", style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, "A worker can send this workspace's content out in a URL it opens, and may also reach https services on this host or your tailnet. Commands still reach only the allowed domains. This has no effect on Codex's web tool (confirmed on save when turned on).")), /* @__PURE__ */ React.createElement(
     FreeEntryAllowlistInput,
     {
       values: mergePaths,
@@ -2627,6 +2647,7 @@ const DANGEROUS_REASON_LABEL = {
   unprotect: "Protection is being removed. Its PRs will follow the merge dial.",
   review_allowed_commands_set: "Review-allowed commands is non-empty \u2014 review sessions in this workspace gain Bash access to those command prefixes, beyond the read-only default.",
   allowed_domains_set: "Allowed domains is non-empty \u2014 worker sessions in this workspace gain an external data-transfer path to those domains.",
+  web_fetch_any_site_set: "Workers may fetch any site \u2014 a worker can send this workspace's content out in a URL it opens, and may also reach https services on this host or your tailnet.",
   human_merge_paths_removed: "Human merge paths are being removed. Changes matching those paths may become eligible for unattended merge.",
   head_repo_set: "The head repo is being set \u2014 the fork this workspace's task branches go to and its PRs are opened from.",
   instruction_paths_removed: "Instruction paths are being removed. Workers may change those files without your approval, and later workers follow them as instructions.",

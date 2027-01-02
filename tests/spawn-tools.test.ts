@@ -107,6 +107,7 @@ describe("spawnTools", () => {
   it.each((["work", "review", "interview"] as const).flatMap((taskType) => [
     [taskType, { search: true }, ["WebSearch"]],
     [taskType, { search: true, fetch: ["docs.example.com"] }, ["WebFetch", "WebSearch"]],
+    [taskType, { search: true, fetch: "any" }, ["WebFetch", "WebSearch"]],
   ] as const))("%s の面には、web の道具が %j の session で %j だけが加わる", (taskType, web, expected) => {
     const added = spawnTools(taskType, false, web).filter((tool) => !spawnTools(taskType, false, NO_WEB).includes(tool));
     expect(added).toEqual(expected);

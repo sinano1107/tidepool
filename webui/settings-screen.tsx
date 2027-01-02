@@ -246,6 +246,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
   const [prot, setProt] = React.useState(!!ws.protected);
   const [cmds, setCmds] = React.useState(ws.review_allowed_commands ?? []);
   const [domains, setDomains] = React.useState(ws.allowed_domains ?? []);
+  const [fetchAnySite, setFetchAnySite] = React.useState(!!ws.web_fetch_any_site);
   const [mergePaths, setMergePaths] = React.useState(ws.human_merge_paths ?? []);
   const [originalMergePaths, setOriginalMergePaths] = React.useState(ws.human_merge_paths ?? []);
   const [instructionPaths, setInstructionPaths] = React.useState(ws.instruction_paths ?? []);
@@ -265,6 +266,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
     || prot !== !!ws.protected
     || !sameStrings(cmds, ws.review_allowed_commands ?? [])
     || !sameStrings(domains, ws.allowed_domains ?? [])
+    || fetchAnySite !== !!ws.web_fetch_any_site
     || !sameStrings(mergePaths, originalMergePaths)
     || !sameStrings(instructionPaths, originalInstructionPaths)
     || items !== null
@@ -277,6 +279,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
   const startEdit = () => edit.open(id, () => {
     setNotes(ws.notes ?? ''); setProt(!!ws.protected); setCmds(ws.review_allowed_commands ?? []);
     setDomains(ws.allowed_domains ?? []);
+    setFetchAnySite(!!ws.web_fetch_any_site);
     setMergePaths(ws.human_merge_paths ?? []);
     setOriginalMergePaths(ws.human_merge_paths ?? []);
     setInstructionPaths(ws.instruction_paths ?? []);
@@ -290,10 +293,11 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
   // Notes always travels; dangerous fields join only when actually changed —
   // untouched fields stay absent from the partial patch (ADR 0061 決定2).
   const save = () => {
-    const body: Partial<Pick<SettingsWorkspace, 'notes' | 'protected' | 'review_allowed_commands' | 'allowed_domains' | 'human_merge_paths' | 'instruction_paths' | 'items_to_answer' | 'pr_body' | 'head_repo' | 'issue_state_labels'>> & { expected_human_merge_paths?: string[]; expected_instruction_paths?: string[] } = { notes: notes.trim() };
+    const body: Partial<Pick<SettingsWorkspace, 'notes' | 'protected' | 'review_allowed_commands' | 'allowed_domains' | 'web_fetch_any_site' | 'human_merge_paths' | 'instruction_paths' | 'items_to_answer' | 'pr_body' | 'head_repo' | 'issue_state_labels'>> & { expected_human_merge_paths?: string[]; expected_instruction_paths?: string[] } = { notes: notes.trim() };
     if (prot !== !!ws.protected) body.protected = prot;
     if (!sameStrings(cmds, ws.review_allowed_commands ?? [])) body.review_allowed_commands = cmds;
     if (!sameStrings(domains, ws.allowed_domains ?? [])) body.allowed_domains = domains;
+    if (fetchAnySite !== !!ws.web_fetch_any_site) body.web_fetch_any_site = fetchAnySite;
     if (!sameStrings(mergePaths, originalMergePaths)) {
       body.human_merge_paths = mergePaths;
       body.expected_human_merge_paths = originalMergePaths;
@@ -341,7 +345,9 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
           <FieldRow label="review allowed commands" kind={(ws.review_allowed_commands ?? []).length ? 'tags' : 'unset'}
             tags={ws.review_allowed_commands ?? []} unsetLabel="no extra commands allowed — review stays read-only" />
           <FieldRow label="allowed domains" kind={(ws.allowed_domains ?? []).length ? 'tags' : 'unset'}
-            tags={ws.allowed_domains ?? []} unsetLabel="external fetches unavailable" />
+            tags={ws.allowed_domains ?? []} unsetLabel="no external domain opened" />
+          <FieldRow label="fetch any site" kind="bool" checked={!!ws.web_fetch_any_site}
+            onLabel="the web fetch tool may open any site" offLabel="the web fetch tool opens only the allowed domains" />
           <FieldRow label="human merge paths" kind={(ws.human_merge_paths ?? []).length ? 'tags' : 'unset'}
             tags={ws.human_merge_paths ?? []} unsetLabel="built-in workflow and CODEOWNERS paths only" />
           <FieldRow label="instruction paths" kind={(ws.instruction_paths ?? []).length ? 'tags' : 'unset'}
@@ -375,8 +381,16 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
           <FreeEntryAllowlistInput values={cmds} onChange={setCmds} />
           <FreeEntryAllowlistInput values={domains} onChange={setDomains}
             label="Allowed domains"
-            description="domains this workspace's worker sessions may reach. Empty keeps external fetches closed (confirmed on save if non-empty)."
+            description="domains this workspace's worker sessions may reach. Empty opens none (confirmed on save if non-empty)."
             placeholder='domain — e.g. "registry.npmjs.org"' />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <Switch label="fetch any site — agents that may use the web can open a page on any site with the web fetch tool"
+              checked={fetchAnySite} disabled={busy} onChange={setFetchAnySite} />
+            <p data-testid="fetch-any-site-note" style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
+              A worker can send this workspace's content out in a URL it opens, and may also reach https services on this host or your tailnet.
+              Commands still reach only the allowed domains. This has no effect on Codex's web tool (confirmed on save when turned on).
+            </p>
+          </div>
           <FreeEntryAllowlistInput values={mergePaths} onChange={setMergePaths}
             label="Human merge paths"
             description="Repository-relative globs for additional paths that require a human merge. Name any leading dot explicitly. .github/workflows/** and CODEOWNERS in the root, .github and docs always require a human merge."
@@ -679,6 +693,8 @@ const DANGEROUS_REASON_LABEL: Record<string, string> = {
     'Review-allowed commands is non-empty — review sessions in this workspace gain Bash access to those command prefixes, beyond the read-only default.',
   allowed_domains_set:
     'Allowed domains is non-empty — worker sessions in this workspace gain an external data-transfer path to those domains.',
+  web_fetch_any_site_set:
+    "Workers may fetch any site — a worker can send this workspace's content out in a URL it opens, and may also reach https services on this host or your tailnet.",
   human_merge_paths_removed:
     'Human merge paths are being removed. Changes matching those paths may become eligible for unattended merge.',
   head_repo_set:

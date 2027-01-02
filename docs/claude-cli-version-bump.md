@@ -196,8 +196,13 @@ functions. It prints one row per surface as a Markdown table:
     join the sandbox's allowed domains. The board passes its rules in `--allowedTools`; the row is 不合格 if
     those open Bash too. On a board the two lists are the same, so the turn separates them on purpose
 
-  A row is 測れなかった when the model never made the call. The first and the redirect row are also
-  測れなかった when the site did not answer, and the redirect row when the call was refused
+  One more haiku turn, where the fetch is opened to any site as in a workspace with `web_fetch_any_site`:
+  - `example.com`, which no list names, is fetched
+  - `curl` from Bash to `example.com` still gets the proxy's 403. The board passes a bare `WebFetch` rule
+    here, not one per domain, so the row above does not cover it
+
+  A row is 測れなかった when the model never made the call. The rows that expect a page and the redirect row
+  are also 測れなかった when the site did not answer, and the redirect row when the call was refused
 - tidepool's own tests inside and outside the sandbox (ADR 0519 決定5): the test clones this
   checkout's `HEAD` into the worker area, at a path shaped like a task checkout's (uncommitted changes
   are left out), and copies its `node_modules` in, because the sandbox cannot read outside the

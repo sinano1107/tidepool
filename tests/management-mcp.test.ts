@@ -168,6 +168,27 @@ it("update_workspace は accepted_third_party_servers をそのまま updateWork
 
 // ADR 0066 決定8 / issue #285: 扉は3枚すべて —— workspace 系の動詞だけを
 // 非対称にする根拠がない(義手モデルの下では帰属はどちらも人間である)。
+it("update_workspace は任意のサイトの取得を理由コードつきで拒み、外すのは通す(ADR 0559 決定3 / ADR 0088)", async () => {
+  const registryDir = await makeRegistry({ "workspaces.yaml": "lagoon:\n  web_fetch_any_site: true\n" });
+  const registry = { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME };
+  t = await bootTidepool({ workspaceAdmin: { update: (input) => updateWorkspace(input, { db: t.db, clock: t.clock, registry, workspacesBaseDir: t.dir }) } });
+  const client = await managementMcpClient(t.baseUrl);
+  try {
+    const update = (web_fetch_any_site: boolean): Promise<any> => client.callTool({ name: "update_workspace", arguments: { name: "lagoon", web_fetch_any_site } });
+    const accepted = () => loadRegistry(registryDir, "purely-local").workspaces.lagoon!.web_fetch_any_site;
+
+    expect(readToolPayload(await update(false))).toEqual({});
+    expect(accepted()).toBeUndefined();
+
+    const refused = await update(true);
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toContain("web_fetch_any_site_set");
+    expect(accepted()).toBeUndefined();
+  } finally {
+    await client.close();
+  }
+});
+
 it("publish_workspace は宛先ごとオーケストレーションへ渡る", async () => {
   const published = vi.fn(async () => "published main");
   t = await bootTidepool({ workspaceAdmin: { publish: published } });

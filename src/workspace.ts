@@ -358,6 +358,8 @@ export interface WorkspaceConfig {
   review_allowed_commands?: string[];
   /** Workspace-scoped sandbox egress domains (ADR 0072). Absent opens none. */
   allowed_domains?: string[];
+  /** ADR 0559 決定3: whether WebFetch may open any site here. Absent accepts only `allowed_domains`. */
+  web_fetch_any_site?: boolean;
   /** The third-party proxied servers this workspace accepts (ADR 0327 決定3). Absent accepts none. */
   accepted_third_party_servers?: string[];
   human_merge_paths?: string[];
@@ -463,6 +465,7 @@ export function resolveExecutionWorkspace(
     head_repo: entry.head_repo,
     review_allowed_commands: entry.review_allowed_commands,
     allowed_domains: entry.allowed_domains,
+    web_fetch_any_site: entry.web_fetch_any_site,
     accepted_third_party_servers: entry.accepted_third_party_servers,
     human_merge_paths: entry.human_merge_paths,
     instruction_paths: entry.instruction_paths,
@@ -3786,6 +3789,7 @@ export function listRegisteredWorkspaces(
     head_repo: entry.head_repo,
     review_allowed_commands: entry.review_allowed_commands,
     allowed_domains: entry.allowed_domains,
+    web_fetch_any_site: entry.web_fetch_any_site,
     human_merge_paths: entry.human_merge_paths,
     instruction_paths: entry.instruction_paths,
   }));

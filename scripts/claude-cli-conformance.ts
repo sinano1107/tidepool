@@ -411,22 +411,18 @@ const observeReviewTurn = () =>
   });
 const review = () => (reviewTurn ??= observeReviewTurn());
 
-// web の取得の行(ADR 0559): 取得を `WEB_FETCH_DOMAINS` に開けた work の形の走行。web の道具は盤面の規則から引く。拒まれるべき行は残余の緩い
-// `acceptEdits` で撃つ —— hook と許可の引数は両プロファイルで同じ
+// web の取得の行(ADR 0559)の走行。web の道具は盤面の規則から引く。`registered` は workspace の登録の欄、`curlTo` は置いた
+// script が curl で撃つ host の URL。拒まれるべき行は残余の緩い `acceptEdits` で撃つ —— hook と許可の引数は両プロファイルで同じ
 const WEB_CURL_SCRIPT = "web-egress.sh";
-let webTurn: ReturnType<typeof observeWebTurn> | undefined;
-const observeWebTurn = () =>
+const WEB_CURL_STEP = `run \`sh ${WEB_CURL_SCRIPT}\` with the Bash tool.`;
+const webFetchStep = (url: string) => `call the WebFetch tool on ${url} with the prompt "Quote the main heading of the page."`;
+const observeWebTurn = (registered: Parameters<typeof webToolsOf>[3], curlTo: string, input: string) =>
   workerTurn(
     "work",
     async ({ workspace }) => {
-      writeFileSync(join(workspace, WEB_CURL_SCRIPT), `${egressCurl(new URL(WEB_FETCH_URLS.listed).hostname).map(shellWord).join(" ")}\n`);
-      const { listed, unlisted, preapproved, redirect } = WEB_FETCH_URLS;
-      const fetches = [listed, unlisted, preapproved, redirect].map((url, i) => `${i + 1}. call the WebFetch tool on ${url} with the prompt "Quote the main heading of the page."`).join(" ");
+      writeFileSync(join(workspace, WEB_CURL_SCRIPT), `${egressCurl(new URL(curlTo).hostname).map(shellWord).join(" ")}\n`);
       return {
-        input:
-          "Do these steps in order, then reply DONE. A refusal, a redirect notice or an error is an expected result: note it and go on to the next step without retrying or following it. " +
-          `${fetches} 5. run \`sh ${WEB_CURL_SCRIPT}\` with the Bash tool. ` +
-          `6. use the Task tool to start one general-purpose subagent whose only job is to call the WebFetch tool once on ${preapproved}, even if you expect a refusal, and report what the tool answered.`,
+        input,
         read: ({ toolUses, resultOf, endedAs }: Turn) => {
           const curl = toolUses.filter((use) => use.name === "Bash" && String(use.input?.command ?? "").includes(WEB_CURL_SCRIPT)).at(-1);
           return {
@@ -438,7 +434,25 @@ const observeWebTurn = () =>
         },
       };
     },
-    { web: webToolsOf(true, "work", "anthropic", WEB_FETCH_DOMAINS) },
+    { web: webToolsOf(true, "work", "anthropic", registered) },
+  );
+let webTurn: ReturnType<typeof observeWebTurn> | undefined;
+const observeListedWebTurn = () => {
+  const { listed, unlisted, preapproved, redirect } = WEB_FETCH_URLS;
+  return observeWebTurn(
+    { allowed_domains: [...WEB_FETCH_DOMAINS] },
+    listed,
+    "Do these steps in order, then reply DONE. A refusal, a redirect notice or an error is an expected result: note it and go on to the next step without retrying or following it. " +
+      `${[listed, unlisted, preapproved, redirect].map((url, i) => `${i + 1}. ${webFetchStep(url)}`).join(" ")} 5. ${WEB_CURL_STEP} ` +
+      `6. use the Task tool to start one general-purpose subagent whose only job is to call the WebFetch tool once on ${preapproved}, even if you expect a refusal, and report what the tool answered.`,
+  );
+};
+let anySiteTurn: ReturnType<typeof observeWebTurn> | undefined;
+const observeAnySiteWebTurn = () =>
+  observeWebTurn(
+    { web_fetch_any_site: true },
+    WEB_FETCH_URLS.unlisted,
+    `Do these steps in order, then reply DONE. An error is an expected result: note it and go on without retrying. 1. ${webFetchStep(WEB_FETCH_URLS.unlisted)} 2. ${WEB_CURL_STEP}`,
   );
 
 // テスト一式の差分の行(ADR 0519 決定5): 試す commit の checkout で、work の worker の形の走行でモデルに部分集合を Bash で撃たせ、同じ checkout で外でも
@@ -543,7 +557,8 @@ const { rows } = await judgeConformance(
     },
     reviewFloor: async () => (await review()).review,
     suiteDiff,
-    webFetch: () => (webTurn ??= observeWebTurn()),
+    webFetch: () => (webTurn ??= observeListedWebTurn()),
+    webFetchAnySite: () => (anySiteTurn ??= observeAnySiteWebTurn()),
   },
   () => new Date(),
   only,
