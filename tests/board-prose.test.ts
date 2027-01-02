@@ -1005,7 +1005,8 @@ it.each<[string, (db: Db, at: Date) => Task]>([
 
 const INSPECTING =
   "This review is at its inspection stage: check the diff your checkout reads for the findings its last repair task was given and for defects that repair brought in, " +
-  "and do not review the deliverable again from the start.";
+  "and do not review the deliverable again from the start. " +
+  "Where that repair made something new or remade something, rather than only correcting what a finding named, review that part in its own right.";
 const REFILABLE = "Answer each finding that repair task was given with the handling repair, fixed, tracked, left or not_a_problem.";
 const NOT_REFILABLE = "Answer each finding that repair task was given with the handling fixed, tracked, left or not_a_problem.";
 const ONE_LEFT = "1 more repair task can complete before this review needs a human's answer to a question of its own to file another.";

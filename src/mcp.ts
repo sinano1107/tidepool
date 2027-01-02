@@ -1031,7 +1031,7 @@ export const JUDGED_AFTER_THE_EDIT =
   "effect (dropping a child's flags, or assigning human) is refused.";
 
 /** decompose と redecompose が共有する子の入力。段の説明は盤面の一覧から組む(ADR 0200 決定3)。Roster の節は持つ読み手にだけ指す(ADR 0438 決定1)。 */
-function decomposeChildSchema(db: Db, hasRoster = false) {
+function decomposeChildSchema(db: Db, hasRoster: boolean, reviewCondition = ONLY_WHERE_COMPLETION_REVIEW_FIRES) {
   const tierDescriptions = tierFieldDescriptions(db);
   return z.strictObject({
     title: requiredTextSchema,
@@ -1056,8 +1056,8 @@ function decomposeChildSchema(db: Db, hasRoster = false) {
       ),
     tier: z.string().optional().describe(tierDescriptions.tier),
     review_by: z.array(requiredTextSchema).optional()
-      .describe(`${REVIEWER_NAMES} Omit to have the board's default reviewer agent review it. ${ONLY_WHERE_COMPLETION_REVIEW_FIRES}`),
-    review_tier: z.string().optional().describe(`${tierDescriptions.review_tier}\n${ONLY_WHERE_COMPLETION_REVIEW_FIRES}`),
+      .describe(`${REVIEWER_NAMES} Omit to have the board's default reviewer agent review it. ${reviewCondition}`),
+    review_tier: z.string().optional().describe(`${tierDescriptions.review_tier}\n${reviewCondition}`),
     priority: z.string().optional().describe(PRIORITY_FIELD_DESCRIPTION),
   }, {
     error: (issue) => {
@@ -1071,12 +1071,11 @@ function decomposeChildSchema(db: Db, hasRoster = false) {
 /** レビューの分解の入力(ADR 0551 決定11): 修理の task 1つの題と走らせ方だけ。理由・本文・完了基準は盤面が直す指摘から組み、別の workspace には置けない
  *  (ADR 0468 決定3)。 */
 function repairInputSchema(db: Db, hasRoster: boolean) {
-  const { purpose: _, completion_criteria: _criteria, place_in_workspace: _place, ...repair } = decomposeChildSchema(db, hasRoster).shape;
+  // ADR 0558 決定3: 修理の完了時レビューは risk_flag のときだけ立つ。
+  const child = decomposeChildSchema(db, hasRoster, "Accepted only on a repair carrying risk_flag and not assigned to human.");
+  const { purpose: _, completion_criteria: _criteria, place_in_workspace: _place, review_flag: _flag, ...repair } = child.shape;
   return z.strictObject({
-    repair: z.strictObject({
-      ...repair,
-      review_flag: repair.review_flag.describe("Opt the repair task into an independent review of its deliverable on completion. Use when it is assigned to an agent."),
-    }),
+    repair: z.strictObject(repair),
     shared_premise: requiredTextSchema.optional().describe(
       "What is true for all the findings to repair, such as the commit the places in them refer to. Leave it out if there is nothing. No length limit.",
     ),
@@ -1425,7 +1424,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   const registerSplitVerb = (name: "decompose" | "redecompose", { split, repair, terms }: { split: string; repair: string; terms: BoardTerm[] }) => {
     if (reviewLog) {
       const limits = "repair_instruction, shared_premise and the fields of repair have no limit. ";
-      registerEndingVerb(name, { description: `${repair}${repairFromFindings}`, limits, terms, inputSchema: repairInputSchema(deps.db, hasRoster) }, (input) =>
+      registerEndingVerb(name, { description: `${repair}${repairFromFindings}`, limits, terms: terms.filter((term) => term !== "reviewFlag"), inputSchema: repairInputSchema(deps.db, hasRoster) }, (input) =>
         splitting(name, [input.repair], (task) => repairDecomposition(deps.db, task, input)));
       return;
     }
