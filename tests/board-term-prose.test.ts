@@ -190,8 +190,8 @@ async function renderWorkerProse() {
       // GitHub の verb が面に出る session の文と出ない session の文(ADR 0455 決定7)
       githubVerbs: reader === "work" ? ["gh_issue_list"] : [],
       proxied: reader === "work" ? [{ server: "blender", tools: ["render"] }] : [],
-      // web の検索がある session の通信先の文と無い session の文(ADR 0559 決定5)
-      web: { search: reader === "work" },
+      // web の道具がある session の通信先の文と無い session の文(ADR 0559 決定5)
+      web: reader === "work" ? { search: true, fetch: ["example.com"] } : { search: false },
       verbs,
       memory: { section: memory?.section ?? null },
       material: material && { section: material.section },

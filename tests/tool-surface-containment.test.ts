@@ -465,16 +465,37 @@ it.each([
   }
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
-// ADR 0559: session の道具の一覧・許可・説明文・記録・init 行の照合が、1つの規則のこの session の出力を読んでいるかの対応づけだけを言う。
+// ADR 0559: session の道具の一覧・許可・hook・説明文・記録・init 行の照合が、1つの規則のこの session の出力を読んでいるかの対応づけだけを言う。
 // 規則の表は tests/web-tools.test.ts
 const webGrantMd = (line: string) => `---\nversion: 1.0.0\nauthority: standard\nprovider: anthropic\nskills:\n  - "*"\ndescription: d\n${line}---\np\n`;
 
 it.each([
-  ["許可のある", "web_tools: true\n", [...WORK_SURFACE, "WebSearch"], ["mcp__tidepool", "WebSearch"], true, WORK_SURFACE, "the allowlist named WebSearch"],
-  ["許可の無い", "", WORK_SURFACE, ["mcp__tidepool"], false, [...WORK_SURFACE, "WebSearch"], "it offered WebSearch"],
-] as const)("%s agent の session は規則どおりの道具と説明文で起き、伏せた記録は無く、init 行がそれと違えば封じ込めの不成立になる", async (_, grant, tools, allowed, told, reported, observed) => {
+  {
+    name: "許可のある agent の、allowed_domains のある workspace", grant: "web_tools: true\n", domains: ["docs.example.com", "*.example.org"],
+    tools: [...WORK_SURFACE, "WebFetch", "WebSearch"], allowed: ["mcp__tidepool", "WebSearch", "WebFetch(domain:docs.example.com)", "WebFetch(domain:*.example.org)"],
+    told: "the web fetch tool opens only pages on these domains: docs.example.com, *.example.org.", hooked: ["mcp__tidepool__.*", "WebFetch"], hidden: undefined,
+    reported: [...WORK_SURFACE, "WebSearch"], observed: "the allowlist named WebFetch",
+  },
+  {
+    name: "許可のある agent の、allowed_domains の無い workspace", grant: "web_tools: true\n", domains: [],
+    tools: [...WORK_SURFACE, "WebSearch"], allowed: ["mcp__tidepool", "WebSearch"],
+    told: "the web search tool", hooked: ["mcp__tidepool__.*"], hidden: { tools: ["fetch"], reason: "no_accepted_destination" },
+    reported: [...WORK_SURFACE, "WebFetch", "WebSearch"], observed: "it offered WebFetch",
+  },
+  {
+    name: "許可の無い agent の、allowed_domains のある workspace", grant: "", domains: ["docs.example.com"],
+    tools: WORK_SURFACE, allowed: ["mcp__tidepool"],
+    told: "This session may reach only: docs.example.com.", hooked: ["mcp__tidepool__.*"], hidden: undefined,
+    reported: [...WORK_SURFACE, "WebSearch"], observed: "it offered WebSearch",
+  },
+])("$name の session は規則どおりの道具・許可・hook・説明文・伏せた記録で起き、init 行がそれと違えば封じ込めの不成立になる", async ({ grant, domains, tools, allowed, told, hooked, hidden, reported, observed }) => {
   const ws = await makeWorkspace("web-grant");
-  const booted = await bootClaudeOn(ws, { registryFiles: { "agents/deckhand.md": webGrantMd(grant) } });
+  const booted = await bootClaudeOn(ws, {
+    registryFiles: {
+      "agents/deckhand.md": webGrantMd(grant),
+      "workspaces.yaml": `${ws.name}:\n  path: ${JSON.stringify(ws.path)}\n  allowed_domains: ${JSON.stringify(domains)}\n`,
+    },
+  });
   t = booted.t;
   const task = queueWork(t, "looks something up", ws.name);
   await t.clock.advance(HOUR);
@@ -486,9 +507,11 @@ it.each([
   const names = (flag: string) => args[args.indexOf(flag) + 1]!.split(",").sort();
   expect(names("--tools")).toEqual([...tools].sort());
   expect(names("--allowedTools")).toEqual([...allowed].sort());
-  expect(readFileSync(args[args.indexOf("--append-system-prompt-file") + 1]!, "utf8").includes("the web search tool")).toBe(told);
-  const events = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json as Array<{ kind: string; payload: object }>;
-  expect(events.find((event) => event.kind === "worker_spawned")!.payload).not.toHaveProperty("web_tools_hidden");
+  expect(readFileSync(args[args.indexOf("--append-system-prompt-file") + 1]!, "utf8")).toContain(told);
+  const settings = JSON.parse(readFileSync(args[args.indexOf("--settings") + 1]!, "utf8"));
+  expect(settings.hooks.PreToolUse.map(({ matcher }: { matcher: string }) => matcher)).toEqual(hooked);
+  const events = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json as Array<{ kind: string; payload: { web_tools_hidden?: object } }>;
+  expect(events.find((event) => event.kind === "worker_spawned")!.payload.web_tools_hidden).toEqual(hidden);
 
   const init = (surface: readonly string[]) =>
     `${JSON.stringify({ type: "system", subtype: "init", tools: surface, mcp_servers: [{ name: "tidepool", status: "connected" }], skills: [], slash_commands: [] })}\n`;
