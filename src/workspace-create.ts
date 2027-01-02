@@ -336,6 +336,8 @@ export interface UpdateWorkspaceInput {
   review_allowed_commands?: string[];
   /** ADR 0072's workspace-scoped network egress lift. Empty removes it. */
   allowed_domains?: string[];
+  /** ADR 0559 決定3: whether WebFetch may open any site here. true is a dangerous value; false removes the field. */
+  web_fetch_any_site?: boolean;
   /** The third-party proxied servers this workspace accepts (ADR 0327 決定3). Empty removes the field. */
   accepted_third_party_servers?: string[];
   /** ADR 0395 決定2: the PR head repo as `owner/name`. Provided → checked and set (a dangerous value); empty string → removed. */
@@ -368,6 +370,7 @@ export type DangerousWorkspaceValueReason =
   | "unprotect"
   | "review_allowed_commands_set"
   | "allowed_domains_set"
+  | "web_fetch_any_site_set"
   | "accepted_third_party_servers_set"
   | "human_merge_paths_removed"
   | "instruction_paths_removed"
@@ -384,6 +387,7 @@ function dangerousWorkspaceValues(
   if (input.protected === false) reasons.push("unprotect");
   if (input.review_allowed_commands?.length) reasons.push("review_allowed_commands_set");
   if (input.allowed_domains?.length) reasons.push("allowed_domains_set");
+  if (input.web_fetch_any_site) reasons.push("web_fetch_any_site_set");
   if (input.accepted_third_party_servers?.length) reasons.push("accepted_third_party_servers_set");
   if (input.human_merge_paths !== undefined) {
     const nextPaths = new Set(input.human_merge_paths);
@@ -612,6 +616,10 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
   if (input.allowed_domains !== undefined) {
     if (input.allowed_domains.length === 0) delete next.allowed_domains;
     else next.allowed_domains = input.allowed_domains;
+  }
+  if (input.web_fetch_any_site !== undefined) {
+    if (input.web_fetch_any_site) next.web_fetch_any_site = true;
+    else delete next.web_fetch_any_site;
   }
   if (input.accepted_third_party_servers !== undefined) {
     if (input.accepted_third_party_servers.length === 0) delete next.accepted_third_party_servers;

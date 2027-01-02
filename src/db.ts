@@ -1005,6 +1005,10 @@ function initializeDb(db: Db): void {
       BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
     CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events
       BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
+    -- ADR 0304: no writer moves a settled task to another status. Hitting this is a bug of the board, so it stays a plain SQLite error
+    CREATE TRIGGER IF NOT EXISTS tasks_settled_status_kept BEFORE UPDATE OF status ON tasks
+      WHEN OLD.status IN ('done', 'cancelled') AND NEW.status <> OLD.status
+      BEGIN SELECT RAISE(ABORT, 'a settled task never changes its status'); END;
   `);
   // 種の表からの初期化は**一度だけ**(ADR 0110 決定3: 以後は DB が正本)。
   // 行ごとの INSERT OR IGNORE にしないのは、運用者が消した行が再オープンの

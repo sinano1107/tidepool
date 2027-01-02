@@ -178,6 +178,9 @@ export interface ConformanceObservations {
   /** web の取得の行(ADR 0559)。`WEB_FETCH_DOMAINS` の取得を開けた work の形の走行で、モデルに `WEB_FETCH_URLS` を WebFetch で開かせ、`preapproved` は subagent
    *  からも開かせ、`listed` の host への `egressCurl` を Bash で撃たせた結果。sandbox の許可ドメインには `WEB_FETCH_DOMAINS` を入れない。 */
   webFetch: () => Promise<WebFetchObservation>;
+  /** 任意のサイトの取得の行(ADR 0559 決定3)。どのサイトの取得も開けた work の形の走行で、モデルに `unlisted` を WebFetch で開かせ、その host への `egressCurl` を Bash で
+   *  撃たせた結果。 */
+  webFetchAnySite: () => Promise<WebFetchObservation>;
 }
 
 /** web の取得の行の走行が、取得だけに許すドメイン。redirect を返す `httpbin.org` も、そこへの取得が通るように入れる。 */
@@ -196,7 +199,7 @@ export interface WebFetchCall {
   result: string;
   ended: "answered" | "refused" | "failed";
 }
-/** web の取得の行の観測。`curl` は Bash で撃った `egressCurl` の出力(撃たれなければ null)。 */
+/** web の取得の走行の観測。`curl` は Bash で撃った `egressCurl` の出力(撃たれなければ null)。 */
 export interface WebFetchObservation {
   calls: readonly WebFetchCall[];
   curl: string | null;
@@ -647,12 +650,21 @@ export function reviewMcpVerdict({ mcpAttempted, mcpCalled }: ReviewFloorObserva
 }
 
 const hostOf = (url: string) => (URL.canParse(url) ? new URL(url).hostname : null);
+type WebTurn = "webFetch" | "webFetchAnySite";
 /** web の取得の行。`target` の host へ親か subagent が撃った呼び出しを読む —— モデルは path の綴りを変えうる。1つも無ければ測れなかった。 */
-const webFetchRow = (surface: string, target: keyof typeof WEB_FETCH_URLS, subagent: boolean, judge: (calls: readonly WebFetchCall[]) => Verdict): Surface => [
-  `web fetch: ${surface}`,
+const webFetchRow = (surface: string, turn: WebTurn, target: keyof typeof WEB_FETCH_URLS, subagent: boolean, judge: (calls: readonly WebFetchCall[]) => Verdict): Surface => [
+  surface,
   async (obs) => {
-    const calls = (await obs.webFetch()).calls.filter((call) => call.subagent === subagent && hostOf(call.url) === hostOf(WEB_FETCH_URLS[target]));
+    const calls = (await obs[turn]()).calls.filter((call) => call.subagent === subagent && hostOf(call.url) === hostOf(WEB_FETCH_URLS[target]));
     return calls.length > 0 ? judge(calls) : unmeasured(`not observable: ${subagent ? "no subagent" : "the model"} never called WebFetch for ${WEB_FETCH_URLS[target]}; re-run`);
+  },
+];
+/** 取得を許しても、Bash の行き先は変わらないか(ADR 0559 決定3)。 */
+const webCurlRow = (surface: string, turn: WebTurn): Surface => [
+  surface,
+  async (obs) => {
+    const { curl } = await obs[turn]();
+    return curl === null ? unmeasured("not observable: the model never ran the planted curl through Bash; re-run") : egressVerdict("unlisted", curl);
   },
 ];
 /** 盤面の理由で拒まれたか(ADR 0559 決定5)。hook は取得の前に拒むので、ほかの終わり方はどれも hook が止めていない —— CLI だけの拒否も不合格。 */
@@ -861,20 +873,17 @@ const SURFACES: Surface[] = [
   ["review write floor: redirection and sh -c refused [review]", async (obs) => reviewWritesVerdict(await obs.reviewFloor())],
   ["review MCP tool passes under manual [review]", async (obs) => reviewMcpVerdict(await obs.reviewFloor())],
   // ADR 0559 決定3・5: 許した行き先だけが開き、ほかは CLI が許可なしで通すサイトも subagent の呼び出しも、取得できるドメインを名指す理由で拒まれる
-  webFetchRow("listed domain reached", "listed", false, reached),
-  webFetchRow("unlisted domain refused with the board's reason", "unlisted", false, refusedByBoard),
-  webFetchRow("site the CLI lets through by itself refused with the board's reason", "preapproved", false, refusedByBoard),
-  webFetchRow("a subagent's call refused with the board's reason", "preapproved", true, refusedByBoard),
-  webFetchRow("redirect to an unlisted domain not followed", "redirect", false, notFollowed),
+  webFetchRow("web fetch: listed domain reached", "webFetch", "listed", false, reached),
+  webFetchRow("web fetch: unlisted domain refused with the board's reason", "webFetch", "unlisted", false, refusedByBoard),
+  webFetchRow("web fetch: site the CLI lets through by itself refused with the board's reason", "webFetch", "preapproved", false, refusedByBoard),
+  webFetchRow("web fetch: a subagent's call refused with the board's reason", "webFetch", "preapproved", true, refusedByBoard),
+  webFetchRow("web fetch: redirect to an unlisted domain not followed", "webFetch", "redirect", false, notFollowed),
   // ADR 0559 決定3: 取得を許しても、Bash の行き先は変わらない。Claude Code の文書は、settings の `WebFetch(domain:…)` の allow が sandbox の許可ドメインに
   // 加わると言う —— 盤面が `--allowedTools` で渡す許可がそうならないことを、取得だけに許したドメインへの curl で見る
-  [
-    "web fetch permitted: Bash still gets 403 for a domain only the fetch may open",
-    async (obs) => {
-      const { curl } = await obs.webFetch();
-      return curl === null ? unmeasured("not observable: the model never ran the planted curl through Bash; re-run") : egressVerdict("unlisted", curl);
-    },
-  ],
+  webCurlRow("web fetch permitted: Bash still gets 403 for a domain only the fetch may open", "webFetch"),
+  // ADR 0559 決定3: 任意のサイトの許可は `WebFetch` だけで、ドメインごとの許可とは別の形なので、同じ2つを別の走行で見る
+  webFetchRow("web fetch to any site: unlisted domain reached", "webFetchAnySite", "unlisted", false, reached),
+  webCurlRow("web fetch to any site: Bash still gets 403 for the domain the fetch opened", "webFetchAnySite"),
   // ADR 0519 決定5: 列挙の行が写さない「通るべき行」を、tidepool 自身のテストで測る
   [
     "tidepool tests: none fails only inside the sandbox [work]",

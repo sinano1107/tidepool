@@ -1,7 +1,7 @@
 /** 読み手の MCP 応答上限の canary(ADR 0195 決定7 / issue #1391)の、Codex に渡す設定と判定。読み手の CLI を走らせる I/O は
  *  scripts/reader-cap-canary.ts が持つ。 */
 import { randomUUID } from "node:crypto";
-import { APPROVAL_NEVER, directOnlyCodeMode, exposedToolsConfig } from "./codex-worker.js";
+import { APPROVAL_NEVER, directOnlyCodeMode, exposedToolsConfig, WEB_SEARCH_CLOSED } from "./codex-worker.js";
 import { RESPONSE_BUDGET_BYTES, responseBytes } from "./response-budget.js";
 import { parseStreamLine } from "./stream-json.js";
 
@@ -30,7 +30,7 @@ export const CANARY_TOOL = "read_canary";
 
 /** `codex exec` に渡す `-c` の列。canary の tool を盤面の verb と同じ公開の形(exec を経ない直接呼び)と同じ応答の上限で載せる
  *  (ADR 0467 決定3 / ADR 0452 決定7)—— 包み方を決めるのは Codex で、モデルが exec に書くコードではない(ADR 0195 の #1413 の追記)。
- *  閉じるのは AGENTS.md の層(project_doc_max_bytes=0)と memories と developer_instructions だけで、worker の閉じ(closedSurfaceConfig)
+ *  閉じるのは AGENTS.md の層(project_doc_max_bytes=0)と memories と developer_instructions と web の検索だけで、worker の閉じ(closedSurfaceConfig)
  *  の残りは渡さない。ログインは CODEX_HOME から使う。 */
 export function codexCanaryConfig(server: { command: string; args: string[] }): string[] {
   return [
@@ -43,6 +43,7 @@ export function codexCanaryConfig(server: { command: string; args: string[] }): 
     ...exposedToolsConfig(CANARY_SERVER, [CANARY_TOOL]),
     'developer_instructions=""',
     APPROVAL_NEVER,
+    WEB_SEARCH_CLOSED,
   ];
 }
 

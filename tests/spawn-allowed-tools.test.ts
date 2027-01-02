@@ -58,4 +58,10 @@ describe("spawnAllowedTools", () => {
     expect(spawnAllowedTools("work", [], web)).toEqual(["mcp__tidepool", "WebSearch", ...fetches]);
     expect(spawnAllowedTools("review", ["npm test"], web)).toEqual(["mcp__tidepool", "WebSearch", ...fetches, "Bash(npm test*)"]);
   });
+
+  it("任意のサイトを取得できる session では、どの task type でも WebFetch を行き先を絞らずに allow する(ADR 0559 決定3)", () => {
+    const web = { search: true, fetch: "any" } as const;
+    expect(spawnAllowedTools("work", [], web)).toEqual(["mcp__tidepool", "WebSearch", "WebFetch"]);
+    expect(spawnAllowedTools("review", ["npm test"], web)).toEqual(["mcp__tidepool", "WebSearch", "WebFetch", "Bash(npm test*)"]);
+  });
 });

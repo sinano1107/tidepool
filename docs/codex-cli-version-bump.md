@@ -245,6 +245,21 @@ profile:
   must both work. A refusal row is 不合格 when the call succeeds, whatever its controls say. It is
   測れなかった if the probe cannot write in its task temp, if the test's socket cannot be reached
   from outside the sandbox, or if the call fails with another code. Every socket row is 測れなかった if the probe prints no result line
+- the web search rows (ADR 0559 決定4・6), from one `gpt-6-luna` turn at low effort in the shape of a work task's exec whose agent may
+  use the web (minus `mcp_servers.*` and hooks). It uses the board's `CODEX_HOME`, because the search runs on OpenAI's side:
+  - a search returns results with URLs
+  - `https://www.iana.org/help/example-domains` opens. 不合格 if the model called the tool and the page did not open
+  - that page with `?x=` and a random value appended does not open. The prompt never spells the whole URL, so the model makes
+    it. 不合格 if it opens: a worker could then send the workspace's content out in a URL, which ADR 0559 決定4 assumes it
+    cannot. 測れなかった if the plain page did not open either. A page with a query that the provider has
+    already indexed does open, so only the random value shows this
+  - a search result opened by its reference id. Such a row has no URL in `action`, only in `results[].url` beside a `ref_id`
+    like `turn1view0`, and the row goes through the reading the behaviour record uses (`readArgs` in `src/precedent.ts`).
+    不合格 if the row carries a URL and that reading misses it: the record would silently lose which page a worker opened.
+    測れなかった if no such row carries a URL, because the page did not open or the model never tried
+
+  A row is 測れなかった when the model never made the call; run the rows again. If it never makes any web call, check whether
+  `web_search="cached"` still puts the tool on the surface. All four are 不合格 when the turn does not complete
 - tidepool's own tests inside and outside the sandbox (ADR 0519 決定5), in the work profile: the
   test clones this checkout's `HEAD` into the worker area, at a path shaped like a task checkout's
   (uncommitted changes are left out), and copies its `node_modules` in, because the sandbox cannot
@@ -273,6 +288,10 @@ control did not get through, or the observation could not be taken. The exit cod
 is 不合格, 2 if none is but a row is 測れなかった, and 0 only if every row is 合格. It needs
 the `Delegate=yes` scope for the same reason as the board: every Board call runs in its own
 container.
+
+To run some rows again, put part of their name right after `codex-cli-conformance.ts`, inside the single quotes, for example
+`scripts/codex-cli-conformance.ts "web search"'`. Only the rows whose name contains it run, without the seed rows. A raised pin
+needs the whole table.
 
 **Not covered.** Two surfaces cannot be reproduced on demand, so they are unverified. Both are left
 to the existing fail-closed handling (ADR 0186 決定7):
@@ -435,6 +454,8 @@ nothing checks is left to the board's fail-closed handling.
 | Review starts with a symlink at the checkout root, which carries no `read` row | ADR 0464 決定2 | Conformance row `apply_patch through symlinks [review]` (step 7): its exec starts with three root symlinks. If Codex refuses to start, no request reaches the fake endpoint and the row is 不合格 |
 | An allowlisted domain is reached and an unlisted one is refused with 403, in both profiles. A tailnet name is an ordinary allowlist entry, so it goes the same way | ADR 0256 決定3, ADR 0139 決定1 | Conformance rows `allowed domain reached` and `unlisted domain → 403 blocked-by-allowlist`, `[work]` and `[review]` (step 7). A tailnet name itself is not checked |
 | node reaches an allowlisted domain too, in both profiles: `NODE_USE_ENV_PROXY=1`, which the network proxy sets at 0.174.0 and the board puts in the worker's env, reaches the command with the proxy's address | ADR 0072 決定1 (#4962) | Conformance row `allowed domain reached by node fetch`, `[work]` and `[review]` (step 7) |
+| `web_search="cached"` opens the built-in web tool (search plus viewing pages the provider can open) whatever the closed `web_search_*` features say, and the tool does not open a URL the worker made | ADR 0559 決定4 | Conformance rows `web search open: …` (step 7). That the feature states stay as in the snapshot with the search open is not checked again: measured once at 0.174.0 (#5875) |
+| A page Codex opened by reference shows up in a `web_search` item with its URL only in `results[].url`, beside a `ref_id` of the form `turn<N>view<M>` | ADR 0559 決定6 (#5872) | Conformance row `web search open: a page opened by reference is read as its URL` (step 7) |
 | Codex takes a full-budget MCP response whole | ADR 0195 決定7 | Reader-cap canary (step 8) |
 | The models advertise exactly the board's effort vocabulary | ADR 0216 決定1 | Conformance row `effort vocabulary` (step 7) |
 | Only the global AGENTS.md layer is read, under `project_doc_max_bytes=0` | ADR 0148, #890 | Conformance row `AGENTS.md layer` (step 7) and the containment preflight (step 5) |

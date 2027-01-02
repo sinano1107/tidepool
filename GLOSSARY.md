@@ -364,7 +364,7 @@ authority profile の必須フィールド。**人間の merge 判断がどの�
 
 ## 危険な値(Dangerous value)
 
-人間面が**明示の確認を要求する** registry の値。権限を広げる向きの値であり、理由コードとして数え上げられる — profile の無人 merge(`merge_auto_if_ci_green`)、profile のワイルドカード(`assignable_to_wildcard` —— `allowed_workspaces` は欄ごと削除された、ADR 0384)、workspace の保護剥奪(`unprotect`)、レビューコマンド許可リストの非空(`review_allowed_commands_set`)、ドメイン許可リストの非空(`allowed_domains_set`)、第三者の代理サーバの受容の非空(`accepted_third_party_servers_set`、ADR 0327 決定3)、任意のサイトの取得の引き受け(web の道具 参照、ADR 0559)、人間が merge する path の宣言からの削除(`human_merge_paths_removed`、ADR 0395 決定4)、PR の出元 repo の差し替え(`head_repo_set`、ADR 0395 決定2 —— 外すのは閉じる側なので確認しない、issue #3560)、指示の path の宣言からの削除(`instruction_paths_removed`、ADR 0448 決定2)、agent の指示の保守役の宣言(`instruction_maintainer_set`、ADR 0448 決定3)。
+人間面が**明示の確認を要求する** registry の値。権限を広げる向きの値であり、理由コードとして数え上げられる — profile の無人 merge(`merge_auto_if_ci_green`)、profile のワイルドカード(`assignable_to_wildcard` —— `allowed_workspaces` は欄ごと削除された、ADR 0384)、workspace の保護剥奪(`unprotect`)、レビューコマンド許可リストの非空(`review_allowed_commands_set`)、ドメイン許可リストの非空(`allowed_domains_set`)、第三者の代理サーバの受容の非空(`accepted_third_party_servers_set`、ADR 0327 決定3)、任意のサイトの取得の引き受け(`web_fetch_any_site_set`、web の道具 参照、ADR 0559)、人間が merge する path の宣言からの削除(`human_merge_paths_removed`、ADR 0395 決定4)、PR の出元 repo の差し替え(`head_repo_set`、ADR 0395 決定2 —— 外すのは閉じる側なので確認しない、issue #3560)、指示の path の宣言からの削除(`instruction_paths_removed`、ADR 0448 決定2)、agent の指示の保守役の宣言(`instruction_maintainer_set`、ADR 0448 決定3)。
 
 **強める向きに確認は要らない**という非対称を持つ — 保護の付与、許可リストの縮小、そもそも保護を持たない workspace の作成は、いずれも同意を求める対象ではない。
 
@@ -766,7 +766,7 @@ _Avoid_: 使い捨て checkout、per-task checkout、store(名前の場所の別
 
 ## task の差分(Task diff)
 
-ある task のブランチが持つ変更 —— **差分の始点**から、そのブランチの今の tip まで。始点は、盤面が保証する2つの commit —— タスクブランチを切った時点の commit と、今の fork 元 —— それぞれと tip の merge-base のうち tip に近い方である。今の fork 元だけで測ると、祖先の着地や保護ブランチの後の変更で fork 元が切り替わり、始点が過去へ戻って worker の書いていない変更が混ざる(2026-12-10 の grilling、issue #3202 / #4269 / ADR 0479)。task が完了すると完了の門が見た値で凍る —— 門が検査する差分と worker が読む差分は同じ1つの定義である。解き手の差分は例外で、受ける側と相手側の機械的な merge(conflict の印つき)から tip までを、門・review・解き手が同じく読む(2026-12-10 の grilling、issue #3189 / ADR 0482)。task の checkout は差分を読む task を1つ持ち、HEAD をそのブランチを読み始めた時点の tip に、始点を名前で持つ: work は自分の差分を、差分を読む review(系譜に透明で自分の差分を持たない)は初回は親の、統合復帰の後は完了した修理子の差分を読み、親の無い独立監査は初回は何も読まず、見届けでは完了した修理子の差分を読む。読む task がブランチを持たなければ始点も無い(2026-12-05 の grilling、issue #4246 / ADR 0457・ADR 0468)。
+ある task のブランチが持つ変更 —— **差分の始点**から、そのブランチの今の tip まで。始点は、盤面が保証した値それぞれと tip の merge-base を、すべて機械的に merge したものである。値は、タスクブランチを切った時点の commit、fork 元、その task の pickup が記録した保護ブランチの値(子孫の pickup が記録した値も、tip が丸ごと含めば入る)で、一列に並べばいちばん新しい1つになる。並ばなければ merge の結果を conflict の印つきで始点にする。保護ブランチを merge して来た内容は task の変更に数えず、それを消すか書き戻せば数える(2027-01-02 の triage、issue #5897 / ADR 0561)。今の fork 元だけで測ると、祖先の着地や保護ブランチの後の変更で fork 元が切り替わり、始点が過去へ戻って worker の書いていない変更が混ざる(2026-12-10 の grilling、issue #3202 / #4269 / ADR 0479)。task が完了すると完了の門が見た値で凍る —— 門が検査する差分と worker が読む差分は同じ1つの定義である。解き手の差分も同じ定義の一例で、値は受ける側と相手側の2つだけである。その機械的な merge(conflict の印つき)から tip までを、門・review・解き手が同じく読む(2026-12-10 の grilling、issue #3189 / ADR 0482)。task の checkout は差分を読む task を1つ持ち、HEAD をそのブランチを読み始めた時点の tip に、始点を名前で持つ: work は自分の差分を、差分を読む review(系譜に透明で自分の差分を持たない)は初回は親の、統合復帰の後は完了した修理子の差分を読み、親の無い独立監査は初回は何も読まず、見届けでは完了した修理子の差分を読む。読む task がブランチを持たなければ始点も無い(2026-12-05 の grilling、issue #4246 / ADR 0457・ADR 0468)。
 _Avoid_: 基点(checkout の番地の基点ディレクトリを指す)、変更の範囲(review の「範囲の内の指摘」の範囲と紛れる)、fork 元(始点を解く材料であって始点そのものではない)
 
 ## 作業台(Workbench)

@@ -311,6 +311,26 @@ describe("updateWorkspace: allowed_domains の編集(issue #321 / ADR 0072)", ()
   });
 });
 
+it("updateWorkspace: 任意のサイトの取得は confirm なしでは web_fetch_any_site_set を理由に拒み、confirm 付きで保存し、ほかの欄の編集で消えず、false は confirm なしで欄を消す(ADR 0559 決定3)", async () => {
+  const registryDir = await makeMainRegistry();
+  const deps = await makeDeps(registryDir);
+  const entry = () => loadRegistry(registryDir, "purely-local").workspaces.tidepool!;
+  const accept = { name: "tidepool", web_fetch_any_site: true };
+
+  await expect(updateWorkspace(accept, deps)).rejects.toMatchObject({
+    name: "WorkspaceConfirmationRequiredError",
+    reasons: ["web_fetch_any_site_set"],
+  });
+  expect(entry()).not.toHaveProperty("web_fetch_any_site");
+
+  await updateWorkspace({ ...accept, confirm: true }, deps);
+  await updateWorkspace({ name: "tidepool", notes: "run npm install first" }, deps);
+  expect(entry()).toMatchObject({ web_fetch_any_site: true, notes: "run npm install first" });
+
+  await updateWorkspace({ name: "tidepool", web_fetch_any_site: false }, deps);
+  expect(entry()).not.toHaveProperty("web_fetch_any_site");
+});
+
 describe("updateWorkspace: 第三者の代理サーバの受容(ADR 0327 決定3)", () => {
   const SERVERS = {
     "proxied-servers/context7.yaml": "operator: third_party\ntools: {}\n",

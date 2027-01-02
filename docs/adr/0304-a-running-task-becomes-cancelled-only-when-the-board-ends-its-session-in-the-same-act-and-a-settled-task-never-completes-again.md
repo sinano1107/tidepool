@@ -1,5 +1,7 @@
 # 走っている task は盤面が同じ行為でその session を終わらせない限り cancelled にならず、決着済みの task は二度と完了しない
 
+**Status 追記: 決定2 の床は完了の本体だけでなく DB にもある —— `tasks` の trigger が、決着済みの行の status を別の値へ変える UPDATE を、どの書き手のものでも拒む。呼び手に散った確認は、人間や worker に理由を返すために残る。trigger に当たるのは盤面のバグなので、DomainError に直さない(2027-01-02、issue #4465)。**
+
 2026-10-23 の grilling(issue #2527)で決定。祖先の直接 cancel の cascade は in_progress の子孫も cancelled にするが、その session は止まらない。
 以後、盤面はその session を見失う —— watchdog の cap・worker の exit・回収の observer はすべて `in_progress` で門番しているので何も反応せず、
 worker が `complete_task` を呼べば `done` に戻って cancel の記録が上書きされ、呼ばずに exit すれば slot は再起動まで握られたままになる。

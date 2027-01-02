@@ -345,6 +345,36 @@ Every task of an agent waits while one of the agent's servers cannot be used, an
 - Another running task is using the server. A server takes one task at a time unless its definition says `shared: true`; say so only
   for a server that keeps nothing from one task that another could see.
 
+## Let an agent use the web
+
+An agent cannot use the web until you allow it. Add one line to the top part of its `agents/<agent>.md` on the registry's `main`:
+
+```yaml
+web_tools: true
+```
+
+An agent that runs on Claude can then search the web. It can also fetch pages, but only where the workspace of its task allows:
+
+- **Nothing set** — search only.
+- **Allowed domains** — pages on those domains. Commands that workers run there reach the same domains.
+- **Fetch any site** — pages on any site. Commands still reach only the allowed domains.
+
+Both are in the WebUI's **Settings** tab, in the workspace's card, and the WebUI asks you to confirm before it opens either. In
+`workspaces.yaml` they are `allowed_domains` and `web_fetch_any_site: true`.
+
+Turning on **Fetch any site** accepts two things for that workspace:
+
+- A worker can send the workspace's content to anyone, by putting it in the URL it opens. Leave it off where the content must not
+  leave.
+- A worker may reach https services on the machine the board runs on, or on your tailnet if you use Tailscale.
+
+Turning it off needs no confirmation. Either change applies to sessions that start after it.
+
+An agent that runs on Codex searches the web and opens pages with one built-in tool, as soon as it has `web_tools: true`. The
+workspace's settings do not change which pages that tool can open: OpenAI decides, and some public pages do not open. Commands that
+Codex workers run still reach only the **Allowed domains**, so a worker can read a page there from the shell when the tool cannot
+open it. For work that has to read pages on any site, use an agent that runs on Claude.
+
 ## Checklist
 
 In a second terminal on the Mac, with the board still running:

@@ -1,5 +1,7 @@
 # issue 展開の一時的失敗は、pickup で GitHub を読む task をその poll から外して次の head へ進み、成功を挟まず10分続けば確認 question を立てる —— task の性質の門は head の歩きの中に置き、例外を飲まず verdict を返す
 
+**Status 追記: 決定6 の「ループの1箇所」は、門の question を書く所にも及ぶ。門は立てたい question を verdict の値で返し、ループが1つの transaction の中で、head が選んだときのまま(status・assignee・workspace)かを確かめてから書く。変わっていれば何も書かず、次の poll に任せる —— 確かめ直しを各門に写すと、次に足す門が忘れる。workspace の Quarantine など資源の停止は、head が変わっても正しい記録なので、今どおり門が書く(2027-01-02、issue #4465)。**
+
 **Status 追記: 決定3 の計測は repo ごとになり、question は PR の読み・registry・workspace の fetch の失敗と repo ごとに1枚へまとまる。poll を待たずに1分ごとの到達確認が契機になる([ADR 0553](0553-when-the-board-got-no-answer-from-a-remote-it-keeps-trying-and-closes-its-own-question-and-only-a-known-fault-waits-for-a-human.md) 決定4・8・9、2026-12-31、issue #2727)。**
 
 **Status 追記: 決定1 の天候と決定3 の展開失敗の計測に、registry の読みの失敗は数えない —— gh の呼び出しの中で起きても止まりを立て済みの型で、question は registry の止まりの1枚である([ADR 0444](0444-an-unattended-catch-adds-no-question-of-its-own-to-a-failure-that-already-stopped-its-resource-and-teardown-waits-for-that-stop.md) 決定4、2026-11-28、issue #4017)。**

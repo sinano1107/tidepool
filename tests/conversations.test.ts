@@ -14,7 +14,9 @@ import {
   logDecision,
   placeInAnotherWorkspace,
   type RegisterTaskInput,
+  recordResolverHandoff,
   registerFailureQuestion,
+  registerResolver,
   registerTask,
   type Task,
 } from "../src/tasks.js";
@@ -250,6 +252,8 @@ it("session を終える verb を受け取られずに終わった session が�
   session(child!, () => escalateTask(db, child!, { context: "c", questions: [{ title: "q", options: ["a", "b"], recommendation: "a" }] }, "deckhand", AT, "worker"));
   answerQuestionViaWebui(db, listChildren(db, child!.id)[0]!, ["a"], AT);
   session(child!, () => completeOnTaskBranch(db, child!, "deckhand", AT));
+  const resolver = registerResolver(db, root, { mark: { target: `task/${root.id}`, counterpart: "refs/remotes/origin/main" }, conflicted: ["chart.txt"], prNumber: 7 }, AT)!;
+  session(resolver, () => recordResolverHandoff(db, resolver.id, "the question", "a".repeat(40), "deckhand", AT));
   // 後から人間が完了しても、途中で終わったことは変わらない
   const byHand = session(work(db, "another root"));
   markPickedUp(db, root.id, AT);

@@ -308,7 +308,6 @@ import {
   sessionRealEnvironmentCheckout,
   settledNoReturnAncestorOfReview,
   settleQuestionAsObserved,
-  stopForRepoDisagreement,
   subtreeSql,
   type Task,
   type TaskType,
@@ -358,6 +357,8 @@ export interface WorkspaceConfig {
   review_allowed_commands?: string[];
   /** Workspace-scoped sandbox egress domains (ADR 0072). Absent opens none. */
   allowed_domains?: string[];
+  /** ADR 0559 決定3: whether WebFetch may open any site here. Absent accepts only `allowed_domains`. */
+  web_fetch_any_site?: boolean;
   /** The third-party proxied servers this workspace accepts (ADR 0327 決定3). Absent accepts none. */
   accepted_third_party_servers?: string[];
   human_merge_paths?: string[];
@@ -463,6 +464,7 @@ export function resolveExecutionWorkspace(
     head_repo: entry.head_repo,
     review_allowed_commands: entry.review_allowed_commands,
     allowed_domains: entry.allowed_domains,
+    web_fetch_any_site: entry.web_fetch_any_site,
     accepted_third_party_servers: entry.accepted_third_party_servers,
     human_merge_paths: entry.human_merge_paths,
     instruction_paths: entry.instruction_paths,
@@ -3786,6 +3788,7 @@ export function listRegisteredWorkspaces(
     head_repo: entry.head_repo,
     review_allowed_commands: entry.review_allowed_commands,
     allowed_domains: entry.allowed_domains,
+    web_fetch_any_site: entry.web_fetch_any_site,
     human_merge_paths: entry.human_merge_paths,
     instruction_paths: entry.instruction_paths,
   }));
@@ -5146,14 +5149,14 @@ function pickupRepoCheck(db: Db, task: Task, now: () => Date, resolveRegistered:
 }
 
 /** The pickup entrance's outcome: the task is not compared (Interview tasks, a task without a task branch —— its fork source is compared after the fetch, `refuseForkSourceOfAnotherRepo`), it
- *  is compared (`entered` holds the comparison), or it stopped —— its disagreement question was written, or its name drifted. */
-export type PickupEntrance = { outcome: "not compared" } | { outcome: "compared"; entered: EnteredPlace } | { outcome: "stopped" };
+ *  is compared (`entered` holds the comparison), its record disagrees with the declaration (`disagreement` says how; the caller writes the stop), or it stopped —— its name drifted. */
+export type PickupEntrance = { outcome: "not compared" } | { outcome: "compared"; entered: EnteredPlace } | { outcome: "disagrees"; disagreement: string } | { outcome: "stopped" };
 /** The entrance's comparison, carried to each place a pickup uses (`enteredAt`). */
 export type EnteredPlace = Pick<WorkspaceConfig, "name"> & Required<Pick<WorkspaceConfig, "checkRememberedRepo" | "checkDeclaredRepo">>;
 
 /** ADR 0419 決定1・3: the pickup entrance. A compared task (`pickupRepoCheck`) gets the comparison its issue reads and its preparation
- *  use —— it compares again at every destination read (ADR 0399 決定3) —— or, when its record disagrees with the declaration, the entrance
- *  writes its one stop: no network, no record, no workspace Quarantine. The before-open predicates of every place the pickup gate opens
+ *  use —— it compares again at every destination read (ADR 0399 決定3) —— or, when its record disagrees with the declaration, the
+ *  disagreement its caller writes as the one stop: no network, no record, no workspace Quarantine. The before-open predicates of every place the pickup gate opens
  *  run first, so a place measured broken without the network stops as that place (`PickupGateError`); a diverged main needs the fetch
  *  and is measured by a later pickup (#3922). A task not compared is not resolved here. */
 export async function pickupEntrance(
@@ -5172,9 +5175,7 @@ export async function pickupEntrance(
   await pickupGate(db, withRememberedRepoCheck(db, place, now, resolve), task, workspacesBaseDir, now, boardState);
   const entered = guard(place);
   const disagreement = declaredRepoDisagreement(db, task.id, { ...entered.checkRememberedRepo(entered), name: entered.name });
-  if (disagreement === undefined) return { outcome: "compared", entered };
-  stopForRepoDisagreement(db, task, place.name, disagreement, now());
-  return { outcome: "stopped" };
+  return disagreement === undefined ? { outcome: "compared", entered } : { outcome: "disagrees", disagreement };
 }
 
 /** ADR 0419 決定1・3: the landing entrance —— `workspace` with the comparison of root `rootId`, which every operation that carries the root's content or

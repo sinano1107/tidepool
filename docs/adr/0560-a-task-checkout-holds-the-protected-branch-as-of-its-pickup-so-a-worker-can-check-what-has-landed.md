@@ -1,5 +1,7 @@
 # task の checkout は pickup の時点の保護ブランチを名前で持つ —— worker が、もう着地したかを自分で確かめられる
 
+**Status 追記: 決定5 の「保護ブランチの変更が task の差分に混ざる」は無くなる —— 差分の始点が、merge した保護ブランチを含む。merge が合法であることは変わらない([ADR 0561](0561-a-task-diff-starts-from-the-mechanical-merge-of-every-board-vouched-value-the-tip-contains-not-from-the-nearest-one.md) 決定2・3、2027-01-02、issue #5897)。**
+
 2027-01-02 の grilling(issue #5880)で決定。task の checkout が持つのは自分のブランチの閉包だけで([ADR 0411](0411-task-checkouts-and-workbenches-do-not-borrow-the-named-places-objects-they-are-copies-holding-their-whole-closure-and-blame-follows-the-stage.md) 決定1)、ブランチが分かれた後に保護ブランチへ着地した変更は見えない。一方、issue は今の状態で読める。worker は、見つけた欠陥がもう直っているか、別の task の変更が着地したかを git で確かめようとして失敗していた。実測は #5880 のコメントに置く。
 
 ## 決定
@@ -21,4 +23,4 @@
 
 - worker がこの ref から作ったブランチや linked worktree は、今の規則([ADR 0481](0481-work-beyond-the-task-branch-is-named-at-the-gates-and-never-folded-silently-at-release.md))のまま、ブランチ外の作業に数える。完了の門は直し方を示して拒み、門の無い解放は取り置く。
 - checkout が受け取る閉包は、保護ブランチが進んだ分だけ増える。
-- どの commit が issue を閉じたかは、この ref の履歴だけでは引けない。#5393 が足す。
+- どの commit が issue を着地させたかは、merge commit に書かれた根の issue の番号から、この ref の履歴だけで引ける。引けるのは #5912 の変更より後に盤面が GitHub で merge した着地で、それより前の着地は引けない。

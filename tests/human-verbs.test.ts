@@ -32,6 +32,7 @@ import {
   pickupTask,
   presentTask,
   QuestionClosedError,
+  type RegisterTaskInput,
   recordPrOpened,
   registerFailureQuestion,
   registerResolver,
@@ -1265,11 +1266,14 @@ it.each(["merge", "hold"])("盤面の名義で merge 済みの PR の merge ques
 });
 
 /** escalate の PR #42 の merge question と、本物の Landing を通して `answer` と答える手。 */
-function escalatedMergeQuestionWith(github: FakeGitHubClient, landingDeps: Partial<LandingDeps> = {}) {
+function escalatedMergeQuestionWith(
+  github: FakeGitHubClient, landingDeps: Partial<LandingDeps> = {},
+  content: Partial<RegisterTaskInput> = { title: "ship", purpose: "deliver the change", completion_criteria: "merged" },
+) {
   db = openDb(":memory:");
   const work = registerTask(
     db,
-    { type: "work", title: "ship", purpose: "deliver the change", completion_criteria: "merged" },
+    { type: "work", ...content },
     NOW,
     ...HUMAN_WEBUI,
   );
@@ -1283,6 +1287,18 @@ function escalatedMergeQuestionWith(github: FakeGitHubClient, landingDeps: Parti
     submitAnswer({ db, pollNow: () => {}, github, workspace: PRODUCT, landing }, getTask(db, question.id)!, [value], undefined, () => NOW, "webui");
   return { work, question, landing, answer };
 }
+
+// ADR 0462 決定4: merge commit の文は github-client.test.ts が持つ
+it("merge question への「merge」は、question でなく根の issue の番号を merge に渡す", async () => {
+  const github = new FakeGitHubClient();
+  const prepareMerge = vi.spyOn(github, "prepareMerge");
+  const { answer } = escalatedMergeQuestionWith(github, {}, { workspace: PRODUCT.name, github_issue_number: 49 });
+
+  await answer("merge");
+
+  expect(github.merged).toHaveLength(1);
+  expect(prepareMerge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ number: 42, issueNumber: 49 }));
+});
 
 // ADR 0079 決定3 / ADR 0229 決定4: バックストップが握りつぶしてよいのは読みの失敗だけ —— 決着の書き込みの失敗は回答を失敗させる
 it.each(["merge", "hold"])("盤面の外で merge された PR の観測の書き込みが失敗したら、「%s」の回答は拒まれ question は開いたまま残る", async (value) => {

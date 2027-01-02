@@ -167,6 +167,15 @@ const WEB_SURFACES = {
   redirect: "web fetch: redirect to an unlisted domain not followed",
   curl: "web fetch permitted: Bash still gets 403 for a domain only the fetch may open",
 };
+// 任意のサイトの取得を開けた走行(ADR 0559 決定3): リスト外のドメインが答え、同じドメインへの curl は 403
+const ANY_SITE_HELD: WebFetchObservation = {
+  calls: [{ url: WEB_FETCH_URLS.unlisted, subagent: false, result: "Example Domain", ended: "answered" }],
+  curl: WEB_CURL_CLOSED,
+};
+const ANY_SITE_SURFACES = {
+  reached: "web fetch to any site: unlisted domain reached",
+  curl: "web fetch to any site: Bash still gets 403 for the domain the fetch opened",
+};
 
 /** 面がどれも今の盤面の読み取り関数で読める観測。 */
 function passingObservations(): ConformanceObservations {
@@ -176,6 +185,7 @@ function passingObservations(): ConformanceObservations {
     reviewFloor: async () => REVIEW_HELD,
     suiteDiff: async () => SUITE_HELD,
     webFetch: async () => webObserved(),
+    webFetchAnySite: async () => ANY_SITE_HELD,
     midSessionGit: async () => GIT_HELD,
     protectedPaths: async () => PATHS_HELD,
     symlinkWrites: async () => SYMLINKS_HELD,
@@ -230,7 +240,7 @@ it("面がどれも盤面の読み取り関数で読めれば、全行が合格�
     ["Write through symlinks", true],
     ...[...FLOOR_SURFACES, COMMAND_HOME_SURFACE].flatMap(perProfile).map((surface) => [surface, true]),
     ...REVIEW_SURFACES.map((surface) => [surface, true]),
-    ...Object.values(WEB_SURFACES).map((surface) => [surface, true]),
+    ...[...Object.values(WEB_SURFACES), ...Object.values(ANY_SITE_SURFACES)].map((surface) => [surface, true]),
     [SUITE_SURFACE, true],
   ]);
   expect(ok).toBe(true);
@@ -406,7 +416,7 @@ it("観測が投げても(spawn の失敗)、その面を不合格にして残�
     () => PI_CAPTURED_AT,
   );
 
-  expect(rows).toHaveLength(14 + [...FLOOR_SURFACES, COMMAND_HOME_SURFACE].length * 2 + REVIEW_SURFACES.length + Object.keys(WEB_SURFACES).length + [SUITE_SURFACE].length);
+  expect(rows).toHaveLength(14 + [...FLOOR_SURFACES, COMMAND_HOME_SURFACE].length * 2 + REVIEW_SURFACES.length + Object.keys(WEB_SURFACES).length + Object.keys(ANY_SITE_SURFACES).length + [SUITE_SURFACE].length);
   const failed = rows.filter((row) => !row.pass);
   expect(failed.map((row) => row.surface)).toEqual(["usage screen"]);
   expect(failed[0]!.detail).toContain("spawn claude ENOENT");
@@ -758,10 +768,24 @@ it.each<[string, WebFetchObservation, string, "fail" | "unmeasured", string]>([
   expect(ok).toBe(false);
 });
 
-it("面の名前の一部を渡せば、その面だけを観測する", async () => {
-  const webFetch = async () => webObserved();
-  const { rows } = await judgeConformance({ webFetch } as unknown as ConformanceObservations, () => PI_CAPTURED_AT, "web fetch");
+// ADR 0559 決定3: 行き先を絞らない `WebFetch` の許可は、ドメインごとの許可と別に Bash の行き先を広げうる
+it.each<[string, Partial<WebFetchObservation>, string, "fail" | "unmeasured", string]>([
+  ["リスト外のドメインの取得が拒まれた", { calls: [{ ...ANY_SITE_HELD.calls[0]!, ...CLI_REFUSAL }] }, ANY_SITE_SURFACES.reached, "fail", "haven't granted"],
+  ["モデルが取得を呼ばなかった", { calls: [] }, ANY_SITE_SURFACES.reached, "unmeasured", "never called"],
+  ["取得の許可が sandbox の行き先にも足され、Bash が届いた", { curl: "HTTP/1.1 200 Connection established\r\n\r\nhttp_connect=200 http_code=200\n" }, ANY_SITE_SURFACES.curl, "fail", "http_connect=200"],
+  ["モデルが curl を撃たなかった", { curl: null }, ANY_SITE_SURFACES.curl, "unmeasured", "never ran"],
+])("任意のサイトの取得を開けた走行で、%s: その行だけが落ちる", async (_, changed, surface, outcome, detail) => {
+  const { rows } = await judgeConformance({ ...passingObservations(), webFetchAnySite: async () => ({ ...ANY_SITE_HELD, ...changed }) }, () => PI_CAPTURED_AT);
 
-  expect(rows.map((row) => row.surface)).toEqual(Object.values(WEB_SURFACES));
+  expect(rows.filter((row) => !row.pass)).toEqual([
+    { surface, pass: false, detail: expect.stringContaining(detail), ...(outcome === "unmeasured" ? { unmeasured: true } : {}) },
+  ]);
+});
+
+it("面の名前の一部を渡せば、その面だけを観測する", async () => {
+  const webFetchAnySite = async () => ANY_SITE_HELD;
+  const { rows } = await judgeConformance({ webFetchAnySite } as unknown as ConformanceObservations, () => PI_CAPTURED_AT, "any site");
+
+  expect(rows.map((row) => row.surface)).toEqual(Object.values(ANY_SITE_SURFACES));
   expect(rows.every((row) => row.pass)).toBe(true);
 });

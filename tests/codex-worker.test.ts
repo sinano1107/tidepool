@@ -150,6 +150,19 @@ it("Codex does not start in a workspace whose registry entry declares invalid tr
   expect(proc.calls).toHaveLength(0);
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
+// 役・提供元・workspace の組み合わせの表は tests/web-tools.test.ts
+it.each([
+  ["web_tools: true\n", ['web_search="cached"']],
+  ["", ['web_search="disabled"', "tools.web_search=false"]],
+])("Codex の worker の検索の設定は、agent の定義が %j なら %j(ADR 0559 決定4)", async (field, expected) => {
+  const proc = await bootCodexOn(await makeWorkspace("codex-web-search"), false, `${field}skills: []\n---\nCodex worker.`);
+  await registerWork(t, "looks something up");
+
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+  const { args } = proc.calls[0]!;
+  expect(args.filter((arg, index) => args[index - 1] === "-c" && /^(tools\.)?web_search\b/.test(arg))).toEqual(expected);
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
 it("Codex の user turn にも指示の file の節が、workspace の instruction_paths を名指して届く(ADR 0448 決定2・3)", async () => {
   const proc = await bootCodexOn(await makeWorkspace("codex-instruction-files"), false, undefined, undefined, undefined, { instruction_paths: ["STYLE.md"] });
   await registerWork(t, "told before it writes");
