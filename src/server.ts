@@ -115,6 +115,8 @@ export type WorkerFactory = (deps: {
   githubIdentity: boolean;
   /** この許可リストとこの型の盤面の sandbox を実際に作って、閉じているかを確かめる(ADR 0556 決定3)。投げない。 */
   checkBoardSandbox: (allowedDomains: readonly string[], taskType: TaskType) => Promise<BoardSandboxAvailability>;
+  /** `BoardSandboxes.takeRefusals`。 */
+  takeBoardSandboxRefusals: BoardSandboxes["takeRefusals"];
   /** ADR 0261 決定1: Codex adapter が `turn.failed` の exit の直後に使用量を読み直す口 —— pickup の観測と同じ probe。
    *  任意の口にしない: 渡し忘れは型で落ちる(合成側に probe が無い盤面だけが undefined を渡す)。 */
   openaiUsage: CodexAppServerProbe | undefined;
@@ -581,6 +583,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   let boardSurfaces: BoardSandboxCheckInput["surfaces"];
   const boardSandboxAvailability = (allowedDomains: readonly string[], taskType: TaskType) =>
     checkBoardSandbox({ make: options.boardSandbox, containers, clock: options.clock, watchReclaim: boardCalls.watchReclaim, credentialFiles: options.credentialFiles, surfaces: boardSurfaces, allowedDomains, taskType });
+  const boardSandboxes = new BoardSandboxes(options.boardSandbox, containers, options.clock);
   const worker = options.worker({
     db,
     clock: options.clock,
@@ -589,6 +592,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     boardCall: boardCalls.call,
     githubIdentity: options.github !== undefined,
     checkBoardSandbox: boardSandboxAvailability,
+    takeBoardSandboxRefusals: (sessionId) => boardSandboxes.takeRefusals(sessionId),
     openaiUsage: options.openaiUsage,
     onSpawnFailed,
     onRecordContainerFailed,
@@ -1010,7 +1014,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     // ADR 0109 決定1: 最終 verb の後の解放は、この supervisor の回収済み観測の
     // 後ろでしか走らない
     containers,
-    boardSandboxes: new BoardSandboxes(options.boardSandbox, containers, options.clock),
+    boardSandboxes,
     subagentLedgers: options.subagentLedgers,
     // ADR 0099 決定3: 梯子の底へ落ちた session の解放の門は確認 question ただ1つ ——
     // 遅れて届いた回収済み観測が跨がないよう、watchdog の保留を後始末が読む

@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { runBoardSandboxVerb } from "../src/board-sandbox.js";
 import { claudeExitFields, claudeStreamObservation, observeClaudeLine } from "../src/claude-stream-reader.js";
 import { codexExitFields, codexStreamObservation, observeCodexLine, parseJsonl } from "../src/codex-stream-reader.js";
 import { type Db, openDb } from "../src/db.js";
@@ -15,7 +16,7 @@ import { parseStreamLine } from "../src/stream-json.js";
 import { listBoard, pickupTask, registerTask } from "../src/tasks.js";
 import { runTeardownSteps, sessionCloseSteps } from "../src/teardown.js";
 import { cutMarkLine, FakeClock, syntheticRefusalLine } from "./fakes.js";
-import { HUMAN_WEBUI, leaveReadOnlyFixture, QUIET_EXIT, toolCall, WORKER_SPAWNED } from "./harness.js";
+import { HUMAN_WEBUI, leaveReadOnlyFixture, markPickedUp, QUIET_EXIT, sessionId, toolCall, WORKER_SPAWNED } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 const at = new Date("2026-10-27T00:00:00Z");
@@ -439,6 +440,19 @@ it.each([
 
   const exited = listEvents(b.db, task.id).find((e) => e.kind === "worker_exited")?.payload;
   expect(exited?.kind === "worker_exited" && exited.allowlist_refusals).toEqual(expected);
+});
+
+// 断られた通信先は、落ちた盤面の memory にしか無かった
+it.each(["claude-code", "codex"] as const)("%s: 盤面の sandbox を使った session の復旧は、その拒否を観測していないと記録し、使わなかった session には鍵を置かない(ADR 0490 決定3)", async (harness) => {
+  const b = await board(0);
+  await runBoardSandboxVerb({ db: b.db, task: b.task, sessionId: sessionId(b.db, b.task.id), surfaced: () => ["program_start"], call: { verb: "program_start", args: { command: "true" } }, answer: async () => ({}), now: () => at });
+  spawnWith(b, harness, "");
+  markPickedUp(b.db, b.task.id, at);
+  spawnWith(b, harness, "");
+
+  b.close();
+
+  expect(b.exits().map(({ payload }) => payload.kind === "worker_exited" && payload.allowlist_refusals)).toEqual([{ domain: null, board_sandbox: null }, { domain: null }]);
 });
 
 it.each([["claude-code", CLAUDE_STREAM], ["codex", CODEX_STREAM]] as const)("%s: 上限で切れた transcript からの復旧は、読めた部分で「無かった」を言わず、読めなかった印を持つ欠測の exit で閉じる(ADR 0477 決定3)", async (harness, lines) => {

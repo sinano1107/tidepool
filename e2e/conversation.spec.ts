@@ -451,7 +451,8 @@ test("帰責の結果と根拠、記憶へのリンク、許可リストの拒�
   const note = rememberedNote(t, "Squash before merge");
   await memoryAttributedObjection(t, root, wrong, [note], "the note named the wrong datum");
   says(t, root, {
-    kind: "worker_exited", model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: 0, output_closed: true, usage: null, allowlist_refusals: { command: [{ subject: "gh issue view 5105" }] },
+    kind: "worker_exited", model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: 0, output_closed: true, usage: null,
+    allowlist_refusals: { command: [{ subject: "gh issue view 5105" }], domain: null, board_sandbox: [{ subject: "cdn.example", count: 3 }], board_sandbox_cut: true },
   });
   completes(t, root, { conclusion: "charted", checked: [], not_done: [] });
   const noRepair = decides(t, root, "stop here");
@@ -465,7 +466,9 @@ test("帰責の結果と根拠、記憶へのリンク、許可リストの拒�
   await expect(opened.getByText("修理へ渡し済み")).toBeVisible();
   await expect(opened.getByText("cause: memory")).toBeVisible();
   await expect(opened.getByText("the note named the wrong datum")).toBeVisible();
-  await expect(opened.getByTestId("allowlist-refusals")).toContainText("gh issue view 5105");
+  for (const line of ["gh issue view 5105 ×1", "通信先（worker の sandbox）：観測していません", "通信先（盤面の sandbox）：cdn.example ×3（数が多く、記録しなかった通信先もあります）"]) {
+    await expect(opened.getByTestId("allowlist-refusals")).toContainText(line);
+  }
   const link = opened.getByRole("link", { name: `#${note}` });
   await expect(opened.getByRole("button").filter({ has: link })).toHaveCount(0);
 
@@ -479,6 +482,19 @@ test("帰責の結果と根拠、記憶へのリンク、許可リストの拒�
   await link.click();
   await expect(conversation(page)).toHaveCount(0);
   await expect(page.getByTestId(`memory-entry-${note}`)).toBeInViewport();
+});
+
+test("盤面の sandbox で何も拒まれなかった task でも、観測していない通信先は worker の sandbox のものだと分かる", async ({ boot, page }) => {
+  const t = await boot();
+  const { id: root } = queueWork(t, "chart the shoals");
+  says(t, root, {
+    kind: "worker_exited", model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: 0, output_closed: true, usage: null,
+    allowlist_refusals: { command: [{ subject: "gh issue view 5105" }], domain: null, board_sandbox: [] },
+  });
+  completes(t, root, { conclusion: "charted", checked: [], not_done: [] });
+  await gotoBoard(page, t);
+  await openFromBoard(page, "chart the shoals");
+  await expect(conversation(page).getByTestId("allowlist-refusals")).toHaveText("許可リストで拒まれた操作コマンド：gh issue view 5105 ×1通信先（worker の sandbox）：観測していません");
 });
 
 /** 着地の question を、task を名指して立てる。 */

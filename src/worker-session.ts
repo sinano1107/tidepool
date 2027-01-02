@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import { type ResolvedAgent, resolveAgentOrQuarantine, resolveExecutionAgent } from "./agent.js";
 import { boardProse, taskPrompt } from "./board-prose.js";
-import { type BoardSandboxVerb, type BoardSandboxVerbsHidden, boardSandboxVerbsOf, isBrowserVerb, isProgramVerb } from "./board-sandbox.js";
+import { type BoardSandboxes, type BoardSandboxVerb, type BoardSandboxVerbsHidden, boardSandboxVerbsOf, isBrowserVerb, isProgramVerb } from "./board-sandbox.js";
 import type { BoardSandboxAvailability } from "./board-sandbox-check.js";
 import { type BoardStatePath, boardStateOverlap } from "./board-state.js";
 import { readLines, readStderrTail, sendWorkerPrompt, settleOnOutputClose } from "./child-stream.js";
@@ -199,6 +199,8 @@ export interface WorkerSessionOptions {
   githubIdentity?: boolean;
   /** この許可リストとこの型の盤面の sandbox が閉じているか(ADR 0556 決定3)。`containers` と同じく**省略できない** —— 配線を忘れた盤面が、確かめずに開く。 */
   checkBoardSandbox(allowedDomains: readonly string[], taskType: Task["type"]): Promise<BoardSandboxAvailability>;
+  /** session の盤面の sandbox で拒まれた通信先(ADR 0490 決定3)。渡すのは1度だけ。**省略できない** —— 配線を忘れた盤面が、拒否を黙って落とす。 */
+  takeBoardSandboxRefusals: BoardSandboxes["takeRefusals"];
   /** この盤面の代理 MCP の上流(ADR 0327 決定4)。spawn は名前の有無で面を決め、面に出るサーバには URL と資格情報で
    *  繋いで、上流の `tools/list` を spawn の記録に読む(決定5)。不在はどのサーバも未設定。 */
   proxiedEndpoints?: () => Record<string, ProxiedEndpoint>;
@@ -662,13 +664,13 @@ export class WorkerSessions implements WorkerAdapter {
       const registered = (stop: ResourceStop) =>
         ({ registered: { kind: "session_stopped_by_resource", ...stop, worker_spawned_event_id: spawnedEventId } }) as const;
       // 上限到達と停止の値が決まった時に決まる残り。時刻もここで1度だけ読む —— 所要時間はこれから導くので、受理の撃ち直しが受理の時刻を
-      // 書かない(ADR 0315 決定2)。`!` で読めるのは、runner が分類を待ってから `writes` を撃つから(ADR 0342 決定6)
-      let decided!: { at: Date; stop?: ResourceStop };
+      // 書かない(ADR 0315 決定2)。盤面の sandbox の拒否も同じ —— 1度しか渡らず、撃ち直しに残す。`!` で読めるのは、runner が分類を待ってから `writes` を撃つから(ADR 0342 決定6)
+      let decided!: { at: Date; stop?: ResourceStop; boardSandboxRefusals: ReturnType<BoardSandboxes["takeRefusals"]> };
       const decide = (late: { capInterrupted: boolean } & Partial<LateExit>): WorkerExitFacts => {
         // ADR 0338 決定1: 停止は1 session に1つ。
         // shortcut: exit で見つけた停止と後から決まる停止が重なる形は未実測で、先のものを残す。観測されたら束に2つ載せる(ADR 0348 決定4)
         const lateStop = stop ? undefined : late.stop;
-        decided = { at: clock.now(), stop: lateStop };
+        decided = { at: clock.now(), stop: lateStop, boardSandboxRefusals: this.board.takeBoardSandboxRefusals(sessionId) };
         if (late.usage_recheck) exit.usage_recheck = late.usage_recheck;
         return { capInterrupted: late.capInterrupted, ...(lateStop && { stop: registered(lateStop) }) };
       };
@@ -688,7 +690,14 @@ export class WorkerSessions implements WorkerAdapter {
           () => ({
             taskId,
             actorId: pickup.agent.name,
-            payload: { kind: "worker_exited", ...exit, worker_spawned_event_id: spawnedEventId, output_closed: outputClosed, ...fields },
+            payload: {
+              kind: "worker_exited",
+              ...exit,
+              worker_spawned_event_id: spawnedEventId,
+              output_closed: outputClosed,
+              ...fields,
+              allowlist_refusals: { ...fields.allowlist_refusals, ...decided.boardSandboxRefusals },
+            },
             at: decided.at,
           }),
           () => this.removeDirs(pickup),

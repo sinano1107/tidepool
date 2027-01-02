@@ -125,6 +125,7 @@ it("閉じ込めない sandbox では、どの試みも通り、4つとも直に
         output: async () => ({ text, from: 0, end: text.length, exit }),
         stop: async () => ({ code: 0, signal: null }),
         run: async () => ({ stdout: "", stderr: "", exit: { code: 0, signal: null } }),
+        onRefusal: () => {},
         remove: async () => {},
       };
     },

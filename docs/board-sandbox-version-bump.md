@@ -22,6 +22,15 @@ limits.
 When you raise sandbox-runtime, read its description of `allowNestedUserNamespaces` again. If it no longer weakens the
 write denies, the flag can go.
 
+## How the board learns what was refused
+
+`src/board-sandbox-helper.mjs` passes sandbox-runtime a callback. sandbox-runtime calls it for a destination that no rule matches, and
+that call is how the board learns of each refused destination. The callback always refuses, and repeats the reason sandbox-runtime
+gives when there is no callback, because programs in the sandbox read that reason.
+
+When you raise sandbox-runtime, read both again in `filterNetworkRequest` (`dist/sandbox/sandbox-manager.js`): that the callback is
+still called for every such destination and nothing but a yes allows one, and that the reason is still the same.
+
 ## What the board does around agent-browser
 
 Each of these works around agent-browser 0.45.1 ([#5847](https://github.com/sinano1107/tidepool/issues/5847) has the measurements).

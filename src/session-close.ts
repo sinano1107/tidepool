@@ -1,10 +1,11 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { calledBoardSandbox } from "./board-sandbox-calls.js";
 import { stderrTail } from "./child-stream.js";
 import { claudeExitFields, claudeStreamObservation, observeClaudeLine } from "./claude-stream-reader.js";
 import { codexExitFields, codexStreamObservation, observeCodexLine, parseJsonl } from "./codex-stream-reader.js";
 import type { Db } from "./db.js";
-import { appendEvent, type EventPayload, type EventRow, listEventsOfKinds, SESSION_WINDOW_KINDS, sessionWindow } from "./events.js";
+import { appendEvent, type EventPayload, type EventRow, latestEventOfTask, listEventsOfKinds, SESSION_WINDOW_KINDS, sessionWindow } from "./events.js";
 import { quarantineUnclosedSession } from "./failed-teardown.js";
 import { hasEpisodeOfAnyVersion, projectAndPersist } from "./precedent.js";
 import type { Harness } from "./registry.js";
@@ -109,21 +110,27 @@ function closeSpawned(db: Db, events: EventRow[], spawned: EventRow, opts: Recor
   }
   const actions = closeSessionActions(
     db,
-    () => ({
-      taskId,
-      actorId: spawned.actor_id,
-      at: opts.now,
-      payload: {
-        kind: "worker_exited",
-        exit_observed: false,
-        exit_code: null,
-        signal: null,
-        stderr_tail: readStderrTail(`${base}.stderr.log`),
-        ...streamExitFields(harness, transcriptPath, commandFloor),
-        worker_spawned_event_id: spawned.id,
-        output_closed: false,
-      },
-    }),
+    () => {
+      const fields = streamExitFields(harness, transcriptPath, commandFloor);
+      const sessionId = latestEventOfTask(db, taskId, "task_picked_up", spawned.id)?.id;
+      return {
+        taskId,
+        actorId: spawned.actor_id,
+        at: opts.now,
+        payload: {
+          kind: "worker_exited",
+          exit_observed: false,
+          exit_code: null,
+          signal: null,
+          stderr_tail: readStderrTail(`${base}.stderr.log`),
+          ...fields,
+          // ADR 0490 決定3: 盤面の sandbox が拒んだ通信先は、落ちた盤面の memory にしか無かった
+          ...(sessionId !== undefined && calledBoardSandbox(db, sessionId) && { allowlist_refusals: { ...fields.allowlist_refusals, board_sandbox: null } }),
+          worker_spawned_event_id: spawned.id,
+          output_closed: false,
+        },
+      };
+    },
     // ADR 0344 決定5: path は session ごとに記録に無く、task 接頭辞の削除は watermark より後の走っている session の領域も消す。watermark 以下の後の spawn は死んでいるので止めない
     // shortcut: 飛ばした一時領域は後から消えない —— 閉じ直しは window.exited で削除の前に返り、`WorkerSessions` はその session の path しか消さない。ほかにも、
     // 検査が session の dir(Codex の task temp・HOME・git の設定、Claude の task temp・config・git の設定・plugin)を作ってから `worker_spawned` を書くまでに

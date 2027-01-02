@@ -22,10 +22,11 @@ export type LiveCheckoutSignal =
   | "claude_subagents";
 
 /** ADR 0490 決定5: task の全 session の許可リストの拒否を床ごとにまとめた表示の値(src/allowlist-refusals.ts が組む)。床は `command` が
- *  Review command allowlist、`domain` が Domain allowlist。鍵はどれかの session にその床があったときだけで、`refused` は拒まれた文を回数で
- *  まとめた出た順、`unobserved` はその床を観測していない session があったか。 */
+ *  Review command allowlist、`domain` が worker の sandbox の Domain allowlist、`board_sandbox` が盤面の sandbox の Domain allowlist(文は host の
+ *  名前)。鍵はどれかの session にその床があったときだけで、`refused` は拒まれた文を回数でまとめた出た順、`unobserved` はその床を観測していない
+ *  session があったか、`cut` は多すぎて記録しなかった文があるか。 */
 export type AllowlistRefusalSummary = {
-  [floor in "command" | "domain"]?: { refused: { subject: string; count: number }[]; unobserved: boolean };
+  [floor in "command" | "domain" | "board_sandbox"]?: { refused: { subject: string; count: number }[]; unobserved: boolean; cut?: true };
 };
 
 /** registry の remote が答えない間の待ち(ADR 0553 決定3): 最初の失敗の時刻と、最新の原因。 */

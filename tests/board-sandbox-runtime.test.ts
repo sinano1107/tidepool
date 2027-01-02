@@ -5,10 +5,10 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createInterface } from "node:readline";
 import { PassThrough, type Readable, type Writable } from "node:stream";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { BoardSandboxError } from "../src/board-sandbox.js";
 import { sandboxRuntimeBoardSandbox } from "../src/board-sandbox-runtime.js";
-import type { BoardSandboxLimitHit, ContainedProcess, InnerContainer, ProcessContainer } from "../src/process-container.js";
+import { type BoardSandboxLimitHit, type ContainedProcess, type ContainerSpawn, defaultSpawn, type InnerContainer, type ProcessContainer } from "../src/process-container.js";
 import { boardSandboxRange } from "../src/sandbox.js";
 import { socketFilter } from "../src/socket-filter.js";
 import { tempDir } from "./temp-dir.js";
@@ -158,14 +158,59 @@ it("runner: 中継の client が途中で居なくなれば、本物の proxy �
   await expect.poll(() => gone).toBe(true);
 });
 
-/** 偽の process の上の盤面の sandbox。`says` は中からの1行、`hit` は上限の当たり(signal で届く)、`unread` はまだ読まれていない当たり。 */
+/** sandbox-runtime の process のうち、断りを盤面へ伝える部分だけを素の node で、本物と同じ起こし方(fd 3 の pipe)で起こす。`script` の中では `refused(host)` が
+ *  断り1回。答えは、終わるまでに伝わった行。 */
+async function toldRefusals(script: string): Promise<[string | null, number][][]> {
+  const told = JSON.stringify(new URL("../src/board-sandbox-refusals.mjs", import.meta.url).href);
+  const child = defaultSpawn(process.execPath, ["--input-type=module", "-e", `import { tellRefusals } from ${told}; const refused = tellRefusals(); ${script}`], { cwd: ".", env: process.env, fd3: "pipe" });
+  let text = "";
+  child.fd3!.on("data", (chunk) => {
+    text += chunk;
+  });
+  await new Promise<void>((resolve) => child.on("close", () => resolve()));
+  return text.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+}
+
+it("断りの伝え方: 初めての host は、直後に殺されても伝わる", async () => {
+  expect(await toldRefusals('refused("a.example"); refused("b.example"); process.kill(process.pid, "SIGKILL")')).toEqual([[["a.example", 1]], [["b.example", 1]]]);
+});
+
+it("断りの伝え方: 繰り返しはまとめて回数だけを伝え、短い間に違う host が多すぎれば、あふれた分は名前を言わない", async () => {
+  const told = await toldRefusals('for (let i = 0; i < 5_000; i++) refused("a.example"); for (let i = 0; i < 1_000; i++) refused(`h${i}.example`)');
+  expect(told.length).toBeLessThan(150);
+  expect(Math.max(...told.map((line) => line.length))).toBeLessThanOrEqual(201);
+  const total = (of: (host: string | null) => boolean) => told.flat().filter(([host]) => of(host)).reduce((sum, [, count]) => sum + count, 0);
+  expect([total((host) => host === "a.example"), total((host) => host === null) > 0, total(() => true)]).toEqual([5_000, true, 6_000]);
+});
+
+it("断りの伝え方: 一度伝えた host の繰り返しは、違う host があふれた間の分も、回数を落とさない", async () => {
+  const told = await toldRefusals('for (let i = 0; i < 1_000; i++) refused(`h${i}.example`); for (let i = 0; i < 5; i++) refused("h7.example")');
+  expect(told.flat().filter(([host]) => host === "h7.example")).toEqual([["h7.example", 1], ["h7.example", 5]]);
+});
+
+// 許可リストに足せない宛先の総当たりが、足せる host の場所を取らない
+it("断りの伝え方: IP は、どの綴りでも伝えない", async () => {
+  const spelled = ["93.184.216.34", "2852039166", "127.1", "0x7f.0.0.1", "10.0.0.1.", "2606:2800::1", "[2606:2800::1]"];
+  expect(await toldRefusals(`for (const host of ${JSON.stringify(spelled)}) refused(host); for (let i = 0; i < 1_000; i++) refused(\`10.0.\${i >> 8}.\${i & 255}\`); refused("a.example")`)).toEqual([[["a.example", 1]]]);
+});
+
+// 中のプログラムが伝え口を持てば、断りを騙れる
+it("断りの伝え方: そこから起こした process は伝え口を持たない", async () => {
+  expect(await toldRefusals(`refused("a.example"); (await import("node:child_process")).spawnSync("/bin/sh", ["-c", "echo '[]' >&3"])`)).toEqual([[["a.example", 1]]]);
+});
+
+/** 偽の process の上の盤面の sandbox。`says` は中からの1行、`tells` は断りの伝え口の1行、`hit` は上限の当たり(signal で届く)、`unread` はまだ読まれていない当たり。 */
 async function sandboxOnFake({ openInner }: { openInner?: () => InnerContainer } = {}) {
   const temp = await tempDir("tidepool-board-sandbox-");
-  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), kill: () => true });
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), fd3: new PassThrough(), kill: () => true });
+  const spawned: { opts?: Parameters<ContainerSpawn>[2] } = {};
   let onLimit!: (hit: BoardSandboxLimitHit) => void;
   let pending: BoardSandboxLimitHit | undefined;
   const inner: InnerContainer = {
-    spawn: () => child as unknown as ContainedProcess,
+    spawn: (_command, _args, opts) => {
+      spawned.opts = opts;
+      return child as unknown as ContainedProcess;
+    },
     forceReclaim: () => {},
     reclaimed: Promise.resolve(),
     onLimitHit: (listener) => void (onLimit = listener),
@@ -175,7 +220,7 @@ async function sandboxOnFake({ openInner }: { openInner?: () => InnerContainer }
   const range = boardSandboxRange({ taskType: "work", workspacePath: temp, temp, lib64: false, readPaths: [] });
   const box = sandboxRuntimeBoardSandbox(container as unknown as ProcessContainer, { cwd: temp, temp, range, allowedDomains: [] });
   return {
-    box, child, says: (line: string) => child.stdout.write(`${line}\n`), hit: (reached: BoardSandboxLimitHit) => onLimit(reached),
+    box, child, spawned, says: (line: string) => child.stdout.write(`${line}\n`), tells: (line: string) => child.fd3.write(`${line}\n`), hit: (reached: BoardSandboxLimitHit) => onLimit(reached),
     unread: (reached: BoardSandboxLimitHit) => {
       pending = reached;
     },
@@ -213,6 +258,38 @@ it("終わりまで動かすコマンドの出力は、切れをつないだも�
   void box.run(command);
   says(JSON.stringify({ id: JSON.parse(String(child.stdin.read())).id, part: "x".repeat(9) }));
   expect(await box.ended).toBe(NOT_AN_ANSWER);
+});
+
+it("断りの伝え口の行は、答えの通り道と別に、盤面の sandbox が起きる前でも終わった後でも届く", async () => {
+  const { box, child, tells, spawned } = await sandboxOnFake();
+  const heard: [string | null, number][] = [];
+  box.onRefusal((host, count) => void heard.push([host, count]));
+  expect(spawned.opts?.fd3).toBe("pipe");
+  tells('[["a.example",1]]');
+  child.stdout.write('{"ready":true}\n');
+  await box.ready;
+  child.emit("exit", null, "SIGKILL");
+  await box.ended;
+  tells('[["a.example",3],[null,2]]');
+  await vi.waitFor(() => expect(heard).toEqual([["a.example", 1], ["a.example", 3], [null, 2]]));
+});
+
+// 書けるのは盤面の helper だけのはずなので、読めない行が来たら、中の何かが伝え口に届いている
+it.each([
+  ["JSON でない行", "junk\n"],
+  ["形の違う行", '{"host":"forged.example"}\n'],
+  ["終わらない長い行", "x".repeat(1_000_001)],
+])("盤面は、断りの伝え口に%sが来たら、記録しなかった宛先があると伝えてから、盤面の sandbox を終わりにする", async (_, written) => {
+  const { box, child } = await sandboxOnFake();
+  const heard: unknown[] = [];
+  let ended = false;
+  void box.ended.then(() => {
+    ended = true;
+  });
+  box.onRefusal((host) => void heard.push([host, ended]));
+  child.fd3.write(written);
+  expect(await box.ended).toBe("something in it wrote to the channel the board learns of refused destinations from");
+  expect(heard).toEqual([[null, false]]);
 });
 
 // 中のプログラムも同じ stdout に書ける(ADR 0556)—— 読み続けると、流し込みが盤面の event loop を塞ぐ

@@ -988,10 +988,11 @@ export type EventPayload =
 
 export type EventKind = EventPayload["kind"];
 
-/** 床(`command` = Review command allowlist、`domain` = Domain allowlist)ごとの許可リストの拒否。ADR 0490 決定3: 配列は観測した(空なら
+/** 床(`AllowlistRefusalSummary` の鍵)ごとの許可リストの拒否。ADR 0490 決定3: 配列は観測した(空なら
  *  拒否は無かった)、null はこの session では観測していない(提供元に証拠が無いか、結果の行が無い)、鍵が無いのはその session にその床が無い。
- *  subject は拒まれた操作の文で、記録では切り詰めない —— 縮めるのは表示だけ。 */
-export type AllowlistRefusals = { [floor in keyof AllowlistRefusalSummary]?: { subject: string }[] | null };
+ *  subject は拒まれた操作の文で、記録では切り詰めない —— 縮めるのは表示だけ。`count` の無いものは1回。`board_sandbox_cut` は、拒まれた通信先が
+ *  多すぎて一部を記録しなかった。 */
+export type AllowlistRefusals = { [floor in keyof AllowlistRefusalSummary]?: { subject: string; count?: number }[] | null } & { board_sandbox_cut?: true };
 
 /** ADR 0316 決定1: live と復旧で共有する stream の観測器が作る欄。 */
 export type WorkerStreamExitFields = Required<Pick<

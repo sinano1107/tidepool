@@ -58,7 +58,7 @@ export const BOARD_TERMS = {
   boardSandbox: {
     glossary: "Board sandbox",
     definition:
-      "The board sandbox is a sandbox the board makes for this session at the first use, apart from the one your own shell commands run in: it has its own temporary directory ($TMPDIR) and its own network",
+      "The board sandbox is a sandbox the board makes for a worker session at its first use, apart from the one the worker's own shell commands run in: what runs in it, such as a browser, keeps running between calls, and it has its own temporary directory ($TMPDIR) and its own network",
   },
   domainAllowlist: {
     glossary: "Domain allowlist",
@@ -133,7 +133,7 @@ export const BOARD_TERMS = {
     glossary: "Allowlist refusal",
     definition:
       "An allowlist refusal is a worker's operation the board observed being refused because a value the human writes did not allow it: a shell command outside the review command allowlist, " +
-      "or a network destination outside the domain allowlist. Refusals no value could open, such as an explicit deny or a board hook, are not counted",
+      "or a network destination outside the domain allowlist, whether it was asked for from the worker's own sandbox or from the board sandbox. Refusals no value could open, such as an explicit deny or a board hook, are not counted",
   },
 } as const satisfies Record<string, { glossary: string; definition: string }>;
 

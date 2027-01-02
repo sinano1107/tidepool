@@ -55,7 +55,7 @@ function TpCancelledTasks({ tasks, roots }: { tasks: TpTitledTask[]; roots?: boo
   );
 }
 type TpAllowlistRefusalSummary = WireContract['GET /api/tasks'][number]['allowlist_refusals'];
-const ALLOWLIST_FLOOR_LABELS = { command: 'コマンド', domain: '通信先' } as const;
+const ALLOWLIST_FLOOR_LABELS = { command: 'コマンド', domain: '通信先', board_sandbox: '通信先（盤面の sandbox）' } as const;
 /** 表示だけ1行の120字に縮める —— 記録と title は切り詰めない。 */
 const tpRefusedSubject = (subject: string) => {
   const line = subject.split('\n')[0]!.slice(0, 120);
@@ -68,12 +68,12 @@ function TpAllowlistRefusals({ summary }: { summary?: TpAllowlistRefusalSummary 
   return (
     <div data-testid="allowlist-refusals" style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
       <div style={{ fontWeight: 600 }}>許可リストで拒まれた操作</div>
-      {(['command', 'domain'] as const).map((floor) => {
+      {(['command', 'domain', 'board_sandbox'] as const).map((floor) => {
         const shown = summary[floor];
         if (!shown || (shown.refused.length === 0 && !shown.unobserved)) return null;
         return (
           <div key={floor}>
-            {ALLOWLIST_FLOOR_LABELS[floor]}：
+            {floor === 'domain' && summary.board_sandbox ? '通信先（worker の sandbox）' : ALLOWLIST_FLOOR_LABELS[floor]}：
             {shown.refused.length === 0 ? '観測していません' : (
               <>
                 {shown.refused.map((r, i) => (
@@ -81,6 +81,7 @@ function TpAllowlistRefusals({ summary }: { summary?: TpAllowlistRefusalSummary 
                     {i > 0 && '、'}<code title={r.subject} style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)' }}>{tpRefusedSubject(r.subject)}</code> ×{r.count}
                   </React.Fragment>
                 ))}
+                {shown.cut && '（数が多く、記録しなかった通信先もあります）'}
                 {shown.unobserved && '（拒否を観測できなかった session もあります）'}
               </>
             )}

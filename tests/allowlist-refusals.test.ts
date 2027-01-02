@@ -55,6 +55,18 @@ it("拒否が1件も無い task のまとめは null —— 観測していな�
   expect(summaryOf({ command: [], domain: null }, { command: null, domain: null }, undefined)).toBeNull();
 });
 
+it("盤面の sandbox の通信先は worker の床と別の鍵に、session ごとの回数を足して並べ、全部は記録していない session があれば印を付ける", () => {
+  expect(summaryOf(
+    { domain: null, board_sandbox: [{ subject: "a.example", count: 2 }, { subject: "b.example", count: 1 }] },
+    { domain: null },
+    { domain: null, board_sandbox: [{ subject: "a.example", count: 40 }], board_sandbox_cut: true },
+    { domain: null, board_sandbox: null },
+  )).toEqual({
+    domain: { refused: [], unobserved: true },
+    board_sandbox: { refused: [{ subject: "a.example", count: 42 }, { subject: "b.example", count: 1 }], unobserved: true, cut: true },
+  });
+});
+
 const ONE_REFUSAL = { command: [{ subject: GH }], domain: null } satisfies AllowlistRefusals;
 const ONE_SUMMARY = { command: { refused: [{ subject: GH, count: 1 }], unobserved: false }, domain: { refused: [], unobserved: true } };
 

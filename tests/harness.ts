@@ -649,8 +649,8 @@ function apiRouterForRoutes(db: Db): ReturnType<typeof createApiRouter> {
   );
 }
 
-/** module が盤面へ戻す5つの口(#5446)と、盤面の sandbox の検査。 */
-type BoardCallbacks = Pick<WorkerSessionOptions, "onSpawnFailed" | "onRecordContainerFailed" | "onPickupStopped" | "onWorkerExited" | "onSessionCloseStep" | "checkBoardSandbox">;
+/** module が盤面へ戻す5つの口(#5446)と、盤面の sandbox の検査と拒否。 */
+type BoardCallbacks = Pick<WorkerSessionOptions, "onSpawnFailed" | "onRecordContainerFailed" | "onPickupStopped" | "onWorkerExited" | "onSessionCloseStep" | "checkBoardSandbox" | "takeBoardSandboxRefusals">;
 type WithoutBoard<Options> = Omit<Options, keyof BoardCallbacks> & Partial<BoardCallbacks>;
 type BoardDeps = Parameters<WorkerFactory>[0];
 type OnBoard<Options> = Omit<Options, keyof BoardDeps> & { boardCall?: BoardCall };
@@ -660,7 +660,7 @@ export type ClaudeSessionOptions = SessionOptions<ClaudeWorkerOptions>;
 export type CodexSessionOptions = SessionOptions<CodexWorkerOptions>;
 
 /** 盤面の無いテストが渡さなかった口の代わり: 記録の手と step はその場で撃ち、exit の `writes` は分類が Promise なら解決を待って撃つ。
- *  撃つものを渡されない2つ(記録の器の失敗・pickup の停止)は何もせず、盤面の sandbox は閉じていると答える。明示の `undefined` も渡さなかったものに数える。 */
+ *  撃つものを渡されない2つ(記録の器の失敗・pickup の停止)は何もせず、盤面の sandbox は閉じていて、作られていないと答える。明示の `undefined` も渡さなかったものに数える。 */
 const boardCallbacks = (given: Partial<BoardCallbacks>): BoardCallbacks => ({
   onSpawnFailed: given.onSpawnFailed ?? ((_taskId, _sessionId, _failure, record) => record()),
   onRecordContainerFailed: given.onRecordContainerFailed ?? (() => {}),
@@ -668,6 +668,7 @@ const boardCallbacks = (given: Partial<BoardCallbacks>): BoardCallbacks => ({
   onWorkerExited: given.onWorkerExited ?? ((_taskId, _exit, facts) => fireWrites(facts)),
   onSessionCloseStep: given.onSessionCloseStep ?? ((_taskId, _spawnId, step) => step()),
   checkBoardSandbox: given.checkBoardSandbox ?? (async () => ({ available: true, programs: { available: true }, browser: { available: true } })),
+  takeBoardSandboxRefusals: given.takeBoardSandboxRefusals ?? (() => ({})),
 });
 
 /** worker session の module に `harnesses` を差す。テストが module を作る場所はここだけ(#5446)で、例外は合成の option を検査する

@@ -6,6 +6,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import express from "express";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import type { AgentView } from "../src/agent-create.js";
 import { UnhideableTaskSettingsError } from "../src/harness-containment.js";
 import { invalidateMemoryEntry, recordKnowledge } from "../src/memory.js";
 import { workspaceContainmentValue } from "../src/quarantine.js";
@@ -21,6 +22,7 @@ import {
   BOARD_SANDBOX_VERBS,
   BROWSER_VERBS,
   bootScriptedHarnesses,
+  callAsTask,
   checkoutOf,
   commitWork,
   executionSetting,
@@ -282,6 +284,54 @@ describe("閉じていると言えない盤面の sandbox(ADR 0556 決定3)", ()
     const { t } = await bootScriptedHarnesses({ boardSandboxes });
     expect(said.mock.calls.flat().join("\n")).toContain("[board-sandbox] the startup check failed, and while it fails no session gets the board sandbox's verbs: the board sandbox is not closed: a program in it reaches a destination that is not on the allowlist");
     expect(await questions(t)).toEqual([]);
+  });
+});
+
+describe("盤面の sandbox が拒んだ通信先の記録(ADR 0490)", () => {
+  // verb の面は盤面の agent の一覧から、spawn の verb は registry から読む
+  const boot = () => bootScriptedHarnesses({ registryFiles: { "agents/deckhand.md": PERMITTED }, agentAdmin: { list: () => [{ name: "deckhand", boardSandbox: true } as AgentView] } });
+  const refusalsOf = async ({ t, event }: Awaited<ReturnType<typeof bootScriptedHarnesses>>, id: string) => ({
+    recorded: (await event(id, "worker_exited")).map((exited) => exited.payload.allowlist_refusals),
+    shown: (await api(t.baseUrl, "GET", `/api/conversations/${id}`)).json.entries.filter((entry: any) => entry.kind === "completion").map((entry: any) => entry.allowlist_refusals),
+  });
+
+  it.each([
+    ["盤面の sandbox で断られた通信先が、回数とともに載る", true, [{ board_sandbox: [{ subject: "cdn.example", count: 2 }] }], [{ board_sandbox: { refused: [{ subject: "cdn.example", count: 2 }], unobserved: false } }]],
+    ["盤面の sandbox を作らなければ、鍵が無い", false, [{}], [null]],
+  ])("session の終わりの記録と会話の完了に、%s", async (_name, uses, recorded, shown) => {
+    const board = await boot();
+    const { t, proc, running, released } = board;
+    const { id } = await running("looks at the page");
+    if (uses) {
+      await callAsTask(t, id, "program_start", { command: "npm run dev" });
+      t.boardSandboxes.made[0]!.refuse("cdn.example", 2);
+    }
+    await callAsTask(t, id, "complete_task", WORK_COMPLETION);
+    proc.emitExit(0, null);
+    await released();
+
+    expect(await refusalsOf(board, id)).toEqual({ recorded, shown });
+  });
+
+  it("終わりの記録が1度書けなくても、撃ち直しの記録に断られた通信先が残る", async () => {
+    silenceErrors();
+    const { t, proc, running, event } = await boot();
+    const { id } = await running("looks at the page");
+    await callAsTask(t, id, "program_start", { command: "npm run dev" });
+    t.boardSandboxes.made[0]!.refuse("cdn.example");
+    const writable = failEventInsert(t.db, "worker_exited");
+    await callAsTask(t, id, "complete_task", WORK_COMPLETION);
+    proc.emitExit(0, null);
+    const [halt] = await until(async () => {
+      const open = await questions(t);
+      expect(open).toHaveLength(1);
+      return open;
+    });
+    writable();
+
+    expect((await api(t.baseUrl, "POST", `/api/tasks/${halt.id}/answer`, { answers: [halt.question_items[0].options[0]] })).status).toBe(200);
+
+    await until(async () => expect((await event(id, "worker_exited")).map((exited) => exited.payload.allowlist_refusals)).toEqual([{ board_sandbox: [{ subject: "cdn.example", count: 1 }] }]));
   });
 });
 

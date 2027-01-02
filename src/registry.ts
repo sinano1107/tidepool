@@ -679,32 +679,32 @@ function isIpLiteralHost(domain: string): boolean {
   }
 }
 
-/** Grammar-only validation of workspace-scoped egress domains (ADR 0072). */
+/** Why an entry cannot be in `allowed_domains`; undefined when it can (ADR 0072). Grammar only. */
+export function allowedDomainFault(entry: string): string | undefined {
+  if (entry === "") return "empty domain";
+  if (entry === "*") return "bare wildcard is not allowed";
+  const domain = entry.startsWith("*.") ? entry.slice(2) : entry;
+  // ADR 0139 decision 3: an IP does not name an operator.
+  if (isIpLiteralHost(domain)) return "IP literals are not allowed";
+  const labels = domain.split(".");
+  if (
+    entry.includes(":") ||
+    entry.includes("/") ||
+    domain.length > 253 ||
+    labels.some(
+      (label) =>
+        !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label),
+    ) ||
+    (entry.includes("*") && !entry.startsWith("*."))
+  ) {
+    return "expected a domain name";
+  }
+}
+
 export function assertValidAllowedDomains(domains: string[]): void {
   for (const entry of domains) {
-    if (entry === "") throw new InvalidAllowedDomainError(entry, "empty domain");
-    if (entry === "*") {
-      throw new InvalidAllowedDomainError(entry, "bare wildcard is not allowed");
-    }
-    const domain = entry.startsWith("*.") ? entry.slice(2) : entry;
-    // ADR 0139 decision 3: an IP does not name an operator.
-    if (isIpLiteralHost(domain)) {
-      throw new InvalidAllowedDomainError(entry, "IP literals are not allowed");
-    }
-    if (entry.includes(":") || entry.includes("/")) {
-      throw new InvalidAllowedDomainError(entry, "expected a domain name");
-    }
-    const labels = domain.split(".");
-    if (
-      domain.length > 253 ||
-      labels.some(
-        (label) =>
-          !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label),
-      ) ||
-      (entry.includes("*") && !entry.startsWith("*."))
-    ) {
-      throw new InvalidAllowedDomainError(entry, "expected a domain name");
-    }
+    const fault = allowedDomainFault(entry);
+    if (fault !== undefined) throw new InvalidAllowedDomainError(entry, fault);
   }
 }
 
