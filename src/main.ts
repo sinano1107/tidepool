@@ -170,6 +170,7 @@ const server = await startBoardOnHome(opened, async () => startServer(
     boardState,
     boardHomeId: opened.identifier,
     moonshotApiKeyFile,
+    homeCredentials: opened.places,
     codexHome,
     codexHomesDir,
     codexExecutable,

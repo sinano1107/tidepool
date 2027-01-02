@@ -61,6 +61,7 @@ const bootDeps = (over: Partial<Parameters<WorkerFactory>[0]> = {}): Parameters<
   reclaimTimeout: 1,
   ...containerHarness(fakeContainers()),
   githubIdentity: false,
+  checkBoardSandbox: async () => ({ available: true }),
   openaiUsage: undefined,
   onSpawnFailed: () => {},
   onRecordContainerFailed: () => {},
@@ -75,6 +76,32 @@ const bootDeps = (over: Partial<Parameters<WorkerFactory>[0]> = {}): Parameters<
 it("合成は盤面の家の Codex の HOME の置き場を盤面の復旧へ渡す", async () => {
   const options = await buildOptions({ ...composition(), codexHomesDir: "/srv/boards/scratch/codex-homes" });
   expect(options.codexHomesDir).toBe("/srv/boards/scratch/codex-homes");
+});
+
+// 無い path は検査が黙って飛ばすので、綴りの誤りはここでしか見えない(ADR 0556 決定3)
+it("盤面の sandbox から読めないことを確かめる資格情報の file は、盤面・Harness・盤面を入れた人の置き場の全部", async () => {
+  vi.stubEnv("HOME", "/home/owner");
+  const home = "/home/owner/.tidepool/board";
+  const options = await buildOptions({
+    ...composition(),
+    homeCredentials: { apiTokenFile: `${home}/api-token`, hostRelaySecretFile: `${home}/host-relay-secret`, proxiedMcpTokensFile: `${home}/proxied-mcp-tokens.yaml` },
+    githubTokenFile: "/home/owner/.tidepool/github-token",
+    moonshotApiKeyFile: "/home/owner/.tidepool/moonshot-api-key",
+    codexHome: `${home}/codex`,
+  });
+  vi.unstubAllEnvs();
+  expect(Object.values(options.credentialFiles).sort()).toEqual([
+    "/etc/default/tidepool",
+    "/home/owner/.claude/.credentials.json",
+    "/home/owner/.config/gh/hosts.yml",
+    "/home/owner/.tidepool/board/api-token",
+    "/home/owner/.tidepool/board/codex/auth.json",
+    "/home/owner/.tidepool/board/host-relay-secret",
+    "/home/owner/.tidepool/board/proxied-mcp-tokens.yaml",
+    "/home/owner/.tidepool/env",
+    "/home/owner/.tidepool/github-token",
+    "/home/owner/.tidepool/moonshot-api-key",
+  ]);
 });
 
 it("Codex の実測した required MCP 起動失敗は合成された口を通り、到達性の確認1枚だけで todo へ戻る(ADR 0331)", async () => {

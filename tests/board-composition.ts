@@ -23,6 +23,7 @@ export function composition(): BoardComposition {
     boardState: [],
     boardHomeId: TEST_BOARD_HOME,
     moonshotApiKeyFile: "/nonexistent/moonshot-api-key",
+    homeCredentials: { apiTokenFile: "/nonexistent/api-token", hostRelaySecretFile: "/nonexistent/host-relay-secret", proxiedMcpTokensFile: "/nonexistent/proxied-mcp-tokens.yaml" },
     codexHome: "/nonexistent/codex-home",
     codexHomesDir: "/nonexistent/codex-homes",
     codexExecutable: "/nonexistent/bin/codex",

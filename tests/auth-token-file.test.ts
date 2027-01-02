@@ -148,6 +148,7 @@ async function bootWithTokenFile(tokenFile: string): Promise<TidepoolServer> {
     containerRuntime: new FakeContainerRuntime(),
     workerArea: new FakeWorkerArea(),
     boardSandbox: new FakeBoardSandboxes().make,
+    credentialFiles: {},
     transcripts: new TranscriptStore(dir),
     // 家を通らない盤面 —— 在らない置き場は復旧が読み飛ばす
     codexHomesDir: "/nonexistent/codex-homes",
