@@ -26,7 +26,7 @@ export type Allotments = Record<"worker" | ContainerUnit, Amounts> & { board_cal
 
 const MIB = 1024 ** 2;
 
-// 値は実測から決めた(#4473、Board call の process 数は Codex の 同時 process 数が最大89(スレッドを含む))。人間の設定で緩む口は置かない(ADR 0477 決定5 / ADR 0013)。
+// 値は実測から決めた(#4473)。ただし Board call の process 数は #5000 の実測による —— Codex のピークは最大89(スレッドを含む)で、256 はその上に余裕を残す。人間の設定で緩む口は置かない(ADR 0477 決定5 / ADR 0013)。
 // 実測は tmpfs の分を含まない —— session の置き場は worker の区画に在り、tmpfs には書かない(#4477)
 const BOARD: Amounts = { memory: 1024 * MIB, pids: 256 };
 const BOARD_CALL: Amounts = { memory: 512 * MIB, pids: 256 };
