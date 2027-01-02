@@ -45,6 +45,7 @@ const systemPrompt = ({ human, recorded, into, text, style, terms }: (typeof LAN
     ...(terms ? [`- ${terms}`] : []),
     '- "conversation_so_far" is what the reader has already read. It is there so that you word the new items to follow it: use the same names for the same things. ' +
       'Never return, correct or repeat it, and never add anything from it to an item. Write only "items".',
+    '- A handled item that does not come right after a finding item is about a finding in "conversation_so_far". The screen shows that finding right above the item, so do not restate it.',
   ].join("\n");
 
 /** The real ConversationTextClient: one `claude -p` call for one session. It holds no limit of its own — the board's translations have theirs in

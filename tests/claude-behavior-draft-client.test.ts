@@ -201,7 +201,7 @@ it("停止と異議の起草の prompt は 行の id と rca_findings の review
   }
   expect(prompts[0]).toContain("The top-level actor is who wrote the objected entry");
   expect(prompts[1]).not.toContain("The top-level actor is who wrote the objected entry");
-  expect(prompts[1]).toContain("actions.decisions places the decisions and findings of task_log in that sequence");
+  expect(prompts[1]).toContain("actions.decisions places the decisions, findings and answers to findings of task_log in that sequence");
 });
 
 it.each([

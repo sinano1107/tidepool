@@ -291,7 +291,7 @@ export type MaterialPartRows = [note: string, rows: unknown[], empty: string];
 export const attributionParts = (precedents: unknown[], stops: ReadonlyArray<{ row: unknown }>) =>
   ({
     "Objected decisions": [
-      "Rows of list_precedents for the log entries (decisions, findings, completions, premise breaches and memory writes) whose objections were attributed in this window, each with its latest attribution up to this window's end.",
+      "Rows of list_precedents for the log entries (decisions, findings, answers to findings, completions, premise breaches and memory writes) whose objections were attributed in this window, each with its latest attribution up to this window's end.",
       precedents,
       "no objected decisions",
     ],

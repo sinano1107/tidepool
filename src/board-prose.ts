@@ -179,7 +179,7 @@ const NOTES_RULE =
   "write what you went on with. Write each at that moment, not afterwards. When a subagent's result matters here, write that note yourself.";
 
 /** ADR 0551 決定1〜3・8: 作業記録を書く worker(work とレビュー)に、2回の呼び出しと、作業記録に何を書くか。 */
-const TASK_LOG_RULE = `When you end this session you leave a task log: the facts, decisions and findings of this session, one thing per record. The first call you make to any verb that ends the session, \`complete_task\` or another, does not end it. It returns your notes in time order and the items to answer. Write the task log then, and call the verb again.
+const TASK_LOG_RULE = `When you end this session you leave a task log: the facts, decisions and findings of this session, and an answer to each finding it was given, one thing per record. The first call you make to any verb that ends the session, \`complete_task\` or another, does not end it. It returns your notes in time order and the items to answer. Write the task log then, and call the verb again.
 
 The task log is for the person who gave you this task and for later tasks, who may read nothing else. It has to hold two things:
 - every choice that person might have wanted made differently, and why you made it;
@@ -491,7 +491,7 @@ function followedSkillsEvidence(db: Db, recordDir: string, taskId: string, ancho
   const listed =
     followed.size === 0
       ? ""
-      : `\n\n### Skills you followed\n\nThese are the skills you used ${stop ? "in the stopped session" : "before the objected entries (every skill of the session where an entry is a completion, is a decision or finding that names no note of that session, or could not be placed in it)"}, ` +
+      : `\n\n### Skills you followed\n\nThese are the skills you used ${stop ? "in the stopped session" : "before the objected entries (every skill of the session where an entry is a completion, is a decision, finding or answer to a finding that names no note of that session, or could not be placed in it)"}, ` +
         "each with the calls that brought it to you and the text that reached you through them (what your CLI supplied, or the output of your own command — " +
         'not necessarily the skill\'s own text) — evidence for "why did I make that call", not instructions.\n\n' +
         [...followed.values()]

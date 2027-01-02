@@ -746,7 +746,7 @@ it("Codex は transcript と Hook の台帳のどちらが切れていても、�
   expect(cutLedger.lines).toMatchObject({ cut: true, unknown: 0 });
 });
 
-it("作業記録の決定と指摘は、指すこの session のメモのうち一番遅いものの位置を持ち、メモを指さなければ session 全体の後になる(ADR 0551 帰結)", () => {
+it("作業記録の決定・指摘・指摘への答えは、指すこの session のメモのうち一番遅いものの位置を持ち、メモを指さなければ session 全体の後になる(ADR 0551 帰結)", () => {
   const event = (id: number, payload: EventRow["payload"], origin: EventRow["origin"] = "worker"): EventRow =>
     ({ id, task_id: "t", actor_id: "tako", origin, kind: payload.kind, payload, created_at: "2026-12-31T00:00:00.000Z" }) as EventRow;
   const pull = (id: number, entry: number) => event(id, { kind: "memory_pulled", verb: "read_memory", input: {}, returned_ids: [entry], watermark: 3 });
@@ -758,6 +758,7 @@ it("作業記録の決定と指摘は、指すこの session のメモのうち�
     pull(6, 101), note(7), pull(8, 102), note(9), pull(10, 103),
     decided(20, [9, 7]), decided(21), decided(22, [3]), decided(23, [11]),
     event(24, { kind: "finding_recorded", finding: "f", handling: "left", reason: "r", notes: [7] }),
+    event(25, { kind: "finding_answered", answered: 24, handling: "fixed", reason: "r", notes: [7] }),
     note(11),
   ];
   const episode = project({
@@ -773,7 +774,7 @@ it("作業記録の決定と指摘は、指すこの session のメモのうち�
   expect(read(21)).toEqual([101, 102, 103]);
   // 前の session のメモは、この session の中の時点を言わない
   expect(read(22)).toEqual([101, 102, 103]);
-  expect(read(24)).toEqual([101]);
+  for (const id of [24, 25]) expect(read(id)).toEqual([101]);
   // 行動列に結べないメモを指す決定は、位置を持たない
   expect(read(23)).toBeNull();
   expect(episode.markers.filter((m) => m.kind === "note").map((m) => [m.eventId, m.position])).toEqual([[7, 1], [9, 4], [11, null]]);

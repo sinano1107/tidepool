@@ -105,6 +105,7 @@ import {
   decomposeTask,
   escalateTask,
   evidenceHistoryRows,
+  findingsToAnswer,
   firstCallMade,
   getTask,
   type HistoryRow,
@@ -911,23 +912,29 @@ function itemsToAnswerReply(deps: McpDeps, task: Task, verb: TaskLogVerb, input:
       "This was the first call: nothing is recorded, any arguments you passed were not used, and the session goes on. Read your notes back and look for mistakes and gaps. " +
       `Then call ${verb} again, or another verb that ends the session, with the task log. ` +
       (answerable.length === 0 ? "" : `${verb === "complete_task" ? "Answer every item." : "Answer the items you can; only complete_task refuses a log that leaves one without an answer."} ${howToAnswer(deps, task, verb, answerable)} `) +
+      (given ? "redecompose can hand the findings in findings_given_to_the_repair on to the new repair task: answer each that still needs repair with a record in finding_answers that names its item, with handling repair, why it still needs repair and its repair_instruction. None of them has to be answered now. " : "") +
       "Do not write the same thing in two records of this log; what is only in the result or in a commit message still has to be written here.",
   });
 }
 
-/** 項目への答え方。レビューの初回の項目は値で、渡した指摘は扱いを持つ記録で答え、直すものの行き先は分解の verb を持つかで変わる(spec #5662「答える項目」)。 */
+/** 渡された指摘の項目への答え方(ADR 0557 決定1・2)。 */
+const ANSWER_FINDINGS =
+  "An item about a finding is answered only in finding_answers, with one record for each finding that names the item and gives its handling. " +
+  "The board shows the finding's text with your answer, so do not write it again.";
+
+/** 項目への答え方。レビューの初回の項目は値で、渡した指摘は「指摘への答え」で答え、直すものの行き先は分解の verb を持つかで変わる(spec #5662「答える項目」)。 */
 function howToAnswer(deps: McpDeps, task: Task, verb: TaskLogVerb, items: readonly ItemToAnswer[]): string {
   const review = reviewLogRules(deps.db, task, verb);
   const givenFindings = items.some(({ finding }) => finding !== undefined);
   if (!review) {
     return "A record answers an item by naming it in its answers field; put the names of items you have nothing to report for in nothing_to_report." +
-      (givenFindings ? " An item about a finding you were given takes a record, not nothing_to_report." : "") +
+      (givenFindings ? ` ${ANSWER_FINDINGS}` : "") +
       howToAnswerObjections(deps.db, items);
   }
   if (givenFindings) {
     const repair = review.repairVerb ? `If any of them is to repair, end the session with ${review.repairVerb}, not complete_task: it files the findings to repair as one repair task.`
       : typeof review.repair === "object" ? `None of them can be handled as repair: ${review.repair.refused}` : "";
-    return `Answer each finding with a record in findings that names the item in answers and gives its handling, and record a defect the repair brought in as a finding of its own. ${repair}`;
+    return `${ANSWER_FINDINGS} Record a defect the repair brought in as a finding in findings. ${repair}`;
   }
   const yes = review.repairVerb
     ? `If the answer is yes, end the session with ${review.repairVerb}, not complete_task: it files the findings to repair as one repair task.`
@@ -1129,8 +1136,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "An interrupted_by_limit is an earlier session of the task whose history lists it, cut off by a limit before it finished: limit is usage for a model usage limit, " +
         "and otherwise names a resource: the session reached the limit the board sets on it for one session, and amount_at_that_time is that limit as it was then, which may have changed since; session_records is the records the board keeps of a session, such as its transcript. " +
         (verbs.has("note") ? "A note is an open point this task wrote down with the note verb, or how one was answered; notes on another row are the ids of the notes it comes from. " : "") +
-        "Each fact, each decision with its why, each finding with its handling, and each completion with what was checked and what is not_done is a record " +
-        "a session wrote when it ended, whether it completed the task or not. repair_instruction is how to fix a finding to repair, on one that no repair task was given. based_on and amends are the ids of the rows a decision rests on or changes. " +
+        "Each fact, each decision with its why, each finding with its handling, each answer to a finding with the finding it answers (answered_finding: its id and text) and its handling, and each completion with what was checked and what is not_done is a record " +
+        "a session wrote when it ended, whether it completed the task or not. repair_instruction is how to fix a finding to repair, on a finding or an answer that no repair task was given. based_on and amends are the ids of the rows a decision rests on or changes. " +
         "commits is the titles of the commits one write to the task's branch put there, one per line, oldest first; one session can leave several such rows; null means the board could not read them. " +
         "A row with child_id belongs to that child, which is done or cancelled; every other row belongs to the task whose history it is in. " +
         "not_accepted marks a completion the board did not let through, and instruction_files_reverted_by_board names the files the board put back after that completion. " +
@@ -1241,6 +1248,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   // ADR 0551 決定6・11: レビューの分解は、理由・本文・完了基準を持たず、直す指摘から盤面が修理の task を組む
   const reviewLog = writesLog && attributed.type === "review" ? attributed : undefined;
   const logRules = (verb: TaskLogVerb) => reviewLog && reviewLogRules(deps.db, reviewLog, verb);
+  const toAnswer = writesLog ? findingsToAnswer(deps.db, attributed) : [];
   // ADR 0453 決定4: 答える項目と PR 本文の形は spawn で記録した registry の commit の宣言。git を読むので、面を読む要求と作業記録を書く verb の要求でだけ
   // 引く。レビューの項目は宣言によらないので引かない(`itemsToAnswerOf`)
   const requested = [body].flat().map((message) => (message ?? {}) as { method?: unknown; params?: { name?: unknown } });
@@ -1270,7 +1278,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         description: `${description}${FIRST_CALL_SENTENCES}Answer the items you can; an item without an answer does not stop this call. The second call requires ${required.join(" and ")}. ${TEXT_LIMIT_SENTENCE}${limits}${BOARD_WRITE_LANGUAGE_RULE}`,
         // ADR 0551 決定3: 形の違反も検査(`assertEndingLog`)が記録の違反と一緒に返すので、呼び出しの schema は何でも受ける。1回目は引数が無いので、
         // `tools/list` の schema は verb の必須の欄も省けると言い、2回目に要ることは説明が言う
-        inputSchema: called ? z.looseObject({}) : (z.strictObject({ ...inputSchema.partial().shape, ...endingLogShape(logRules(name)), next: next.describe(NOTES_NEXT_DESCRIPTION) }) as z.ZodObject),
+        inputSchema: called ? z.looseObject({}) : (z.strictObject({ ...inputSchema.partial().shape, ...endingLogShape(logRules(name), toAnswer), next: next.describe(NOTES_NEXT_DESCRIPTION) }) as z.ZodObject),
         terms,
         firstCall: (task, input) => itemsToAnswerReply(deps, task, name, input, declaration().items),
       },
@@ -1300,14 +1308,14 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       : called
         ? z.looseObject({})
         : z.object({
-            ...taskLogShape(logRules("complete_task")),
+            ...taskLogShape(logRules("complete_task"), toAnswer),
             ...((!read.ok || read.value.prBody) && { pr_body: prBodyInputSchema }),
             next: next.describe(NOTES_NEXT_DESCRIPTION),
           });
     const reviewRules = logRules("complete_task");
     const repairVerb = reviewRules?.repairVerb;
     const reviewAnswer = reviewRules?.stage === "inspection" || reviewRules?.stage === "settled_without_completing"
-      ? "a record in findings that names the item in answers and gives its handling"
+      ? "a record in finding_answers that names the item and gives its handling"
       : "pass the value you choose in the field with the item's name";
     registerFinalVerb(
       "complete_task",
@@ -1316,7 +1324,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           ? `Complete the current task with its task log. ${FIRST_CALL_SENTENCES}Every item needs an answer: ${reviewAnswer}. ${TEXT_LIMIT_SENTENCE}` +
             `${repairVerb ? `A finding to repair goes through ${repairVerb}, not here. ` : ""}${landing}${BOARD_WRITE_LANGUAGE_RULE}`
           : writesLog
-          ? `Complete the current task with its task log. ${FIRST_CALL_SENTENCES}Every item needs an answer: a record that names the item in answers, or the ` +
+          ? `Complete the current task with its task log. ${FIRST_CALL_SENTENCES}Every item needs an answer: ${toAnswer.length > 0 ? "for a finding you were given, a record in finding_answers that names the item and gives its handling; for any other item, " : ""}a record that names the item in answers, or the ` +
             `item's name in nothing_to_report; an item with answered_by_memory_writes is already answered by the memory writes it lists. ${TEXT_LIMIT_SENTENCE}` +
             `The second call also requires a committed work tree. ${landing}${BOARD_WRITE_LANGUAGE_RULE}`
           : `Complete the current task. Write the result against the completion criteria, or your findings or judgment, in completion_report. ${landing}${BOARD_WRITE_LANGUAGE_RULE}`,
@@ -1394,7 +1402,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     "reason takes at most 200 characters too: the board records the split as one decision of the task log, with the children's titles as what you decided and reason as why, " +
     "so do not write it again in decisions. The other fields have no limit. ";
   const repairFromFindings =
-    "The board writes the repair task's purpose and completion criteria from each finding whose handling is repair and its repair_instruction, in the order you pass them, " +
+    "The board writes the repair task's purpose and completion criteria from each finding whose handling is repair and its repair_instruction" +
+    `${toAnswer.length > 0 ? ", first those you answer in finding_answers, with the text they already have and your reason, then those in findings" : ""}, in the order you pass them, ` +
     "so do not write the findings a second time; shared_premise holds only what is true for all of them. At least one such finding is required. ";
   /** 分解と分解し直しの本体。`compose` は、作業記録を書いた後に同じ transaction の中で走る —— レビューの修理は、書いたばかりの指摘から組む。 */
   const splitting = (name: "decompose" | "redecompose", children: readonly ChildToCheck[], compose: (task: Task) => Parameters<typeof decomposeTask>[2]): ReleasingVerbCall => [
@@ -1628,8 +1637,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         description: "Complete this RCA, in one call. " +
           (stopRca
             ? "Your review was opened on a human stop (its id is material in get_current_task; get_current_task's actions is " +
-              "that session's action sequence — calls are its tool calls in order with a failed mark; decisions and notes place, among those calls, the decisions and findings " +
-              "of task_log and the notes in material_sessions, each by its id there; position is the number of calls before it, where a decision or finding stands at the latest " +
+              "that session's action sequence — calls are its tool calls in order with a failed mark; decisions and notes place, among those calls, the decisions, findings and answers to findings " +
+              "of task_log and the notes in material_sessions, each by its id there; position is the number of calls before it, where a record of task_log stands at the latest " +
               "note it names, or, when it names no note of its session, after the last call, which does not mean that it was decided at the end; a null position means that the " +
               "board could not place it; and actions null means the session left no readable sequence): findings is one finding {material: [the stop id], root_cause: one line}. A missing, repeated or " +
               "other id is refused, named by id, and nothing is recorded. "
@@ -2021,7 +2030,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "decomposes the remaining work exactly as decompose does. Only " +
         "while a child of this task has an open premise breach. ",
       repair: "Answer your repair task's premise breach by replacing the repair task in one step: cancels it, then files the findings to repair as one new repair task. " +
-        "Pass every finding that still needs repair, including those the cancelled task held. Only while the repair task has an open premise breach. ",
+        `Pass every finding that still needs repair, including those the cancelled task held${toAnswer.length > 0 ? ": hand those on in finding_answers, and do not write them again in findings" : ""}. Only while the repair task has an open premise breach. `,
       terms: ["tier", "settled", "premiseBreach", ...rosterTerm, "reviewFlag", "riskFlag"],
     });
   }
@@ -2101,7 +2110,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     {
       description: "Read the task log of the task that wrote a commit of this workspace: what its worker found out, what it decided and why, the problems it saw, and its result. " +
         "Use it when you need the reason behind a change, which the commit message may not say. Pass the commit's id as git shows it (git blame, git log), short or full. " +
-        "The records come in the order they were written: a fact, a decision, a finding or a completion each; based_on and amends point at other records by id. " +
+        "The records come in the order they were written: a fact, a decision, a finding, an answer to a finding or a completion each; an answer names in answered_finding the finding it answers, with its text; based_on and amends point at other records by id. " +
         "A completion with accepted: false did not complete the task, and the log of a task that is not done can be empty or partial. " +
         "What the log does not say was not written down; that does not mean there was nothing. " +
         "not_a_task_commit means that no task of this board wrote the commit; could_not_check means that the board could not find out. " +
@@ -2383,9 +2392,9 @@ function registerPrecedentRead(server: McpServer, deps: McpDeps, run: MetaReview
   server.registerTool(
     "list_precedents",
     {
-      description: withDefinitions("List the objected log entries from past worker sessions — decisions, findings, completions, premise breaches and memory writes — whose objections were attributed: " +
+      description: withDefinitions("List the objected log entries from past worker sessions — decisions, findings, answers to findings, completions, premise breaches and memory writes — whose objections were attributed: " +
         "the entry, objections and their attributed cause, the log of its session (task_log), whether its pull request was merged, and the memory entry ids read (memory_entries_read) and seen (memory_entries_seen) " +
-        "before the entry was decided (null when the session has no projected transcript). For a decision or finding whose time of decision the board does not know, " +
+        "before the entry was decided (null when the session has no projected transcript). For a decision, finding or answer to a finding whose time of decision the board does not know, " +
         "the two lists hold what the whole session read and saw, also after it was decided; the rows do not show which these are. " +
         `${describeRows("without_notes")} ` +
         "When the cause is memory, wrong_memory_entries names the ids of the entries the worker read and followed that were wrong; otherwise it is null. " +

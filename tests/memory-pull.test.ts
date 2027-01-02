@@ -941,16 +941,19 @@ it("search_memory は Exemplar に注釈の text で当たる", () => {
   expect(searchMemory(db, declared, { taskId: FIXTURE_TASK, scope: "sandbox", agent: "tako" }, { query: "tide cycle" }, at).results.map((e) => e.id)).toEqual([id]);
 });
 
-it("異議を打てる記録なら、指摘も完了も事例に選べ、その文が decision の欄になる。判明は選べない(#5678)", () => {
+it("異議を打てる記録なら、指摘も指摘への答えも完了も事例に選べ、その文が decision の欄になる。判明は選べない(#5678)", () => {
   const db = seedFixtureBoard();
   const append = (payload: TaskScopedPayload) => appendEvent(db, { taskId: FIXTURE_TASK, actorId: "tako", origin: "worker", at, payload });
   append(WORKER_SPAWNED);
   const finding = append({ kind: "finding_recorded", finding: "the legend is old", handling: "left", reason: "nobody reads it" });
   const completion = append({ kind: "completion_reported", completion: { conclusion: "charted", checked: [], not_done: ["the north channel"] } });
+  const answer = append({ kind: "finding_answered", answered: finding, handling: "fixed", reason: "redrew it" });
   const fact = append({ kind: "fact_recorded", fact: "the ink is dry" });
   const quoting = (quote: string) => [{ anchor: { field: "decision", quote }, polarity: "imitate", text: "Say it like this." }];
 
   expect(previewCase(db, finding).decision).toBe("Finding (left): the legend is old\nReason: nobody reads it");
+  const drawn = "Answer (fixed) to the finding: the legend is old\nReason: redrew it";
+  expect(previewCase(db, answer)).toMatchObject({ decision: drawn, task_log: expect.arrayContaining([drawn]) });
   expect(previewCase(db, completion).decision).toBe("Completion: charted\nNot done: the north channel");
   const ids = [fixtureExemplar(db, finding, quoting("the legend is old")), fixtureExemplar(db, completion, quoting("the north channel"))];
   expect(readMemory(db, declared, { taskId: FIXTURE_TASK, scope: "sandbox", agent: "tako" }, { ids }, at).entries.map((e) => e.source.ref)).toEqual([finding, completion]);

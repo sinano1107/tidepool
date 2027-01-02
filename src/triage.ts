@@ -219,6 +219,7 @@ function repairPurpose(purpose: string): string {
 }
 
 function renderObjectionPairs(
+  db: Db,
   purposeIntro: string,
   pairs: ObjectionPair[],
   { judgments, entryIds }: { judgments?: Map<number, GatedJudgment>; entryIds?: boolean },
@@ -232,7 +233,7 @@ function renderObjectionPairs(
         const judgment = judgments?.get(pair.entry.id);
         const judged =
           judgment && judgment.cause !== "uncertain" ? `\nboard judged: ${judgment.cause} — ${judgment.evidence}` : "";
-        const text = rowText(logRow(pair.entry));
+        const text = rowText(logRow(db, pair.entry));
         const quoted = (entryIds ? `entry ${pair.entry.id}: ${text}` : text).replaceAll("\n", "\n> ");
         return `> ${quoted}\n${pair.comments.map((comment) => `- ${comment}`).join("\n")}${judged}`;
       })
@@ -434,7 +435,7 @@ export function handOverObjections(
         const assignee = objected.type === "question" ? HUMAN_ACTOR_ID : carrier?.kind === "executor" ? carrier.name : undefined;
         const pending = {
           title: `${titlePrefix}: ${objected.title}`,
-          purpose: repairPurpose(renderObjectionPairs(`objections raised against ${rows} of "${objected.title}"`, group, { judgments: acceptedJudgments })),
+          purpose: repairPurpose(renderObjectionPairs(db, `objections raised against ${rows} of "${objected.title}"`, group, { judgments: acceptedJudgments })),
           completion_criteria: "every objection direction above is addressed",
         };
         const opened_on_event_ids = group.flatMap((p) => p.objection_event_ids);
@@ -487,7 +488,7 @@ export function handOverObjections(
           taskId,
           {
             title: `rca (self): ${objected.title}`,
-            purpose: renderObjectionPairs(`objections raised against decisions ${actorId} made on "${objected.title}"`, actorPairs, { entryIds: true }),
+            purpose: renderObjectionPairs(db, `objections raised against decisions ${actorId} made on "${objected.title}"`, actorPairs, { entryIds: true }),
             opened_on_event_ids: actorPairs.flatMap((p) => p.objection_event_ids),
             assignee: actorId,
           },
@@ -499,7 +500,7 @@ export function handOverObjections(
         taskId,
         {
           title: `rca (auditor): ${objected.title}`,
-          purpose: renderObjectionPairs(`objections raised against decisions of "${objected.title}"`, rcaPairs, { entryIds: true }),
+          purpose: renderObjectionPairs(db, `objections raised against decisions of "${objected.title}"`, rcaPairs, { entryIds: true }),
           opened_on_event_ids: rcaPairs.flatMap((p) => p.objection_event_ids),
         },
         now,
@@ -588,7 +589,7 @@ export function consumePendingDump(db: Db, id: number): void {
   db.prepare("DELETE FROM pending_dumps WHERE id = ?").run(id);
 }
 
-/** An event id that must point at an entry a human can object to: a decision-log entry (a human-facing kind) or a finding of a task log. */
+/** An event id that must point at an entry a human can object to: a decision-log entry (a human-facing kind) or a finding of a task log or an answer to one. */
 export function requireLogEntry(db: Db, entryId: number): ObjectableEntry {
   const entry = getEvent(db, entryId);
   if (!isObjectableEntry(entry)) throw new TriageError(`event ${entryId} is not a log entry a human can object to`);

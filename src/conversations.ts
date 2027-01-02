@@ -1,7 +1,7 @@
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import { allowlistRefusalSummary } from "./allowlist-refusals.js";
 import type { InstructionFilesReverted } from "./completion-records.js";
-import { conversationBlocks, messageEntries, type ProseKind, withProse } from "./conversation-messages.js";
+import { answeredFindingText, conversationBlocks, messageEntries, type ProseKind, withProse } from "./conversation-messages.js";
 import { conversationRoots } from "./conversation-roots.js";
 import { conversationTextsOffAt, getConversationTextSetting } from "./conversation-text-setting.js";
 import type { Db } from "./db.js";
@@ -9,7 +9,7 @@ import { type EventKind, type EventOrigin, type EventRow, type EventRowOf, getEv
 import { type Omissions, undeclaredFields } from "./human-reads.js";
 import { settledByObservation, stillToLand } from "./landing.js";
 import { episodeActionCount, episodeActionsAndNotes, projectionPending } from "./precedent.js";
-import { type CompletionRecord, type DecisionRecord, type FactRecord, type FindingRecord, objectionItemName } from "./task-log.js";
+import { type CompletionRecord, type DecisionRecord, type FactRecord, type FindingAnswer, type FindingRecord, objectionItemName } from "./task-log.js";
 import { logRow, sessionNoteRows } from "./task-log-rows.js";
 import { isSettled } from "./task-status.js";
 import { type CommitSubjects, carriesOwnWork, getTask, isLandingQuestion, latestPosedProbe, prTitleOf, type QuestionItem, revertedAfter, type SessionCutBy, sessionCutShort, type Task } from "./tasks.js";
@@ -26,12 +26,13 @@ type LandingResult = "merged" | "merge_observed" | "close_observed" | "nothing_t
 /** 完了に、読む時に添える欄。`instruction_files_reverted_by_board` は、盤面がその完了の後に戻した指示の file(ADR 0466 決定9)。`commits` はその完了までに task のブランチに載った commit の題で、work だけ —— null は読めなかった。 */
 type CompletionMarks = { passed_completion: boolean; allowlist_refusals: AllowlistRefusalSummary | null; commits?: string[] | null; instruction_files_reverted_by_board?: InstructionFilesReverted };
 
-/** 異議を打てる1件(ADR 0552 決定12): 作業記録の決定・指摘・完了と、1行のまま残る行。`line` は盤面の告知・続行の判断・人間が分解した理由・作業記録を
+/** 異議を打てる1件(ADR 0552 決定12): 作業記録の決定・指摘・指摘への答え・完了と、1行のまま残る行。`line` は盤面の告知・続行の判断・人間が分解した理由・作業記録を
  *  書かない種類の task の行。 */
 type ObjectableContent = Omit<EntryAnnotations, "objections"> & { objections: Array<EntryAnnotations["objections"][number] & ObjectionProgress> } &
   (
     | ({ kind: "decision" } & DecisionRecord)
     | ({ kind: "finding" } & FindingRecord)
+    | ({ kind: "finding_answer" } & FindingAnswer)
     | ({ kind: "completion" } & CompletionMarks & (CompletionRecord | { line: string }))
     | { kind: "line" | "premise_breach"; line: string }
     | { kind: "memory_write"; line: string; created: number[]; invalidated: number[] }
@@ -70,7 +71,7 @@ export interface ConversationSummary {
   cancelled: boolean;
   /** 根の task 自身の、通した完了の結論。まだ無ければ null。 */
   conclusion: string | null;
-  /** 未読の件数。`entries` が全部で、残りはその内訳 —— 0件の種類は欄が無い(「無かった」と読ませない、決定3)。 */
+  /** 未読の件数。`entries` が全部で、残りはその一部の内訳(指摘への答えは指摘に数えない、ADR 0557 決定4)—— 0件の種類は欄が無い(「無かった」と読ませない、決定3)。 */
   unread: { entries: number; decisions?: number; findings?: number; cautions?: number };
   last_activity_at: string;
 }
@@ -281,7 +282,7 @@ function objectionProgress(db: Db, tasks: readonly Task[], events: readonly Even
   ]);
   const answers = new Map<string, number[]>();
   for (const entry of taskLogEntries(events)) {
-    const row = logRow(entry);
+    const row = logRow(db, entry);
     for (const item of ("answers" in row && row.answers) || []) pushTo(answers, item, row.id);
   }
   return (id) => ({
@@ -329,7 +330,7 @@ function taskEntries(db: Db, task: Task, events: readonly EventRow[], annotate: 
 
   const objectable = (entry: ObjectableEntry): ObjectableContent => {
     const { payload } = entry;
-    const { id: _, ...row } = logRow(entry);
+    const { id: _, ...row } = logRow(db, entry);
     const annotated = annotate(entry);
     const annotations = { ...annotated, objections: annotated.objections.map((objection) => ({ ...objection, ...progressOf(objection.id) })) };
     if (payload.kind === "completion_reported") {
@@ -346,6 +347,7 @@ function taskEntries(db: Db, task: Task, events: readonly EventRow[], annotate: 
       };
     }
     if ("finding" in row) return { kind: "finding", ...row, ...annotations };
+    if ("answered_finding" in row) return { kind: "finding_answer", ...row, ...annotations };
     if ("decision" in row) return { kind: "decision", ...row, ...annotations };
     const { line } = row as { line: string };
     if (payload.kind === "memory_written") return { kind: "memory_write", line, created: payload.created, invalidated: payload.invalidated, ...annotations };
@@ -383,6 +385,8 @@ export interface SpokenSession {
   id: number;
   /** 画面で読まれる順に、畳む分を後ろに。`event_id` は記録の id。 */
   prose: Array<{ event_id: number; field: string; kind: ProseKind; text: string }>;
+  /** この session が答えた元の指摘の文(ADR 0557 決定5)—— 画面が答えの上に出す。 */
+  answered_findings: string[];
   /** 作った文を `prose` の順に。まだ作っていなければ空。 */
   texts: string[];
   /** 文を作る相手か: 終わっていて、文がまだ無い。「作らない」の間に終わった session は、設定を戻しても作らない(spec #5662「発言の文」)。 */
@@ -399,21 +403,23 @@ function spokenSessions(db: Db, conversation: Parameters<typeof conversationBloc
     if (byWorker.has(entry.id)) withProse(entry, (field, kind, text) => (prose.push({ event_id: entry.id, field, kind, text }), text));
     return prose;
   };
-  const said = new Map<number, { shown: SpokenSession["prose"]; folded: SpokenSession["prose"] }>();
+  const said = new Map<number, { shown: SpokenSession["prose"]; folded: SpokenSession["prose"]; answered: string[] }>();
   for (const { session, fold, messages } of conversationBlocks(conversation)) {
     if (!session) continue;
-    const { shown, folded } = said.get(session.id) ?? said.set(session.id, { shown: [], folded: [] }).get(session.id)!;
-    shown.push(...messages.flatMap(messageEntries).flatMap(proseOf));
+    const { shown, folded, answered } = said.get(session.id) ?? said.set(session.id, { shown: [], folded: [], answered: [] }).get(session.id)!;
+    const entries = messages.flatMap(messageEntries);
+    shown.push(...entries.flatMap(proseOf));
+    answered.push(...entries.flatMap((entry) => (entry.kind === "finding_answer" ? [answeredFindingText(entry, texts)] : [])));
     folded.push(...(fold?.facts ?? []).flatMap(proseOf));
   }
   const exits = new Map(events.flatMap(({ id, payload }) => (payload.kind === "worker_exited" ? [[payload.worker_spawned_event_id, id] as const] : [])));
   const offAt = conversationTextsOffAt(db);
-  return [...said].map(([id, { shown, folded }]) => {
+  return [...said].map(([id, { shown, folded, answered }]) => {
     const prose = [...shown, ...folded, ...notes.flatMap((note) => (note.worker_spawned_event_id === id ? [{ event_id: note.id, field: "note", kind: "note" as const, text: note.note }] : []))];
     const made = prose.flatMap(({ event_id, field }) => texts[event_id]?.[field] ?? []);
     const exited = exits.get(id);
     // 1つの session の文は1つの transaction で書くので、1つあれば作り終えている
-    return { id, prose, texts: made, to_make: prose.length > 0 && made.length === 0 && exited !== undefined && !offAt(exited) };
+    return { id, prose, answered_findings: answered, texts: made, to_make: prose.length > 0 && made.length === 0 && exited !== undefined && !offAt(exited) };
   });
 }
 

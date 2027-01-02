@@ -584,9 +584,10 @@ export function projectEpisode(input: ProjectEpisodeInput): Episode {
   };
 }
 
-const isTaskLogRecord = ({ payload }: EventRow) => payload.kind === "finding_recorded" || (payload.kind === "decision_logged" && payload.decision !== undefined);
+const isTaskLogRecord = ({ payload }: EventRow) =>
+  payload.kind === "finding_recorded" || payload.kind === "finding_answered" || (payload.kind === "decision_logged" && payload.decision !== undefined);
 
-/** 作業記録の決定と指摘の位置(ADR 0551 帰結): 指すこの session のメモのうち一番遅いものの位置、無ければ行動列の終わり(session 全体が「前」)。
+/** 作業記録の決定・指摘・指摘への答えの位置(ADR 0551 帰結): 指すこの session のメモのうち一番遅いものの位置、無ければ行動列の終わり(session 全体が「前」)。
  *  記録は session を終える呼び出しがまとめて書くので、その呼び出しの位置は決めた時点を言わない。時点の規則は `decidedAt` の1つ。 */
 function recordMarkers(events: EventRow[], inSession: (e: EventRow) => boolean, notes: readonly EpisodeMarker[], end: number, cut: boolean | undefined): EpisodeMarker[] {
   return events

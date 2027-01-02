@@ -19,7 +19,7 @@ export const BOARD_TERMS = {
   },
   objection: {
     glossary: "Objection",
-    definition: "An objection is a human's challenge to one entry of a worker's log (a decision, a finding, a completion, or a one-line row), with a steering comment saying which way it should have gone",
+    definition: "An objection is a human's challenge to one entry of a worker's log (a decision, a finding, an answer to a finding, a completion, or a one-line row), with a steering comment saying which way it should have gone",
   },
   /** cause の値の出所(#3977): 値を選ぶ読み手(記憶を落とす理由・帰責の行を読む review)に運ぶ。 */
   attribution: {

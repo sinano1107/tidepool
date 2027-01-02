@@ -3,9 +3,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { taskLogOfCommit } from "../src/commit-task-log.js";
 import { type Db, openDb } from "../src/db.js";
-import { appendEvent, type RefWriteReason } from "../src/events.js";
+import { appendEvent, listEvents, type RefWriteReason } from "../src/events.js";
 import { boardVerbsOf } from "../src/task-verbs.js";
-import { completeReportedTask, registerTask, reportCompletion, type Task } from "../src/tasks.js";
+import { completeReportedTask, recordTaskLog, registerTask, reportCompletion, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { boardReaders } from "./board-term-check.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace } from "./harness.js";
@@ -76,6 +76,22 @@ it("worker の commit は、門が受けたものも解放が書いたものも�
 
   expect([released, middle, completed, later].map((sha) => writer(ws, sha))).toEqual([first.id, first.id, first.id, second.id]);
   expect([middle.slice(0, 8), `^${middle.slice(0, 7)}`, middle.toUpperCase()].map((sha) => writer(ws, sha))).toEqual([first.id, first.id, first.id]);
+});
+
+it("引いた作業記録の、指摘への答えには、元の指摘の文が添う(ADR 0557 決定3)", async () => {
+  db = openDb(":memory:");
+  const ws = await makeWorkspace("reef");
+  const fork = git(ws.path, "rev-parse", "HEAD");
+  const task = work(ws, "first");
+  git(ws.path, "checkout", "-q", "-b", `task/${task.id}`);
+  const sha = commit(ws, "a.txt");
+  recordWrite(ws, task.id, fork, sha);
+  recordTaskLog(db, task, { findings: [{ finding: "the key is faded", handling: "left", reason: "legible" }] }, "deckhand", NOW, "worker");
+  const answered = listEvents(db, task.id).find(({ kind }) => kind === "finding_recorded")!.id;
+  recordTaskLog(db, task, { finding_answers: [{ answered, handling: "fixed", reason: "redrew it", notes: [1] }] }, "deckhand", NOW, "worker");
+
+  const found = taskLogOfCommit(db, ws, sha);
+  expect(found.kind === "written_by" && found.records.at(-1)).toEqual({ id: expect.any(Number), answered_finding: { id: answered, finding: "the key is faded" }, handling: "fixed", reason: "redrew it" });
 });
 
 it.each(["記録の順", "逆"])("conflict を解いた task が取り込んだ main の commit は、その task のものにならない —— merge の親が%sでも", async (order) => {

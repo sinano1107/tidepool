@@ -13,7 +13,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
-import { type AuditVerdict, appendEvent, type CiPursuitStop, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, type EventRow, type EventRowOf, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LandingFailureAsker, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type ObjectableEntry, type PickupProviderUsage, passedCompletionId, RESOLVER_COUNTERPART_REF, type ReadCheckout, type RefWriteReason, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, type ReviewOutcome, sessionRan, sessionTurnObservationsBySpawn, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
+import { type AuditVerdict, appendEvent, type CiPursuitStop, type CiRepairMark, type ConflictPair, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, type EventRow, type EventRowOf, firstFinding, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, isResolverBoardCancel, type LandingFailureAsker, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type ObjectableEntry, type PickupProviderUsage, passedCompletionId, RESOLVER_COUNTERPART_REF, type ReadCheckout, type RefWriteReason, type ResolvedFromDefault, type ResolverBoardCancel, type ResolverMark, type ReviewOutcome, sessionRan, sessionTurnObservationsBySpawn, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
 import { fenced } from "./fence.js";
 import { shortRef } from "./git.js";
@@ -30,8 +30,8 @@ import type { MergeDial, RegistryCandidates, RosterAgent } from "./registry.js";
 import { RegistryUnreadableError } from "./registry-unreadable-error.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
-import { CONSTRAINTS_ITEM, type CompletionRecord, checkEndingLog, checkTaskLog, type DecisionRecord, displayOrder, type EndingLog, type FactRecord, type FindingRecord, ITEMS_TO_ANSWER, type ItemToAnswer, NEEDS_REPAIR_ITEM, objectionItemName, type ReviewLogRules, type TaskLog, type TaskLogContext, type TaskLogInput, type TaskLogVerb, unknownItem } from "./task-log.js";
-import { type LogRow, logRow, rowText, sessionNoteRows, taskLogRows, withoutNotes } from "./task-log-rows.js";
+import { CONSTRAINTS_ITEM, type CompletionRecord, checkEndingLog, checkTaskLog, type DecisionRecord, displayOrder, type EndingLog, type FactRecord, type FindingAnswer, type FindingRecord, findingItemName, ITEMS_TO_ANSWER, type ItemToAnswer, NEEDS_REPAIR_ITEM, objectionItemName, type ReviewLogRules, type TaskLog, type TaskLogContext, type TaskLogInput, type TaskLogVerb, unknownItem } from "./task-log.js";
+import { findingAnswer, type LogRow, logRow, rowText, sessionNoteRows, taskLogRows, withoutNotes } from "./task-log-rows.js";
 import { isSettled, type TaskStatus, unsettledSql } from "./task-status.js";
 import { assertKnownTier, liveTierId, PRIORITIES, type Priority, proposalTierNames, type Tier, type TierId, tierNames } from "./tier.js";
 import {
@@ -2016,14 +2016,22 @@ export const writesTaskLog = (db: Db, task: Task): boolean =>
 /** 今の session の始まり(最新の pickup)—— session の中の記録はこれより後の event。 */
 const sessionStart = (db: Db, taskId: string) => latestEventOfTask(db, taskId, "task_picked_up")?.id ?? 0;
 
+/** 「指摘への答え」で答える項目(ADR 0557 決定2): 修理には渡された指摘、レビューには最後の修理に渡した指摘 —— 破綻の判断待ちでは、破綻した修理に渡したもの。 */
+export function findingsToAnswer(db: Db, task: Task): ItemToAnswer[] {
+  if (task.type !== "review") return findingItems(db, task, "What did you do about this finding you were given to repair");
+  const { stage, lastRepair } = reviewRepairHistory(db, task.id);
+  const repairId = stage === "premise_breach_judgment" ? openPremiseBreachChildId(db, task.id) : lastRepair?.id;
+  return repairId === undefined ? [] : findingItems(db, getTask(db, repairId)!, "What became of this finding, which this review gave to its last repair task");
+}
+
 /** 答える項目を、記録が既に示す行為が答えたものは印つきで(ADR 0551 決定4・spec #5662「答える項目」): この session の記憶の書き込みは、制約の問いの答え。
  *  レビューの項目は宣言でなく段階が決める —— 初回は「直すものがあるか」の1つ、見届けと修理子が完了せずに決着した段階は最後の修理に渡した指摘の1件ずつ、
  *  破綻の判断待ちには無い。 */
 export function itemsToAnswerOf(db: Db, task: Task, items: readonly ItemToAnswer[]): Array<ItemToAnswer & { answered_by_memory_writes?: number[] }> {
   if (task.type === "review") {
-    const { stage, lastRepair } = reviewRepairHistory(db, task.id);
+    const { stage } = reviewRepairHistory(db, task.id);
     if (stage === "first") return [NEEDS_REPAIR_ITEM];
-    return stage === "premise_breach_judgment" ? [] : findingItems(db, getTask(db, lastRepair!.id)!, "What became of this finding, which this review gave to its last repair task");
+    return stage === "premise_breach_judgment" ? [] : findingsToAnswer(db, task);
   }
   const start = sessionStart(db, task.id);
   const writes = listEvents(db, task.id).flatMap(({ id, kind }) => (id > start && kind === "memory_written" ? [id] : []));
@@ -2056,11 +2064,14 @@ export function reviewLogRules(db: Db, task: Task, verb: TaskLogVerb): ReviewLog
 
 /** 作業記録の検査が照らす、この task の記録。 */
 function taskLogContext(db: Db, task: Task, verb: TaskLogVerb, declared: readonly ItemToAnswer[]): TaskLogContext {
-  const items = itemsToAnswerOf(db, task, declared);
+  const review = reviewLogRules(db, task, verb);
+  const asked = itemsToAnswerOf(db, task, declared);
+  // 破綻の判断待ちは答えを求めないが、渡した指摘を分解し直しで渡し直せる(ADR 0557 決定2)
+  const items = review?.stage === "premise_breach_judgment" ? findingsToAnswer(db, task) : asked;
   return {
     items,
-    review: reviewLogRules(db, task, verb),
-    answeredByActs: new Set(items.filter(({ answered_by_memory_writes }) => answered_by_memory_writes).map(({ item }) => item)),
+    review,
+    answeredByActs: new Set(asked.filter(({ answered_by_memory_writes }) => answered_by_memory_writes).map(({ item }) => item)),
     isOwnNote: (id) => {
       const event = getEvent(db, id);
       return event?.kind === "note_written" && event.task_id === task.id;
@@ -2164,7 +2175,7 @@ export function finishTask(
 /** 作業記録の「決定」1件の event。 */
 const decisionLogged = (decision: DecisionRecord) => ({ kind: "decision_logged" as const, decision });
 
-/** 作業記録の判明・決定・指摘を、記録1件を event 1つにして表示する順に書く(ADR 0551 決定1)。呼び手は、session を終える効果と同じ transaction で、
+/** 作業記録の判明・決定・指摘への答え・指摘を、記録1件を event 1つにして表示する順に書く(ADR 0551 決定1)。呼び手は、session を終える効果と同じ transaction で、
  *  その前に呼ぶ。「該当なし」は書かない —— 残すのは完了を出した記録だけで、ほかの終わり方では答えの無い項目と同じ「worker は書かなかった」になる(決定4)。 */
 export function recordTaskLog(db: Db, task: Task, log: EndingLog, actorId: string, now: Date, origin: EventOrigin): void {
   const append = (payload: TaskScopedPayload) => appendEvent(db, { taskId: task.id, actorId, origin, payload, at: now });
@@ -2178,6 +2189,7 @@ export function recordTaskLog(db: Db, task: Task, log: EndingLog, actorId: strin
     const { based_on, ...rest } = record.decision;
     append(decisionLogged({ ...rest, ...(based_on && { based_on: based_on.map((name) => factIds.get(name)!) }) }));
   }
+  for (const answer of log.finding_answers ?? []) append({ kind: "finding_answered", ...answer });
   for (const finding of log.findings ?? []) append({ kind: "finding_recorded", ...finding });
 }
 
@@ -4000,43 +4012,46 @@ function reviewOutcome(db: Db, reviewId: string, needsRepair: TaskLogInput["need
 }
 
 /** レビューの worker の分解(ADR 0551 決定6・11 / spec #5662「分解と修理」): 受け取るのは修理の task の題と走らせ方だけで、本文と完了基準は、この呼び出しが
- *  書いた「直す」の指摘と共通の前提から盤面が組む。`recordTaskLog` と同じ transaction で、その後に呼ぶ。 */
+ *  書いた「直す」の指摘への答え・「直す」の指摘と共通の前提から盤面が組む。`recordTaskLog` と同じ transaction で、その後に呼ぶ。 */
 export function repairDecomposition(
   db: Db,
   review: Task,
   { repair, shared_premise }: { repair: Omit<ChildSpec, "purpose" | "completion_criteria">; shared_premise?: string },
 ): Extract<DecomposeInput, { repair_findings: number[] }> {
   const start = sessionStart(db, review.id);
-  const findings = listEvents(db, review.id).flatMap(({ id, payload }) => (id > start && payload.kind === "finding_recorded" && payload.handling === "repair" ? [{ id, ...payload }] : []));
+  const toRepair = listEvents(db, review.id).flatMap(({ id, payload }) =>
+    id > start && (payload.kind === "finding_recorded" || payload.kind === "finding_answered") && payload.handling === "repair" ? [{ id, payload }] : []);
   const purpose = [
     `Repair these findings of the review "${review.title}".`,
     ...(shared_premise === undefined ? [] : [`True for all of them: ${normalizeText(shared_premise)}`]),
-    ...findings.map(({ finding, repair_instruction }, i) => `${i + 1}. ${finding}\nRepair: ${repair_instruction}`),
+    ...toRepair.map(({ id, payload }, i) =>
+      `${i + 1}. ${firstFinding(db, id).payload.finding}\n${payload.kind === "finding_answered" ? `Why it still needs repair: ${payload.reason}\n` : ""}Repair: ${payload.repair_instruction}`),
   ].join("\n\n");
   const completion_criteria = "Each finding in the purpose is fixed as its repair instruction says, or declined with a reason that can be checked.";
-  return { children: [{ ...repair, purpose, completion_criteria }], repair_findings: findings.map(({ id }) => id) };
+  return { children: [{ ...repair, purpose, completion_criteria }], repair_findings: toRepair.map(({ id }) => id) };
 }
 
-/** レビューが `repair` に渡した指摘を、渡した順に。人間が立てた修理と、修理でない task には無い。 */
-function findingsGivenTo(db: Db, repair: Task): Array<{ id: number; finding: string; repair_instruction?: string }> {
+/** レビューが `repair` に渡した指摘を、渡した順に。`id` は渡した記録(指摘か、渡し直した答え)で、文は最初の指摘の文。人間が立てた修理と、修理でない task には無い。 */
+function findingsGivenTo(db: Db, repair: Task): Array<{ item: string; id: number; finding: string; repair_instruction?: string }> {
   const filed = repair.based_on_decision === null ? undefined : getEvent(db, repair.based_on_decision)?.payload;
   if (filed?.kind !== "repair_filed") return [];
   return filed.findings.map((id) => {
-    const { finding, repair_instruction } = getEvent(db, id)!.payload as Extract<EventPayload, { kind: "finding_recorded" }>;
-    return { id, finding, repair_instruction };
+    const { repair_instruction } = getEvent(db, id)!.payload as Extract<EventPayload, { kind: "finding_recorded" | "finding_answered" }>;
+    return { item: findingItemName(id), id, finding: firstFinding(db, id).payload.finding, repair_instruction };
   });
 }
 
 const findingItems = (db: Db, repair: Task, question: string): ItemToAnswer[] =>
-  findingsGivenTo(db, repair).map(({ id, finding }) => ({ item: `finding_${id}`, question: `${question}: ${finding}`, finding: id }));
+  findingsGivenTo(db, repair).map(({ item, id, finding }) => ({ item, question: `${question}: ${finding}`, finding: id }));
 
 /** 修理の task の答える項目のうち、渡されたものの1件ずつ(ADR 0551 決定4 / ADR 0552 決定8): レビューの指摘と、人間の異議。異議は、同じ記録へのものも1件が1項目。
  *  記憶と routing の修理は作業記録を書かないので持たない。 */
 export const givenItems = (db: Db, task: Task): ItemToAnswer[] => [
-  ...findingItems(db, task, "What did you do about this finding you were given to repair"),
+  // 人間が担当するレビューは、渡した指摘を問われない
+  ...(task.type === "review" ? [] : findingsToAnswer(db, task)),
   ...(task.type === "work" ? latestEventOfTask(db, task.id, "task_registered")?.payload.opened_on_event_ids ?? [] : []).map((id): ItemToAnswer => {
     const { entry_id, comment } = getEvent(db, id)!.payload as Extract<EventPayload, { kind: "objection_raised" }>;
-    const [entry] = rowText(logRow(getEvent(db, entry_id) as ObjectableEntry)).split("\n");
+    const [entry] = rowText(logRow(db, getEvent(db, entry_id) as ObjectableEntry)).split("\n");
     return { item: objectionItemName(id), question: `What did you do about this objection to entry ${entry_id} (${entry})? If it asks for more than one thing, answer each of them separately. The objection: ${comment}`, objection: id };
   }),
 ];
@@ -6971,6 +6986,7 @@ type TaskLogEntry = { id: number; child_id?: string } & (
   | Omit<FactRecord, "name">
   | DecisionRecord
   | FindingRecord
+  | FindingAnswer
   | (Omit<CompletionRecord, "conclusion"> & { completion: string; not_accepted?: true; instruction_files_reverted_by_board?: InstructionFilesReverted })
   | { commits: string | null }
 );
@@ -7011,6 +7027,10 @@ function taskLogEntries(db: Db, task: Task, commitSubjects: CommitSubjects | und
       case "finding_recorded": {
         const { kind: _kind, repair_instruction, ...finding } = payload;
         return [{ id, ...finding, ...(repair_instruction !== undefined && !filed.has(id) && { repair_instruction }) }];
+      }
+      case "finding_answered": {
+        const { repair_instruction, ...answer } = findingAnswer(db, payload);
+        return [{ id, ...answer, ...(repair_instruction !== undefined && !filed.has(id) && { repair_instruction }) }];
       }
       case "decision_logged":
         return payload.decision ? [{ id, ...payload.decision }] : [];
@@ -7110,7 +7130,7 @@ export function evidenceHistoryRows(db: Db, rootId: string, taskId: string) {
 
 /** 1つの task の worker が読む history(event の順)を、decision の子ごとに分けた行の列(ADR 0195: 兄弟の作業記録の群が応答予算を超えても続きで読めるように)。
  *  子を持つ decision は子1件ごとに `{ decision, children: [子] }` の行になり、`id` はその子の登録 event。子の無い decision・完了・
- *  作業記録の判明と指摘・commit の題(`commitSubjects` を渡した読みだけ)・決着した子の作業記録と commit の題(`child_id` つき)・
+ *  作業記録の判明と指摘と指摘への答え・commit の題(`commitSubjects` を渡した読みだけ)・決着した子の作業記録と commit の題(`child_id` つき)・
  *  分解外の子・人間の停止・上限による中断・メモ(`readingChildId` の無い読みだけ)・retry が登録した Interview の root の `retry_of`(ADR 0248 決定3)は1行で、`id` はそれぞれの event。`readingChildId` は親の
  *  history を読む子: その子に `you` を付ける。受験者自身の history の failure と escalation の question は、盤面が人間に足した
  *  「この対象にだけ届く」と failure の Interview の帰結の一文だけを外す(issue #1932 / ADR 0263 決定9)。 */

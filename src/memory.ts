@@ -244,7 +244,7 @@ function resolveSource(db: Db, source: SourceInput | undefined): MemorySource {
   return { kind: event.kind === "decision_logged" ? "decision" : "event", ref: event.id };
 }
 
-/** 事例の Episode を指す出所(ADR 0153 決定1・3 と Status 追記): 異議を打てる記録(決定・指摘・完了と、1行のまま残る行)か worker_spawned の event で、decision でも型は
+/** 事例の Episode を指す出所(ADR 0153 決定1・3 と Status 追記): 異議を打てる記録(決定・指摘・指摘への答え・完了と、1行のまま残る行)か worker_spawned の event で、decision でも型は
  *  event(書き手の推論ではなく記録を指す)。人間の Behavior の出所と Exemplar の出所が通る。 */
 function citedEpisode(db: Db, eventId: number): MemorySource {
   const event = getEvent(db, eventId);
@@ -825,7 +825,7 @@ export function foldMemory(
       const supersedes = [...new Set([...replaces, ...carried])];
       const successor = requireEntry(db, recordKnowledge(db, deps, { scope, path, title, text, author, source, supersedes }, origin, at).entry_id);
       requireCovers(db, metaReviewId, successor, replaced);
-      const reasoning = rowText(logRow(getEvent(db, based_on_decision) as DecisionLogEntry));
+      const reasoning = rowText(logRow(db, getEvent(db, based_on_decision) as DecisionLogEntry));
       return { entry_id: successor.id, event_ids: [], ...raiseProposal(db, metaReviewId, approvalOf(db, declarations, successor), reasoning, author.name, at) };
     }
     requireCovers(db, metaReviewId, requireEntry(db, successor_id), replaced);
@@ -2882,7 +2882,7 @@ const precedentEntryIds = (rows: ReturnType<typeof precedentRows>) => [...new Se
 
 /** list_precedents の行: 異議の帰責(`objection_attributed`)が窓 `(after, upTo]` にある log entry —— 帰責の無い異議は cause も
  *  wrong_memory_entries も持たないので載らない(ADR 0312 決定5)。行は Episode のマーカーでなく帰責 event から選び、異議を打てる4種
- *  (判断・完了・前提破れ・記憶の書き込み)と作業記録の指摘のどれでも載る(ADR 0312 追記・ADR 0252 追記)。Episode は読んだ / 見た記憶にだけ使い、
+ *  (判断・完了・前提破れ・記憶の書き込み)と作業記録の指摘・指摘への答えのどれでも載る(ADR 0312 追記・ADR 0252 追記)。Episode は読んだ / 見た記憶にだけ使い、
  *  マーカーの位置が無ければその2欄は null、session の spawn が無ければ spawn の id と agent も null(停止の行と同じ)。行の判定は窓の
  *  上限までの最新(ADR 0312 決定6)で、verb は上限を持たず、材料の節は読み手の登録の watermark を上限にする(ADR 0180 決定2)。行は
  *  task の主題(lineageSubjectOf)が読み手の主題と同じものだけ —— 主題の無い行(worker・work の修理子)は memory の読み手に載り、
@@ -2967,7 +2967,7 @@ function renderCaseWithLineIds(db: Db, source: MemorySource): { rendered: Memory
   const stop = event?.payload.kind === "objection_attributed" ? sessionStop?.payload : undefined;
   return {
     rendered: {
-      decision: rowText(logRow(entry)), steering: steering.map((s) => s.comment), task_log: log.map(rowText),
+      decision: rowText(logRow(db, entry)), steering: steering.map((s) => s.comment), task_log: log.map(rowText),
       ...humanStopLine(db, stop),
     },
     lineIds: steering.map((s) => s.id),
