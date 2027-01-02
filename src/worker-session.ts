@@ -28,6 +28,7 @@ import { RECLAIM_TIMEOUT } from "./watchdog.js";
 import type { SpawnFailure, WorkerAdapter, WorkerExit, WorkerExitClassification, WorkerExitFacts } from "./worker.js";
 import {
   placeSandboxStubs,
+  protectedBranch,
   quarantineWorkspace,
   resolveExecutionWorkspace,
   resolveOrQuarantine,
@@ -535,6 +536,7 @@ export class WorkerSessions implements WorkerAdapter {
       githubVerbs: github.verbs,
       proxied,
       allowedDomains: workspace.allowed_domains,
+      protectedBranch: protectedBranch(workspace),
       instructionPaths: workspace.instruction_paths,
       reviewAllowedCommands: harness.reviewAllowedCommands,
       memory,

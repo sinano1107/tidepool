@@ -843,7 +843,7 @@ You are the Codex worker.`,
   const agent = loadRegistry(registry, "purely-local").agents["codex-agent"]!;
   const start = (value: Task) => {
     if (taskCheckout) {
-      appendEvent(db, { taskId: value.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_opened", path: taskCheckout, ...(taskDiff && { task_diff: taskDiff }) }, at: new Date(0) });
+      appendEvent(db, { taskId: value.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_opened", path: taskCheckout, board_refs: [{ ref: "refs/board/protected", value: "p" }], ...(taskDiff && { task_diff: taskDiff }) }, at: new Date(0) });
     }
     else recordCheckoutAtWorkspace(db, value, { dir: registry, mode: "purely-local" }, "work", tmpdir());
     const started = worker.start(value, sessionId(db, value.id), executionSettingsFor(db, agent, value)[0]!);
@@ -860,13 +860,14 @@ You are the Codex worker.`,
 }
 
 describe("CodexWorker (ADR 0098)", () => {
-  it("task の checkout が差分を読む task を持てば、Codex の spawn の文面に差分の始点の1文が載る(ADR 0457 決定4)", async () => {
+  it("task の checkout が差分を読む task を持てば、Codex の spawn の文面に差分の始点の1文と保護ブランチの ref の文が載る(ADR 0457 決定4 / ADR 0560 決定3)", async () => {
     const taskDiff = { task: "t-read", start: "s" };
     const f = await fixture(undefined, undefined, undefined, { taskCheckout: await taskCheckoutWithSkill(), taskDiff });
 
     await f.start(task(f.db));
 
     expect(boardText(f.process.calls[0]!.args)).toContain("\n\nIn your checkout, the changes of task t-read run from the ref refs/board/diff-start to HEAD: `git diff refs/board/diff-start...HEAD` shows them.");
+    expect(boardText(f.process.calls[0]!.args)).toContain("`refs/board/protected` in your checkout is the protected branch `main`");
   });
 
   it("Codex は root の AGENTS.override.md があれば AGENTS.md に優先する(#4058)", async () => {

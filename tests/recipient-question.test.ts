@@ -205,6 +205,7 @@ async function proseAtSpawn(db: Db, task: Task): Promise<string> {
     githubVerbs: [],
     proxied: [],
     allowedDomains: undefined,
+    protectedBranch: "main",
     memory: { section: null },
     material: null,
   }).map((part) => part.text).join("");

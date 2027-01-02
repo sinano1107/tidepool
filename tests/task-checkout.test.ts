@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, realpathS
 import { basename, dirname, join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import { describeBeyondBranch } from "../src/beyond-branch.js";
 import { checkoutRootReads, permissionConfig } from "../src/codex-worker.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, latestEventOfTask, listEvents } from "../src/events.js";
@@ -16,6 +17,7 @@ import { assertCompletable, cancelTaskDirectly, completeTask, fillEmptyWorkspace
 import { SpawnWithheldSectionsMismatchError } from "../src/withheld-sections.js";
 import {
   acceptWorkerTip,
+  boardRefWriter,
   CheckoutHostError,
   holdsBaseline,
   openInterviewRoom,
@@ -32,7 +34,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { FakeClock, FakeWorkerArea, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { abandonRepair, checkoutTaskBranch, commitWork, completeAtGate, completeThroughGate, completionTreePaths, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveOldRepo, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, placeUngatedTip, prepareAtPickup, quarantineQuestion, REVIEW_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, treeBytes, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
+import { abandonRepair, beyondBranchRefusal, checkoutTaskBranch, commitWork, completeAtGate, completeThroughGate, completionTreePaths, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveOldRepo, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, placeUngatedTip, prepareAtPickup, quarantineQuestion, REVIEW_COMPLETION, readOnlyResidues, SETUP_REF_WRITE, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, treeBytes, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
 import { failureQuestionOf, heldEvents, keptQuestions, leaveUntreeablePath, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -43,7 +45,7 @@ const NOW = new Date("2026-11-07T00:00:00.000Z");
 let db: Db;
 afterEach(() => db?.close());
 
-function register(type: "work" | "review" | "memory_repair" = "work", parent_id?: string): Task {
+function register(type: "work" | "review" | "memory_repair" | "routing_repair" = "work", parent_id?: string): Task {
   return registerTask(db, { type, title: type, purpose: "why", completion_criteria: "done", parent_id }, NOW, ...HUMAN_WEBUI);
 }
 
@@ -213,6 +215,8 @@ it("Interview の root は追従後の休止位置とその履歴だけを複製
   const reads = runPlaceReadPaths(place);
   expect(reads).toHaveLength(1);
   const read = sessionRealEnvironmentCheckout(db, root.id)!.path;
+  // ADR 0560 決定2: root の checkout は保護ブランチを持たない —— 休止位置は読み専用の checkout で読む
+  expect(git(place.path, "for-each-ref", "refs/board/")).toBe("");
   const named = realpathSync(workspace.path);
   expect(reads).toEqual([read]);
   expect(read).not.toBe(named);
@@ -406,8 +410,8 @@ it("pickup は規約の番地(基点 / task id / pickup の event id)に task �
   const opened = listEvents(db, task.id).filter((e) => e.kind === "task_checkout_opened");
   const main = git(named.path, "rev-parse", "main");
   expect(opened.map((e) => e.payload)).toEqual([
-    // ADR 0481 決定6: 盤面が書いた差分の始点の ref は、名前と書いた値を記録する
-    { kind: "task_checkout_opened", path: place.path, task_diff: { task: task.id, start: main }, board_refs: [{ ref: "refs/board/diff-start", value: main }] },
+    // ADR 0481 決定6: 盤面が書いた ref は、名前と書いた値を記録する
+    { kind: "task_checkout_opened", path: place.path, task_diff: { task: task.id, start: main }, board_refs: [{ ref: "refs/board/protected", value: main }, { ref: "refs/board/diff-start", value: main }] },
   ]);
 });
 
@@ -942,10 +946,156 @@ const decomposedRepair = (review: Task): Task =>
   decomposeTaskViaWorker(db, getTask(db, review.id)!, { reason: "repair the findings", children: [{ title: "repair", purpose: "why", completion_criteria: "done" }] }, "deckhand", NOW)[0]!;
 /** `objected` の判断ログ1行への異議と、渡した異議から立つ work の子(分解の判断に乗らない)。 */
 function objectionRepair(objected: Task): Task {
+  return objectionChild(objected, "work");
+}
+
+/** `objected` の判断ログ1行への異議から立つ子 —— review なら RCA。 */
+function objectionChild(objected: Task, type: "work" | "review"): Task {
   const entryId = logDecision(db, getTask(db, objected.id)!, "kept the old index", "deckhand", NOW, "worker");
   const objection = appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: NOW, payload: { kind: "objection_raised", entry_id: entryId, comment: "why?" } });
-  return registerTask(db, { type: "work", title: "repair: objected", purpose: "why", completion_criteria: "done", parent_id: objected.id, opened_on_event_ids: [objection] }, NOW, ...HUMAN_WEBUI);
+  return registerTask(db, { type, title: "repair: objected", purpose: "why", completion_criteria: "done", parent_id: objected.id, opened_on_event_ids: [objection] }, NOW, ...HUMAN_WEBUI);
 }
+
+/** setup のみ: purely-local の保護ブランチを、盤面の書き手で `change` が commit した所へ進める(ローカル着地の形)。着地した commit を返す。 */
+function landLocally(named: WorkspaceConfig, change: () => void): string {
+  git(named.path, "switch", "--quiet", "--detach");
+  change();
+  const landed = git(named.path, "rev-parse", "HEAD");
+  git(named.path, "switch", "--quiet", "main");
+  boardRefWriter(db, named, SETUP_REF_WRITE)("refs/heads/main", landed, () => git(named.path, "merge", "--quiet", "--ff-only", landed));
+  return landed;
+}
+
+const protectedIn = (checkout: string) => git(checkout, "rev-parse", "refs/board/protected");
+
+/** `cut.txt` を commit して解放した work —— ブランチは今の保護ブランチから分かれている。 */
+async function cutWork(named: WorkspaceConfig): Promise<Task> {
+  const work = register();
+  const place = await prepareAtPickup(db, named, work);
+  commitWork(place.path, "cut.txt", "cut\n");
+  releaseWorkspace(db, place, work, NOW);
+  return work;
+}
+
+it.each(["remote-backed", "purely-local"])("面接室の外のどの task の checkout も、pickup の時点の保護ブランチの先端を refs/board/protected に閉包ごと持つ —— 親のブランチから切った子でも(%s、ADR 0560 決定1・2)", async (source) => {
+  const remote = source === "remote-backed" ? await makeRemoteBackedWorkspace("protected-in-checkout") : undefined;
+  const named = remote?.workspace ?? (await makeWorkspace("protected-in-checkout"));
+  db = openDb(":memory:");
+  const work = await cutWork(named);
+  // work のブランチが分かれた後に、別の変更が2つ保護ブランチへ着地した
+  const land = remote?.publish ?? ((file: string, body: string) => void landLocally(named, () => commitWork(named.path, file, body)));
+  land("first.txt", "first\n", "land the first change");
+  land("second.txt", "second\n", "land the second change");
+  const [landed, first] = git(remote ? named.repo! : named.path, "rev-parse", "refs/heads/main", "refs/heads/main~1").split("\n");
+
+  // 出題の監査は tests/interview-pin-branch.test.ts が、面接室の root と受験者に無いことと並べて確かめる
+  const tasks: Record<string, Task> = {
+    root: register(),
+    child: register("work", work.id),
+    "review with a parent": registerReview(work),
+    "independent audit": register("review"),
+    rca: objectionChild(work, "review"),
+    memory_repair: register("memory_repair", work.id),
+    routing_repair: register("routing_repair", work.id),
+  };
+  for (const [kind, task] of Object.entries(tasks)) {
+    const { path } = await prepareAtPickup(db, named, task);
+    expect.soft(protectedIn(path), kind).toBe(landed);
+    expect.soft(git(path, "log", "--format=%H", "refs/board/protected", "--", "first.txt"), kind).toBe(first);
+    expect.soft(git(path, "show", "refs/board/protected:second.txt"), kind).toBe("second");
+    // 閉包が全部 checkout の store にある: 名前の場所を借りず、fsck は欠けた object で落ちる
+    expect.soft(existsSync(join(path, ".git", "objects", "info", "alternates")), kind).toBe(false);
+    git(path, "fsck", "--no-progress", "--no-dangling");
+  }
+});
+
+it("次の pickup の checkout は進んだ保護ブランチを refs/board/protected に持ち、再開した review の HEAD と差分の始点は変わらない(ADR 0560 決定1 / ADR 0457 決定3)", async () => {
+  const named = await makeWorkspace("protected-next-pickup");
+  db = openDb(":memory:");
+  const before = git(named.path, "rev-parse", "main");
+  const review = registerReview(await cutWork(named));
+  const first = await prepareAtPickup(db, named, review);
+  const [head, start] = [git(first.path, "rev-parse", "HEAD"), diffStart(first.path)];
+  expect([protectedIn(first.path), start]).toEqual([before, before]);
+  releaseWorkspace(db, first, review, NOW);
+  const landed = landLocally(named, () => commitWork(named.path, "landed.txt", "landed\n"));
+
+  const next = await prepareAtPickup(db, named, review);
+
+  expect(protectedIn(next.path)).toBe(landed);
+  expect([git(next.path, "rev-parse", "HEAD"), diffStart(next.path)]).toEqual([head, start]);
+});
+
+/** 分かれた後に保護ブランチが進んだ work の checkout —— refs/board/protected は tip から辿れない。 */
+async function behindProtected(name: string) {
+  const named = await makeWorkspace(name);
+  db = openDb(":memory:");
+  const task = await cutWork(named);
+  const landed = landLocally(named, () => commitWork(named.path, "landed.txt", "landed\n"));
+  const place = await prepareAtPickup(db, named, task);
+  expect(protectedIn(place.path)).toBe(landed);
+  commitWork(place.path, "work.txt", "work\n");
+  return { named, task, place, landed, branch: `task/${task.id}` };
+}
+
+it("触らない refs/board/protected は完了の門でブランチ外の作業に数えず、そこから作ったブランチと linked worktree は項目と直し方を名指して拒む(ADR 0560 帰結 / ADR 0481 決定1・3)", async () => {
+  const { task, place, landed, branch } = await behindProtected("protected-at-the-gate");
+  expect(beyondBranchRefusal(db, place, task.id, NOW)).toEqual([]);
+
+  git(place.path, "branch", "--quiet", "on-protected", "refs/board/protected");
+  expect(beyondBranchRefusal(db, place, task.id, NOW)).toEqual([describeBeyondBranch({ kind: "ref", ref: "refs/heads/on-protected", sha: landed }, branch)]);
+  git(place.path, "branch", "--quiet", "-D", "on-protected");
+
+  git(place.path, "worktree", "add", "--quiet", "--detach", "wt", "refs/board/protected");
+  expect(beyondBranchRefusal(db, place, task.id, NOW)).toEqual([describeBeyondBranch({ kind: "linked_worktree", name: "wt" }, branch, "wt")]);
+});
+
+it("触らない refs/board/protected を、門の無い解放は取り置かず、完了の解放は報告後の書き込みに数えず、どちらも名前の場所に書かない(ADR 0560 帰結 / ADR 0481 決定4・6)", async () => {
+  const { named, task, place, branch } = await behindProtected("protected-at-release");
+  const tip = git(place.path, "rev-parse", "HEAD");
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(keptQuestions(db, task.id)).toEqual([]);
+  expect(git(named.path, "rev-parse", branch)).toBe(tip);
+  expect(git(named.path, "for-each-ref", "refs/board/")).toBe("");
+
+  completeAndReturn(await prepareAtPickup(db, named, task), task);
+
+  expect(listEvents(db, task.id).map((e) => e.kind)).not.toContain("task_checkout_written_after_completion");
+  expect(git(named.path, "for-each-ref", "refs/board/")).toBe("");
+});
+
+it.each(["work", "review"].flatMap((type) => [[type, "missing"], [type, "strict"]]) as Array<["work" | "review", "missing" | "strict"]>)("親のブランチから切る %s の pickup も、保護ブランチの閉包が受け取れなければ(%s)名前の場所の Quarantine で止まり、task/<id> も作りかけの checkout も残さない(ADR 0560 決定4 / ADR 0414 決定1・2)", async (type, damage) => {
+  const named = await makeWorkspace(`protected-closure-${type}-${damage}`);
+  db = openDb(":memory:");
+  const parent = pickupTask(db, register(), "deckhand", NOW)!;
+  releaseWorkspace(db, await prepareAtPickup(db, named, parent), parent, NOW);
+  // 壊れた object は、親のブランチが分かれた後の保護ブランチの古い履歴にだけある
+  let broken = "";
+  landLocally(named, () => {
+    if (damage === "missing") {
+      withHistoryOnlyBlob(named);
+      broken = git(named.path, "rev-parse", "HEAD~1:old.txt");
+      return;
+    }
+    seedZeroPaddedTree(named, "HEAD");
+    git(named.path, "reset", "--hard", "--quiet");
+    broken = git(named.path, "rev-parse", "HEAD:sub");
+    git(named.path, "rm", "-r", "--quiet", "sub");
+    git(named.path, "commit", "--quiet", "-m", "drop sub");
+  });
+  if (damage === "missing") rmSync(join(named.path, ".git", "objects", broken.slice(0, 2), broken.slice(2)));
+  const task = register(type, parent.id);
+  const area = new FakeWorkerArea();
+
+  expect(await scheduledPickup(named, await tempDir("tidepool-task-checkouts-"), area)).toEqual([]);
+
+  expect(quarantineQuestion(db, "workspace", named.name)?.purpose).toContain(broken);
+  expect(latestEventOfTask(db, task.id, "task_picked_up")).toBeDefined();
+  expect(git(named.path, "for-each-ref", `refs/heads/task/${task.id}`)).toBe("");
+  expect(existsSync(join(area.path, task.id))).toBe(false);
+});
 
 it("work の task の checkout は fork 元と tip の merge-base を refs/heads/ の外の差分の始点に持ち、再 pickup ではその時点の fork 元と子の取り込みを含む HEAD から解き直す —— 根も子も(ADR 0457 決定2・3)", async () => {
   const named = await makeWorkspace("task-diff-start-work");

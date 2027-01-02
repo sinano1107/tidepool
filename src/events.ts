@@ -1015,6 +1015,9 @@ export type ReadCheckout = { name: string; path: string };
 /** task の checkout が持つ差分の始点の ref(ADR 0457 決定3)—— branch の名前空間の外に置き、worker がその上に commit しない。 */
 export const TASK_DIFF_START_REF = "refs/board/diff-start";
 
+/** task の checkout が持つ、pickup の時点の保護ブランチの先端の ref(ADR 0560 決定1)—— session の間は動かさない。 */
+export const PROTECTED_BRANCH_REF = "refs/board/protected";
+
 /** checkout が差分を読む task(ADR 0457 決定1〜4): `start` は始点の commit。始点が無ければ理由 —— 読む task がブランチを持たない(`no_branch`)、
  *  fork 元と履歴を共有しない(`no_shared_history`)、修理子が完了せずに決着した(`repair_not_completed`、`task` は修理子)。`repair_tip` は見届けの
  *  checkout が立つ修理子の tip —— 解放はこれを `task/<review>` へ運ばない。 */

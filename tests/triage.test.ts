@@ -863,6 +863,7 @@ it.each(["default agent", "assigned agent", "human", "settled"] as const)("ç•°è­
     profile: REVIEWER_AUTHORITY_PROFILE,
     doctrine: "",
     allowedDomains: undefined,
+    protectedBranch: "main",
     verbs: boardVerbsOf(db, picked.id),
     githubVerbs: [],
     proxied: [],

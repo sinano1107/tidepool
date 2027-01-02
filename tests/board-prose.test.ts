@@ -120,6 +120,7 @@ async function repairProse(profile: AuthorityProfile, type: "memory_repair" | "r
     githubVerbs: [],
     proxied: [],
     allowedDomains: undefined,
+    protectedBranch: "main",
     memory: NO_MEMORY,
     material: null,
   });
@@ -213,6 +214,7 @@ function recordedSpawn(
     githubVerbs: [],
     proxied: [],
     allowedDomains: undefined,
+    protectedBranch: "main",
     memory: NO_MEMORY,
     material: null,
   });
@@ -253,6 +255,7 @@ function reviewInput(db: Db, { registryDir, recordDir }: BoardDirs, task: Task, 
     githubVerbs: [],
     proxied: [],
     allowedDomains: undefined,
+    protectedBranch: "main",
     memory: NO_MEMORY,
     material: null,
   };
@@ -1175,6 +1178,7 @@ it("文面は持ち主つきの部分の列で、組んだ節だけを順に持�
     githubVerbs: [],
     proxied: [],
     allowedDomains: undefined,
+    protectedBranch: "main",
     memory: { section: "## Memory\n\nThe tide is high." },
     material: { section: "## Routing meta-review material\n\nThree routes." },
   });
@@ -1268,6 +1272,24 @@ it("解き手自身の checkout の spawn の文面は、差分が commit した
   const parts = boardProse(reviewInput(db, await boardDirs(), work, spawn(db, work, at)));
 
   expect(parts.find((part) => part.part === "task_diff")?.text).toMatch(/`git diff refs\/board\/diff-start HEAD` shows them once you commit\.$/);
+});
+
+it.each(["main", "trunk"])("保護ブランチの ref を持つ checkout の spawn の文面だけが、宣言された保護ブランチ %s の名前でその ref の事実を1文で述べる(ADR 0560 決定3)", async (branch) => {
+  const db = openDb(":memory:");
+  const at = new Date("2027-01-02T00:00:00.000Z");
+  const dirs = await boardDirs();
+  const proseOf = (board_refs: Array<{ ref: string; value: string }>) => {
+    const work = pickupTask(db, registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "deckhand", at, { assignee: "deckhand" })!;
+    appendEvent(db, { taskId: work.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "task_checkout_opened", path: "/checkouts/work", board_refs } });
+    return boardProse({ ...reviewInput(db, dirs, work, spawn(db, work, at)), protectedBranch: branch });
+  };
+
+  expect(proseOf([{ ref: "refs/board/protected", value: "a".repeat(40) }]).filter((part) => part.text.includes("refs/board/protected"))).toEqual([{
+    part: "protected_branch",
+    text: `\n\n\`refs/board/protected\` in your checkout is the protected branch \`${branch}\` as it was when this session's checkout was made. ` +
+      "Your checkout has no remote, so it does not move during the session. Your own branch may have been cut from an older commit.",
+  }]);
+  expect(proseOf([{ ref: "refs/board/diff-start", value: "a".repeat(40) }]).filter((part) => part.part === "protected_branch" || part.text.includes("refs/board/protected"))).toEqual([]);
 });
 
 it("差分を読む task の記録が無い checkout(RCA)の spawn の文面には task_diff の部分が無い(ADR 0457 決定4)", async () => {

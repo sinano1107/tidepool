@@ -787,7 +787,7 @@ it("最新の pickup が始点を書けなかった task の履歴を共有し�
   const { payload } = latestEventOfTask(t.db, task.id, "task_checkout_opened")!;
   appendEvent(t.db, {
     taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", at: t.clock.now(),
-    payload: { ...payload, task_diff: { task: task.id, none: "no_shared_history" }, board_refs: undefined },
+    payload: { ...payload, task_diff: { task: task.id, none: "no_shared_history" }, board_refs: payload.board_refs!.filter(({ ref }) => ref !== "refs/board/diff-start") },
   });
   git(checkout, "update-ref", "-d", "refs/board/diff-start");
 

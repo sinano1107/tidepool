@@ -5,7 +5,7 @@ import { type BoardRef, beyondBranchWording } from "./beyond-branch.js";
 import { authorityScope, BOARD_TERMS, definitionsOf, withDefinitions } from "./board-terms.js";
 import { NO_REFERENCES_IN_COMMIT_MESSAGES } from "./commit-references.js";
 import type { Db } from "./db.js";
-import { type EventRow, getEvent, keptWorkRefPrefix, keptWorktreeRef, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionRan, sessionTurnObservationsBySpawn, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
+import { type EventRow, getEvent, keptWorkRefPrefix, keptWorktreeRef, latestEventOfTask, listEvents, PROTECTED_BRANCH_REF, rcaMaterialAnchors, sessionRan, sessionTurnObservationsBySpawn, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
 import { fenced } from "./fence.js";
 import { displayWorktreePath } from "./git.js";
 import type { GitHubVerb } from "./github-verbs.js";
@@ -552,7 +552,7 @@ export type PromptPart =
   /** `name` と `path` は、workspace の `pr_body` が skill を名指すときだけ(ADR 0453 決定5)。 */
   | { part: "pr_body_form"; text: string; workspace: string; name?: string; path?: string }
   | {
-      part: "roster" | "doctrine" | "interview_discipline" | "protocol" | "instruction_files" | "task_diff" | "kept_work" | "instruction_rework" | "declined_children" | "review_instruction_replacement" | "write_target_instructions" | "historical_definition" | "memory" | "meta_review_material";
+      part: "roster" | "doctrine" | "interview_discipline" | "protocol" | "instruction_files" | "task_diff" | "protected_branch" | "kept_work" | "instruction_rework" | "declined_children" | "review_instruction_replacement" | "write_target_instructions" | "historical_definition" | "memory" | "meta_review_material";
       text: string;
     };
 
@@ -584,6 +584,8 @@ export function boardProse(input: {
   profile: AuthorityProfile;
   doctrine: string;
   allowedDomains: string[] | undefined;
+  /** workspace の保護ブランチの名前。 */
+  protectedBranch: string;
   /** workspace が宣言した `instruction_paths`(ADR 0448 決定2)。 */
   instructionPaths?: readonly string[];
   /** この session が走る Review command allowlist の前置(ADR 0490 決定7)—— その床を持たない session(Codex、review 以外の type)は undefined。 */
@@ -629,6 +631,7 @@ export function boardProse(input: {
         : "",
     ],
     ["task_diff", opened?.task_diff ? `\n\n${taskDiffSentence(opened.task_diff, task.id)}` : ""],
+    ["protected_branch", opened?.board_refs?.some(({ ref }) => ref === PROTECTED_BRANCH_REF) ? `\n\n${protectedBranchSentence(input.protectedBranch)}` : ""],
     ["kept_work", keptWorkSection(task.id, opened?.board_refs ?? [], pastEvents)],
     ["instruction_rework", instructionReworkSection(undelivered, input.verbs.has("hand_conflict_to_human"))],
     ["declined_children", declinedChildrenSection(db, undelivered)],
@@ -739,6 +742,11 @@ function taskDiffSentence(diff: TaskDiffRecord, readerId: string): string {
   // ADR 0438 決定3: 修理子が決着したと言う文だけが settled の定義を運ぶ
   return withDefinitions(`Your checkout has no ref where the changes start: ${why}.`, ...(diff.none === "repair_not_completed" ? (["settled"] as const) : []));
 }
+
+/** ADR 0560 決定3: 事実だけを述べ、確認や起票の手順は書かない。 */
+const protectedBranchSentence = (branch: string) =>
+  `\`${PROTECTED_BRANCH_REF}\` in your checkout is the protected branch \`${branch}\` as it was when this session's checkout was made. ` +
+  "Your checkout has no remote, so it does not move during the session. Your own branch may have been cut from an older commit.";
 
 /** ADR 0448 決定5: この session で置き換えた path があるときだけ、変更後の版の読み方を1文で伝える。 */
 function reviewInstructionReplacementSection(db: Db, taskId: string, spawnedEventId: number): string {
