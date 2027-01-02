@@ -667,7 +667,7 @@ const boardCallbacks = (given: Partial<BoardCallbacks>): BoardCallbacks => ({
   onPickupStopped: given.onPickupStopped ?? (() => {}),
   onWorkerExited: given.onWorkerExited ?? ((_taskId, _exit, facts) => fireWrites(facts)),
   onSessionCloseStep: given.onSessionCloseStep ?? ((_taskId, _spawnId, step) => step()),
-  checkBoardSandbox: given.checkBoardSandbox ?? (async () => ({ available: true, browser: { available: true } })),
+  checkBoardSandbox: given.checkBoardSandbox ?? (async () => ({ available: true, programs: { available: true }, browser: { available: true } })),
 });
 
 /** worker session の module に `harnesses` を差す。テストが module を作る場所はここだけ(#5446)で、例外は合成の option を検査する

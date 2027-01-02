@@ -28,21 +28,8 @@ const ROLE_CEILINGS: Record<Role, { guidance?: string; assignable_to?: string[];
   routing_repair: { guidance: REPAIR_NOTICES.routing_repair, githubOperation: "none", proxiedMcp: "read" },
 };
 
-/** プログラムを起こす verb を見せる役(ADR 0556 決定6)。記憶と routing の修理には見せない。review と出題の監査は #5848 が開く ——
- *  成果物を書き換えられないことを盤面の sandbox が保証してから。 */
-const PROGRAM_VERBS: Record<Role, boolean> = {
-  work: true,
-  examinee: true,
-  interview_root: true,
-  review: false,
-  probe_audit: false,
-  memory_repair: false,
-  routing_repair: false,
-};
-export const roleOpensPrograms = (role: Role): boolean => PROGRAM_VERBS[role];
-
-/** ブラウザの verb を見せる役(ADR 0556 決定6)。記憶と routing の修理には見せない。 */
-const BROWSER_VERBS: Record<Role, boolean> = {
+/** 盤面の sandbox の verb(プログラムを起こすものと、ブラウザのもの)を見せる役(ADR 0556 決定6)。記憶と routing の修理には見せない。 */
+const BOARD_SANDBOX: Record<Role, boolean> = {
   work: true,
   examinee: true,
   interview_root: true,
@@ -51,7 +38,7 @@ const BROWSER_VERBS: Record<Role, boolean> = {
   memory_repair: false,
   routing_repair: false,
 };
-export const roleOpensBrowser = (role: Role): boolean => BROWSER_VERBS[role];
+export const roleOpensBoardSandbox = (role: Role): boolean => BOARD_SANDBOX[role];
 
 /** web の道具を使える役(ADR 0559 決定2)。不可は記憶と routing の修理子だけ。 */
 const WEB_TOOLS: Record<Role, boolean> = {

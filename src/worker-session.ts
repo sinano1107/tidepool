@@ -22,7 +22,7 @@ import { roleOfTask } from "./role.js";
 import { closeSessionActions, removeSessionDir } from "./session-close.js";
 import type { MissingSkills } from "./skill-injection.js";
 import { type BoardVerbs, boardVerbsOf } from "./task-verbs.js";
-import { type PickupStopped, probeAccepted, resolveTaskAgent, type Task } from "./tasks.js";
+import { carriesReadOnly, type PickupStopped, probeAccepted, resolveTaskAgent, type Task } from "./tasks.js";
 import { liveSession, type TeardownAction } from "./teardown.js";
 import { promptInput, type RecordContainerError, recordSession, type Transcript, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
 import { settleFailure } from "./unattended-failure.js";
@@ -102,7 +102,7 @@ export interface HarnessSession {
 /** 面に出る盤面の sandbox の verb と、伏せたならその記録。 */
 interface BoardSandboxSurface {
   verbs: readonly BoardSandboxVerb[];
-  hidden?: BoardSandboxVerbsHidden;
+  hidden: readonly BoardSandboxVerbsHidden[];
 }
 
 /** 起動前の検査に渡す、どの Harness でも同じ材料。 */
@@ -197,8 +197,8 @@ export interface WorkerSessionOptions {
   workspacesDir: string;
   /** 盤面に GitHub 身元があるか(ADR 0093)—— 無ければ GitHub の verb を伏せる(ADR 0450 決定2)。不在は無い。 */
   githubIdentity?: boolean;
-  /** この許可リストの盤面の sandbox が閉じているか(ADR 0556 決定3)。`containers` と同じく**省略できない** —— 配線を忘れた盤面が、確かめずに開く。 */
-  checkBoardSandbox(allowedDomains: readonly string[]): Promise<BoardSandboxAvailability>;
+  /** この許可リストとこの型の盤面の sandbox が閉じているか(ADR 0556 決定3)。`containers` と同じく**省略できない** —— 配線を忘れた盤面が、確かめずに開く。 */
+  checkBoardSandbox(allowedDomains: readonly string[], taskType: Task["type"]): Promise<BoardSandboxAvailability>;
   /** この盤面の代理 MCP の上流(ADR 0327 決定4)。spawn は名前の有無で面を決め、面に出るサーバには URL と資格情報で
    *  繋いで、上流の `tools/list` を spawn の記録に読む(決定5)。不在はどのサーバも未設定。 */
   proxiedEndpoints?: () => Record<string, ProxiedEndpoint>;
@@ -371,7 +371,7 @@ export class WorkerSessions implements WorkerAdapter {
       probeAccepted: probeAccepted(db, task.id),
       // ADR 0450 決定2: MCP の面と同じ材料で引き、伏せた事実は spawn の記録に残す
       github: githubVerbSurface(db, task, { requested: agent.definition.githubOperations, profile: agent.profile, workspace, identity: this.board.githubIdentity === true }),
-      boardSandboxSurface: this.checkBoardSandbox(boardSandboxVerbsOf(db, task, agent.definition.boardSandbox), workspace),
+      boardSandboxSurface: this.checkBoardSandbox(boardSandboxVerbsOf(db, task, agent.definition.boardSandbox), workspace, task),
       web: webToolsOf(agent.definition.webTools, roleOfTask(db, task), setting.provider, workspace),
       proxied: proxiedMcpSurface(db, task, { requested: agent.definition.mcp, profile: agent.profile, servers: registry.proxiedServers, endpoints, workspace }),
       resolveCurrent: (name) => resolveExecutionWorkspace(loadRegistryOrStop(db, this.board.registry, clock), this.board.workspace, name, workspacesDir),
@@ -384,14 +384,20 @@ export class WorkerSessions implements WorkerAdapter {
     };
   }
 
-  /** ADR 0556 決定3: 開いた verb が在るときだけ、盤面の sandbox が閉じているかと、ブラウザが起きるかを確かめる。閉じていると言えなければ全部を、ブラウザ
-   *  だけが起きなければその verb だけを伏せ、pickup は続ける。 */
-  private async checkBoardSandbox(opened: readonly BoardSandboxVerb[], workspace: WorkspaceConfig): Promise<BoardSandboxSurface> {
-    if (opened.length === 0) return { verbs: [] };
-    const checked = await this.board.checkBoardSandbox(workspace.allowed_domains ?? []);
-    if (!checked.available) return { verbs: [], hidden: { verbs: opened, reason: checked.reason } };
-    if (checked.browser.available) return { verbs: opened };
-    return { verbs: opened.filter(isProgramVerb), hidden: { verbs: opened.filter(isBrowserVerb), reason: checked.browser.reason } };
+  /** ADR 0556 決定3: 開いた verb が在るときだけ、盤面の sandbox を確かめる。閉じていると言えなければ全部を、プログラムかブラウザだけが使えなければ
+   *  その verb だけを伏せ、pickup は続ける。 */
+  private async checkBoardSandbox(opened: readonly BoardSandboxVerb[], workspace: WorkspaceConfig, task: Task): Promise<BoardSandboxSurface> {
+    if (opened.length === 0) return { verbs: [], hidden: [] };
+    const checked = await this.board.checkBoardSandbox(workspace.allowed_domains ?? [], task.type);
+    if (!checked.available) return { verbs: [], hidden: [{ verbs: opened, reason: checked.reason }] };
+    const groups = [
+      { verbs: opened.filter(isProgramVerb), usable: checked.programs },
+      { verbs: opened.filter(isBrowserVerb), usable: checked.browser },
+    ];
+    return {
+      verbs: groups.flatMap(({ verbs, usable }) => (usable.available ? verbs : [])),
+      hidden: groups.flatMap(({ verbs, usable }) => (usable.available ? [] : [{ verbs, reason: usable.reason }])),
+    };
   }
 
   /** 検査の答えを待って、止めるか、起動する。scheduler の catch の外なので、どこで投げてもここが受ける(ADR 0544 決定3)。 */
@@ -406,7 +412,7 @@ export class WorkerSessions implements WorkerAdapter {
     try {
       let answer: CheckAnswer;
       let proxiedTools: Record<string, UpstreamToolList> | null = null;
-      let boardSandboxSurface: BoardSandboxSurface = { verbs: [] };
+      let boardSandboxSurface: BoardSandboxSurface = { verbs: [], hidden: [] };
       try {
         answer = await checked;
         if ("run" in answer && pickup.live()) [proxiedTools, boardSandboxSurface] = await Promise.all([listed, pickup.boardSandboxSurface]);
@@ -534,7 +540,7 @@ export class WorkerSessions implements WorkerAdapter {
           ...(unlock_dropped_keys.length > 0 && { unlock_dropped_keys }),
           ...(github.hidden && { github_operations_hidden: github.hidden }),
           ...(boardSandboxSurface.verbs.length > 0 && { board_sandbox_verbs: boardSandboxSurface.verbs }),
-          ...(boardSandboxSurface.hidden && { board_sandbox_verbs_hidden: boardSandboxSurface.hidden }),
+          ...(boardSandboxSurface.hidden.length > 0 && { board_sandbox_verbs_hidden: boardSandboxSurface.hidden }),
           ...(web.hidden && { web_tools_hidden: web.hidden }),
           ...(write_target_instructions.length > 0 && { write_target_instructions }),
           proxied_tools: proxiedTools,
@@ -577,8 +583,8 @@ export class WorkerSessions implements WorkerAdapter {
     const transcript = transcripts.open(task.id, pickup.sessionId, spawnedEventId, record);
     // issue #2570: 停止の帰責の門はこの session の Episode の投影が決着するまで開かない
     markProjectionPending(db, spawnedEventId);
-    // 盤面の sandbox が checkout を見せるのは、プログラムを起こせる session だけ
-    if (boardSandboxSurface.verbs.some(isProgramVerb)) placeSandboxStubs(place.path);
+    // 書けない checkout には要らない: 盤面の sandbox はそこに stub を作らず、書き込みの拒否も stub に依らない
+    if (boardSandboxSurface.verbs.some(isProgramVerb) && !carriesReadOnly(task.type)) placeSandboxStubs(place.path);
     const form = harness.launchForm({ spawnedEventId, limit: transcript.limit, prompt: promptInput(record) });
     this.run(pickup, { spawnedEventId, transcript, spawnFailed }, form, harness);
   }

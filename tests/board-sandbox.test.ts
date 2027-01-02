@@ -331,20 +331,36 @@ it("検査がブラウザだけを伏せた session では、browser_* は面に
   await start(task);
 });
 
-// #5848 まで、review の盤面の sandbox は成果物の checkout を見せない
-it("review の面には browser_* だけが出て、プログラムを起こさずに使え、盤面の sandbox は checkout を見せない", async () => {
-  await boot();
+async function pickUpReview(): Promise<Task> {
   const task = registerTask(t.db, { type: "review", title: "look at the page", purpose: "p", completion_criteria: "c" }, t.clock.now(), ...HUMAN_WEBUI);
   await t.clock.advance(HOUR);
+  return task;
+}
+
+it("review は program_* と browser_* を使え、盤面の sandbox は checkout を見せるが書かせない", async () => {
+  await boot();
+  const task = await pickUpReview();
   spawned(task);
+  expect(await boardSandboxVerbs(task)).toEqual(BOARD_SANDBOX_VERBS);
+
+  await start(task, "npm run dev");
+
+  const { cwd, temp, range } = made()[0]!.spec;
+  expect(cwd).toBe(realpathSync(checkoutOf(t.db, task.id)));
+  expect(range.allowRead).toContain(cwd);
+  expect(range.allowWrite).toEqual([temp]);
+});
+
+it("検査が program_* を伏せた review では、browser_* だけが面に出て使え、盤面の sandbox は checkout を見せない", async () => {
+  await boot();
+  const task = await pickUpReview();
+  spawned(task, { board_sandbox_verbs: BROWSER_VERBS });
   expect(await boardSandboxVerbs(task)).toEqual(BROWSER_VERBS);
-  expect(made()).toEqual([]);
 
   await ok(task, "browser_open", { url: "http://localhost:3000/" });
 
-  expect(made()).toHaveLength(1);
   expect(JSON.stringify(made()[0]!.spec.range)).not.toContain(checkoutOf(t.db, task.id));
-  expect((await call(task, "program_start", { command: "true" })).isError).toBe(true);
+  expect(text(await call(task, "program_start", { command: "true" }))).toBe("program_start is not available in this session");
 });
 
 it("browser_screenshot は画像を画像として返し、browser_* の1呼び出しごとの行は見えていたページを持ち、画像は記録に残さない", async () => {

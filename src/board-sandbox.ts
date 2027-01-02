@@ -8,7 +8,7 @@ import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import type { ProcessContainer, ProcessContainers } from "./process-container.js";
 import { nextInText, packText, readPosition } from "./response-budget.js";
-import { roleOfTask, roleOpensBrowser, roleOpensPrograms } from "./role.js";
+import { roleOfTask, roleOpensBoardSandbox } from "./role.js";
 import { boardSandboxRange } from "./sandbox.js";
 import { removeSessionDir, taskTempPrefix } from "./session-close.js";
 import type { Task } from "./tasks.js";
@@ -25,9 +25,7 @@ export const isBoardSandboxVerb = (name: unknown): name is BoardSandboxVerb => i
 /** task に開く盤面の sandbox の verb(ADR 0556 決定6): agent 定義の許可と、役が許すこと。面に出るのは、そのうち pickup の検査が使えると答えたもの
  *  (決定3)—— `worker_spawned` が記録し、MCP の登録と床、Harness の設定、stub の用意はどれもその1つの答えに従う。 */
 export function boardSandboxVerbsOf(db: Db, task: Task, permitted: true | undefined): readonly BoardSandboxVerb[] {
-  if (!permitted) return [];
-  const role = roleOfTask(db, task);
-  return [...(roleOpensPrograms(role) ? PROGRAM_VERBS : []), ...(roleOpensBrowser(role) ? BROWSER_VERBS : [])];
+  return permitted && roleOpensBoardSandbox(roleOfTask(db, task)) ? [...PROGRAM_VERBS, ...BROWSER_VERBS] : [];
 }
 
 /** プログラムの出力のうち、終わりから数えて残しておく文字数。 */
@@ -45,7 +43,7 @@ export interface BoardSandboxSession {
 /** 盤面の sandbox の材料になる、その session の worker の床(ADR 0556 決定2)。path は実体の綴り。 */
 export interface WorkerFloor {
   taskType: Task["type"];
-  /** 見せる checkout。プログラムを起こせない役(ADR 0556 決定6)には無い —— ブラウザは checkout を要らない。 */
+  /** 見せる checkout。プログラムの verb が面に出ない session(ADR 0556 決定6)には無い —— ブラウザは checkout を要らない。 */
   checkout?: string;
   readPaths: readonly string[];
   allowedDomains: readonly string[];

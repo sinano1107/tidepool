@@ -4,9 +4,10 @@ import type { BoardSandboxVerb } from "../src/board-sandbox.js";
 import { workerSpawnEnv } from "../src/claude-worker.js";
 import { appendEvent } from "../src/events.js";
 import type { AuthorityProfile } from "../src/registry.js";
+import { registerTask } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { boardReaders, leaks, once, variantSet } from "./board-term-check.js";
-import { BOARD_SANDBOX_VERBS, BROWSER_VERBS, bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeWorkspace, managementMcpClient, mcpClient, queueWork, type Tidepool, WORKER_SPAWNED } from "./harness.js";
+import { BOARD_SANDBOX_VERBS, BROWSER_VERBS, bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, managementMcpClient, mcpClient, queueWork, type Tidepool, WORKER_SPAWNED } from "./harness.js";
 import { finalVerbNames, registeredNames } from "./registered-names.js";
 
 /** 盤面の語の守り(ADR 0438 決定6)のうち tool の説明: buildMcpServer は private で読み手ごとに登録を変えるので、tools/list でしか描けない。
@@ -67,7 +68,7 @@ const renderAll = once(async () => {
   const github = queueWork(t, "read issues");
   await t.clock.advance(HOUR);
   // 盤面の sandbox の verb は、pickup の検査に合格した spawn の記録がある session の面に出る
-  const spawned = (board_sandbox_verbs: readonly BoardSandboxVerb[]) => appendEvent(t.db, { taskId: github.id, actorId: t.worker.id, origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, board_sandbox_verbs } });
+  const spawned = (board_sandbox_verbs: readonly BoardSandboxVerb[], taskId = github.id) => appendEvent(t.db, { taskId, actorId: t.worker.id, origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, board_sandbox_verbs } });
   spawned(BOARD_SANDBOX_VERBS);
   current = { ...local, repo: "https://github.com/acme/widget.git" };
   for (const [name, task] of [["github", github] as const, ...boardReaders(t.db, t.clock.now())]) await render(worker, name, await mcpClient(t.mcpBaseUrl, task.id));
@@ -75,6 +76,10 @@ const renderAll = once(async () => {
   spawned(BROWSER_VERBS);
   await render(worker, "browser only", await mcpClient(t.mcpBaseUrl, github.id));
   spawned(BOARD_SANDBOX_VERBS);
+  // review では、program_start が書けない checkout と書ける所を言う
+  const review = registerTask(t.db, { type: "review", title: "look at the page", purpose: "p", completion_criteria: "c", assignee: "fake-worker" }, t.clock.now(), ...HUMAN_WEBUI);
+  spawned(BOARD_SANDBOX_VERBS, review.id);
+  await render(worker, "review with programs", await mcpClient(t.mcpBaseUrl, review.id));
   await render(management, "management", await managementMcpClient(t.baseUrl));
   await renderVerbResponses(github.id);
 });
@@ -111,10 +116,11 @@ it("テスト3: 描画した tool の和は、worker MCP と management MCP に�
   expect(registeredNames("management-mcp.ts").filter((name) => !management.has(name))).toEqual([]);
 });
 
-it("テスト3: browser_act の文は、program_start のある面と無い面の両方を描く", async () => {
+it("テスト3: browser_act の文は program_start のある面と無い面を、program_start の文は checkout に書ける面と書けない面を、両方描く", async () => {
   await renderAll();
-  const acts = workerDescriptions.filter(({ name }) => name === "browser_act");
-  expect(acts.map(({ reader, description }) => [reader, description.includes("The board sandbox does not see your checkout")])).toEqual([["github", false], ["browser only", true]]);
+  const saying = (verb: string, text: string) => workerDescriptions.filter(({ name }) => name === verb).map(({ reader, description }) => [reader, description.includes(text)]);
+  expect(saying("browser_act", "The board sandbox does not see your checkout")).toEqual([["github", false], ["browser only", true], ["review with programs", false]]);
+  expect(saying("program_start", "Your checkout is read-only to them")).toEqual([["github", false], ["review with programs", true]]);
 });
 
 it("テスト3: 定数から組む verb の応答と拒否の文は、それを返す verb を呼んで1回以上描く", async () => {

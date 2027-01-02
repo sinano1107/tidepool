@@ -5765,7 +5765,7 @@ export function boardRefWriter(db: Db, workspace: WorkspaceConfig, cause: RefWri
   return (ref, newValue, write) => writeBoardRefs(db, workspace, [[ref, newValue]], write, cause);
 }
 
-/** ADR 0556 決定2: 盤面の sandbox を使える session の checkout に、sandbox が stub を置く path の空のファイルか dir を、worker が起きる前に置く。worker の
+/** ADR 0556 決定2: 盤面の sandbox のプログラムが書ける checkout に、sandbox が stub を置く path の空のファイルか dir を、worker が起きる前に置く。worker の
  *  コマンドの sandbox と盤面の sandbox が重なると、stub を作った側が先に終わって消した時に、残った側の書き込みの拒否が外れる(#5842 の実測)。元から
  *  在るファイルはどちらも消さない。git には見えず(`openTaskCheckout` の exclude)、解放は残骸として扱う(`taskCheckoutRemnants`)。 */
 export function placeSandboxStubs(checkout: string): void {

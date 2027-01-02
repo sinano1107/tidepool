@@ -113,8 +113,8 @@ export type WorkerFactory = (deps: {
   boardCall: BoardCall;
   /** 盤面に GitHub 身元があるか —— MCP と同じ、GitHub の client の有無(ADR 0093 / ADR 0450 決定2)。 */
   githubIdentity: boolean;
-  /** この許可リストの盤面の sandbox を実際に作って、閉じているかを確かめる(ADR 0556 決定3)。投げない。 */
-  checkBoardSandbox: (allowedDomains: readonly string[]) => Promise<BoardSandboxAvailability>;
+  /** この許可リストとこの型の盤面の sandbox を実際に作って、閉じているかを確かめる(ADR 0556 決定3)。投げない。 */
+  checkBoardSandbox: (allowedDomains: readonly string[], taskType: TaskType) => Promise<BoardSandboxAvailability>;
   /** ADR 0261 決定1: Codex adapter が `turn.failed` の exit の直後に使用量を読み直す口 —— pickup の観測と同じ probe。
    *  任意の口にしない: 渡し忘れは型で落ちる(合成側に probe が無い盤面だけが undefined を渡す)。 */
   openaiUsage: CodexAppServerProbe | undefined;
@@ -579,8 +579,8 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   options.transcripts.onFailed = transcriptFailureHandler(sessionTeardown, containers);
   // ADR 0556 決定3: 盤面の面へ届かないことは、bind した実 port で確かめる。port は listen の後に決まる
   let boardSurfaces: BoardSandboxCheckInput["surfaces"];
-  const boardSandboxAvailability = (allowedDomains: readonly string[]) =>
-    checkBoardSandbox({ make: options.boardSandbox, containers, clock: options.clock, watchReclaim: boardCalls.watchReclaim, credentialFiles: options.credentialFiles, surfaces: boardSurfaces, allowedDomains });
+  const boardSandboxAvailability = (allowedDomains: readonly string[], taskType: TaskType) =>
+    checkBoardSandbox({ make: options.boardSandbox, containers, clock: options.clock, watchReclaim: boardCalls.watchReclaim, credentialFiles: options.credentialFiles, surfaces: boardSurfaces, allowedDomains, taskType });
   const worker = options.worker({
     db,
     clock: options.clock,
@@ -1081,7 +1081,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     }
   }
   // ADR 0556 決定3: 使えない host では、起動の時に理由が log に出る。伏せるのは pickup ごとの検査なので、起動は待たずに進める
-  const startupCheck = boardSandboxAvailability([]).then((checked) => {
+  const startupCheck = boardSandboxAvailability([], "work").then((checked) => {
     if (!checked.available) console.error(`[board-sandbox] the startup check failed, and while it fails no session gets the board sandbox's verbs: ${checked.reason}`);
     else if (!checked.browser.available) console.error(`[board-sandbox] the startup check failed for the browser, and while it fails no session gets the browser verbs: ${checked.browser.reason}`);
   });

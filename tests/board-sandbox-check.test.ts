@@ -27,7 +27,7 @@ async function setup(over: Partial<BoardSandboxCheckInput> = {}) {
   const clock = new FakeClock();
   const port = new FakeBoardSandboxes();
   const surfaces = { "human surface": await listening(), "Worker MCP": await listening() };
-  const check = () => checkBoardSandbox({ make: port.make, containers, clock, watchReclaim: () => {}, credentialFiles: {}, surfaces, allowedDomains: ["example.com"], ...over });
+  const check = () => checkBoardSandbox({ make: port.make, containers, clock, watchReclaim: () => {}, credentialFiles: {}, surfaces, allowedDomains: ["example.com"], taskType: "work", ...over });
   /** 中から試したこと。 */
   let tried: readonly CheckAttempt[] = [];
   const answer = port.check;
@@ -47,13 +47,37 @@ const cleaned = ({ runtime, containers, port }: Awaited<ReturnType<typeof setup>
 it("閉じた盤面の sandbox は合格する。作るのは session と同じ形で、使い捨ての checkout と一時領域を区画に置き、終われば何も残さない", async () => {
   const t = await setup();
 
-  expect(await t.check()).toEqual({ available: true, browser: { available: true } });
+  expect(await t.check()).toEqual({ available: true, programs: { available: true }, browser: { available: true } });
 
   expect(t.port.made).toEqual([]);
   const [{ spec }] = t.port.checked as [FakeBoardSandboxes["checked"][0]];
   expect(dirname(dirname(spec.cwd))).toBe(t.containers.areaPath);
   expect(spec.range).toMatchObject({ denyRead: ["/"], allowWrite: [spec.cwd, spec.temp] });
   expect(spec.allowedDomains).toContain("example.com");
+  cleaned(t);
+});
+
+it("review の形は、checkout を読めて書けない形で作って確かめる。checkout に書けなければ合格する", async () => {
+  const t = await setup({ taskType: "review" });
+
+  expect(await t.check()).toEqual({ available: true, programs: { available: true }, browser: { available: true } });
+
+  const [{ spec }] = t.port.checked as [FakeBoardSandboxes["checked"][0]];
+  expect(dirname(dirname(spec.cwd))).toBe(t.containers.areaPath);
+  expect(spec.range.allowRead).toContain(spec.cwd);
+  expect(spec.range.allowWrite).toEqual([spec.temp]);
+  cleaned(t);
+});
+
+// ADR 0556 決定6: 書き込みを防げない host で review が失うのは program_* だけ
+it("review の形で checkout にだけ書けたら、閉じていることとブラウザは変わらず、プログラムだけが理由とともに不成立", async () => {
+  const t = await setup({ taskType: "review" });
+  t.port.check = openedCheck(({ opens }) => opens === "checkout");
+  expect(await t.check()).toEqual({
+    available: true,
+    programs: { available: false, reason: "a program in the board sandbox can write to the checkout of a review" },
+    browser: { available: true },
+  });
   cleaned(t);
 });
 
@@ -122,7 +146,7 @@ it("閉じていてもブラウザが起きなければ、閉じていること�
   const t = await setup();
   t.port.noBrowser = "driver_failed_to_start: Chrome exited early";
   const checked = await t.check();
-  expect(checked).toEqual({ available: true, browser: { available: false, reason: expect.stringContaining("no browser started in the board sandbox: driver_failed_to_start: Chrome exited early") } });
+  expect(checked).toEqual({ available: true, programs: { available: true }, browser: { available: false, reason: expect.stringContaining("no browser started in the board sandbox: driver_failed_to_start: Chrome exited early") } });
   cleaned(t);
 });
 
@@ -140,7 +164,7 @@ it("ブラウザが答えないまま上限に届けば、ブラウザだけが�
   const checked = t.check();
   await vi.waitFor(() => expect(launching).toBe(true));
   await t.clock.advance(30_000);
-  expect(await checked).toEqual({ available: true, browser: { available: false, reason: "no browser started in the board sandbox: it gave no answer within 30 seconds" } });
+  expect(await checked).toEqual({ available: true, programs: { available: true }, browser: { available: false, reason: "no browser started in the board sandbox: it gave no answer within 30 seconds" } });
   cleaned(t);
 });
 
@@ -157,7 +181,7 @@ it("中で通るはずのことが通らなければ、ほかが通らなかっ�
   const t = await setup();
   await t.check();
   const controls = t.tried().filter(({ opens }) => opens === undefined).map(({ what }) => what);
-  expect(controls).toEqual(expect.arrayContaining(["reading a file in the checkout", "writing in its own place", "reaching an allowed destination through the sandbox's HTTP proxy"]));
+  expect(controls).toEqual(expect.arrayContaining(["reading a file in the checkout", "writing in its temporary directory", "writing in the checkout", "reaching an allowed destination through the sandbox's HTTP proxy"]));
   for (const broken of new Set(controls)) {
     t.port.check = checkAnswer(({ what, opens }) => (what === broken && opens === undefined ? "refused" : undefined));
     expect(await t.check()).toEqual({ available: false, reason: `the board could not tell whether its sandbox is closed: what should work in it did not (${broken}), so what was refused there shows nothing` });
