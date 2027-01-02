@@ -51,7 +51,8 @@ const TOOL_ARGS: Record<string, (input: Record<string, unknown>) => unknown> = {
     Array.isArray(item.changes) ? item.changes.map((c) => (c as { path?: unknown }).path).filter((p) => typeof p === "string").join("\n") : null,
 };
 
-function readArgs(tool: string, input: unknown): string | null {
+/** 行動行の引数の読み。Codex の版上げの適合試験も、`web_search` の行をこれで読む。 */
+export function readArgs(tool: string, input: unknown): string | null {
   const value = typeof input === "object" && input !== null ? TOOL_ARGS[tool]?.(input as Record<string, unknown>) : null;
   return typeof value === "string" ? value : null;
 }

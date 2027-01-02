@@ -121,13 +121,13 @@ it("preflight はどの workspace も cwd にしないので、容器が空に�
   expect((await capability).available).toBe(false);
 });
 
-it("preflight の prompt-input と features list は、skills/list が返したすべての path を閉じた skills.config で走る(ADR 0259 決定2)", async () => {
+it("preflight の prompt-input と features list は、skills/list が返したすべての path を閉じた skills.config で、web の検索を閉じて走る(ADR 0259 決定2、ADR 0559 決定4)", async () => {
   const { spawn, capability, index } = await driveCodexPreflight("sandboxProbe", { skillsList: (cwd) => codexSkillsListAt([cwd]) });
   const closed = `skills.config=[${listedSkillPaths(codexSkillsListAt(["/ws"]), ["/ws"]).map((path) => `{path=${JSON.stringify(path)},enabled=false}`).join(",")}]`;
 
   const byArgs = (...head: string[]) => spawn.calls.filter((call) => head.every((arg, i) => call.args[i] === arg));
   expect(byArgs("app-server").map((call) => call.args)).toEqual([["app-server"]]);
-  for (const call of [...byArgs("debug", "prompt-input"), ...byArgs("features", "list")]) expect(call.args).toContain(closed);
+  for (const call of [...byArgs("debug", "prompt-input"), ...byArgs("features", "list")]) expect(call.args).toEqual(expect.arrayContaining([closed, 'web_search="disabled"']));
   expect(byArgs("debug", "prompt-input")).toHaveLength(1);
   expect(byArgs("features", "list")).toHaveLength(1);
   spawn.emitExitAt(index, 1, null);
