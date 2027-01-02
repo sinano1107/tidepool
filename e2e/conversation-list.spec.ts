@@ -146,7 +146,6 @@ test("会話の一覧に根の完了の結論の文があれば、元の結論�
   const completion = latestEventOfTask(t.db, root.id, "completion_reported")!;
   t.db.prepare("INSERT INTO conversation_texts VALUES (?, ?, ?)").run(completion.id, "conclusion", "測量した");
   await page.goto(t.baseUrl);
-  await page.getByRole("button", { name: /^Conversations/ }).click();
   await expect(row(page, root.title)).toContainText("測量した");
   await expect(row(page, root.title)).not.toContainText("done as specified");
 });
