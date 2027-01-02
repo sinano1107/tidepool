@@ -1,5 +1,7 @@
 # task の checkout は pickup の時点の保護ブランチを名前で持つ —— worker が、もう着地したかを自分で確かめられる
 
+**Status 追記: 決定5 の「保護ブランチの変更が task の差分に混ざる」は無くなる —— 差分の始点が、merge した保護ブランチを含む。merge が合法であることは変わらない([ADR 0561](0561-a-task-diff-starts-from-the-mechanical-merge-of-every-board-vouched-value-the-tip-contains-not-from-the-nearest-one.md) 決定1・2、2027-01-02、issue #5897)。**
+
 2027-01-02 の grilling(issue #5880)で決定。task の checkout が持つのは自分のブランチの閉包だけで([ADR 0411](0411-task-checkouts-and-workbenches-do-not-borrow-the-named-places-objects-they-are-copies-holding-their-whole-closure-and-blame-follows-the-stage.md) 決定1)、ブランチが分かれた後に保護ブランチへ着地した変更は見えない。一方、issue は今の状態で読める。worker は、見つけた欠陥がもう直っているか、別の task の変更が着地したかを git で確かめようとして失敗していた。実測は #5880 のコメントに置く。
 
 ## 決定
