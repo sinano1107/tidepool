@@ -36,6 +36,7 @@ var TidepoolRules = (() => {
     reviewDesignationCarriesMeaning: () => reviewDesignationCarriesMeaning,
     reviewFlagCarriesMeaning: () => reviewFlagCarriesMeaning,
     spoken: () => spoken,
+    unreadLineAt: () => unreadLineAt,
     whyAssigneeCannotTake: () => whyAssigneeCannotTake,
     whyBlank: () => whyBlank,
     whyExecutionRequestIsInert: () => whyExecutionRequestIsInert,
@@ -113,6 +114,17 @@ var TidepoolRules = (() => {
   }
   var messageEntries = (message) => message.kind === "findings" ? message.groups.flatMap(({ findings }) => findings) : [message];
   var messageIds = (message) => messageEntries(message).map(({ id }) => id);
+  function unreadLineAt(blocks, unread) {
+    for (const { messages } of blocks) {
+      let at = messages.findIndex((message) => messageIds(message).some((id) => unread.has(id)));
+      if (at < 0) continue;
+      const first = messageIds(messages[at]).find((id) => unread.has(id));
+      if (first !== messageIds(messages[at])[0]) return first;
+      while (messages[at - 1]?.kind === "fact") at--;
+      return messageIds(messages[at])[0];
+    }
+    return void 0;
+  }
   function displayedToReport(messages, seen) {
     const furthest = messages.reduce((last, ids, at) => ids.some((id) => seen.has(id)) ? at : last, -1);
     return messages.flatMap((ids, at) => ids.filter((id) => seen.has(id) && (at < furthest || ids.every((other) => other > id || seen.has(other)))));
@@ -1464,7 +1476,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
       conversation: conversation2,
       blocks,
       amended: TidepoolRules.amendments(conversation2.entries),
-      line: prev ? prev.line : blocks.flatMap((block) => block.messages.flatMap(TidepoolRules.messageIds)).find((id) => unread.includes(id)),
+      line: prev ? prev.line : TidepoolRules.unreadLineAt(blocks, new Set(unread)),
       unread: /* @__PURE__ */ new Set([...prev?.unread ?? [], ...unread])
     }));
     setError(null);
