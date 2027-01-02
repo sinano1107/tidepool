@@ -140,6 +140,33 @@ function useHeldFocus() {
   return ref;
 }
 
+/** 会話の画面に見えている行(`data-row`)を、上から。閉じた畳みの中の行は入らない。畳みの見出しは、開いていて中の行が1つも見えていない間だけ入る —— 開いた畳みの中身が届いた時に、
+ *  その下の行を目印にすると、見出しが画面の上へ逃げる。 */
+function tpRowsInView(view: HTMLElement) {
+  const { top, bottom } = view.getBoundingClientRect();
+  const rows = [...view.querySelectorAll<HTMLElement>('[data-row]')]
+    .filter((el) => !el.closest('details:not([open])'))
+    .map((el) => ({ el, row: el.dataset.row!, rect: el.getBoundingClientRect() }))
+    .filter(({ rect }) => rect.bottom > top + 1 && rect.top < bottom);
+  return rows
+    .filter(({ el }) => el.tagName !== 'SUMMARY' || !rows.some((other) => other.el !== el && el.parentElement!.contains(other.el)))
+    .map(({ row, rect }) => ({ row, offset: rect.top - top, height: rect.height }));
+}
+/** `render` が描き直しても、一番上に見えていた行を同じ高さに保つ。行が無くなれば、その次に見えていた行を使う。頭が上に隠れた行の高さが変わったら、頭を画面の上端に合わせる ——
+ *  高さを保つと、読んでいる途中の発言の終わりが画面に入って、読まないまま既読になる(ADR 0552 決定2)。描画と位置合わせは同じ task で終わるので、既読を数える `look` が間に入らない。 */
+function tpKeepPlace(view: HTMLElement | null, render: () => void) {
+  if (!view) return; // 閉じた後に届いた
+  const before = tpRowsInView(view);
+  ReactDOM.flushSync(render);
+  for (const { row, offset, height } of before) {
+    const rect = view.querySelector(`[data-row="${row}"]`)?.getBoundingClientRect();
+    if (!rect) continue;
+    const wanted = offset < 0 && Math.abs(rect.height - height) >= 1 ? 0 : offset;
+    view.scrollTop += rect.top - view.getBoundingClientRect().top - wanted;
+    return;
+  }
+}
+
 /** 異議を打つかを決めるのに要るもの(ADR 0552 決定6)—— 最初から出し、押して開く1枚では「元の記録」に元の文で出す。`amended` は後の記録が改めた決定で、決めたことの文にだけ取消線を引く。
  *  `findingAbove` は、答えた指摘の文を呼び手が上に出している印。 */
 function TpEntryRecord({ entry, amended, findingAbove }: { entry: TpConversationEntry; amended?: boolean; findingAbove?: boolean }) {
@@ -307,7 +334,13 @@ function TpOperation({ tool, args, failed }: { tool: string; args: string | null
 
 /** session の畳み(ADR 0552 決定7): 決定が基づかない判明の後に、メモと操作を起きた順に。メモと操作は開いている間だけ読み、開くたびと、会話の読み直しで session が変わったたびに読み直す。
  *  裏で session が終われば会話の読みは古くなるので、見出しと断りも、読んだものがあればそこから取る —— 閉じている間に会話が読み直されていれば、そちらが新しい。 */
-function TpSessionFold({ rootId, fold, texts, factRow }: { rootId: string; fold: NonNullable<TpConversationBlock['fold']>; texts: TpTexts; factRow: (fact: TpEntryOf<'fact'>) => React.ReactNode }) {
+function TpSessionFold({ rootId, fold, texts, factRow, keepPlace }: {
+  rootId: string;
+  fold: NonNullable<TpConversationBlock['fold']>;
+  texts: TpTexts;
+  factRow: (fact: TpEntryOf<'fact'>) => React.ReactNode;
+  keepPlace: (render: () => void) => void;
+}) {
   const { Button } = window.TidepoolDesignSystem_8a0ead;
   const { facts } = fold;
   const id = fold.session?.id;
@@ -319,10 +352,9 @@ function TpSessionFold({ rootId, fold, texts, factRow }: { rootId: string; fold:
   React.useEffect(() => {
     if (!opened || id === undefined) return;
     let live = true;
-    setError(null);
     api('GET /api/conversations/:id/sessions/:session', { params: { id: rootId, session: String(id) } })
-      .then((session) => { if (live) setRead({ ...session, version }); })
-      .catch((err) => { if (live) setError(String(err.message || err)); });
+      .then((session) => { if (live) keepPlace(() => { setRead({ ...session, version }); setError(null); }); })
+      .catch((err) => { if (live) keepPlace(() => setError(String(err.message || err))); });
     return () => { live = false; };
   }, [opened, version, attempt]);
   const session = read && (opened || read.version === version) ? read : fold.session;
@@ -335,15 +367,15 @@ function TpSessionFold({ rootId, fold, texts, factRow }: { rootId: string; fold:
   ].filter(Boolean).join(' · ');
   const gap = operations && ('missing' in operations ? OPERATIONS_MISSING_COPY[operations.missing] : operations.cut && '操作の記録は上限で切れています');
   return (
-    <details data-testid="session-fold" onToggle={(e) => setOpened(e.currentTarget.open)} style={{ margin: '0 0 8px', fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>
-      <summary style={{ cursor: 'pointer', padding: '6px 4px' }}>{label}</summary>
+    <details data-testid="session-fold" onToggle={(e) => { setOpened(e.currentTarget.open); setError(null); }} style={{ margin: '0 0 8px', fontSize: 'var(--text-sm)', color: 'var(--text-secondary)' }}>
+      <summary data-row={id && `fold-${id}`} style={{ cursor: 'pointer', padding: '6px 4px' }}>{label}</summary>
       {facts.map(factRow)}
       <div style={{ padding: '0 4px' }}>
         {gap && <div style={{ fontSize: 'var(--text-xs)', marginBottom: 4 }}>{gap}</div>}
-        {error !== null ? <><TpRefusal text={error} /><Button variant="secondary" size="sm" onClick={() => setAttempt(attempt + 1)}>再読み込み</Button></> : fold.session && !read && <div style={{ fontSize: 'var(--text-xs)' }}>読み込み中</div>}
+        {error !== null ? <><TpRefusal text={error} /><Button variant="secondary" size="sm" onClick={() => { setError(null); setAttempt(attempt + 1); }}>再読み込み</Button></> : fold.session && !read && <div style={{ fontSize: 'var(--text-xs)' }}>読み込み中</div>}
         {read?.steps.map((step) => (step.kind === 'note'
-          ? <TpNote key={`note-${step.id}`} label={`メモ ${step.number}`} note={step} texts={texts} />
-          : <TpOperation key={`operation-${step.index}`} tool={step.tool} args={step.args} failed={step.failed} />))}
+          ? <div key={`note-${step.id}`} data-row={step.id}><TpNote label={`メモ ${step.number}`} note={step} texts={texts} /></div>
+          : <div key={`operation-${step.index}`} data-row={`operation-${id}-${step.index}`}><TpOperation tool={step.tool} args={step.args} failed={step.failed} /></div>))}
       </div>
     </details>
   );
@@ -457,32 +489,71 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
   const held = useHeldFocus();
   // `line` は線を前に引く記録で、開いた時のまま変えない。`unread` は表示済みを報告する記録で、読み直して初めて届いた未読を足す
   const [shown, setShown] = React.useState<{ conversation: TpConversation; blocks: TpConversationBlock[]; amended: ReadonlyMap<number, number[]>; line: number | undefined; unread: ReadonlySet<number> } | null>(null);
-  const [error, setError] = React.useState<string | null>(null);
+  // 失敗した読みより後に送った読みが出るまで残す —— 前の読みの成功は、異議の後の状態が出た印にならない
+  const [error, setError] = React.useState<{ read: number; text: string } | null>(null);
   const [pressed, setPressed] = React.useState<number | null>(null);
   const [handingOver, setHandingOver] = React.useState(false);
   // 別の画面か期限が渡している間に押した —— 盤面は判事の答えを待つまで、渡す前のまま出す
   const [handedElsewhere, setHandedElsewhere] = React.useState(false);
   const [handOverRefusal, setHandOverRefusal] = React.useState<string | null>(null);
 
-  const load = () => api('GET /api/conversations/:id', { params: { id: rootId } })
-    .then((conversation) => {
-      const blocks = TidepoolRules.conversationBlocks(conversation);
-      const unread = conversation.entries.filter((entry) => entry.unread).map(({ id }) => id);
-      setShown((prev) => ({
-        conversation, blocks, amended: TidepoolRules.amendments(conversation.entries),
-        line: prev ? prev.line : TidepoolRules.unreadLineAt(blocks, new Set(unread)),
-        unread: new Set([...(prev?.unread ?? []), ...unread]),
-      }));
-      setError(null);
-      return conversation;
-    })
-    .catch((err) => setError(String(err.message || err)));
+  const scroller = React.useRef<HTMLDivElement>(null);
+  // 送った読みの数と、画面に出た読みの番号 —— 先に送った読みの応答が後から届いても、新しい表示を戻さない
+  const reads = React.useRef({ sent: 0, shown: 0 });
+  // 定期の読みを止めるもの。`moved` は動きのたびに増え、読みを待つ間に増えていれば、その応答は出さない
+  const pauses = React.useRef({ panel: false, touching: false, scrolledAt: -Infinity, moved: 0 });
+
+  const load = (scheduled = false) => {
+    const read = ++reads.current.sent;
+    const { moved } = pauses.current;
+    return api('GET /api/conversations/:id', { params: { id: rootId } })
+      .then((conversation) => {
+        if (read < reads.current.shown || (scheduled && pauses.current.moved !== moved)) return conversation;
+        reads.current.shown = read;
+        const blocks = TidepoolRules.conversationBlocks(conversation);
+        const unread = conversation.entries.filter((entry) => entry.unread).map(({ id }) => id);
+        tpKeepPlace(scroller.current, () => {
+          setShown((prev) => ({
+            conversation, blocks, amended: TidepoolRules.amendments(conversation.entries),
+            line: prev ? prev.line : TidepoolRules.unreadLineAt(blocks, new Set(unread)),
+            unread: new Set([...(prev?.unread ?? []), ...unread]),
+          }));
+          setError((failed) => (failed && failed.read > read ? failed : null));
+        });
+        return conversation;
+      })
+      .catch((err) => { if (!scheduled) setError({ read, text: String(err.message || err) }); });
+  };
+  /** 人間の操作を待たない読み。止めている間は送らず、失敗も出さない —— 次の回が読む。 */
+  const reread = () => {
+    const { panel, touching, scrolledAt } = pauses.current;
+    if (document.visibilityState === 'visible' && !panel && !touching && performance.now() - scrolledAt > 150) load(true);
+  };
   React.useEffect(() => {
     // ADR 0552 決定4: 作れなかった文は、開いた時に1回だけ頼む。できるまでも、できなくても、元の記録で読める
-    load().then((opened) => { if (opened?.missing_texts) api('POST /api/conversations/:id/texts', { params: { id: rootId } }).then(load, () => {}); });
+    load().then((opened) => { if (opened?.missing_texts) api('POST /api/conversations/:id/texts', { params: { id: rootId } }).then(reread, () => {}); });
   }, []);
+  // アプリ本体の更新には乗せない: あちらは triage の間は止まる
+  React.useEffect(() => {
+    const view = scroller.current!;
+    const visibility = () => { if (document.visibilityState === 'visible') reread(); else pauses.current.moved++; };
+    // pointer でなく touch で数える: 指がスクロールを始めると pointercancel が来て、触れたまま止めた指が見えなくなる
+    const touch = (e: TouchEvent) => { pauses.current.touching = e.touches.length > 0; pauses.current.moved++; };
+    const scroll = () => { pauses.current.scrolledAt = performance.now(); pauses.current.moved++; };
+    const touches = ['touchstart', 'touchend', 'touchcancel'] as const;
+    const iv = setInterval(reread, 15000);
+    document.addEventListener('visibilitychange', visibility);
+    view.addEventListener('scroll', scroll, { passive: true });
+    for (const type of touches) window.addEventListener(type, touch, { passive: true });
+    return () => {
+      clearInterval(iv);
+      document.removeEventListener('visibilitychange', visibility);
+      view.removeEventListener('scroll', scroll);
+      for (const type of touches) window.removeEventListener(type, touch);
+    };
+  }, []);
+  React.useLayoutEffect(() => { pauses.current.panel = pressed !== null; pauses.current.moved++; }, [pressed]);
 
-  const scroller = React.useRef<HTMLDivElement>(null);
   const seen = React.useRef(new Set<number>());
   const reported = React.useRef(new Set<number>());
   // 線まで送ってから見始める —— 先に見れば、会話の頭が出たことになる
@@ -509,7 +580,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
       for (const id of ids) reported.current.add(id);
       reportDisplayed(ids);
     };
-    look();
+    // ここで直に数えない: 読み直しの描画では、位置を戻すより先に走る。ResizeObserver が、見始めた後の最初の描画で必ず呼ぶ
     view.addEventListener('scroll', look, { passive: true });
     document.addEventListener('visibilitychange', look);
     const resized = new ResizeObserver(look);
@@ -543,7 +614,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
   /** 別の記録へ飛ぶリンク。行の押下面の外に置く(#1090)。 */
   const recordLink = (id: number, text: string, key: React.Key = id, style: React.CSSProperties = { padding: '4px 12px', margin: '-6px 0 8px' }) => (
     <button key={key} type="button" style={{ ...tpLinkButton, display: 'block', fontSize: 'var(--text-sm)', ...style }} onClick={() => {
-      const record = scroller.current?.querySelector(`[data-record="${id}"]`);
+      const record = scroller.current?.querySelector(`[data-row="${id}"]`);
       // 決定が基づかない判明は畳みの中にある
       const fold = record?.closest('details');
       if (fold) fold.open = true;
@@ -554,7 +625,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
   const entryRow = (entry: TpConversationEntry, kindLabel: boolean, style: React.CSSProperties) => {
     const said = TidepoolRules.spoken(entry, shown!.conversation.texts);
     return <React.Fragment key={entry.id}>
-      <div data-record={entry.id} data-entry-id={shown!.unread.has(entry.id) ? entry.id : undefined}>
+      <div data-row={entry.id} data-entry-id={shown!.unread.has(entry.id) ? entry.id : undefined}>
         {/* 答えた指摘の文を薄く出し、押すと元の指摘へ飛ぶ(ADR 0557 決定5) */}
         {said.kind === 'finding_answer' && recordLink(said.answered_finding.id, `${said.answered_finding.finding} ↑`, undefined, { ...tpProse, width: '100%', padding: '7px 0 2px', color: 'var(--text-secondary)' })}
         <TpEntryRow entry={said} findingAbove={said.kind === 'finding_answer'} amended={shown!.amended.has(entry.id)} kindLabel={kindLabel} onPress={() => setPressed(entry.id)} onOpenMemoryEntry={onOpenMemoryEntry} style={style} />
@@ -567,7 +638,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
   };
   const card = (entry: TpConversationEntry) =>
     entryRow(entry, true, entry.kind === 'fact' ? { padding: '2px 12px', marginBottom: 8 } : { ...tpMessageCard, ...(entry.kind !== 'completion' && { background: 'var(--surface-card)' }) });
-  const boardRow = (text: string) => <div style={{ ...tpProse, textAlign: 'center', fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', margin: '16px 0' }}>{text}</div>;
+  const boardRow = (text: string, id?: number) => <div data-row={id} style={{ ...tpProse, textAlign: 'center', fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', margin: '16px 0' }}>{text}</div>;
 
   const messageRow = (message: TpConversationMessage) => {
     switch (message.kind) {
@@ -593,7 +664,7 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
       }
       case 'answer':
         return (
-          <div style={{ display: 'flex', justifyContent: 'flex-end', margin: '4px 0 12px' }}>
+          <div data-row={message.id} style={{ display: 'flex', justifyContent: 'flex-end', margin: '4px 0 12px' }}>
             <div style={{ ...tpProse, maxWidth: '82%', background: 'var(--tide-4)', color: '#fff', borderRadius: 'var(--radius-md)', padding: '9px 13px' }}>
               <div style={{ fontSize: 'var(--text-xs)' }}>{ENTRY_KIND_COPY.answer}</div>
               {message.answers.join('\n')}
@@ -602,29 +673,29 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
           </div>
         );
       case 'landing':
-        return boardRow([LANDING_RESULT_COPY[message.result], message.pr_number !== undefined && `PR #${message.pr_number}`, tpEntryTime(message.created_at)].filter(Boolean).join(' · '));
+        return boardRow([LANDING_RESULT_COPY[message.result], message.pr_number !== undefined && `PR #${message.pr_number}`, tpEntryTime(message.created_at)].filter(Boolean).join(' · '), message.id);
       case 'cancelled':
-        return boardRow([ENTRY_KIND_COPY.cancelled, taskTitle(message.task_id), message.reason, tpEntryTime(message.created_at)].filter(Boolean).join(' · '));
+        return boardRow([ENTRY_KIND_COPY.cancelled, taskTitle(message.task_id), message.reason, tpEntryTime(message.created_at)].filter(Boolean).join(' · '), message.id);
       case 'session_ended':
-        return boardRow([`session が${ENTRY_KIND_COPY.session_ended}`, SESSION_CUT_COPY[message.by], message.reason, tpEntryTime(message.created_at)].filter(Boolean).join(' · '));
+        return boardRow([`session が${ENTRY_KIND_COPY.session_ended}`, SESSION_CUT_COPY[message.by], message.reason, tpEntryTime(message.created_at)].filter(Boolean).join(' · '), message.id);
       default:
         return card(message);
     }
   };
 
-  const blockRow = ({ first, session, fold, messages }: TpConversationBlock) => {
+  const blockRow = ({ key, first, session, fold, messages }: TpConversationBlock) => {
     const spoken = !first.kind || ENTRY_HAS_AUTHOR[first.kind];
     const human = TidepoolRules.writtenByHuman(first.actor_id);
     const lineBefore = (message: TpConversationMessage) => shown?.line !== undefined && TidepoolRules.messageIds(message)[0] === shown.line;
     return (
-      <div key={first.id}>
+      <div key={key}>
         {messages[0] && lineBefore(messages[0]) && <TpUnreadLine />}
         {spoken && (
           <TpEntryAuthor entry={first} icon={icons[first.actor_id]} taskTitle={taskTitle(first.task_id)} session={session} style={{ margin: '20px 0 6px' }} />
         )}
         {/* 人間が書いたものは人間の側に寄せる(ADR 0552 帰結) */}
         <div style={spoken ? { [human ? 'marginLeft' : 'marginRight']: 24 } : undefined}>
-          {fold && <TpSessionFold rootId={rootId} fold={fold} texts={shown!.conversation.texts} factRow={card} />}
+          {fold && <TpSessionFold rootId={rootId} fold={fold} texts={shown!.conversation.texts} factRow={card} keepPlace={(render) => tpKeepPlace(scroller.current, render)} />}
           {messages.map((message, i) => (
             <React.Fragment key={TidepoolRules.messageIds(message)[0]}>
               {i > 0 && lineBefore(message) && <TpUnreadLine />}
@@ -655,13 +726,13 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
             {conversation?.placed_roots.map((root) => <div key={root.id}><button style={tpLinkButton} onClick={() => onOpenConversation(root.id)}>別の workspace: {root.title}</button></div>)}
             {error && (
               <div style={{ marginTop: 6 }}>
-                <TpRefusal text={error} />
-                <Button variant="secondary" size="sm" onClick={load}>再読み込み</Button>
+                <TpRefusal text={error.text} />
+                <Button variant="secondary" size="sm" onClick={() => load()}>再読み込み</Button>
               </div>
             )}
           </div>
         </header>
-        <div ref={scroller} className="tp-scroll" data-testid="conversation-entries" style={{ flex: 1, minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain' }}>
+        <div ref={scroller} className="tp-scroll" data-testid="conversation-entries" style={{ flex: 1, minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain', overflowAnchor: 'none' }}>
           <div style={{ padding: '4px 12px 48px', fontSize: 'var(--text-md)', lineHeight: 1.6 }}>
             {shown?.blocks.length === 0 && boardRow('発言なし')}
             {shown?.blocks.map(blockRow)}

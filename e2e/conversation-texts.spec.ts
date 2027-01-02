@@ -42,6 +42,39 @@ test("作れなかった文は会話を開くと頼まれ、できるまでは�
   await expect(panel.getByText("which datum?", { exact: true })).toBeVisible();
 });
 
+test("複数の session の文を作り直している間、できた session の文から順に出る", async ({ boot, page }) => {
+  const client = new FakeConversationTextClient();
+  const answers: Array<() => void> = [];
+  const hold = () => { client.pending = new Promise((resolve) => { answers.push(resolve); }); };
+  const t = await boot({ conversationTextClient: client });
+  const { id: root } = queueWork(t, "chart the shoals");
+  const at = t.clock.now();
+  markPickedUp(t.db, root, at);
+  for (const decision of ["use low water", "skip the wreck"]) {
+    const spawned = appendEvent(t.db, { taskId: root, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
+    appendEvent(t.db, { taskId: root, actorId: "deckhand", origin: "worker", at, payload: { kind: "decision_logged", decision: { decision, why: "the pilots do" } } });
+    appendEvent(t.db, { taskId: root, actorId: "deckhand", origin: "board", at, payload: { kind: "worker_exited", ...QUIET_EXIT, model_swaps: [], refusals: [], usage: null, output_closed: true, worker_spawned_event_id: spawned } });
+  }
+  hold();
+  await page.clock.install();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(t.baseUrl);
+  await page.getByRole("button", { name: "Board" }).click();
+  await page.getByText("chart the shoals").click();
+  await page.getByRole("button", { name: "会話を開く" }).click();
+  const conversation = page.getByTestId("conversation");
+  await expect.poll(() => client.calls.length).toBe(1);
+  hold();
+  answers[0]!();
+  await expect.poll(() => client.calls.length).toBe(2);
+
+  await page.clock.fastForward(15_000);
+  await expect(conversation.getByText("[said] use low water")).toBeVisible();
+  await expect(conversation.getByText("skip the wreck", { exact: true })).toBeVisible();
+  answers[1]!();
+  await expect(conversation.getByText("[said] skip the wreck")).toBeVisible();
+});
+
 test("会話の文の設定は、翻訳とは別の欄にあり、作らないを選べる", async ({ boot, page }) => {
   const t = await boot();
   await page.goto(t.baseUrl);

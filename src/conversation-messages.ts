@@ -12,8 +12,10 @@ type GroupedMessage = { kind: "findings" | "finding_answers"; groups: Array<{ ha
 type ConversationMessage = Exclude<ConversationEntry, { kind: "finding" | "finding_answer" }> | GroupedMessage;
 
 /** 1つの session の続いた記録。`first` は最初の記録で、記録の無い session では、走り始めたことが代わる(`kind` は無い)。質問と、session を言わない記録(回答・着地の結果・取りやめ)は、1件で1つ。`session` は書いた session で、人間と盤面の行には無い。
- *  `fold` は畳み(ADR 0552 決定7): `facts` は決定が基づかない判明で、メモと操作は `fold.session` が数だけを言う。 */
+ *  `fold` は畳み(ADR 0552 決定7): `facts` は決定が基づかない判明で、メモと操作は `fold.session` が数だけを言う。
+ *  `key` は読み直しても変わらない名前: session の最初のまとまりは session の id で、最初の記録が届いても同じまとまりのまま(開いた畳みが閉じない)。 */
 interface ConversationBlock {
+  key: number;
   first: Pick<ConversationEntry, "id" | "task_id" | "actor_id" | "created_at"> & { kind?: ConversationEntry["kind"] };
   session: BlockSession | undefined;
   fold: { session: BlockSession | undefined; facts: EntryOf<"fact">[] } | undefined;
@@ -71,6 +73,7 @@ export function conversationBlocks({ id: rootId, sessions, entries }: Pick<Conve
   const blocks = runs.map((run): ConversationBlock => {
     const session = writerOf(run[0]);
     return {
+      key: session && runs.find(([first]) => writerOf(first) === session) === run ? session.id : run[0].id,
       first: run[0],
       session,
       fold: sessionFold(run, session),
@@ -87,7 +90,7 @@ export function conversationBlocks({ id: rootId, sessions, entries }: Pick<Conve
   });
   const silent = colored
     .filter((session) => hasEvidence(session) && !runs.some(([first]) => writerOf(first) === session))
-    .map((session): ConversationBlock => ({ first: { id: session.id, task_id: session.task_id, actor_id: session.agent, created_at: session.started_at }, session, fold: { session, facts: [] }, messages: [] }));
+    .map((session): ConversationBlock => ({ key: session.id, first: { id: session.id, task_id: session.task_id, actor_id: session.agent, created_at: session.started_at }, session, fold: { session, facts: [] }, messages: [] }));
   return [...blocks.filter(({ fold, messages }) => fold || messages.length > 0), ...silent].sort((a, b) => a.first.id - b.first.id);
 }
 
