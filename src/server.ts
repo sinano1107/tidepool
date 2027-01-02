@@ -579,7 +579,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   options.transcripts.onFailed = transcriptFailureHandler(sessionTeardown, containers);
   // ADR 0556 決定3: 盤面の面へ届かないことは、bind した実 port で確かめる。port は listen の後に決まる
   let boardSurfaces: BoardSandboxCheckInput["surfaces"];
-  const sandboxClosed = (allowedDomains: readonly string[]) =>
+  const boardSandboxAvailability = (allowedDomains: readonly string[]) =>
     checkBoardSandbox({ make: options.boardSandbox, containers, clock: options.clock, watchReclaim: boardCalls.watchReclaim, credentialFiles: options.credentialFiles, surfaces: boardSurfaces, allowedDomains });
   const worker = options.worker({
     db,
@@ -588,7 +588,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     containers,
     boardCall: boardCalls.call,
     githubIdentity: options.github !== undefined,
-    checkBoardSandbox: sandboxClosed,
+    checkBoardSandbox: boardSandboxAvailability,
     openaiUsage: options.openaiUsage,
     onSpawnFailed,
     onRecordContainerFailed,
@@ -1081,7 +1081,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     }
   }
   // ADR 0556 決定3: 使えない host では、起動の時に理由が log に出る。伏せるのは pickup ごとの検査なので、起動は待たずに進める
-  const startupCheck = sandboxClosed([]).then((checked) => {
+  const startupCheck = boardSandboxAvailability([]).then((checked) => {
     if (!checked.available) console.error(`[board-sandbox] the startup check failed, and while it fails no session gets the board sandbox's verbs: ${checked.reason}`);
     else if (!checked.browser.available) console.error(`[board-sandbox] the startup check failed for the browser, and while it fails no session gets the browser verbs: ${checked.browser.reason}`);
   });

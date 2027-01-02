@@ -55,6 +55,7 @@ import {
 } from "./fakes.js";
 import {
   api,
+  BOARD_SANDBOX_VERBS,
   bootTidepool,
   type CodexSessionOptions,
   callAsTask,
@@ -89,7 +90,6 @@ import {
   registerWork,
   routingJudgmentRepairTask,
   runNow,
-  SANDBOX_VERBS,
   seedZeroPaddedTree,
   sessionId,
   settleReviews,
@@ -2179,10 +2179,10 @@ describe("CodexWorker (ADR 0098)", () => {
     await f.start(task(f.db));
     t = await bootTidepool({ agentAdmin: { list: () => [{ name: "codex-agent", boardSandbox: true } as AgentView] }, workerId: "codex-agent" });
     const served = task(t.db);
-    appendEvent(t.db, { taskId: served.id, actorId: "codex-agent", origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, board_sandbox_verbs: SANDBOX_VERBS } });
+    appendEvent(t.db, { taskId: served.id, actorId: "codex-agent", origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, board_sandbox_verbs: BOARD_SANDBOX_VERBS } });
     const client = await mcpClient(t.mcpBaseUrl, served.id);
     try {
-      expect(enabledTools(f.process.calls[0]!.args)).toEqual(expect.arrayContaining([...SANDBOX_VERBS]));
+      expect(enabledTools(f.process.calls[0]!.args)).toEqual(expect.arrayContaining([...BOARD_SANDBOX_VERBS]));
       expect(enabledTools(f.process.calls[0]!.args).sort()).toEqual((await client.listTools()).tools.map((tool) => tool.name).sort());
     } finally {
       await client.close();

@@ -121,7 +121,7 @@ export interface SessionPickup {
   probeAccepted: boolean;
   github: ReturnType<typeof githubVerbSurface>;
   /** 盤面の sandbox の verb のうち、面に出るものと伏せたもの(ADR 0556 決定3・6)。この pickup の検査が答えるまで解決せず、reject しない。 */
-  sandboxSurface: Promise<BoardSandboxSurface>;
+  boardSandboxSurface: Promise<BoardSandboxSurface>;
   /** この session が使える web の道具(ADR 0559)。 */
   web: WebTools;
   proxied: readonly ProxiedGrant[];
@@ -370,7 +370,7 @@ export class WorkerSessions implements WorkerAdapter {
       probeAccepted: probeAccepted(db, task.id),
       // ADR 0450 決定2: MCP の面と同じ材料で引き、伏せた事実は spawn の記録に残す
       github: githubVerbSurface(db, task, { requested: agent.definition.githubOperations, profile: agent.profile, workspace, identity: this.board.githubIdentity === true }),
-      sandboxSurface: this.checkBoardSandbox(boardSandboxVerbsOf(db, task, agent.definition.boardSandbox), workspace),
+      boardSandboxSurface: this.checkBoardSandbox(boardSandboxVerbsOf(db, task, agent.definition.boardSandbox), workspace),
       web: webToolsOf(agent.definition.webTools, roleOfTask(db, task), setting.provider),
       proxied: proxiedMcpSurface(db, task, { requested: agent.definition.mcp, profile: agent.profile, servers: registry.proxiedServers, endpoints, workspace }),
       resolveCurrent: (name) => resolveExecutionWorkspace(loadRegistryOrStop(db, this.board.registry, clock), this.board.workspace, name, workspacesDir),
@@ -405,10 +405,10 @@ export class WorkerSessions implements WorkerAdapter {
     try {
       let answer: CheckAnswer;
       let proxiedTools: Record<string, UpstreamToolList> | null = null;
-      let sandboxSurface: BoardSandboxSurface = { verbs: [] };
+      let boardSandboxSurface: BoardSandboxSurface = { verbs: [] };
       try {
         answer = await checked;
-        if ("run" in answer && pickup.live()) [proxiedTools, sandboxSurface] = await Promise.all([listed, pickup.sandboxSurface]);
+        if ("run" in answer && pickup.live()) [proxiedTools, boardSandboxSurface] = await Promise.all([listed, pickup.boardSandboxSurface]);
       } catch (error) {
         if (!pickup.live()) return this.removeDirs(pickup);
         throw error;
@@ -420,7 +420,7 @@ export class WorkerSessions implements WorkerAdapter {
         if (answer.cause !== undefined) observeAllotment(answer.cause);
         return spawnFailed(answer.cannotRun);
       }
-      this.launch(pickup, answer.run, { proxiedTools, sandboxSurface }, spawnFailed);
+      this.launch(pickup, answer.run, { proxiedTools, boardSandboxSurface }, spawnFailed);
     } catch (error) {
       // 来るのは `live()` を通った後の失敗だけで、走行中の印はこの session のものである
       this.running.delete(task.id);
@@ -496,7 +496,7 @@ export class WorkerSessions implements WorkerAdapter {
   private launch(
     pickup: ResolvedPickup,
     harness: HarnessSession,
-    { proxiedTools, sandboxSurface }: { proxiedTools: Record<string, UpstreamToolList> | null; sandboxSurface: BoardSandboxSurface },
+    { proxiedTools, boardSandboxSurface }: { proxiedTools: Record<string, UpstreamToolList> | null; boardSandboxSurface: BoardSandboxSurface },
     spawnFailed: (failure: SpawnFailure) => void,
   ): void {
     const { db, clock, transcripts, workspacesDir } = this.board;
@@ -532,8 +532,8 @@ export class WorkerSessions implements WorkerAdapter {
           ...(unlock_missing.length > 0 && { unlock_missing }),
           ...(unlock_dropped_keys.length > 0 && { unlock_dropped_keys }),
           ...(github.hidden && { github_operations_hidden: github.hidden }),
-          ...(sandboxSurface.verbs.length > 0 && { board_sandbox_verbs: sandboxSurface.verbs }),
-          ...(sandboxSurface.hidden && { board_sandbox_verbs_hidden: sandboxSurface.hidden }),
+          ...(boardSandboxSurface.verbs.length > 0 && { board_sandbox_verbs: boardSandboxSurface.verbs }),
+          ...(boardSandboxSurface.hidden && { board_sandbox_verbs_hidden: boardSandboxSurface.hidden }),
           ...(web.hidden && { web_tools_hidden: web.hidden }),
           ...(write_target_instructions.length > 0 && { write_target_instructions }),
           proxied_tools: proxiedTools,
@@ -576,7 +576,7 @@ export class WorkerSessions implements WorkerAdapter {
     // issue #2570: 停止の帰責の門はこの session の Episode の投影が決着するまで開かない
     markProjectionPending(db, spawnedEventId);
     // 盤面の sandbox が checkout を見せるのは、プログラムを起こせる session だけ
-    if (sandboxSurface.verbs.some(isProgramVerb)) placeSandboxStubs(place.path);
+    if (boardSandboxSurface.verbs.some(isProgramVerb)) placeSandboxStubs(place.path);
     const form = harness.launchForm({ spawnedEventId, limit: transcript.limit, prompt: promptInput(record) });
     this.run(pickup, { spawnedEventId, transcript, spawnFailed }, form, harness);
   }

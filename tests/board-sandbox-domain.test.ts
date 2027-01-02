@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { BoardSandboxError, BoardSandboxes, boardSandboxCalls, runBoardSandboxVerb, type SandboxSession } from "../src/board-sandbox.js";
+import { BoardSandboxError, BoardSandboxes, type BoardSandboxSession, boardSandboxCalls, runBoardSandboxVerb } from "../src/board-sandbox.js";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { type Role, roleOpensBrowser, roleOpensPrograms } from "../src/role.js";
@@ -35,7 +35,7 @@ function ledger() {
   const port = new FakeBoardSandboxes();
   const sandboxes = new BoardSandboxes(port.make, containers, clock);
   containers.open("1", "worker_session");
-  const session: SandboxSession = { id: 1, taskId: "task-1", floor: () => ({ taskType: "work", checkout: "/area/co", readPaths: ["/area/room"], allowedDomains: [] }) };
+  const session: BoardSandboxSession = { id: 1, taskId: "task-1", floor: () => ({ taskType: "work", checkout: "/area/co", readPaths: ["/area/room"], allowedDomains: [] }) };
   return { runtime, containers, clock, port, sandboxes, session };
 }
 

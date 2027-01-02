@@ -2779,7 +2779,7 @@ export const PROGRAM_VERBS: readonly ProgramVerb[] = ["program_start", "program_
 /** ブラウザの verb の全部。 */
 export const BROWSER_VERBS: readonly BrowserVerb[] = ["browser_open", "browser_read", "browser_screenshot"];
 /** 盤面の sandbox の verb の全部。 */
-export const SANDBOX_VERBS: readonly BoardSandboxVerb[] = [...PROGRAM_VERBS, ...BROWSER_VERBS];
+export const BOARD_SANDBOX_VERBS: readonly BoardSandboxVerb[] = [...PROGRAM_VERBS, ...BROWSER_VERBS];
 
 /** transcript の tool 呼び出し1回 = tool_use と、event_id を返した tool_result の2行(投影器のテストの setup)。 */
 export const toolCall = (n: number, name: string, eventId: number | null) => [

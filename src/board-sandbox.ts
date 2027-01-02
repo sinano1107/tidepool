@@ -36,7 +36,7 @@ export const KEPT_OUTPUT_CHARS = 200_000;
 export const STOP_GRACE_MS = 5_000;
 
 /** 呼び出しが帰属する session。`floor` は sandbox を作るときだけ読む。 */
-export interface SandboxSession {
+export interface BoardSandboxSession {
   id: number;
   taskId: string;
   floor(): WorkerFloor;
@@ -45,7 +45,7 @@ export interface SandboxSession {
 /** 盤面の sandbox の材料になる、その session の worker の床(ADR 0556 決定2)。path は実体の綴り。 */
 export interface WorkerFloor {
   taskType: Task["type"];
-  /** 見せる checkout。プログラムを起こせない役には無い —— ブラウザは checkout を要らず、review のものを書き換えられないことは #5848 が保証する。 */
+  /** 見せる checkout。プログラムを起こせない役(ADR 0556 決定6)には無い —— ブラウザは checkout を要らない。 */
   checkout?: string;
   readPaths: readonly string[];
   allowedDomains: readonly string[];
@@ -80,7 +80,7 @@ export interface ProgramOutput {
 }
 
 /** 終わりまで動かすコマンド1つ。`argv` は shell を通らない。 */
-export interface SandboxCommand {
+export interface BoardSandboxCommand {
   argv: readonly string[];
   env: Readonly<Record<string, string>>;
   limitMs: number;
@@ -106,7 +106,7 @@ export interface BoardSandbox {
   output(program: number, from: number): Promise<ProgramOutput>;
   stop(program: number): Promise<ProgramExit>;
   /** コマンドを1つ、終わりまで動かす。 */
-  run(command: SandboxCommand): Promise<CommandResult>;
+  run(command: BoardSandboxCommand): Promise<CommandResult>;
   /** 中のものごと消す。解決は、中の process が居なくなったことの観測。 */
   remove(): Promise<void>;
 }
@@ -144,7 +144,7 @@ export interface Browser {
   readonly temp: string;
   /** sandbox を作った時の許可リスト。 */
   readonly allowedDomains: readonly string[];
-  run(command: SandboxCommand): Promise<CommandResult>;
+  run(command: BoardSandboxCommand): Promise<CommandResult>;
   /** 最後の読み。続きはここから返す —— ページは読む間に変わる。 */
   reading?: { id: number; text: string };
 }
@@ -187,7 +187,7 @@ export class BoardSandboxes {
     private readonly clock: Clock,
   ) {}
 
-  async start(caller: SandboxSession, command: string): Promise<number> {
+  async start(caller: BoardSandboxSession, command: string): Promise<number> {
     const session = this.sessionOf(caller.id);
     const held = await this.open(session, caller);
     const program = ++session.lastProgram;
@@ -207,12 +207,12 @@ export class BoardSandboxes {
   }
 
   /** ブラウザ `name`。無ければ、盤面の sandbox ごと作る。 */
-  async openBrowser(caller: SandboxSession, name: string): Promise<Browser> {
+  async openBrowser(caller: BoardSandboxSession, name: string): Promise<Browser> {
     const session = this.sessionOf(caller.id);
     const held = await this.open(session, caller);
     let browser = held.browsers.get(name);
     if (!browser) {
-      const run = (command: SandboxCommand) => this.answer(session, held, command.limitMs + ANSWER_LIMIT_MS, held.box.run(command));
+      const run = (command: BoardSandboxCommand) => this.answer(session, held, command.limitMs + ANSWER_LIMIT_MS, held.box.run(command));
       browser = { engineName: `b${held.browsers.size + 1}`, temp: held.temp, allowedDomains: held.allowedDomains, run };
       held.browsers.set(name, browser);
     }
@@ -258,7 +258,7 @@ export class BoardSandboxes {
   }
 
   /** 今の sandbox。無ければ作る —— 同時の最初の呼び出しも、最初の1つが起こしたものを待つ。 */
-  private async open(session: Session, caller: SandboxSession): Promise<Held> {
+  private async open(session: Session, caller: BoardSandboxSession): Promise<Held> {
     // 待つ間に session が終わりうるので、読み直してから作る。読みから spawn までは await を挟まない
     while (!session.held && session.removing && !session.ending) {
       if (!(await session.removing)) throw new BoardSandboxError(NOT_EMPTY);
@@ -272,7 +272,7 @@ export class BoardSandboxes {
     return held;
   }
 
-  private makeIn(container: ProcessContainer, session: Session, caller: SandboxSession): Held {
+  private makeIn(container: ProcessContainer, session: Session, caller: BoardSandboxSession): Held {
     const floor = caller.floor();
     const containerId = String(caller.id);
     // 名前は task temp と同じ —— 盤面が落ちた後は起動時の復旧が掃き、path の長さも unix socket の上限に収まる(`taskTempPrefix`)
@@ -336,7 +336,7 @@ export type ProgramVerbInput =
 
 const exitFields = (exit: ProgramExit | null) => ({ running: exit === null, ...(exit && { exit_code: exit.code, signal: exit.signal }) });
 
-export async function answerProgramVerb(sandboxes: BoardSandboxes, caller: SandboxSession, { verb, args }: ProgramVerbInput): Promise<object> {
+export async function answerProgramVerb(sandboxes: BoardSandboxes, caller: BoardSandboxSession, { verb, args }: ProgramVerbInput): Promise<object> {
   if (verb === "program_start") return { program_id: await sandboxes.start(caller, args.command) };
   if (verb === "program_stop") return { program_id: args.program_id, ...exitFields(await sandboxes.stop(caller.id, args.program_id)) };
   const read = readPosition<{ program_id?: number }>(verb, args);

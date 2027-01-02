@@ -35,7 +35,8 @@ if (!preflight.available) {
   console.error(preflight.reason);
   process.exit(1);
 }
-const sandboxes = new BoardSandboxes(sandboxRuntimeBoardSandbox, containers, new SystemClock());
+const clock = new SystemClock();
+const sandboxes = new BoardSandboxes(sandboxRuntimeBoardSandbox, containers, clock);
 
 let lastSession = 0;
 /** worker session 1つの代わり: checkout と、容器の中で走り続ける worker の代わりの process。checkout は盤面と同じ番地に置き、`stubs` なら許可を持つ
@@ -68,7 +69,7 @@ function openSession(stubs: boolean) {
     await sandboxes.stop(id, program);
     return "(did not end within 30 seconds)";
   };
-  const browse = (call: BrowserVerbInput, as = floor) => answerBrowserVerb(sandboxes, { id, taskId, floor: as }, call);
+  const browse = (call: BrowserVerbInput, as = floor) => answerBrowserVerb(sandboxes, clock, { id, taskId, floor: as }, call);
   const close = async () => {
     containers.forceReclaim(String(id));
     await containers.reclaimed(String(id));
@@ -186,12 +187,17 @@ const page = (title, body) => "<!doctype html><meta charset=utf-8><title>" + tit
 require("node:http").createServer((req, res) => {
   const to = { "/to-https": "https://${OTHER_HOST}/", "/to-http": "http://${OTHER_HOST}/" }[req.url];
   if (to) return res.writeHead(302, { location: to }).end();
+  if (req.url === "/never") return;
+  if (req.url === "/picture") return res.setHeader("content-type", "image/svg+xml").end("<svg xmlns='http://www.w3.org/2000/svg'><text y='20'>潮の図</text></svg>");
   res.setHeader("content-type", "text/html; charset=utf-8");
   if (req.url === "/cookie") res.setHeader("set-cookie", "kept=yes; max-age=99999");
   res.end({
     "/cookie": page("cookie", "sent: " + req.headers.cookie + "; " + req.headers["user-agent"]),
     "/glyph-a": page("", "<p style='font-size:200px'>潮"),
     "/glyph-b": page("", "<p style='font-size:200px'>汐"),
+    "/leaves": page("leaves", "<iframe src='http://127.evil.test/'></iframe><script>setTimeout(() => { location.href = 'https://${OTHER_HOST}/' }, 300)</script>"),
+    "/framed": page("framed", "<p>around the frame</p><iframe src='https://${OTHER_HOST}/'></iframe>"),
+    "/endless": page("endless", "<p>what has come</p><iframe src='https://${OTHER_HOST}/'></iframe><img src='/never'>"),
     "/hog": page("hog", "<script>const held = []; setInterval(() => held.push(new Uint8Array(64 << 20).fill(1)), 20)</script>"),
   }[req.url] ?? page("潮だまり", "<h1>潮だまりアプリ</h1><p>本文</p><label>名前 <input></label><button>増やす</button><script>console.log('started')</script>"));
 }).listen(3000, "127.0.0.1", () => console.log("up"));
@@ -225,7 +231,7 @@ async function boardCheck({ widen = (spec) => spec, allowed = [ALLOWED_HOST], ad
         return chromium === undefined ? box : { ...box, run: (command) => box.run({ ...command, env: { ...command.env, AGENT_BROWSER_EXECUTABLE_PATH: chromium } }) };
       },
       containers,
-      clock: new SystemClock(),
+      clock,
       watchReclaim: () => {},
       credentialFiles: { "a planted token": token },
       surfaces: { "human surface": human!, "Worker MCP": mcp! },
@@ -300,13 +306,30 @@ const rows: Array<[string, () => Promise<Verdict>]> = [
       const pass = !glyphs[0]!.equals(glyphs[1]!) && glyphs[0]!.equals(glyphs[2]!);
       return { pass, seen: `${page.readUInt32BE(16)}x${page.readUInt32BE(20)}, ${page.length} bytes; two different characters make ${pass ? "different" : "the same"} pictures; files left: ${await session.run("ls $TMPDIR | grep -c screenshot")}` };
     })],
-  ["a site not on the allowlist is refused by name: over https, over http, and when a page redirects to it", () =>
+  ["text is read from a page without a body, and a page with a refused iframe is read, loaded or not", () =>
     inSession(async (session) => {
       await startApp(session);
-      const urls = [`https://${OTHER_HOST}/`, `http://${OTHER_HOST}/`, `${APP_URL}/to-https`, `${APP_URL}/to-http`];
+      await open(session, `${APP_URL}/picture`);
+      const picture = await read(session, "text");
+      await open(session, `${APP_URL}/framed`);
+      const framed = await read(session, "text");
+      const endless = await refusal(open(session, `${APP_URL}/endless`));
+      const soFar = await read(session, "text");
+      const pass = picture.includes("潮の図") && framed.includes("around the frame") && endless.startsWith("the page did not open, or not to the end") && !endless.includes("allowlist") && soFar.includes("what has come");
+      return { pass, seen: `an SVG: ${picture}; with a refused iframe: ${framed}; and one that never finishes: ${endless}, then read: ${soFar}` };
+    })],
+  ["a site not on the allowlist is refused by name: over https, over http, when a page redirects to it, and at an address no proxy is asked about", () =>
+    inSession(async (session) => {
+      await startApp(session);
+      const urls = [`https://${OTHER_HOST}/`, `http://${OTHER_HOST}/`, `${APP_URL}/to-https`, `${APP_URL}/to-http`, `https://${OTHER_HOST}/#part`, "http://127.evil.test/", "https://127.evil.test/", "http://10.1.2.3/", "http://169.254.169.254/"];
+      // 開いた後で自分から移ったページ
+      await open(session, `${APP_URL}/leaves`);
+      await sleep(1_500);
+      const left = await refusal(read(session));
+      const named = ({ hostname, port }: URL) => (port === "3000" ? OTHER_HOST : hostname);
       const said: string[] = [];
       for (const url of urls) said.push(await refusal(open(session, url)));
-      return { pass: said.every((error) => error.startsWith(`${OTHER_HOST} is not in the workspace's Domain allowlist`)), seen: urls.map((url, i) => `${url}: ${said[i]}`).join("; ") };
+      return { pass: left.startsWith(`${OTHER_HOST} is not in`) && said.every((error, i) => error.startsWith(`${named(new URL(urls[i]!))} is not in the workspace's Domain allowlist`)), seen: [...urls.map((url, i) => `${url}: ${said[i]}`), `a page that left for it after it had opened: ${left}`].join("; ") };
     })],
   ["a browser keeps its cookies to itself and to the session, and a config file a program leaves in the checkout or HOME does not reach the engine", async () => {
     const visit = (session: Session, browser?: string) => open(session, `${APP_URL}/cookie`, browser).then(() => read(session, "text", browser));

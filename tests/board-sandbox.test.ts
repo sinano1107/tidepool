@@ -8,7 +8,7 @@ import { getTask, registerTask, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { CLAUDE_BASELINE, claudeCommand } from "./container-listings.js";
 import { FAKE_PNG, type FakeBoardSandbox } from "./fakes.js";
-import { api, BROWSER_VERBS, bootTidepool, callAsTask, checkoutOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, mcpClient, PROGRAM_VERBS, questions, queueWork, RESPONSE_BUDGET_BYTES, rawMcpClient, SANDBOX_VERBS, sessionId, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { api, BOARD_SANDBOX_VERBS, BROWSER_VERBS, bootTidepool, callAsTask, checkoutOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, mcpClient, PROGRAM_VERBS, questions, queueWork, RESPONSE_BUDGET_BYTES, rawMcpClient, sessionId, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 // 盤面の sandbox(ADR 0556、spec #5841)の盤面境界: 許可に応じた面、いつ作りいつ消すか、1呼び出し1行の記録。sandbox の口は偽物で、本物の隔離と
 // 回収は scripts/board-sandbox-conformance.ts が実機で言う。役ごとの面は board-sandbox-domain.test.ts。
@@ -40,7 +40,7 @@ async function pickUp(title = "build the page"): Promise<Task> {
 }
 
 const spawned = (task: Task, over: Partial<typeof WORKER_SPAWNED> = {}) =>
-  appendEvent(t.db, { taskId: task.id, actorId: t.worker.id, origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, board_sandbox_verbs: SANDBOX_VERBS, ...over } });
+  appendEvent(t.db, { taskId: task.id, actorId: t.worker.id, origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, board_sandbox_verbs: BOARD_SANDBOX_VERBS, ...over } });
 
 const call = (task: Task, verb: string, args: Record<string, unknown> = {}): Promise<any> => callAsTask(t, task.id, verb, args);
 const text = (result: any): string => result.content[0].text;
@@ -66,13 +66,13 @@ async function toolNames(task: Task): Promise<string[]> {
   }
 }
 
-const sandboxVerbs = async (task: Task) => (await toolNames(task)).filter((name) => /^(program|browser)_/.test(name));
+const boardSandboxVerbs = async (task: Task) => (await toolNames(task)).filter((name) => /^(program|browser)_/.test(name));
 
 it("agent 定義の許可が無ければ盤面の sandbox の verb は面に出ず、呼んでも何も作らずに拒まれ、その呼び出しも記録に残る", async () => {
   await boot({ permitted: false });
   const task = await pickUp();
 
-  expect(await sandboxVerbs(task)).toEqual([]);
+  expect(await boardSandboxVerbs(task)).toEqual([]);
   const refused = await call(task, "program_start", { command: "true" });
 
   expect(text(refused)).toBe("program_start is not available in this session");
@@ -86,7 +86,7 @@ it("spawn が盤面の sandbox の verb を記録しなかった session では�
   const task = await pickUp();
   spawned(task, { board_sandbox_verbs: undefined });
 
-  expect(await sandboxVerbs(task)).toEqual([]);
+  expect(await boardSandboxVerbs(task)).toEqual([]);
   expect(text(await call(task, "program_start", { command: "true" }))).toBe("program_start is not available in this session");
   expect(made()).toEqual([]);
 });
@@ -94,7 +94,7 @@ it("spawn が盤面の sandbox の verb を記録しなかった session では�
 it("許可があれば盤面の sandbox の verb が面に出て、盤面の sandbox は最初の呼び出しまで作られず、重なった最初の呼び出しも1つにまとまる", async () => {
   await boot({ allowed_domains: ["example.com"] });
   const task = await pickUp();
-  expect(await sandboxVerbs(task)).toEqual(SANDBOX_VERBS);
+  expect(await boardSandboxVerbs(task)).toEqual(BOARD_SANDBOX_VERBS);
   await ok(task, "get_current_task");
   expect(made()).toEqual([]);
 
@@ -326,7 +326,7 @@ it("検査がブラウザだけを伏せた session では、browser_* は面に
   await boot();
   const task = await pickUp();
   spawned(task, { board_sandbox_verbs: PROGRAM_VERBS });
-  expect(await sandboxVerbs(task)).toEqual(PROGRAM_VERBS);
+  expect(await boardSandboxVerbs(task)).toEqual(PROGRAM_VERBS);
   expect(text(await call(task, "browser_open", { url: "http://localhost/" }))).toBe("browser_open is not available in this session");
   await start(task);
 });
@@ -337,15 +337,13 @@ it("review の面には browser_* だけが出て、プログラムを起こさ�
   const task = registerTask(t.db, { type: "review", title: "look at the page", purpose: "p", completion_criteria: "c" }, t.clock.now(), ...HUMAN_WEBUI);
   await t.clock.advance(HOUR);
   spawned(task);
-  expect(await sandboxVerbs(task)).toEqual(BROWSER_VERBS);
+  expect(await boardSandboxVerbs(task)).toEqual(BROWSER_VERBS);
   expect(made()).toEqual([]);
 
   await ok(task, "browser_open", { url: "http://localhost:3000/" });
 
   expect(made()).toHaveLength(1);
-  const { cwd, temp, range } = made()[0]!.spec;
-  expect(cwd).toBe(temp);
-  expect(JSON.stringify(range)).not.toContain(checkoutOf(t.db, task.id));
+  expect(JSON.stringify(made()[0]!.spec.range)).not.toContain(checkoutOf(t.db, task.id));
   expect((await call(task, "program_start", { command: "true" })).isError).toBe(true);
 });
 

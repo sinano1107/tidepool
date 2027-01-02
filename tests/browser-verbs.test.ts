@@ -1,9 +1,9 @@
 import { expect, it } from "vitest";
-import { BoardSandboxError, BoardSandboxes, type SandboxSession } from "../src/board-sandbox.js";
+import { BoardSandboxError, BoardSandboxes, type BoardSandboxSession } from "../src/board-sandbox.js";
 import { answerBrowserVerb, type BrowserVerbInput } from "../src/browser-verbs.js";
 import { DomainError } from "../src/domain-error.js";
 import { responseBytes } from "../src/response-budget.js";
-import { FAKE_PNG, FakeBoardSandboxes, FakeClock, FakeContainerRuntime, fakeContainers } from "./fakes.js";
+import { FAKE_PNG, FakeBoardSandboxes, FakeClock, FakeContainerRuntime, type FakePage, fakeContainers } from "./fakes.js";
 import { RESPONSE_BUDGET_BYTES } from "./harness.js";
 
 // ブラウザの verb(ADR 0556 決定5)のドメイン: 引数の検査、engine の答えの読み取り、ページの文の印、長い読みの分割、行き先の答え。engine は、Lima VM で見た
@@ -14,13 +14,14 @@ const ALLOWED = ["example.com", "*.docs.example", "ported.example:8443"];
 function browsers() {
   const containers = fakeContainers(new FakeContainerRuntime());
   const port = new FakeBoardSandboxes();
-  const sandboxes = new BoardSandboxes(port.make, containers, new FakeClock());
+  const clock = new FakeClock();
+  const sandboxes = new BoardSandboxes(port.make, containers, clock);
   containers.open("1", "worker_session");
-  const session: SandboxSession = { id: 1, taskId: "task-1", floor: () => ({ taskType: "review", readPaths: [], allowedDomains: ALLOWED }) };
-  const call = (input: BrowserVerbInput) => answerBrowserVerb(sandboxes, session, input);
+  const session: BoardSandboxSession = { id: 1, taskId: "task-1", floor: () => ({ taskType: "review", readPaths: [], allowedDomains: ALLOWED }) };
+  const call = (input: BrowserVerbInput) => answerBrowserVerb(sandboxes, clock, session, input);
   const open = (url: string, browser?: string) => call({ verb: "browser_open", args: { url, browser } });
   const read = async (args: Extract<BrowserVerbInput, { verb: "browser_read" }>["args"] = {}) => (await call({ verb: "browser_read", args })).body as { browser: string; page: string; next?: string; remaining?: number };
-  return { port, web: port.web, box: () => port.made.at(-1)!, call, open, read, screenshot: (browser?: string) => call({ verb: "browser_screenshot", args: { browser } }) };
+  return { port, clock, web: port.web, box: () => port.made.at(-1)!, call, open, read, screenshot: (browser?: string) => call({ verb: "browser_screenshot", args: { browser } }) };
 }
 
 /** 印の中の、ページから来た文。印の形が違えば落ちる。 */
@@ -104,6 +105,9 @@ it.each<[string, string, Record<string, object>, string]>([
   // http では、断りの文が proxy からページとして届く
   ["http のサイト", "http://blocked.example:8080/", { "http://blocked.example:8080/": { text: "Connection blocked by network allowlist" } }, "blocked.example:8080"],
   ["許可したサイトからの転送先", "https://example.com/go", { "https://example.com/go": { redirect: "https://blocked.example/x" }, "https://blocked.example/x": { error: "net::ERR_TUNNEL_CONNECTION_FAILED" } }, "blocked.example"],
+  ["名前が 127. で始まるサイト", "http://127.evil.test/", { "http://127.evil.test/": { text: "Connection blocked by network allowlist" } }, "127.evil.test"],
+  // proxy を通らない番地は、sandbox の中に行き先が無い
+  ["私設の番地", "http://10.1.2.3:8080/", { "http://10.1.2.3:8080/": { error: "net::ERR_INTERNET_DISCONNECTED" } }, "10.1.2.3:8080"],
   ["自分のサーバーからの http の転送先", APP, { [APP]: { redirect: "http://blocked.example/x" } }, "blocked.example"],
 ])("許可リストに無い%sを開けば、そのサイトが Domain allowlist に無いことを言って拒む", async (_, url, pages, host) => {
   const { web, open } = browsers();
@@ -117,7 +121,7 @@ it.each<[string, string, Record<string, object>, string]>([
 it("開いた後でページが許可リストに無いサイトへ移ったら、読みも screenshot もそのサイトを名指して拒む", async () => {
   const { box, open, read, screenshot } = browsers();
   await open(APP);
-  box().shown.set("b1", { url: "chrome-error://chromewebdata/", documents: [{ url: APP }, { url: "https://blocked.example/y", error: "net::ERR_TUNNEL_CONNECTION_FAILED" }] });
+  box().shown.set("b1", { url: "chrome-error://chromewebdata/", address: "https://blocked.example/y", documents: [{ requestId: "1", url: APP }, { requestId: "2", url: "https://blocked.example/y", error: "net::ERR_TUNNEL_CONNECTION_FAILED" }] });
   await expect(read()).rejects.toThrow("blocked.example is not in the workspace's Domain allowlist");
   await expect(screenshot()).rejects.toThrow("blocked.example is not in the workspace's Domain allowlist");
 });
@@ -135,13 +139,60 @@ it.each([
   expect(inside(failed.message.slice(failed.message.indexOf("[")))).toBe(error);
 });
 
-it("読み込みが終わらないページは、そこまでに届いたものを読めると言う", async () => {
-  const { box, open } = browsers();
+const REFUSED_FRAME = { url: "https://ads.blocked.example/", error: "net::ERR_TUNNEL_CONNECTION_FAILED" };
+
+it.each<[string, FakePage]>([
+  ["だけの", {}],
+  ["と、許可リストに無い iframe のある", { frames: [REFUSED_FRAME] }],
+])("読み込みが終わらない%sページは、時間切れを言い、そこまでに届いたものを読める", async (_, page) => {
+  const { web, open, read } = browsers();
+  web.set(APP, { elements: "so far", unfinished: "Timed out after 25000ms waiting for load state 'load'", ...page });
+  const failed = await failure(open(APP));
+  expect(failed).toBeInstanceOf(BoardSandboxError);
+  expect(failed.message).toMatch(/^the page did not open, or not to the end; browser_read and browser_screenshot show what the browser has now\. \[[\s\S]*Timed out after 25000ms/);
+  expect(failed.message).not.toContain("allowlist");
+  expect(inside((await read()).page)).toContain("so far");
+});
+
+it("許可リストに無い iframe があっても、ページは開いて読める", async () => {
+  const { web, open, read } = browsers();
+  web.set(APP, { elements: "main", frames: [REFUSED_FRAME] });
   await open(APP);
-  const run = box().run.bind(box());
-  const error = "Timed out after 25000ms waiting for load state 'load'";
-  box().run = async (command) => (command.argv.includes("open") ? { stdout: JSON.stringify({ success: false, data: null, error }), stderr: "", exit: { code: 1, signal: null } } : run(command));
-  await expect(open(APP)).rejects.toThrow(/^the page did not finish opening; browser_read and browser_screenshot show what has come so far\. \[[\s\S]*Timed out after 25000ms/);
+  expect(inside((await read()).page)).toContain("main");
+});
+
+it("許したページが開いた後に居ないサーバーへ移ったら、許可リストに無い iframe のせいにしない", async () => {
+  const { box, open, read } = browsers();
+  await open(APP);
+  box().shown.set("b1", { url: "chrome-error://chromewebdata/", address: "http://localhost:3999/", documents: [{ requestId: "1", url: "http://localhost:3999/", error: "net::ERR_CONNECTION_REFUSED" }, { requestId: "2", ...REFUSED_FRAME }] });
+  const failed = await failure(read());
+  expect(failed.message).toContain("net::ERR_CONNECTION_REFUSED");
+  expect(failed.message).not.toContain("allowlist");
+});
+
+// 名前の長さはページの転送が決める
+it("許可リストに無いサイトの長い名前は、切って名指す", async () => {
+  const { web, open } = browsers();
+  const blocked = `http://${"a".repeat(100_000)}.test/`;
+  web.set(APP, { redirect: blocked });
+  const { message } = await failure(open(APP));
+  expect(message).toMatch(/^a+… is not in the workspace's Domain allowlist/);
+  expect(message.length).toBeLessThan(400);
+});
+
+// Codex は、盤面が答えなければ 300 秒で呼び出しを捨てる
+it("1つの呼び出しは、engine を何度撃っても全部で 120 秒までに、できなかった理由を返す", async () => {
+  const { clock, box, open } = browsers();
+  await open(APP);
+  const limits: number[] = [];
+  box().run = async ({ limitMs }) => {
+    limits.push(limitMs);
+    if (limits.length === 3) return { stdout: "", stderr: "", exit: { code: null, signal: "SIGKILL" }, cut: "time" };
+    await clock.advance(40_000);
+    return { stdout: JSON.stringify({ success: true, data: { hasDialog: true }, error: null }), stderr: "", exit: { code: 0, signal: null } };
+  };
+  await expect(open(APP)).rejects.toThrow("the browser did not finish this call within 120 seconds");
+  expect(limits).toEqual([120_000, 80_000, 40_000]);
 });
 
 it.each<[string, boolean]>([
@@ -160,6 +211,8 @@ it.each<[string, boolean]>([
   ["http://[::1]:3000/", true],
   ["http://localhost.evil.test/", false],
   ["http://10.0.0.1/", false],
+  ["http://127.1/", true],
+  ["http://127.evil.test/", false],
 ])("proxy の断り方で開けなかった %s を、届く先に数えるか: %s —— 照らし方は sandbox の通信の制限と同じで、中の loopback はいつも届く", async (url, reaches) => {
   const { web, open } = browsers();
   web.set(new URL(url).href, { error: "net::ERR_TUNNEL_CONNECTION_FAILED" });
@@ -253,7 +306,7 @@ it("screenshot は、行き先と題に画像を添えて返す。読めない�
 });
 
 it.each<["time" | "output", string]>([
-  ["time", "the browser did not answer within 60 seconds"],
+  ["time", "the browser did not finish this call within 120 seconds"],
   ["output", "more than 4000000 characters"],
 ])("engine が上限(%s)に届けば、その理由で終わり、盤面の sandbox は残る", async (cut, reason) => {
   const { box, open, read } = browsers();

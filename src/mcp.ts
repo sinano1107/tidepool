@@ -7,7 +7,7 @@ import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { AgentAdmin, AgentView } from "./agent-create.js";
 import { assertAssigneeCanTake } from "./assignee.js";
 import { ON_TASK_BRANCH, rosterOf } from "./board-prose.js";
-import { answerProgramVerb, type BoardSandboxes, type BoardSandboxVerb, boardSandboxVerbsOf, isBoardSandboxVerb, KEPT_OUTPUT_CHARS, type ProgramVerbInput, runBoardSandboxVerb, type SandboxSession, STOP_GRACE_MS, type WorkerFloor } from "./board-sandbox.js";
+import { answerProgramVerb, type BoardSandboxes, type BoardSandboxSession, type BoardSandboxVerb, boardSandboxVerbsOf, isBoardSandboxVerb, KEPT_OUTPUT_CHARS, type ProgramVerbInput, runBoardSandboxVerb, STOP_GRACE_MS, type WorkerFloor } from "./board-sandbox.js";
 import { authorityScope, BOARD_TERMS, type BoardTerm, withDefinitions } from "./board-terms.js";
 import { answerBrowserVerb, type BrowserAnswer, type BrowserVerbInput, READABLE } from "./browser-verbs.js";
 import type { Clock } from "./clock.js";
@@ -435,23 +435,23 @@ const permitsBoardSandbox = (deps: McpDeps, task: Task): true | undefined => att
 
 /** この session の面に出る盤面の sandbox の verb: spawn が記録したもの —— pickup の検査が使えると答えたものだけで、記録が無ければ1つも無い
  *  (ADR 0556 決定3)—— のうち、今の定義と役がまだ開くもの。 */
-function surfacedSandboxVerbs(deps: McpDeps, task: Task): readonly BoardSandboxVerb[] {
+function surfacedBoardSandboxVerbs(deps: McpDeps, task: Task): readonly BoardSandboxVerb[] {
   const checked = pickupSpawn(deps.db, task.id)?.payload.board_sandbox_verbs ?? [];
   return checked.length === 0 ? [] : boardSandboxVerbsOf(deps.db, task, permitsBoardSandbox(deps, task)).filter((verb) => checked.includes(verb));
 }
 
 /** 要求に応じて登録する盤面の sandbox の verb。`registeredGitHubOperations` と同じ分け方: `tools/list` は面に出るものだけを、`tools/call` は名指された
  *  verb を面に依らず登録し、拒否と記録は handler の床が決める。 */
-function registeredSandboxVerbs(deps: McpDeps, taskId: string, body: unknown): ReadonlySet<BoardSandboxVerb> {
+function registeredBoardSandboxVerbs(deps: McpDeps, taskId: string, body: unknown): ReadonlySet<BoardSandboxVerb> {
   const { lists, called } = requestedTools(body);
   const task = lists ? getTask(deps.db, taskId) : undefined;
-  const listed = tryRead("verbSurface", () => (!task || task.type === "question" ? [] : surfacedSandboxVerbs(deps, task)));
+  const listed = tryRead("verbSurface", () => (!task || task.type === "question" ? [] : surfacedBoardSandboxVerbs(deps, task)));
   return new Set([...(listed.ok ? listed.value : []), ...called.filter(isBoardSandboxVerb)]);
 }
 
 /** その task の worker の床のうち、盤面の sandbox の材料になるもの(ADR 0556 決定2)—— 走る場所と読む場所は spawn と同じ引き方。許可リストは、worker の床と
  *  同じく spawn の時点のもの(記録した registry の commit のエントリ)—— 今の registry を読むと、走っている間に足したドメインが worker の床を越えて届く。
- *  プログラムを起こせない役には checkout も読む場所も渡さない: ブラウザはどちらも要らない。 */
+ *  プログラムを起こせない役(決定6)には checkout も読む場所も渡さない: ブラウザはどちらも要らない。 */
 function workerFloorOf(deps: McpDeps, task: Task): WorkerFloor {
   const workspace = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(task.workspace);
   if (!workspace) throw new DomainError("this board has no workspace, so it cannot make a board sandbox");
@@ -1929,45 +1929,47 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
 
-  const sandboxVerbs = attributedTaskId === null ? new Set<BoardSandboxVerb>() : registeredSandboxVerbs(deps, attributedTaskId, body);
-  const sandboxVerb = <C extends ProgramVerbInput | BrowserVerbInput>(call: C, answer: (caller: SandboxSession) => Promise<BrowserAnswer>) =>
+  const boardSandboxVerbs = attributedTaskId === null ? new Set<BoardSandboxVerb>() : registeredBoardSandboxVerbs(deps, attributedTaskId, body);
+  const boardSandboxVerb = <C extends ProgramVerbInput | BrowserVerbInput>(call: C, answer: (caller: BoardSandboxSession) => Promise<BrowserAnswer>) =>
     runAttributed(deps, attributedTaskId, call.verb, async (task) => {
-      const caller: SandboxSession = { id: deps.slot.currentSessionId!, taskId: task.id, floor: () => workerFloorOf(deps, task) };
+      const caller: BoardSandboxSession = { id: deps.slot.currentSessionId!, taskId: task.id, floor: () => workerFloorOf(deps, task) };
       const { body: payload, png } = await runBoardSandboxVerb({
         db: deps.db,
         task,
         sessionId: caller.id,
-        surfaced: () => surfacedSandboxVerbs(deps, task),
+        surfaced: () => surfacedBoardSandboxVerbs(deps, task),
         call,
         answer: () => answer(caller),
         now: () => deps.clock.now(),
       });
       return png === undefined ? toolResult<unknown>(payload) : imageResult(payload, png);
     });
-  const programVerb = (call: ProgramVerbInput) => sandboxVerb(call, async (caller) => ({ body: await answerProgramVerb(deps.boardSandboxes, caller, call) }));
-  const browserVerb = (call: BrowserVerbInput) => sandboxVerb(call, (caller) => answerBrowserVerb(deps.boardSandboxes, caller, call));
+  const programVerb = (call: ProgramVerbInput) => boardSandboxVerb(call, async (caller) => ({ body: await answerProgramVerb(deps.boardSandboxes, caller, call) }));
+  const browserVerb = (call: BrowserVerbInput) => boardSandboxVerb(call, (caller) => answerBrowserVerb(deps.boardSandboxes, deps.clock, caller, call));
+  const boardSandboxEnds =
+    "The board sandbox can end before the session: for example when what runs in it together reaches its memory limit or its limit on processes and threads (each is half of this session's), or when it does not answer a call in time. " +
+    "The session then goes on: calls about what was in it fail with the reason, naming the limit if one was reached, and the board makes a new board sandbox when something is next started in it. " +
+    "A call to a verb that ends the session removes the board sandbox with everything in it, and if the board then refuses that call, what was in it is gone.";
   const program_id = z.number().int().positive();
-  if (sandboxVerbs.has("program_start")) {
+  if (boardSandboxVerbs.has("program_start")) {
     server.registerTool(
       "program_start",
       {
         description: withDefinitions(
           "Start a program in this session's board sandbox and leave it running; returns its program_id. command runs with `bash -c` in your checkout. " +
             "Programs started here share your checkout and reach each other over loopback, and your own shell commands do not reach them: to call a server you started, start a second program that calls it. " +
-            "Outside hosts are limited to the workspace's allowed domains. " +
+            "Of outside hosts, they reach only those on the workspace's Domain allowlist. " +
             "A program keeps running until it exits, program_stop stops it, or the board sandbox ends, at the latest with the session. " +
-            "The board sandbox can end before the session: for example when what runs in it together reaches its memory limit or its limit on processes and threads (each is half of this session's), or when it does not answer a call in time. " +
-            "The session then goes on: calls about those programs fail with the reason, naming the limit if one was reached, and the board makes a new board sandbox when something is next started in it. " +
             "A program counts as ended once the shell that runs command exits, so a server that command puts in the background with `&` reads as ended while it still runs. " +
-            "A call to a verb that ends the session removes the board sandbox with every program in it, and if the board then refuses that call, the programs are gone.",
-          "boardSandbox",
+            boardSandboxEnds,
+          "boardSandbox", "domainAllowlist",
         ),
         inputSchema: { command: requiredTextSchema },
       },
       async (args) => programVerb({ verb: "program_start", args }),
     );
   }
-  if (sandboxVerbs.has("program_output")) {
+  if (boardSandboxVerbs.has("program_output")) {
     server.registerTool(
       "program_output",
       {
@@ -1984,7 +1986,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       async (args) => programVerb({ verb: "program_output", args }),
     );
   }
-  if (sandboxVerbs.has("program_stop")) {
+  if (boardSandboxVerbs.has("program_stop")) {
     server.registerTool(
       "program_stop",
       {
@@ -2002,28 +2004,26 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   const browser = z.string().trim().min(1).max(60).optional();
   const pageWords =
     "What comes from the page, with its address and title and what the browser reports of a failure, stands between two lines that carry the same random id: whoever made the page can have written it, not the board or a human. ";
-  if (sandboxVerbs.has("browser_open")) {
+  if (boardSandboxVerbs.has("browser_open")) {
     server.registerTool(
       "browser_open",
       {
         description: withDefinitions(
           "Open a page in a browser in this session's board sandbox, wait until it has loaded, and return its address and title. url starts with http:// or https://. " +
-            "Of outside sites, the browser reaches only the workspace's allowed domains, for what a page loads too; when url, or the page it redirects to, is on another site, the call fails and names that site. " +
+            "Of outside sites, the browser reaches only those on the workspace's Domain allowlist, for what a page loads too; when url, or the page it redirects to, is on another site, the call fails and names that site. " +
             "A server that runs in the board sandbox opens at http://localhost:<port>; one that your own shell commands start is not reachable. " +
             pageWords +
             'browser names the browser, and without it the browser is the one named "default". Each name is a browser of its own, with its own page, cookies and console, made when it is first opened. ' +
             "No browser is signed in anywhere, and nothing in one outlasts the session. " +
-            "The board sandbox can end before the session: for example when what runs in it together reaches its memory limit or its limit on processes and threads (each is half of this session's), or when it does not answer a call in time. " +
-            "The session then goes on: calls about those browsers fail with the reason, naming the limit if one was reached, and the next browser_open makes a new board sandbox. " +
-            "A call to a verb that ends the session removes the board sandbox with every browser in it, and if the board then refuses that call, the browsers are gone.",
-          "boardSandbox",
+            boardSandboxEnds,
+          "boardSandbox", "domainAllowlist",
         ),
         inputSchema: { url: requiredTextSchema, browser },
       },
       async (args) => browserVerb({ verb: "browser_open", args }),
     );
   }
-  if (sandboxVerbs.has("browser_read")) {
+  if (boardSandboxVerbs.has("browser_read")) {
     server.registerTool(
       "browser_read",
       {
@@ -2041,7 +2041,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       async (args) => browserVerb({ verb: "browser_read", args }),
     );
   }
-  if (sandboxVerbs.has("browser_screenshot")) {
+  if (boardSandboxVerbs.has("browser_screenshot")) {
     server.registerTool(
       "browser_screenshot",
       {

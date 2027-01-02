@@ -15,7 +15,7 @@ import type { Amounts } from "../src/allotments.js";
 import { type BoardCall, type BoardCallSpec, createBoardCalls, type InArea } from "../src/board-call.js";
 import type { BoardCallAnswer, BoardCallSetting, BoardCallUsage } from "../src/board-call-usage.js";
 import type { PromptPart } from "../src/board-prose.js";
-import { type BoardSandbox, BoardSandboxes, type BoardSandboxSpec, type CommandResult, type MakeBoardSandbox, type ProgramExit, type ProgramOutput, type SandboxCommand } from "../src/board-sandbox.js";
+import { type BoardSandbox, type BoardSandboxCommand, BoardSandboxes, type BoardSandboxSpec, type CommandResult, type MakeBoardSandbox, type ProgramExit, type ProgramOutput } from "../src/board-sandbox.js";
 import { runClaudeBoardCallJson } from "../src/claude-board-call-runner.js";
 import { type ClaudeWorkerOptions, type ExecFn, execThrough } from "../src/claude-worker.js";
 import type { Clock } from "../src/clock.js";
@@ -531,8 +531,13 @@ export interface FakePage {
   redirect?: string;
   /** 開けない理由(Chrome の名前)。 */
   error?: string;
+  /** 見えてはいるが、読み込みが終わらない理由(engine の文)。 */
+  unfinished?: string;
+  /** 中の iframe と、開けなければその理由。 */
+  frames?: { url: string; error?: string }[];
 }
-type Shown = FakePage & { url: string; documents: { url: string; error?: string }[] };
+/** `address` は、タブが名乗る行き先。開けなかった直後は、前の行き先を名乗っている(実機の挙動)。`documents` は、転送の前後が同じ `requestId` を持つ。 */
+type Shown = FakePage & { url: string; address?: string; documents: { requestId: string; url: string; error?: string }[] };
 /** 偽の screenshot。1x1 の PNG。 */
 export const FAKE_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
@@ -548,7 +553,7 @@ export class FakeBoardSandbox implements BoardSandbox {
   /** engine が見せているページ(engine の側のブラウザの名前 → ページ)。 */
   readonly shown = new Map<string, Shown>();
   /** 終わりまで動かしたコマンド。 */
-  readonly ran: SandboxCommand[] = [];
+  readonly ran: BoardSandboxCommand[] = [];
   /** 今のページが開いているダイアログ。 */
   dialog?: { type: string; message: string };
   /** 起きないブラウザの理由。 */
@@ -592,7 +597,7 @@ export class FakeBoardSandbox implements BoardSandbox {
     return { code: null, signal: "SIGTERM" };
   }
 
-  async run(command: SandboxCommand): Promise<CommandResult> {
+  async run(command: BoardSandboxCommand): Promise<CommandResult> {
     this.ran.push(command);
     const exit = { code: 0, signal: null };
     if (command.argv[0] === "/bin/sh") return { stdout: this.png, stderr: "", exit };
@@ -614,6 +619,7 @@ export class FakeBoardSandbox implements BoardSandbox {
       case "get url": return ok({ url: page.url });
       case "get title": return ok({ title: page.title ?? "" });
       case "get text": return ok({ text: page.text ?? "" });
+      case "tab list": return ok({ tabs: [{ active: true, url: page.address ?? page.url }] });
       case "snapshot -i": return ok({ snapshot: page.elements ?? "(no interactive elements)", refs: {} });
       case "console": return ok({ messages: page.messages ?? [] });
       case "errors": return ok({ errors: page.errors ?? [] });
@@ -627,13 +633,15 @@ export class FakeBoardSandbox implements BoardSandbox {
     const documents: Shown["documents"] = [];
     for (let url = args[1]; ; ) {
       const next = this.web.get(url) ?? {};
-      documents.push({ url, ...(next.error && { error: next.error }) });
+      documents.push({ requestId: "page", url, ...(next.error && { error: next.error }) });
       if (next.redirect) {
         url = next.redirect;
         continue;
       }
-      this.shown.set(browser, { ...next, url: next.error ? "chrome-error://chromewebdata/" : url, documents });
-      return next.error ? failed(`Navigation failed: ${next.error}`) : ok({ url, title: next.title ?? "" });
+      documents.push(...(next.frames ?? []).map((frame, i) => ({ requestId: `frame-${i}`, ...frame })));
+      this.shown.set(browser, { ...next, url: next.error ? "chrome-error://chromewebdata/" : url, address: next.error ? page.address : url, documents });
+      if (next.error) return failed(`Navigation failed: ${next.error}`);
+      return next.unfinished ? failed(next.unfinished) : ok({ url, title: next.title ?? "" });
     }
   }
 

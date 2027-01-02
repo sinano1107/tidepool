@@ -18,6 +18,7 @@ import { fixtureMemoryWrites } from "./declared.js";
 import { checkAnswer, FakeBoardSandbox, FakeBoardSandboxes, FakeTranslationClient, openedCheck, type ScriptedCheck, type ScriptedHarness } from "./fakes.js";
 import {
   api,
+  BOARD_SANDBOX_VERBS,
   BROWSER_VERBS,
   bootScriptedHarnesses,
   checkoutOf,
@@ -35,7 +36,6 @@ import {
   questions,
   queueWork,
   rememberedNote,
-  SANDBOX_VERBS,
   SCRIPTED_WATCHDOG,
   silenceErrors,
   startFirstMetaReviewViaWebui,
@@ -116,7 +116,7 @@ const PERMITTED = agentMd("deckhand", "1.0.0", "board_sandbox: true\n");
 describe("盤面の sandbox の許可と、閉じているかの検査(ADR 0556 決定3・6)", () => {
   // stub は worker の最初のコマンドより前に在る必要がある(#5842 の実測)—— process が起きた時には checkout に在る
   it.each([
-    ["work", "board_sandbox: true\n", SANDBOX_VERBS],
+    ["work", "board_sandbox: true\n", BOARD_SANDBOX_VERBS],
     ["work", "", []],
     ["review", "board_sandbox: true\n", BROWSER_VERBS], // プログラムは役が許さない。ほかの役の表は board-sandbox-domain.test.ts
   ] as const)("%s を拾った agent の定義が %j なら Harness に渡る verb は %j で、verb があるときだけ盤面の sandbox を確かめ、プログラムの verb があるときだけ stub を先に置く", async (type, field, verbs) => {
@@ -125,13 +125,13 @@ describe("盤面の sandbox の許可と、閉じているかの検査(ADR 0556 
     await t.clock.advance(HOUR);
     await until(() => expect(proc.calls).toHaveLength(1));
 
-    expect((await claude.checked[0]!.sandboxSurface).verbs).toEqual(verbs);
+    expect((await claude.checked[0]!.boardSandboxSurface).verbs).toEqual(verbs);
     expect(t.boardSandboxes.checked).toHaveLength(verbs.length > 0 ? 2 : 1); // 1つは盤面の起動時のもの
     const [{ payload }] = await event(task.id, "worker_spawned");
     expect(payload.board_sandbox_verbs).toEqual(verbs.length > 0 ? verbs : undefined);
     expect(payload).not.toHaveProperty("board_sandbox_verbs_hidden");
     const checkout = checkoutOf(t.db, task.id);
-    expect(SANDBOX_STUB_PATHS.filter((path) => existsSync(join(checkout, path)))).toEqual(verbs === SANDBOX_VERBS ? SANDBOX_STUB_PATHS : []);
+    expect(SANDBOX_STUB_PATHS.filter((path) => existsSync(join(checkout, path)))).toEqual(verbs === BOARD_SANDBOX_VERBS ? SANDBOX_STUB_PATHS : []);
     expect(git(checkout, "status", "--porcelain")).toBe("");
   });
 });
@@ -152,7 +152,7 @@ describe("閉じていると言えない盤面の sandbox(ADR 0556 決定3)", ()
     await until(() => expect(proc.calls).toHaveLength(1));
 
     const [{ payload }] = await event(task.id, "worker_spawned");
-    expect(payload.board_sandbox_verbs_hidden).toEqual({ verbs: SANDBOX_VERBS, reason: expect.stringContaining(reason) });
+    expect(payload.board_sandbox_verbs_hidden).toEqual({ verbs: BOARD_SANDBOX_VERBS, reason: expect.stringContaining(reason) });
     expect(payload).not.toHaveProperty("board_sandbox_verbs");
     const checkout = checkoutOf(t.db, task.id);
     expect(SANDBOX_STUB_PATHS.filter((path) => existsSync(join(checkout, path)))).toEqual([]);
