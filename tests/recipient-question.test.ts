@@ -204,6 +204,7 @@ async function proseAtSpawn(db: Db, task: Task): Promise<string> {
     verbs,
     githubVerbs: [],
     proxied: [],
+    web: { search: false },
     allowedDomains: undefined,
     memory: { section: null },
     material: null,

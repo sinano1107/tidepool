@@ -388,6 +388,21 @@ describe("起動の記録(ADR 0544 決定3)", () => {
     expect((await event(task.id, "worker_spawned"))[0].payload.github_operations_hidden).toEqual({ operations: ["issue_list", "issue_view"], reason });
   });
 
+  // ADR 0559 決定6 / ADR 0096: 伏せる組み合わせの表は tests/web-tools.test.ts
+  it.each([
+    ["web_tools: true\n", { tools: ["search"], reason: "provider_unverified" }],
+    ["", undefined],
+  ])("Kimi で走る session は、agent の定義が %j なら伏せた web の道具を worker_spawned に %j と残し、Harness に渡る検索は閉じている", async (field, hidden) => {
+    const { claude, running, event } = await bootScriptedHarnesses({
+      registryFiles: { "agents/deckhand.md": agentMd("deckhand", "1.0.0", field) },
+      taskExecutionCandidates: () => [executionSetting("moonshot", "kimi-k3")],
+    });
+    const task = await running("looks something up on Kimi");
+
+    expect(claude.checked[0]!.web.search).toBe(false);
+    expect((await event(task.id, "worker_spawned"))[0].payload.web_tools_hidden).toEqual(hidden);
+  });
+
   it("記憶は検査の後に読む —— 見える記憶は worker に渡る文と memory_injected に載り、検査の間に無効にした記憶はどちらにも載らない", async () => {
     const { t, claude, running, event } = await bootScriptedHarnesses();
     const note = (title: string) =>

@@ -1,5 +1,7 @@
 # advisor は opt-in で、配布される既定 agent は持たない —— 費用は per-model 内訳を観測のまま記録する
 
+**Status 追記: 退けた形の「WebFetch の egress 残余を再検討」は [ADR 0559](0559-web-search-and-fetch-open-by-one-agent-grant-and-a-fetch-reaches-only-what-the-workspace-accepted.md) で行い、受容をやめた(2027-01-02、issue #5837)。**
+
 **Status 追記: 決定1 の opt-in は advisor の退役で対象を失う([ADR 0514](0514-the-advisor-is-retired-and-every-claude-process-the-board-starts-declares-its-absence.md)、#4853)** —— モデルごとの使用量の内訳を観測のまま記録する決定2 は残る。
 
 issue #307 のグリリング(2026-08-21)で決定。worker セッションのトークン内訳を初めて測った結果(測定表は

@@ -71,6 +71,23 @@ it("1つの会話に、根とその下の task の作業記録が、書かれた
   expect(readConversation({ db }, child!.id)).toEqual(readConversation({ db }, root.id));
 });
 
+it("指摘への答えは、答えた指摘の id と文を持つ1件で、1件ずつ異議を打てる。この決定の前の、指摘を名指す指摘は、指摘のまま(ADR 0557 決定3・4・7)", () => {
+  const db = openDb(":memory:");
+  const root = work(db, "chart the shoals", { assignee: "deckhand" });
+  const found = says(db, root, { kind: "finding_recorded", finding: "one buoy is gone", handling: "repair", repair_instruction: "chart it" });
+  const old = says(db, root, { kind: "finding_recorded", finding: "the buoy is charted", handling: "fixed", reason: "drew it", answers: [`finding_${found}`] });
+  const answer = says(db, root, { kind: "finding_answered", answered: found, handling: "fixed", reason: "drew it" });
+  raiseObjection(db, answer, "draw it again", AT);
+
+  expect(entriesOf(db, root).slice(1)).toEqual([
+    expect.objectContaining({ id: old, kind: "finding", finding: "the buoy is charted", handling: "fixed", objections: [] }),
+    expect.objectContaining({
+      id: answer, kind: "finding_answer", answered_finding: { id: found, finding: "one buoy is gone" }, handling: "fixed", reason: "drew it", unread: true,
+      objections: [expect.objectContaining({ comment: "draw it again", status: "awaiting_hand_over" })],
+    }),
+  ]);
+});
+
 it("判明も、決定と同じ session の id を持つ。人間が書いた判明には無い", () => {
   const db = openDb(":memory:");
   const root = work(db, "chart the shoals");

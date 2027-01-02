@@ -1,5 +1,7 @@
 # 実装のレビューは `review_by` で名指す専用の reviewer が担い、Auditor は差し替えない —— 盤面が保証すべきことは agent の本文ではなく機構で作る
 
+**Status 追記: 決定6 の「reviewer は `review_flag` を立てない」は、レビューが修理を立てる入力から欄を外す形になり、見届けは修理が新しく作った部分と作り直した部分をそれ自体としてレビューする([ADR 0558](0558-an-inspection-reviews-what-a-repair-made-new-in-its-own-right-and-a-review-cannot-flag-its-repair-for-another-review.md)、2027-01-02、issue #5861)。**
+
 **Status 追記: 決定6 の「食い違いは findings に書くだけで、新しい修理子は立てない」は、直っていない指摘と修理が持ち込んだ欠陥に限り、もう1度だけ修理に出せる、に変わる。残った欠陥を merge の前に人間が読むという前提が、無人の着地で無くなったため。3観点で一から見直さないことは変わらない([ADR 0551](0551-a-worker-notes-open-points-while-working-and-ends-with-a-typed-task-log-and-the-why-is-written-there-alone.md) 決定6、2026-12-30、issue #5247)。**
 
 **Status 追記: 決定2 の「このポインタは担当を写せなかった修理にも効く」は消える —— 写せなければ人間に宛先を問い、分解の子と修理子は、同じ先の祖先が実行済みなら既定でなく担い手(その Executor)が取る。祖先が未実行なら、人間の登録では既定、異議の束ねでは宛先を問う([ADR 0459](0459-a-child-that-continues-or-repairs-an-artifact-defaults-to-that-artifacts-executor-and-a-copy-that-cannot-take-asks-a-human-instead-of-falling-to-the-default.md) 決定1〜3・5、2026-12-05、issue #4249)。**

@@ -213,10 +213,13 @@ describe("updateAgent: no-change 編集(issue #70 — workspace-create の porce
     expect(loadRegistry(registryDir, "purely-local").agents.crab).toMatchObject({ description: "d2", githubOperations: ["issue_list", "issue_view"] });
   });
 
-  // ADR 0556 決定6: 扉は board_sandbox を運ばない —— 編集で許可が消えると、盤面の sandbox の verb が黙って面から落ちる
-  it("description の編集は board_sandbox を持ち越し、同じ再送は commit しない", async () => {
+  // ADR 0556 決定6 / ADR 0559 決定1: 扉はこの2つの許可を運ばない —— 編集で許可が消えると、その道具が黙って面から落ちる
+  it.each([
+    ["board_sandbox", "boardSandbox"],
+    ["web_tools", "webTools"],
+  ] as const)("description の編集は %s を持ち越し、同じ再送は commit しない", async (field, key) => {
     const registryDir = await makeMainRegistry({
-      "agents/crab.md": "---\nversion: 3\nauthority: standard\nprovider: anthropic\nskills:\n  - '*'\ndescription: d\nboard_sandbox: true\n---\np\n",
+      "agents/crab.md": `---\nversion: 3\nauthority: standard\nprovider: anthropic\nskills:\n  - '*'\ndescription: d\n${field}: true\n---\np\n`,
     });
     const edit = () =>
       updateAgent(
@@ -225,9 +228,9 @@ describe("updateAgent: no-change 編集(issue #70 — workspace-create の porce
       );
 
     await edit();
-    expect(loadRegistry(registryDir, "purely-local").agents.crab).toMatchObject({ version: "4", description: "d2", boardSandbox: true });
+    expect(loadRegistry(registryDir, "purely-local").agents.crab).toMatchObject({ version: "4", description: "d2", [key]: true });
     await edit();
-    expect(loadRegistry(registryDir, "purely-local").agents.crab).toMatchObject({ version: "4", boardSandbox: true });
+    expect(loadRegistry(registryDir, "purely-local").agents.crab).toMatchObject({ version: "4", [key]: true });
   });
 
   // 人間の扉が mcp: を編集するのは #2714 —— それまで編集は保存側の付与を持ち越し、成立しない付与は書き直しで落とす

@@ -2,7 +2,8 @@ import { expect, it } from "vitest";
 import { completionDeclarationOf } from "../src/completion-declaration.js";
 import { type Db, openDb } from "../src/db.js";
 import { latestEventOfTask, listEvents, taskDecisionLog } from "../src/events.js";
-import { type FindingRecord, ITEMS_TO_ANSWER, type TaskLogVerb } from "../src/task-log.js";
+import { type FindingRecord, ITEMS_TO_ANSWER, type TaskLogInput, type TaskLogVerb } from "../src/task-log.js";
+import { taskLogRows } from "../src/task-log-rows.js";
 import { boardVerbsOf } from "../src/task-verbs.js";
 import {
   assertEndingLog,
@@ -15,6 +16,7 @@ import {
   listChildren,
   moveTask,
   recordTaskLog,
+  redecompose,
   registerFailureQuestion,
   registerTask,
   repairDecomposition,
@@ -183,13 +185,14 @@ it.each<[string, TaskLogVerb, object, string[]]>([
   expect(ending(db, review, verb, log)).toEqual(expected);
 });
 
-/** worker の分解(MCP の口と同じ順: 作業記録、修理の task の組み立て、分解)。 */
-function fileRepair(db: Db, review: Task, findings: FindingRecord[], shared_premise?: string): Task {
+/** worker の分解と分解し直し(MCP の口と同じ順: 検査、作業記録、修理の task の組み立て、分解)。 */
+function fileRepair(db: Db, review: Task, log: FindingRecord[] | TaskLogInput, shared_premise?: string, verb: "decompose" | "redecompose" = "decompose"): Task {
   const current = getTask(db, review.id)!;
   markPickedUp(db, current.id, NOW, "fugu");
-  recordTaskLog(db, current, { findings }, "fugu", NOW, "worker");
+  recordTaskLog(db, current, assertEndingLog(db, current, verb, {}, Array.isArray(log) ? { findings: log } : log, []), "fugu", NOW, "worker");
   const input = repairDecomposition(db, current, { repair: { title: "fix the parser", tier: "standard" }, ...(shared_premise !== undefined && { shared_premise }) });
-  return decomposeTask(db, current, input, "fugu", NOW, undefined, undefined, "worker", {})[0]!;
+  const split = verb === "decompose" ? decomposeTask : redecompose;
+  return split(db, current, input, "fugu", NOW, undefined, undefined, "worker", {})[0]!;
 }
 const TABS = { finding: "the parser drops tabs", handling: "repair" as const, repair_instruction: "src/parse.ts: keep a tab inside a quoted field" };
 const EOF = { finding: "the last line is lost", handling: "repair" as const, repair_instruction: "src/read.ts: read a last line that has no newline" };
@@ -235,23 +238,61 @@ it("修理の答える項目は、7つの問いの後に、渡された指摘だ
   expect(completionDeclarationOf({ db }, repair).items.slice(0, 7)).toEqual(ITEMS_TO_ANSWER);
 });
 
-it("修理の完了は、渡された指摘の答えの漏れと「該当なし」を拒み、1つの記録が複数に、複数の記録が1つに答えられる", () => {
+const GO_ON = "answer it with a record in finding_answers that names it in item";
+
+it.each<[string, (eof: string, tabs: string) => object, (eof: string, tabs: string) => string[]]>([
+  ["1件に1つずつの答え", (eof, tabs) => ({ finding_answers: [{ item: eof, handling: "fixed", reason: "r" }, { item: tabs, handling: "tracked", where: "#12" }] }), () => []],
+  ["答えの漏れ", (eof) => ({ finding_answers: [{ item: eof, handling: "left", reason: "r" }] }), (_, tabs) => [
+    "- these findings have no answer; answer each with a record in finding_answers:",
+    `  - ${tabs}: What did you do about this finding you were given to repair: the parser drops tabs`,
+  ]],
+  ["ほかの種類の記録と「該当なし」での答え", (eof, tabs) => ({
+    decisions: [{ decision: "read both through one reader", why: "one cause", answers: [eof] }], findings: [{ finding: "a", handling: "fixed", reason: "r", answers: [eof] }],
+    completion: { ...REVIEW_COMPLETION.completion, answers: [eof] }, finding_answers: [{ item: eof, handling: "fixed", reason: "r" }], nothing_to_report: [...SEVEN, tabs],
+  }), (eof, tabs) => [
+    `- decisions[0].answers: ${eof} is a finding you were given; ${GO_ON}`,
+    `- findings[0].answers: ${eof} is a finding you were given; ${GO_ON}`,
+    `- completion.answers: ${eof} is a finding you were given; ${GO_ON}`,
+    `- nothing_to_report: ${tabs} is a finding you were given; ${GO_ON}`,
+  ]],
+  ["「指摘への答え」で、項目を answers に書いた答え", (eof, tabs) => ({ finding_answers: [{ item: tabs, handling: "fixed", reason: "r" }, { answers: [eof], handling: "fixed", reason: "r" }] }), (eof) => [
+    "- finding_answers[1].item: Invalid input: expected string, received undefined",
+    '- finding_answers[1]: Unrecognized key: "answers"',
+    `- finding_answers[1].answers: ${eof} is a finding you were given; ${GO_ON}`,
+    "- these findings have no answer; answer each with a record in finding_answers:",
+    `  - ${eof}: What did you do about this finding you were given to repair: the last line is lost`,
+  ]],
+  ["知らない項目の名前 —— answers に書ける名前に、渡された指摘は入らない", (eof, tabs) => ({
+    facts: [{ fact: "f", answers: ["tides"] }], finding_answers: [eof, tabs].map((item) => ({ item, handling: "fixed", reason: "r" })),
+  }), () => [
+    `- facts[0].answers: "tides" is not an item that answers and nothing_to_report take; they take ${SEVEN.join(", ")}, and a finding you were given is answered in finding_answers`,
+  ]],
+  ["同じ指摘への2つの答えと、渡されていない指摘・指摘でない項目への答え", (eof, tabs) => ({
+    finding_answers: [{ item: eof, handling: "fixed", reason: "r" }, { item: tabs, handling: "fixed", reason: "r" }, { item: eof, handling: "left", reason: "r" }, { item: "finding_1", handling: "left", reason: "r" }, { item: "choices", handling: "left", reason: "r" }],
+  }), (eof, tabs) => [
+    `- finding_answers[2].item: ${eof} already has an answer in finding_answers[0]; keep one`,
+    `- finding_answers[3].item: "finding_1" is not a finding you were given; they are ${eof}, ${tabs}`,
+    `- finding_answers[4].item: "choices" is not a finding you were given; they are ${eof}, ${tabs}`,
+  ]],
+  ["扱いが求める欄の欠けと、修理に無い扱い", (eof, tabs) => ({ finding_answers: [{ item: eof, handling: "tracked" }, { item: tabs, handling: "fixed" }] }), () => [
+    "- finding_answers[0].where: required when handling is tracked", "- finding_answers[1].reason: required when handling is fixed",
+  ]],
+  ["修理に無い「直す」", (eof, tabs) => ({ finding_answers: [{ item: eof, handling: "repair", reason: "r" }, { item: tabs, handling: "fixed", reason: "r" }] }), () => [
+    '- finding_answers[0].handling: Invalid option: expected one of "fixed"|"tracked"|"left"|"not_a_problem"',
+  ]],
+])("修理の完了の、渡された指摘への答えの検査: %s(ADR 0557 決定1・2)", (_case, log, expected) => {
   const { db, review } = reviewed();
   const repair = fileRepair(db, review, [EOF, TABS]);
   const [eof, tabs] = [itemOf(db, review, EOF.finding), itemOf(db, review, TABS.finding)];
 
-  expect(repairViolations(db, repair, { nothing_to_report: [...SEVEN, tabs], findings: [{ finding: "a", handling: "fixed", reason: "r", answers: [eof] }] })).toEqual([
-    `- nothing_to_report: ${tabs} is a finding; answer it with a record`,
-  ]);
-  expect(repairViolations(db, repair, { nothing_to_report: SEVEN, facts: [{ fact: "f", answers: [eof] }] })).toEqual([
-    "- these findings have no answer; name each in the answers of a record:",
-    `  - ${tabs}: What did you do about this finding you were given to repair: the parser drops tabs`,
-  ]);
-  expect(repairViolations(db, repair, {
-    nothing_to_report: SEVEN,
-    decisions: [{ decision: "read both through one reader", why: "one cause", answers: [eof, tabs] }],
-    findings: [{ finding: "a", handling: "fixed", reason: "r", answers: [tabs] }],
-  })).toEqual([]);
+  expect(repairViolations(db, repair, { nothing_to_report: SEVEN, ...log(eof, tabs) })).toEqual(expected(eof, tabs));
+});
+
+it("指摘を渡されていない task は「指摘への答え」を受け取らない", () => {
+  const { db, work } = reviewed();
+  const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", assignee: "deckhand", parent_id: work.id }, NOW, ...HUMAN_WEBUI);
+
+  expect(repairViolations(db, task, { nothing_to_report: SEVEN, finding_answers: [] })).toEqual(['- Unrecognized key: "finding_answers"']);
 });
 
 it("修理が基づく決定は人間の判断ログに出ず、レビューの history では修理を子に持つ。修理に渡した指示は history で繰り返さない(ADR 0551 決定11)", () => {
@@ -288,31 +329,68 @@ it("見届けの答える項目は、最後の修理に渡した指摘だけ —
   completeRepair(db, fileRepair(db, review, [TABS, ELSEWHERE, EOF]));
   expect(reviewItems(db, review)).toEqual([TABS, EOF].map(({ finding }) => [itemOf(db, review, finding), `${GIVEN}: ${finding}`]));
 
-  completeRepair(db, fileRepair(db, review, [{ ...EOF, finding: "the last line is still lost" }, { ...TABS, finding: "TABS", handling: "left", reason: "r" }]));
+  completeRepair(db, fileRepair(db, review, [{ ...EOF, finding: "the last line is still lost" }, { finding: "TABS", handling: "left", reason: "r" }]));
   expect(reviewItems(db, review)).toEqual([[itemOf(db, review, "the last line is still lost"), `${GIVEN}: the last line is still lost`]]);
 });
 
 it.each<[string, (db: Db, repair: Task) => void, string]>([
   ["見届け", completeRepair, "repaired"],
   ["修理子が完了せずに決着した段階", (db, repair) => abandonRepair(db, repair, NOW), "repair_not_completed"],
-])("%s の完了は、渡した指摘の1件ずつに、扱いを持つ指摘の記録で答えさせ、直す指摘があれば分解で終えさせる", (_, settle, outcome) => {
+])("%s の完了は、渡した指摘の1件ずつに「指摘への答え」で答えさせ、直す指摘があれば分解で終えさせる(ADR 0557 決定2)", (_, settle, outcome) => {
   const { db, review } = reviewed();
   settle(db, fileRepair(db, review, [TABS, EOF]));
   const [tabs, eof] = [itemOf(db, review, TABS.finding), itemOf(db, review, EOF.finding)];
+  const again = { item: tabs, handling: "repair", reason: "a quoted tab is still lost", repair_instruction: "src/parse.ts: keep it" };
 
   expect(violations(() => complete(db, review, { facts: [{ fact: "f", answers: [tabs] }], nothing_to_report: [eof] }))).toEqual([
-    `- facts[0].answers: ${tabs} is a finding; answer it with a record in findings, which gives its handling`,
-    `- nothing_to_report: ${eof} is a finding; answer it with a record in findings, which gives its handling`,
-    "- these findings have no answer; name each in the answers of a record in findings, which gives its handling:",
+    `- facts[0].answers: ${tabs} is a finding you were given; ${GO_ON}`,
+    `- nothing_to_report: ${eof} is a finding you were given; ${GO_ON}`,
+    "- these findings have no answer; answer each with a record in finding_answers:",
     `  - ${tabs}: ${GIVEN}: ${TABS.finding}`,
   ]);
-  expect(violations(() => complete(db, review, { findings: [{ finding: TABS.finding, handling: "repair", answers: [tabs, eof] }] }))).toEqual([
-    "- findings[0].handling: complete_task files no repair; a finding to repair goes in decompose",
+  expect(violations(() => complete(db, review, { finding_answers: [{ item: tabs, handling: "repair", reason: "r" }, { item: eof, handling: "fixed", reason: "r" }] }))).toEqual([
+    "- finding_answers[0].handling: complete_task files no repair; a finding to repair goes in decompose",
   ]);
-  expect(ending(db, review, "decompose", { findings: [{ ...TABS, answers: [tabs] }, { ...TABS, finding: "the repair dropped spaces" }] })).toEqual([]);
-  const answers = [{ finding: TABS.finding, handling: "fixed", reason: "a test covers it", answers: [tabs] }, { finding: EOF.finding, handling: "tracked", where: "#12", answers: [eof] }];
-  expect(complete(db, review, { findings: answers }).status).toBe("done");
+  expect(ending(db, review, "decompose", { finding_answers: [{ item: tabs, handling: "repair" }, { item: eof, handling: "fixed", reason: "r", repair_instruction: "x" }] })).toEqual([
+    "- finding_answers[0].reason: required when handling is repair",
+    "- finding_answers[0].repair_instruction: required when handling is repair",
+    "- finding_answers[1].repair_instruction: only for handling repair",
+  ]);
+  expect(ending(db, review, "decompose", { finding_answers: [{ item: tabs, handling: "fixed", reason: "r" }] })).toEqual([
+    "- finding_answers or findings: at least one record with handling repair is required, because the board writes the repair task from those records",
+  ]);
+  expect(ending(db, review, "escalate", { facts: [{ fact: "f", answers: ["verification"] }] })).toEqual([
+    '- facts[0].answers: "verification" is not an item that answers and nothing_to_report take; a finding you were given is answered in finding_answers',
+  ]);
+  // 直す分は答えだけでも、新しい指摘だけでもよく、完了でなければ漏れは拒まれない
+  expect(ending(db, review, "decompose", { finding_answers: [again] })).toEqual([]);
+  expect(ending(db, review, "decompose", { findings: [{ ...TABS, finding: "the repair dropped spaces" }] })).toEqual([]);
+  expect(complete(db, review, { finding_answers: [{ item: tabs, handling: "fixed", reason: "a test covers it" }, { item: eof, handling: "tracked", where: "#12" }] }).status).toBe("done");
   expect(outcomeOf(db, review)).toBe(outcome);
+});
+
+const AGAIN = { handling: "repair" as const, reason: "a quoted tab is still lost", repair_instruction: "src/parse.ts: keep the quoted one" };
+
+it("見届けの「直す」の答えと新しい指摘から2回目の修理が立ち、答えの分は最初の指摘の文・理由・指示を持つ。その修理と見届けの項目も、渡した答えを1件として最初の指摘の文で問う(ADR 0557 決定3)", () => {
+  const { db, review } = reviewed();
+  completeRepair(db, fileRepair(db, review, [EOF, TABS]));
+  const [eof, tabs] = [itemOf(db, review, EOF.finding), itemOf(db, review, TABS.finding)];
+  const SPACES = { finding: "the repair dropped spaces", handling: "repair" as const, repair_instruction: "src/parse.ts: keep a space" };
+
+  const second = fileRepair(db, review, { findings: [SPACES], finding_answers: [{ item: eof, handling: "fixed", reason: "a test covers it" }, { item: tabs, ...AGAIN }] });
+
+  expect(second.purpose).toBe(
+    'Repair these findings of the review "review: ship".\n\n' +
+      "1. the parser drops tabs\nWhy it still needs repair: a quoted tab is still lost\nRepair: src/parse.ts: keep the quoted one\n\n" +
+      "2. the repair dropped spaces\nRepair: src/parse.ts: keep a space",
+  );
+  const answer = listEvents(db, review.id).find(({ payload }) => payload.kind === "finding_answered" && payload.handling === "repair")!;
+  expect(answer.payload).toEqual({ kind: "finding_answered", answered: Number(tabs.replace("finding_", "")), ...AGAIN });
+  const given = [[`finding_${answer.id}`, TABS.finding], [itemOf(db, review, SPACES.finding), SPACES.finding]];
+  const asked = (question: string) => given.map(([item, finding]) => [item, `${question}: ${finding}`]);
+  expect(completionDeclarationOf({ db }, second).items.slice(7).map(({ item, question }) => [item, question])).toEqual(asked("What did you do about this finding you were given to repair"));
+  completeRepair(db, second);
+  expect(reviewItems(db, review)).toEqual(asked(GIVEN));
 });
 
 it("2回に達した見届けは、どの verb でも「直す」を選べず、拒否文が、人間の答えで立てられるようになることを言う(ADR 0551 決定6)", () => {
@@ -329,17 +407,36 @@ it("2回に達した見届けは、どの verb でも「直す」を選べず、
   }
 });
 
-it("破綻の判断待ちでは項目に答えを求めず、分解し直しは初回と同じ形で修理を立て直し、続行は直す指摘を取らない", () => {
+it("破綻の判断待ちでは答えを求めず、分解し直しは、破綻した修理に渡した指摘を「指摘への答え」で新しい修理へ渡し直せる。続行は直す扱いを取らない(ADR 0557 決定2)", () => {
   const { db, review } = reviewed();
-  const repair = fileRepair(db, review, [TABS]);
+  const repair = fileRepair(db, review, [TABS, EOF]);
+  const tabs = itemOf(db, review, TABS.finding);
   declarePremiseBreach(db, repair, "the parser is generated", "reef-crab", NOW, "worker");
 
-  expect(ending(db, review, "redecompose", { findings: [TABS] })).toEqual([]);
-  expect(ending(db, review, "redecompose", {})).toEqual(["- findings: at least one finding with handling repair is required, because the board writes the repair task from those findings"]);
+  expect(reviewItems(db, review)).toEqual([]);
+  expect(ending(db, review, "redecompose", {})).toEqual([expect.stringContaining("at least one record with handling repair is required")]);
+  expect(ending(db, review, "redecompose", { facts: [{ fact: "f", answers: [tabs] }], findings: [TABS] })).toEqual([`- facts[0].answers: ${tabs} is a finding you were given; ${GO_ON}`]);
   expect(ending(db, review, "continue_decomposition", {})).toEqual([]);
-  expect(ending(db, review, "continue_decomposition", { findings: [{ finding: "a", handling: "repair" }] })).toEqual([
-    "- findings[0].handling: continue_decomposition files no repair; a finding to repair goes in redecompose",
+  expect(ending(db, review, "continue_decomposition", { finding_answers: [{ item: tabs, handling: "repair", reason: "r" }] })).toEqual([
+    "- finding_answers[0].handling: continue_decomposition files no repair; a finding to repair goes in redecompose",
   ]);
+
+  const replacement = fileRepair(db, review, { finding_answers: [{ item: tabs, ...AGAIN }] }, undefined, "redecompose");
+  expect(replacement.purpose).toContain("1. the parser drops tabs\nWhy it still needs repair: a quoted tab is still lost\nRepair: src/parse.ts: keep the quoted one");
+  expect(completionDeclarationOf({ db }, replacement).items.at(-1)!.question).toContain(TABS.finding);
+});
+
+it("この決定の前の「指摘」として書かれた答えは、指摘のまま読まれ、次の修理に渡っていれば、その文で問われる(ADR 0557 決定7)", () => {
+  const { db, review } = reviewed();
+  completeRepair(db, fileRepair(db, review, [TABS]));
+  const old = { finding: "tabs are still dropped", handling: "repair" as const, repair_instruction: "src/parse.ts: keep a tab", answers: [itemOf(db, review, TABS.finding)] };
+  const current = getTask(db, review.id)!;
+  markPickedUp(db, review.id, NOW, "fugu");
+  recordTaskLog(db, current, { findings: [old] }, "fugu", NOW, "worker");
+  completeRepair(db, decomposeTask(db, current, repairDecomposition(db, current, { repair: { title: "fix it" } }), "fugu", NOW, undefined, undefined, "worker", {})[0]!);
+
+  expect(reviewItems(db, review)).toEqual([[itemOf(db, review, old.finding), `${GIVEN}: ${old.finding}`]]);
+  expect(taskLogRows(db, review.id).at(-1)).toEqual({ id: expect.any(Number), ...old });
 });
 
 it.each([

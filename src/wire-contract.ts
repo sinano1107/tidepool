@@ -9,7 +9,7 @@ import type { Cause } from "./cause.js";
 import type { HumanTaskLogInput, InstructionFilesReverted, PrBodyDeclaration } from "./completion-records.js";
 import type { HaltKind } from "./halt-kind.js";
 import type { IssueTextVerdict } from "./issue-text-verdict.js";
-import type { CompletionRecord, DecisionRecord, FactRecord, FindingRecord, ItemToAnswer } from "./task-log.js";
+import type { AnswerWithFinding, CompletionRecord, DecisionRecord, FactRecord, FindingRecord, ItemToAnswer } from "./task-log.js";
 
 /** Stable advisory codes for registration, separate from the dangerous-value confirmation of ADR 0088. */
 export type LiveCheckoutSignal =
@@ -477,6 +477,8 @@ type ConversationContent =
       (
         | ({ kind: "decision" } & Noted<DecisionRecord>)
         | ({ kind: "finding" } & Noted<FindingRecord>)
+        /** 渡された指摘への答え(ADR 0557)。`answered_finding` は最初の指摘の id と元の文。 */
+        | ({ kind: "finding_answer" } & Noted<AnswerWithFinding>)
         /** `instruction_files_reverted_by_board` は、盤面がその完了の後に戻した指示の file。`commits` は work だけで、null は読めなかった。作業記録を書かない種類の task の完了は `line` の1行。 */
         | ({
             kind: "completion";

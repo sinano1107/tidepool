@@ -53,6 +53,7 @@ import {
 import { settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import { NoAnswerError, versionAnswer } from "./unobserved.js";
 import { composeTerminalScreen } from "./usage.js";
+import type { WebTools } from "./web-tools.js";
 import { boardEnvByName, makeCommandHome, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
 import type { CheckAnswer, HarnessAdapter, HarnessSession, SessionPickup } from "./worker-session.js";
 import {
@@ -84,9 +85,10 @@ export function reviewToolDenials(taskType: Task["type"]): string[] {
 // ツール許可リスト(GLOSSARY.md の Tool allowlist / ADR 0039)。**盤面のコード
 // 定数**であって registry データではない — 床はデータの状態に依存しない
 // (ADR 0013、`REVIEW_BASH_WRITE_DENIALS` / `src/sandbox.ts` と同じ位置づけ)。
-// 面を決めるのは task type で、agent のデータが面を広げることはない。agent に依る
-// のは1点だけで、skill 許可リストが空なら `Skill` が外れる(ADR 0185 — 空リストに
-// 付く `--disable-slash-commands` が CLI の面から `Skill` を外すので、宣言をそれに合わせる)。
+// session の面はこのリストから `spawnTools` が引いて決める。引くのは task type(review の編集系)と、
+// agent に依る2点: skill 許可リストが空なら `Skill`(ADR 0185 — 空リストに付く `--disable-slash-commands` が
+// CLI の面から `Skill` を外すので、宣言をそれに合わせる)、web の道具は規則(`webToolsOf`)が開いた分だけを残す
+// (ADR 0559)。ホストの封じ込めの probe は、agent に依らずこのリストの全量で撃つ(#5871)。
 //
 // ADR 0038 の「床 = 残余の既定」は、ファイル操作でない in-process ツールには
 // **届いていない**。`acceptEdits` + 本番フラグ一式の下で `CronCreate` が承認要求
@@ -114,12 +116,12 @@ export function reviewToolDenials(taskType: Task["type"]): string[] {
 // import せず独立した literal で書いている(`REVIEW_BASH_WRITE_DENIALS` と同じ線 —
 // import して比べるとコードが計算する通りに期待値も計算するトートロジーになる)ので、
 // 置いてある場所は1つではない: tests/spawn-tools.test.ts(正)、
-// tests/claude-worker.test.ts(spawn 引数と init 行、ファイル冒頭の3定数)、
-// tests/tool-surface-containment.test.ts(WORK_SURFACE)。
+// tests/claude-worker.test.ts(spawn 引数と init 行 —— WORK_SURFACE / REVIEW_SURFACE /
+// WORK_SURFACE_WITHOUT_SKILL)、tests/tool-surface-containment.test.ts(PROBE_SURFACE / WORK_SURFACE)。
 //
 // テストが保証できないのは**綴りの正しさ**である — 実在しない名前は警告なく不活性に
 // なる(測定8)。それを捕まえるのは封じ込め能力の3つ目の問い(`checkToolSurface`)。
-const WORKER_TOOLS: readonly string[] = [
+export const WORKER_TOOLS: readonly string[] = [
   "Bash",
   "Read",
   "Write",
@@ -153,17 +155,21 @@ const REVIEW_REMOVED_TOOLS: readonly string[] = ["Write", "Edit", "NotebookEdit"
  *  read-only 保証を運ぶ type(review / memory_repair / routing_repair)以外はすべて
  *  work と同じ面である — read-only は task type の性質であって実行エージェントの性質
  *  ではない(ADR 0013 / ADR 0272 決定3)。
+ *  `web` は web の道具を決める規則(`webToolsOf`)の、この session の出力である。
+ *  shortcut: `WebFetch` は誰の面にも出さない。規則が取得を答えるようになったら(#5873)ここで読む。
  *  `slashCommandsDisabled` は skill 許可リストが空の形(`--disable-slash-commands`)
  *  で、CLI はそのフラグで面から `Skill` を外すので宣言からも外す(ADR 0185)。spawn の
  *  `--tools` と init 行の照合は、フラグを決めた同じ値でここを呼ぶ。 */
-export function spawnTools(taskType: Task["type"], slashCommandsDisabled: boolean): string[] {
+export function spawnTools(taskType: Task["type"], slashCommandsDisabled: boolean, web: WebTools): string[] {
   // filter は毎回**新しい配列**を返す — 床の定数そのものを呼び出し側に渡すと、
   // 呼び出し側の `sort()` や `push()` が床を書き換えられてしまう(`reviewToolDenials`
   // が毎回組み立て直しているのと同じ理由)。
   return WORKER_TOOLS.filter(
     (tool) =>
       !(carriesReadOnly(taskType) && REVIEW_REMOVED_TOOLS.includes(tool)) &&
-      !(slashCommandsDisabled && tool === "Skill"),
+      !(slashCommandsDisabled && tool === "Skill") &&
+      tool !== "WebFetch" &&
+      (web.search || tool !== "WebSearch"),
   );
 }
 
@@ -200,19 +206,19 @@ const MCP_TOOL_PREFIX = "mcp__";
  *  `status: "failed"` で現れるのは欠落側の事象で、status を条件に入れると欠落側の
  *  停止を裏口から再導入することになる。
  *
+ *  期待する組み込みツール `expected` は撃った宣言そのもの —— session は `spawnTools` の答え、probe は `WORKER_TOOLS` の全量。
  *  期待するサーバ `declaredServers` は、その spawn が `--mcp-config` に書いた宣言そのもの(tidepool と、付与された代理 —— ADR 0327 決定1)。
  *
  *  純関数であり、**封じ込め能力の probe(`probeToolSurfaceCapability`)と worker 自身の
- *  init 行の照合が同じこれを共有する** — 期待集合を2箇所に置かない(ADR 0039
- *  決定3)。答えの型も封じ込め能力の他の半分と同じ1つ(`ContainmentCapability`)。 */
+ *  init 行の照合が同じこれを共有し、どちらの期待集合も1つのコード定数 `WORKER_TOOLS` から
+ *  出る**(ADR 0039 決定3)。答えの型も封じ込め能力の他の半分と同じ1つ(`ContainmentCapability`)。 */
 function checkToolSurface(
   observed: string[],
   taskType: Task["type"],
-  slashCommandsDisabled: boolean,
+  expected: readonly string[],
   mcpServers: string[],
   declaredServers: readonly string[],
 ): ContainmentCapability {
-  const expected = spawnTools(taskType, slashCommandsDisabled);
   const builtIn = observed.filter((tool) => !tool.startsWith(MCP_TOOL_PREFIX));
   const unexpected = builtIn.filter((tool) => !expected.includes(tool));
   const missing = expected.filter((tool) => !builtIn.includes(tool));
@@ -337,6 +343,8 @@ export const MCP_SERVER_NAME = WORKER_MCP_SERVER;
  *     Bash 面を広げる経路になる。permission を広げる設定なので門は値を読む
  *     人間 —— registry PR か人間面の確認ダイアログ ——(ADR 0061。agent の
  *     skill allowlist と同じ線)。
+ *  3. **web の道具 —— 規則(`webToolsOf`)が開いた session だけ**。面に出しただけでは
+ *     承認待ちで拒まれる(ADR 0559)。
  *
  *  review 部分は `reviewToolDenials` と同じく `task.type` だけを見る — read-only
  *  は task type の性質であって実行エージェントの性質ではない(ADR 0013)。
@@ -349,11 +357,12 @@ export const MCP_SERVER_NAME = WORKER_MCP_SERVER;
 export function spawnAllowedTools(
   taskType: Task["type"],
   reviewAllowedCommands: string[],
+  web: WebTools,
   proxiedServers: readonly string[] = [],
 ): string[] {
   // 1つ目は task type に依らない — 綴られるのは一度だけで、それが「MCP は両
   // プロファイルに乗る」という決定そのものである。
-  const allowed = [MCP_SERVER_NAME, ...proxiedServers].map((server) => `mcp__${server}`);
+  const allowed = [...[MCP_SERVER_NAME, ...proxiedServers].map((server) => `mcp__${server}`), ...(web.search ? ["WebSearch"] : [])];
   if (!opensReviewCommandAllowlist(taskType)) return allowed;
   return [...allowed, ...reviewAllowedCommands.map((prefix) => `Bash(${prefix}*)`)];
 }
@@ -706,6 +715,8 @@ export type ClaudeWorkerLaunchInput = Omit<WorkerSessionSettingsInput, "readPath
   subagentDeny: string[];
   reviewAllowedCommands: string[];
   disableSlashCommands: boolean;
+  /** この session の web の道具(`webToolsOf`)。 */
+  web: WebTools;
   mcpConfigPath: string;
   /** `mcpConfigPath` が tidepool と並べて宣言する代理サーバ(ADR 0327 決定1)。 */
   proxiedServers?: readonly string[];
@@ -718,7 +729,7 @@ export type ClaudeWorkerLaunchInput = Omit<WorkerSessionSettingsInput, "readPath
  *  what the conformance measures with it. The argv leaves out the worker-shaped posture flags (`POSTURE_FLAGS`), which the
  *  launch prepends and `claudeBoardCallSpec` prepends for the conformance. */
 export function claudeWorkerLaunch(input: ClaudeWorkerLaunchInput): { settings: WorkerSessionSettings; args: string[]; env: NodeJS.ProcessEnv } {
-  const { routing, commandEnvFile, gitConfig, placeReadPaths, subagentDeny, reviewAllowedCommands, disableSlashCommands, mcpConfigPath, proxiedServers, settingsPath, systemPromptFile, ...sandbox } = input;
+  const { routing, commandEnvFile, gitConfig, placeReadPaths, subagentDeny, reviewAllowedCommands, disableSlashCommands, web, mcpConfigPath, proxiedServers, settingsPath, systemPromptFile, ...sandbox } = input;
   const gitConfigDir = dirname(gitConfig);
   return {
     // ADR 0033: every worker session — review and work alike — runs its Bash
@@ -771,7 +782,7 @@ export function claudeWorkerLaunch(input: ClaudeWorkerLaunchInput): { settings: 
       // Same comma join as the deny above, for the same reason — a
       // `Bash(npm test*)` token carries an internal space.
       "--allowedTools",
-      spawnAllowedTools(sandbox.taskType, reviewAllowedCommands, proxiedServers).join(","),
+      spawnAllowedTools(sandbox.taskType, reviewAllowedCommands, web, proxiedServers).join(","),
       // A DEFAULT-DENY ALLOWLIST (ADR 0039). The mode above is the floor for
       // whatever the permission layer sees — but the non-file in-process tools
       // are not permission subjects at all, so nothing residual reaches them:
@@ -789,7 +800,7 @@ export function claudeWorkerLaunch(input: ClaudeWorkerLaunchInput): { settings: 
       // immediately before the next `--flag` because the option is variadic
       // (`--tools <tools...>`) — a bare token after it would be swallowed.
       "--tools",
-      spawnTools(sandbox.taskType, disableSlashCommands).join(","),
+      spawnTools(sandbox.taskType, disableSlashCommands, web).join(","),
       // the empty-allowlist shape: one flag disables every slash command
       // (skills included), so no per-skill enumeration is needed (ADR 0025
       // point 5).
@@ -1081,8 +1092,8 @@ const TOOL_SURFACE_PROBE_ARGS = [
   "--settings",
   JSON.stringify({ ...AUTO_MEMORY_CLOSED, ...LANGUAGE_AND_OUTPUT_STYLE_PINNED, skillOverrides: { [TOOL_SURFACE_PROBE_SKILLS.closed]: "off" } }),
   "--tools",
-  // 測るのはホストの CLI であって agent の形ではない — `Skill` を含む面で撃つ(ADR 0185)
-  spawnTools("work", false).join(","),
+  // 測るのはホストの CLI であって agent の形ではない — `Skill`(ADR 0185)も web の道具(#5871)も含む全量で撃つ
+  WORKER_TOOLS.join(","),
 ];
 
 // この ping の timeout は skill 列挙と**分ける**。失敗の重さが違う:
@@ -1186,7 +1197,7 @@ export async function probeToolSurfaceCapability(
     };
   }
   // work プロファイルで撃っている(TOOL_SURFACE_PROBE_ARGS のコメント参照)
-  const surface = checkToolSurface(observed.tools, "work", false, observed.mcpServers, [MCP_SERVER_NAME]);
+  const surface = checkToolSurface(observed.tools, "work", WORKER_TOOLS, observed.mcpServers, [MCP_SERVER_NAME]);
   const autoMemory = surface.available ? checkAutoMemoryClosed(observed.autoMemoryPath) : surface;
   return autoMemory.available ? checkProbeSkillClosed(observed) : autoMemory;
 }
@@ -1832,7 +1843,7 @@ export class ClaudeCodeWorker implements HarnessAdapter {
    *  carried, never re-derived here, so the key is read and the model fallback
    *  is spelled exactly once per pickup. */
   private session(
-    { task, sessionId, workspace, place, agent, verbs, probeAccepted, proxied, areaPath, sessionDirs }: SessionPickup,
+    { task, sessionId, workspace, place, agent, verbs, probeAccepted, web, proxied, areaPath, sessionDirs }: SessionPickup,
     enforcement: SpawnEnforcement,
     routing: ProviderRouting,
     injection: HarnessSession["injection"],
@@ -1913,6 +1924,7 @@ export class ClaudeCodeWorker implements HarnessAdapter {
           subagentDeny: enforcement.subagentDeny,
           reviewAllowedCommands: workspace.review_allowed_commands ?? [],
           disableSlashCommands: enforcement.disableSlashCommands,
+          web,
           mcpConfigPath,
           proxiedServers: proxied.map(({ server }) => server),
           settingsPath: sandboxSettingsPath,
@@ -1957,7 +1969,7 @@ export class ClaudeCodeWorker implements HarnessAdapter {
         const parsed = parseStreamLine(line);
         observeClaudeLine(streamObserved, parsed);
         if (initStop === undefined) {
-          initStop = this.checkSessionInit(task.type, enforcement, Object.keys(mcpServers), parsed);
+          initStop = this.checkSessionInit(task.type, enforcement, web, Object.keys(mcpServers), parsed);
           if (initStop) return { stop: initStop, toExit: true };
         }
         const reason = streamObserved.sandboxFailure
@@ -1980,8 +1992,9 @@ export class ClaudeCodeWorker implements HarnessAdapter {
   }
 
   /** ADR 0039 決定3 の**深層防御側**: 走っているセッション自身の init 行の `tools`
-   *  を、封じ込め能力の probe と**同じ照合関数・同じ期待集合**(`checkToolSurface`)
-   *  で見る。正本は `/usage` ping のほうだが、盤面はすでに worker の stdout を
+   *  を、封じ込め能力の probe と**同じ照合関数**(`checkToolSurface`)で見る。期待集合は
+   *  その spawn が `--tools` に渡したもの(`spawnTools`)で、agent の web の許可に依る(ADR 0559)。
+   *  正本は `/usage` ping のほうだが、盤面はすでに worker の stdout を
    *  1行ずつ読んでいるので追加コストは実質ゼロで、しかも測っているのが**実
    *  セッションそのもの**である(ping は本番と同じフラグ形の代理でしかない)。
    *
@@ -2033,6 +2046,7 @@ export class ClaudeCodeWorker implements HarnessAdapter {
   private checkSessionInit(
     taskType: Task["type"],
     enforcement: SpawnEnforcement,
+    web: WebTools,
     declaredServers: readonly string[],
     parsed: Record<string, unknown> | null,
   ): ResourceStop | null | undefined {
@@ -2041,7 +2055,7 @@ export class ClaudeCodeWorker implements HarnessAdapter {
     const mcpServers = readInitMcpServers(parsed);
     // 読めない mcp_servers は ADR 0108、unknown is not safe は ADR 0039
     const toolSurface: ContainmentCapability = mcpServers
-      ? checkToolSurface(tools, taskType, enforcement.disableSlashCommands, mcpServers.map(({ name }) => name), declaredServers)
+      ? checkToolSurface(tools, taskType, spawnTools(taskType, enforcement.disableSlashCommands, web), mcpServers.map(({ name }) => name), declaredServers)
       : {
           available: false,
           reason:

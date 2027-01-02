@@ -41,6 +41,12 @@ it("各組み込みの version は現在の本文の hash(ADR 0270 決定1)", as
   }
 });
 
+it.each(["fugu", DEFAULT_INTERVIEWER_NAME])("組み込みの %s は web の道具の許可を持たない(ADR 0559)", async (name) => {
+  const agent = loadRegistry(await makeRegistry(), "purely-local").agents[name]!;
+  expect(agent.builtin).toBe(true);
+  expect(agent.webTools).toBeUndefined();
+});
+
 it("agents/fugu.md があればそのファイルの定義が fugu であり、組み込みの印は付かない(ADR 0117 決定2 の shadowing)", async () => {
   const dir = await makeRegistry({
     "agents/fugu.md": `---

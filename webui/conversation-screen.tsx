@@ -12,7 +12,7 @@ type TpEntryOf<K extends TpConversationEntry['kind']> = Extract<TpConversationEn
 
 const CONVERSATION_STATE_COPY = { landing_decision: '着地の判断待ち', ended: '終了', in_progress: '進行中' } satisfies Record<TpConversation['state'], string>;
 const ENTRY_KIND_COPY = {
-  fact: '判明', decision: '決定', finding: '指摘', completion: '完了', question: '質問', answer: '回答', line: '記録', premise_breach: '前提の破綻', memory_write: '記憶の書き込み',
+  fact: '判明', decision: '決定', finding: '指摘', finding_answer: '指摘への答え', completion: '完了', question: '質問', answer: '回答', line: '記録', premise_breach: '前提の破綻', memory_write: '記憶の書き込み',
   landing: '着地', cancelled: '取りやめ', session_ended: '途中で終了',
 } satisfies Record<TpConversationEntry['kind'], string>;
 const HANDLING_COPY = { repair: '直す', fixed: '直した', tracked: '別で追う', left: '残す', not_a_problem: '問題でない' } satisfies Record<TpEntryOf<'finding'>['handling'], string>;
@@ -29,7 +29,7 @@ const OPERATIONS_MISSING_COPY = {
 } satisfies Record<Extract<TpConversation['sessions'][number]['operations'], { missing: unknown }>['missing'], string>;
 /** 書き手の見出しを持つ種類。ほかは盤面の1行か、人間の吹き出し。途中で終わった session は盤面の1行だが、メモと操作の持ち主を見出しが言う。 */
 const ENTRY_HAS_AUTHOR = {
-  fact: true, decision: true, finding: true, completion: true, question: true, line: true, premise_breach: true, memory_write: true,
+  fact: true, decision: true, finding: true, finding_answer: true, completion: true, question: true, line: true, premise_breach: true, memory_write: true,
   answer: false, landing: false, cancelled: false, session_ended: true,
 } satisfies Record<TpConversationEntry['kind'], boolean>;
 
@@ -140,8 +140,9 @@ function useHeldFocus() {
   return ref;
 }
 
-/** 異議を打つかを決めるのに要るもの(ADR 0552 決定6)—— 最初から出し、押して開く1枚では「元の記録」に元の文で出す。`amended` は後の記録が改めた決定で、決めたことの文にだけ取消線を引く。 */
-function TpEntryRecord({ entry, amended }: { entry: TpConversationEntry; amended?: boolean }) {
+/** 異議を打つかを決めるのに要るもの(ADR 0552 決定6)—— 最初から出し、押して開く1枚では「元の記録」に元の文で出す。`amended` は後の記録が改めた決定で、決めたことの文にだけ取消線を引く。
+ *  `findingAbove` は、答えた指摘の文を呼び手が上に出している印。 */
+function TpEntryRecord({ entry, amended, findingAbove }: { entry: TpConversationEntry; amended?: boolean; findingAbove?: boolean }) {
   const decided = (text: string) => (amended ? <s>{text}</s> : text);
   const main = { ...tpProse, color: 'var(--text-heading)' } as const;
   switch (entry.kind) {
@@ -162,6 +163,12 @@ function TpEntryRecord({ entry, amended }: { entry: TpConversationEntry; amended
         <div style={main}>{entry.finding}</div>
         {entry.reason && <div style={tpSecondary}>{entry.reason}</div>}
         {entry.where && <div style={tpSecondary}>→ {entry.where}</div>}
+      </>;
+    case 'finding_answer':
+      return <>
+        {!findingAbove && <div style={{ ...tpSecondary, margin: '0 0 2px' }}>{entry.answered_finding.finding}</div>}
+        {entry.reason && <div style={main}>{entry.reason}</div>}
+        {entry.where && <div style={{ ...tpSecondary, ...(!entry.reason && { marginTop: 0 }) }}>→ {entry.where}</div>}
       </>;
     case 'completion':
       if ('line' in entry) return <div style={main}>{entry.line}</div>;
@@ -216,9 +223,10 @@ function tpEntryHint(entry: TpConversationEntry): string {
 const objectionBadge = (comments: string[]) => (comments.length > 1 ? comments.map((comment) => `- ${comment}`).join('\n') : comments[0]);
 
 /** 記録1件の行 —— 会話と、記憶の事例を選ぶ画面が共有する。注記とリンクは LogEntry が押下面の外に出す(#1090)。`onPress` が無ければ押せない。 */
-function TpEntryRow({ entry, amended, kindLabel, onPress, onOpenMemoryEntry, style }: {
+function TpEntryRow({ entry, amended, findingAbove, kindLabel, onPress, onOpenMemoryEntry, style }: {
   entry: TpConversationEntry;
   amended?: boolean;
+  findingAbove?: boolean;
   kindLabel: boolean;
   onPress?: () => void;
   onOpenMemoryEntry: (id: number) => void;
@@ -244,7 +252,7 @@ function TpEntryRow({ entry, amended, kindLabel, onPress, onOpenMemoryEntry, sty
         style={{ borderBottom: 'none', ...style }}
       >
         {kindLabel && <div style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: entry.kind === 'completion' ? 'var(--grass-4)' : entry.kind === 'question' ? 'var(--sun-4)' : entry.kind === 'fact' ? 'var(--text-secondary)' : 'var(--tide-4)', marginBottom: 2 }}>{ENTRY_KIND_COPY[entry.kind]}</div>}
-        <TpEntryRecord entry={entry} amended={amended} />
+        <TpEntryRecord entry={entry} amended={amended} findingAbove={findingAbove} />
         {entry.kind === 'completion' && <TpCompletionMarks entry={entry} />}
         {hint && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', marginTop: 6 }}>{hint}</div>}
       </LogEntry>
@@ -352,7 +360,7 @@ function TpEntryFolded({ entry }: { entry: TpConversationEntry }) {
     {entry.kind === 'decision' && tpPanelList('退けた案', entry.rejected?.map(({ option, why }) => `${option} — ${why}`))}
     {/* 人間の確かめたことに確信度は無い(#5675) */}
     {entry.kind === 'completion' && 'checked' in entry && tpPanelList('確かめたこと', entry.checked.map(({ check, confidence }) => (confidence ? `${check}(確信度: ${confidence})` : check)))}
-    {entry.kind === 'finding' && entry.repair_instruction && <>
+    {(entry.kind === 'finding' || entry.kind === 'finding_answer') && entry.repair_instruction && <>
       <h3 style={tpSmallHeading}>修理への指示</h3>
       <div style={tpProse}>{entry.repair_instruction}</div>
     </>}
@@ -533,8 +541,8 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
   const taskTitle = (id: string) => conversation?.tasks.find((task) => task.id === id)?.title;
 
   /** 別の記録へ飛ぶリンク。行の押下面の外に置く(#1090)。 */
-  const recordLink = (id: number, text: string, key: React.Key = id) => (
-    <button key={key} type="button" style={{ ...tpLinkButton, display: 'block', padding: '4px 12px', margin: '-6px 0 8px', fontSize: 'var(--text-sm)' }} onClick={() => {
+  const recordLink = (id: number, text: string, key: React.Key = id, style: React.CSSProperties = { padding: '4px 12px', margin: '-6px 0 8px' }) => (
+    <button key={key} type="button" style={{ ...tpLinkButton, display: 'block', fontSize: 'var(--text-sm)', ...style }} onClick={() => {
       const record = scroller.current?.querySelector(`[data-record="${id}"]`);
       // 決定が基づかない判明は畳みの中にある
       const fold = record?.closest('details');
@@ -543,17 +551,20 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
       record?.querySelector<HTMLElement>('[role="button"]')?.focus({ preventScroll: true });
     }}>{text}</button>
   );
-  const entryRow = (entry: TpConversationEntry, kindLabel: boolean, style: React.CSSProperties) => (
-    <React.Fragment key={entry.id}>
+  const entryRow = (entry: TpConversationEntry, kindLabel: boolean, style: React.CSSProperties) => {
+    const said = TidepoolRules.spoken(entry, shown!.conversation.texts);
+    return <React.Fragment key={entry.id}>
       <div data-record={entry.id} data-entry-id={shown!.unread.has(entry.id) ? entry.id : undefined}>
-        <TpEntryRow entry={TidepoolRules.spoken(entry, shown!.conversation.texts)} amended={shown!.amended.has(entry.id)} kindLabel={kindLabel} onPress={() => setPressed(entry.id)} onOpenMemoryEntry={onOpenMemoryEntry} style={style} />
+        {/* 答えた指摘の文を薄く出し、押すと元の指摘へ飛ぶ(ADR 0557 決定5) */}
+        {said.kind === 'finding_answer' && recordLink(said.answered_finding.id, `${said.answered_finding.finding} ↑`, undefined, { ...tpProse, width: '100%', padding: '7px 0 2px', color: 'var(--text-secondary)' })}
+        <TpEntryRow entry={said} findingAbove={said.kind === 'finding_answer'} amended={shown!.amended.has(entry.id)} kindLabel={kindLabel} onPress={() => setPressed(entry.id)} onOpenMemoryEntry={onOpenMemoryEntry} style={style} />
       </div>
       {shown!.amended.get(entry.id)?.map((id, i, { length }) => recordLink(id, `改めた決定${length > 1 ? ` ${i + 1} ` : ''}へ ↓`))}
       {entry.kind === 'decision' && entry.amends !== undefined && shown!.amended.has(entry.amends) && recordLink(entry.amends, '元の決定へ ↑')}
       {'objections' in entry && entry.objections.flatMap(({ id, comment, answers }) => answers.map((answer, i) => recordLink(answer,
         `${entry.objections.length > 1 ? `「${comment.length > 16 ? `${comment.slice(0, 16)}…` : comment}」` : '異議'}への答え${answers.length > 1 ? ` ${i + 1} ` : ''}へ ↓`, `${id}-${answer}`)))}
-    </React.Fragment>
-  );
+    </React.Fragment>;
+  };
   const card = (entry: TpConversationEntry) =>
     entryRow(entry, true, entry.kind === 'fact' ? { padding: '2px 12px', marginBottom: 8 } : { ...tpMessageCard, ...(entry.kind !== 'completion' && { background: 'var(--surface-card)' }) });
   const boardRow = (text: string) => <div style={{ ...tpProse, textAlign: 'center', fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', margin: '16px 0' }}>{text}</div>;
@@ -561,22 +572,25 @@ function ConversationScreen({ rootId, icons, drafts, onDraft, onObjected, onOpen
   const messageRow = (message: TpConversationMessage) => {
     switch (message.kind) {
       case 'findings':
+      case 'finding_answers': {
+        const answers = message.kind === 'finding_answers';
         return (
-          <div data-testid="findings" style={{ ...tpMessageCard, background: 'var(--surface-card)', padding: '10px 12px 4px' }}>
-            <div style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--sun-4)' }}>{ENTRY_KIND_COPY.finding}</div>
-            {message.groups.map(({ handling, findings }) => (
+          <div data-testid={answers ? 'finding-answers' : 'findings'} style={{ ...tpMessageCard, background: 'var(--surface-card)', padding: '10px 12px 4px' }}>
+            <div style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: answers ? 'var(--tide-4)' : 'var(--sun-4)' }}>{ENTRY_KIND_COPY[answers ? 'finding_answer' : 'finding']}</div>
+            {message.groups.map(({ handling, entries }) => (
               <div key={handling}>
-                <h3 style={{ ...tpSmallHeading, marginBottom: 0, ...(handling === 'repair' && { color: 'var(--sun-4)' }) }}>{HANDLING_COPY[handling]} {findings.length}</h3>
-                {findings.map((finding, i) => (
-                  <React.Fragment key={finding.id}>
-                    {finding.id === shown!.line && finding.id !== TidepoolRules.messageIds(message)[0] && <TpUnreadLine />}
-                    {entryRow(finding, false, { padding: '7px 0', ...(i > 0 && { borderTop: '1px solid var(--border-hairline)' }) })}
+                <h3 style={{ ...tpSmallHeading, marginBottom: 0, ...(handling === 'repair' && { color: 'var(--sun-4)' }) }}>{HANDLING_COPY[handling]} {entries.length}</h3>
+                {entries.map((entry, i) => (
+                  <React.Fragment key={entry.id}>
+                    {entry.id === shown!.line && entry.id !== TidepoolRules.messageIds(message)[0] && <TpUnreadLine />}
+                    <div style={i > 0 ? { borderTop: '1px solid var(--border-hairline)' } : undefined}>{entryRow(entry, false, { padding: answers ? '0 0 7px' : '7px 0' })}</div>
                   </React.Fragment>
                 ))}
               </div>
             ))}
           </div>
         );
+      }
       case 'answer':
         return (
           <div style={{ display: 'flex', justifyContent: 'flex-end', margin: '4px 0 12px' }}>

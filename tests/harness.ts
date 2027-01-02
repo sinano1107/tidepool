@@ -1318,10 +1318,15 @@ export const FIXTURE_SPAWNED_EVENT_ID = 5;
 const sessionFixture = (name: string) =>
   readFileSync(join(import.meta.dirname, "fixtures", `worker-session-2.1.237.${name}`), "utf8");
 
+/** worker の stdout に再生する、記録した実セッションの stream。init 行の web の道具は除く —— 記録は2つとも在る面で、許可の無い agent の
+ *  session の面には出ない(ADR 0559)ので、残すと再生のたびに封じ込めが不成立になる。 */
+export const replayedSession = (name: string) =>
+  readFileSync(join(import.meta.dirname, "fixtures", `${name}.stream.jsonl`), "utf8").replace('"WebFetch","WebSearch",', "");
+
 /** 2.1.237 の実セッションの init 行の `mcp_servers` を差し替え、`skills` を空にする —— 封じ込めの照合は通る面(Worker MCP 到達性、
  *  ADR 0331 決定6)。`noSkillPings` の盤面は何も許していないので、記録の16件のままでは skill の面の過剰になる(ADR 0501 決定2)。 */
 export const initWithMcpServers = (mcpServers: unknown[]) => {
-  const [init] = sessionFixture("stream.jsonl").split("\n");
+  const [init] = replayedSession("worker-session-2.1.237").split("\n");
   return `${JSON.stringify({ ...JSON.parse(init!), mcp_servers: mcpServers, skills: [] })}\n`;
 };
 
@@ -2341,10 +2346,14 @@ export const writeObservations = (db: Db, taskId: string) =>
 export const readOnlyResidues = (db: Db, taskId: string) =>
   listEvents(db, taskId).map(({ payload }) => payload).filter(({ kind }) => kind === "task_checkout_read_only_residue");
 
-/** 渡された指摘と異議の項目(ADR 0551 決定4 / ADR 0552 決定8)の全部に、1つの指摘の記録で答える。項目が無ければ空。 */
+/** 渡された指摘と異議の項目(ADR 0551 決定4 / ADR 0552 決定8)の全部に答える —— 指摘には1件ずつの「指摘への答え」(ADR 0557)、異議には1つの指摘の記録で。項目が無ければ空。 */
 const answeringGiven = (items: readonly ItemToAnswer[]) => {
-  const answers = items.flatMap(({ item, finding, objection }) => (finding === undefined && objection === undefined ? [] : [item]));
-  return answers.length > 0 ? { findings: [{ finding: "what was given to repair", handling: "fixed" as const, reason: "they are repaired", answers }] } : {};
+  const finding_answers = items.flatMap(({ item, finding }) => (finding === undefined ? [] : [{ item, handling: "fixed" as const, reason: "it is repaired" }]));
+  const answers = items.flatMap(({ item, objection }) => (objection === undefined ? [] : [item]));
+  return {
+    ...(finding_answers.length > 0 && { finding_answers }),
+    ...(answers.length > 0 && { findings: [{ finding: "what was given to repair", handling: "fixed" as const, reason: "they are repaired", answers }] }),
+  };
 };
 
 /** work は作業記録を書く(ADR 0551 決定1)。修理は、渡された指摘と異議にも答える。 */

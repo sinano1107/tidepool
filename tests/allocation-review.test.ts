@@ -176,13 +176,15 @@ function pendingAllocationReview() {
   return { db, at, work, review };
 }
 
-it("verdict は統合レビューの受理の値、review_log は修理を立てた初回の指摘も含む作業記録の全部で、メモを指さない(ADR 0551 決定6)", () => {
+it("verdict は統合レビューの受理の値、review_log は修理を立てた初回の指摘と、その指摘の文を添えた答えも含む作業記録の全部で、メモを指さない(ADR 0551 決定6)", () => {
   const { db, at, review } = pendingAllocationReview();
   recordTaskLog(db, review, { findings: [{ finding: "the last line is lost", handling: "repair", repair_instruction: "read it", notes: [1] }] }, "fugu", at, "worker");
   const [repair] = humanDecomposeTaskViaWebui(db, review, { reason: "file the finding", children: [{ title: "fix it", purpose: "p", completion_criteria: "c" }] }, at);
   cancelTaskDirectly(db, repair!, null, at, {}, "webui");
   markPickedUp(db, review.id, at, "fugu");
   const current = getTask(db, review.id)!;
+  const first = listEvents(db, review.id).find(({ kind }) => kind === "finding_recorded")!.id;
+  recordTaskLog(db, review, { finding_answers: [{ answered: first, handling: "left", reason: "nobody repaired it", notes: [1] }] }, "fugu", at, "worker");
   completeTask(db, current, { ...reviewCompletion(db, current), findings: [{ finding: "the docs lag", handling: "left", reason: "minor" }] }, "fugu", at, "worker");
 
   const input = allocationInput(db, allocationTargets(db)[0]!);
@@ -193,6 +195,7 @@ it("verdict は統合レビューの受理の値、review_log は修理を立て
     { id, finding: "the last line is lost", handling: "repair", repair_instruction: "read it" },
     // 修理の子を立てた分解の行
     { id, line: expect.any(String) },
+    { id, answered_finding: { id: first, finding: "the last line is lost" }, handling: "left", reason: "nobody repaired it" },
     expect.objectContaining({ id, finding: "the docs lag", handling: "left", reason: "minor" }),
     expect.objectContaining({ id, conclusion: REVIEW_COMPLETION.completion.conclusion }),
   ]);

@@ -41,6 +41,18 @@ const PROGRAM_VERBS: Record<Role, boolean> = {
 };
 export const roleOpensPrograms = (role: Role): boolean => PROGRAM_VERBS[role];
 
+/** web の道具を使える役(ADR 0559 決定2)。不可は記憶と routing の修理子だけ。 */
+const WEB_TOOLS: Record<Role, boolean> = {
+  work: true,
+  review: true,
+  interview_root: true,
+  probe_audit: true,
+  examinee: true,
+  memory_repair: false,
+  routing_repair: false,
+};
+export const roleOpensWebTools = (role: Role): boolean => WEB_TOOLS[role];
+
 export interface EffectiveAuthority {
   guidance: string;
   assignable_to: string[] | undefined;

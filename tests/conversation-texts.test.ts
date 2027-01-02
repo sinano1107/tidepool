@@ -145,6 +145,35 @@ it("文脈に渡るのは、会話の並びで直前の2つの session の文だ
   expect(client.calls.map(({ conversationSoFar }) => conversationSoFar)).toEqual([[], texts("one"), [...texts("one"), ...texts("two")], [...texts("two"), ...texts("three")], texts("three")]);
 });
 
+it("指摘への答えの文を作る時は、答える元の指摘が、直前の2つの session に居なくても文脈に入る。作った文があればその文で、無ければ原文で、作る文には入らない(ADR 0557 決定5)", async () => {
+  const { t, client } = await boot();
+  const { id: root } = queueWork(t, "chart the shoals");
+  const finds = (finding: string) => says(t, root, { kind: "finding_recorded", finding, handling: "repair", repair_instruction: "sound it" });
+  const answers = (answered: number, reason: string) => says(t, root, { kind: "finding_answered", answered, handling: "fixed", reason });
+  // この session の文は作れていない
+  const unseen = starts(t, root);
+  const key = finds("the key is faded");
+  exits(t, root, unseen);
+  const first = starts(t, root);
+  const [depth, buoy] = [finds("one depth is wrong"), finds("a buoy is gone")];
+  exits(t, root, first);
+  t.worker.onWorkerExited!(root, QUIET_EXIT);
+  await vi.waitFor(async () => expect(await textsOf(t, root)).toHaveProperty(String(buoy)));
+  for (const decision of ["two", "three"]) await made(t, root, ends(t, root, decision), decision);
+
+  const fourth = starts(t, root);
+  const answer = answers(depth, "sounded it again");
+  answers(buoy, "drew it");
+  answers(key, "redrew it");
+  exits(t, root, fourth);
+  t.worker.onWorkerExited!(root, QUIET_EXIT);
+  await vi.waitFor(async () => expect((await textsOf(t, root))[answer]).toEqual({ reason: "[said] sounded it again" }));
+
+  const { items, conversationSoFar } = client.calls.at(-1)!;
+  expect(conversationSoFar).toEqual(["[said] one depth is wrong", "[said] a buoy is gone", "the key is faded", ...Object.values(said("two")), ...Object.values(said("three"))]);
+  expect(items).toEqual(["sounded it again", "drew it", "redrew it"].map((text) => ({ kind: "handled", text })));
+});
+
 it("作れなかった分は、会話を開いた時に、並びの順に作る。1つが失敗してもほかは作り、読むだけでは撃たない。重なって開いても同じ session は1回だけ撃つ", async () => {
   const { t, client } = await boot();
   const { id: root } = queueWork(t, "chart the shoals");

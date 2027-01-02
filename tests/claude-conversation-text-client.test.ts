@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { ClaudeConversationTextClient } from "../src/claude-conversation-text-client.js";
 import { ClaudeTranslationClient } from "../src/claude-translation-client.js";
 import type { ExecFn } from "../src/claude-worker.js";
+import type { ConversationTextInput } from "../src/conversation-texts.js";
 import type { DisplayLanguage } from "../src/display-language.js";
 import { boardCallStream, CLI_ENVELOPE_USAGE, BOARD_CALL_USAGE as USAGE } from "./fakes.js";
 
@@ -10,7 +11,7 @@ import { boardCallStream, CLI_ENVELOPE_USAGE, BOARD_CALL_USAGE as USAGE } from "
 const SETTING = { provider: "anthropic", model: "sonnet", effort: "low" } as const;
 const ITEMS = [{ kind: "decision", text: "use low water" }, { kind: "why", text: "the pilots do" }] as const;
 const answering = (items: unknown): ExecFn => async () => boardCallStream({ ...CLI_ENVELOPE_USAGE, result: JSON.stringify({ items }) });
-const write = (exec: ExecFn, language: DisplayLanguage = "Japanese", conversationSoFar: string[] = []) => new ClaudeConversationTextClient({ exec }).write({ items: ITEMS, conversationSoFar }, language, SETTING);
+const write = (exec: ExecFn, language: DisplayLanguage = "Japanese", conversationSoFar: string[] = [], items: ConversationTextInput["items"] = ITEMS) => new ClaudeConversationTextClient({ exec }).write({ items, conversationSoFar }, language, SETTING);
 
 it("session の記録と前の文を1回の呼び出しに載せ、文を記録の順に返す。呼び出しは渡された設定で走る", async () => {
   const calls: Array<{ args: string[]; input: string }> = [];
@@ -47,8 +48,23 @@ it("指示文は表示言語ごとにあり、日本語にだけ、です・ま�
   expect(english).not.toMatch(/Japanese|[\u3040-\u30ff\u4e00-\u9fff]/);
   for (const prompt of [japanese, english]) {
     expect(prompt).toContain("Add nothing, drop nothing");
+    expect(prompt).toContain("Never open by naming the kind");
     for (const kind of ["fact", "decision", "why", "option", "option_why", "caution", "finding", "handled", "where", "repair_instruction", "conclusion", "checked", "not_done", "line", "broken_premise", "memory_write", "note"]) expect(prompt).toMatch(new RegExp(`\\b${kind} is `));
   }
+});
+
+it.each<[string, Array<"finding" | "handled" | "where">, boolean]>([
+  ["指摘への答えの理由", ["handled"], true],
+  ["答えの理由と、別の指摘の理由", ["handled", "where", "finding", "handled"], true],
+  ["指摘のすぐ後の理由だけ", ["finding", "handled", "where", "finding", "handled"], false],
+])("理由の指摘が文脈にあると言う1文は、そういう理由を渡す呼び出しにだけ載る: %s(ADR 0432 決定4)", async (_case, kinds, told) => {
+  let prompt = "";
+  await write(async (_command, args) => {
+    prompt = args[args.indexOf("--system-prompt") + 1]!;
+    return answering(kinds.map((_, id) => ({ id, text: "a" })))("", [], {});
+  }, "Japanese", [], kinds.map((kind) => ({ kind, text: "t" })));
+
+  expect(prompt.includes('is about a finding in "conversation_so_far". The screen shows that finding right above the item, so do not restate it.')).toBe(told);
 });
 
 it.each([

@@ -17,6 +17,7 @@ import { type ProxiedEndpoint, type ProxiedGrant, proxiedMcpSurface, type Upstre
 import { registerQuarantine, registerResourceStop, stopInvalidDeclaration, stopMissingSkillPickup } from "./quarantine.js";
 import { canonicalHarness, type Harness, type Registry, type RegistrySource } from "./registry.js";
 import { loadRegistryOrStop, RegistryUnreadableError } from "./registry-unreadable.js";
+import { roleOfTask } from "./role.js";
 import type { SandboxCapability } from "./sandbox.js";
 import { closeSessionActions, removeSessionDir } from "./session-close.js";
 import type { MissingSkills } from "./skill-injection.js";
@@ -26,6 +27,7 @@ import { liveSession, type TeardownAction } from "./teardown.js";
 import { promptInput, type RecordContainerError, recordSession, type Transcript, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
 import { settleFailure } from "./unattended-failure.js";
 import { RECLAIM_TIMEOUT } from "./watchdog.js";
+import { type WebTools, webToolsOf } from "./web-tools.js";
 import type { SpawnFailure, WorkerAdapter, WorkerExit, WorkerExitClassification, WorkerExitFacts } from "./worker.js";
 import {
   placeSandboxStubs,
@@ -120,6 +122,8 @@ export interface SessionPickup {
   github: ReturnType<typeof githubVerbSurface>;
   /** 盤面の sandbox でプログラムを起こす verb のうち、面に出るものと伏せたもの(ADR 0556 決定3・6)。この pickup の検査が答えるまで解決せず、reject しない。 */
   programSurface: Promise<ProgramSurface>;
+  /** この session が使える web の道具(ADR 0559)。 */
+  web: WebTools;
   proxied: readonly ProxiedGrant[];
   /** 名前を今の registry で引き直す(ADR 0378 決定7)。registry が読めなければ、止まりを立てて投げる。 */
   resolveCurrent(name: string): WorkspaceConfig;
@@ -367,6 +371,7 @@ export class WorkerSessions implements WorkerAdapter {
       // ADR 0450 決定2: MCP の面と同じ材料で引き、伏せた事実は spawn の記録に残す
       github: githubVerbSurface(db, task, { requested: agent.definition.githubOperations, profile: agent.profile, workspace, identity: this.board.githubIdentity === true }),
       programSurface: this.checkPrograms(programVerbsOf(db, task, agent.definition.boardSandbox), workspace),
+      web: webToolsOf(agent.definition.webTools, roleOfTask(db, task), setting.provider),
       proxied: proxiedMcpSurface(db, task, { requested: agent.definition.mcp, profile: agent.profile, servers: registry.proxiedServers, endpoints, workspace }),
       resolveCurrent: (name) => resolveExecutionWorkspace(loadRegistryOrStop(db, this.board.registry, clock), this.board.workspace, name, workspacesDir),
       live: liveSession(db, task.id),
@@ -492,7 +497,7 @@ export class WorkerSessions implements WorkerAdapter {
     spawnFailed: (failure: SpawnFailure) => void,
   ): void {
     const { db, clock, transcripts, workspacesDir } = this.board;
-    const { task, registry, workspace, place, agent, setting, verbs, github, proxied } = pickup;
+    const { task, registry, workspace, place, agent, setting, verbs, github, web, proxied } = pickup;
     const { definition, profile } = agent;
     const { injection } = harness;
     const { unlock_missing, unlock_dropped_keys, write_target_instructions, ...facts } = harness.facts;
@@ -526,6 +531,7 @@ export class WorkerSessions implements WorkerAdapter {
           ...(github.hidden && { github_operations_hidden: github.hidden }),
           ...(programSurface.verbs.length > 0 && { board_sandbox_verbs: programSurface.verbs }),
           ...(programSurface.hidden && { board_sandbox_verbs_hidden: programSurface.hidden }),
+          ...(web.hidden && { web_tools_hidden: web.hidden }),
           ...(write_target_instructions.length > 0 && { write_target_instructions }),
           proxied_tools: proxiedTools,
         },
@@ -553,6 +559,7 @@ export class WorkerSessions implements WorkerAdapter {
       verbs,
       githubVerbs: github.verbs,
       proxied,
+      web,
       allowedDomains: workspace.allowed_domains,
       instructionPaths: workspace.instruction_paths,
       reviewAllowedCommands: harness.reviewAllowedCommands,

@@ -866,6 +866,7 @@ it.each(["default agent", "assigned agent", "human", "settled"] as const)("ç•°è­
     verbs: boardVerbsOf(db, picked.id),
     githubVerbs: [],
     proxied: [],
+    web: { search: false },
     memory: { section: null },
     material: null,
   }).find((part) => part.part === "declined_children")?.text;

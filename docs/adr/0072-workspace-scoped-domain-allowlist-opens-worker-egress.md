@@ -1,5 +1,7 @@
 # worker の外部到達は workspace 単位のドメイン許可リストで開ける: 既定は全閉、開ける判断は registry 編集時の人間が引き受ける
 
+**Status 追記: 決定2 の「裸の `"*"` を確認つきでも許さない」に、WebFetch だけの例外ができた —— workspace の専用の欄で任意のサイトの取得を引き受けられる。`allowed_domains` の `*` は拒んだままで、Bash の行き先は変わらない。射程外の節の「WebFetch は GET-only だから開けたまま」という受容はやめ、取得の行き先も workspace の引き受けに限る([ADR 0559](0559-web-search-and-fetch-open-by-one-agent-grant-and-a-fetch-reaches-only-what-the-workspace-accepted.md)、2027-01-02、issue #5837)。**
+
 issue #309 の grilling(2026-08-13)で決定。実環境動作確認 第3段(ADR 0052 の段取り)で、依存を持つリポジトリの worker が `npm install` を完走できないことが判明した — サンドボックスのネットワークはベンダー proxy の**既定 deny**(headless では許可リスト外への CONNECT が `403 blocked-by-allowlist`)であり、盤面が書く `deniedDomains` はその上に**さらに**塞ぐ層でしかなかった。ADR 0033 の「ネットワークは現状のまま開放」は bind について #146 で覆ったのに続き、egress についても事実ではなかったことになる。帰結は3つ観測された: 依存を持つ workspace では `node_modules` の事前配置なしに実作業ができない、`package.json` を変更するタスクは原理的に不可能、そして worker は制限を知らされていないため自力で `npm install` を撃って 403 リトライで watchdog まで CPU を焼く(実測13分・77% CPU、2セッションで計 $4.3)。
 
 ## 決定

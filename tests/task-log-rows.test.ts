@@ -63,6 +63,31 @@ it("a record reads as labelled text that holds every field but the ids", () => {
   expect(rowText(taskLogRows(db, task.id).at(-1)!)).toBe("Finding (repair): f\nRepair instruction: Fix x.ts.");
 });
 
+it("an answer to a finding comes with the first finding's id and text, also when it answers an earlier answer, and reads as text that holds them (ADR 0557 決定3)", () => {
+  const db = openDb(":memory:");
+  const task = getTask(db, writerTask(db))!;
+  recordTaskLog(db, task, { findings: [{ finding: "Tabs are dropped.", handling: "repair", repair_instruction: "Fix x.ts." }] }, "deckhand", AT, "worker");
+  const first = taskLogRows(db, task.id)[0]!.id;
+  recordTaskLog(db, task, { finding_answers: [{ answered: first, handling: "repair", reason: "Quoted tabs still are.", repair_instruction: "Fix y.ts." }] }, "deckhand", AT, "worker");
+  const again = taskLogRows(db, task.id)[1]!.id;
+  recordTaskLog(db, task, { finding_answers: [{ answered: again, handling: "tracked", where: "#12", notes: [7] }] }, "deckhand", AT, "worker");
+
+  const answered_finding = { id: first, finding: "Tabs are dropped." };
+  const rows = taskLogRows(db, task.id).slice(1);
+  expect(rows).toEqual([
+    { id: again, answered_finding, handling: "repair", reason: "Quoted tabs still are.", repair_instruction: "Fix y.ts." },
+    { id: expect.any(Number), answered_finding, handling: "tracked", where: "#12", notes: [7] },
+  ]);
+  expect(rows.map(rowText)).toEqual([
+    "Answer (repair) to the finding: Tabs are dropped.\nReason: Quoted tabs still are.\nRepair instruction: Fix y.ts.",
+    "Answer (tracked) to the finding: Tabs are dropped.\nWhere: #12",
+  ]);
+  const described = describeRows(rows);
+  expect(described).toContain("answered_finding is");
+  expect(described).toContain("handling is");
+  expect(described).not.toContain("finding is a problem found");
+});
+
 it("the description of the rows explains only the kinds the input holds, and that what a log leaves out may still have happened", () => {
   expect(describeRows("any")).toContain("notes names by id");
   expect(describeRows("without_notes")).not.toContain("notes");

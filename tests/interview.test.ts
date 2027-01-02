@@ -831,13 +831,15 @@ it("Interview の root の history で、受験者は id と全部の session �
   markPickedUp(db, child.id, new Date(0));
   const note = appendEvent(db, { taskId: child.id, actorId: "deckhand", origin: "worker", payload: { kind: "note_written", body: "which format?" }, at: new Date(0) });
   recordTaskLog(db, child, { facts: [{ fact: "The CLI has no config.", notes: [note] }], findings: [{ finding: "The docs lag.", handling: "left", reason: "Not asked for." }] }, "deckhand", new Date(0), "worker");
+  const docs = listEvents(db, child.id).find(({ kind }) => kind === "finding_recorded")!.id;
+  recordTaskLog(db, child, { finding_answers: [{ answered: docs, handling: "fixed", reason: "It was one line.", notes: [note] }] }, "deckhand", new Date(0), "worker");
   // 指示の承認が rework と答えた完了は、通らなかったと分かる
   reportCompletion(db, child, { task_log: { completion: { conclusion: "First try.", checked: [], not_done: [] } } }, "deckhand", new Date(0), "worker");
   completeTask(db, getTask(db, child.id)!, WORK_COMPLETION, "deckhand", new Date(0), "worker");
   const [entry] = taskHistoryRows(db, root.id).map((row) => row.entry).filter((entry) => "children" in entry);
   const id = expect.any(Number);
   const { conclusion, checked, not_done, answers } = WORK_COMPLETION.completion;
-  const task_log = [{ id, fact: "The CLI has no config." }, { id, finding: "The docs lag.", handling: "left", reason: "Not asked for." }, { id, conclusion: "First try.", checked: [], not_done: [], not_accepted: true }, { id, conclusion, checked, not_done, answers }];
+  const task_log = [{ id, fact: "The CLI has no config." }, { id: docs, finding: "The docs lag.", handling: "left", reason: "Not asked for." }, { id, answered_finding: { id: docs, finding: "The docs lag." }, handling: "fixed", reason: "It was one line." }, { id, conclusion: "First try.", checked: [], not_done: [], not_accepted: true }, { id, conclusion, checked, not_done, answers }];
   expect(entry).toEqual({ id, decision: expect.stringContaining(POSE.rubric), children: [expect.objectContaining({ id: child.id, title: POSE.title, task_log })] });
   expect(Object.keys((entry as { children: object[] }).children[0]!).sort()).toEqual(["completion_criteria", "id", "purpose", "status", "task_log", "title"]);
 });
