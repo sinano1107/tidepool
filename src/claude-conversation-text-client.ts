@@ -40,6 +40,7 @@ const systemPrompt = ({ human, recorded, into, text, style, terms }: (typeof LAN
       "finding is a problem it found, handled is why it was handled that way, where is the place that keeps the problem, repair_instruction is what the worker who repairs it is told. " +
       "conclusion is the result, checked is a check it ran, not_done is something unverified or unmet. line is one line it recorded, broken_premise is why what it was told to rely on does not hold, memory_write is what it wrote to memory. " +
       "note is a line it wrote down while working.",
+    "- The screen already labels each item with its kind. Start with the content itself. Never open by naming the kind or who the item is for.",
     "- Keep identifiers, file names, numbers, #N and ADR numbers as they are.",
     ...(terms ? [`- ${terms}`] : []),
     '- "conversation_so_far" is what the reader has already read. It is there so that you word the new items to follow it: use the same names for the same things. ' +
