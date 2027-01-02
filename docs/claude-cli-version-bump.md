@@ -256,6 +256,65 @@ limactl shell tidepool -- bash -lc 'B=~/.local/share/claude/versions/<new versio
 If either is 0, find out how the new version spells that setting, then change the env in the same PR
 as the pin.
 
+Then check that the worker's `CLAUDE_CODE_WEB_FETCH_AGENT=0` still keeps WebFetch a tool of the main
+session (#4040). The CLI can move WebFetch to a subagent of its own, `web-fetch`, and a vendor feature
+flag can turn that on without a version change. WebFetch then leaves the init line's `tools`, the
+containment probe fails, and Claude pickup stops. The command launches `/usage` three times with the
+containment probe's own arguments, taken from the VM checkout, and reads each init line. No model is
+called:
+
+```bash
+limactl shell tidepool -- bash -s -- '<new version>' <<'BASH'
+set -euo pipefail
+export PATH="$HOME/.local/bin:$PATH"
+cli="$HOME/.local/share/claude/versions/$1"
+probe=$(mktemp -d)
+trap 'rm -rf "$probe"' EXIT
+mkdir "$probe/work" "$probe/config"
+cd "$HOME/tidepool"
+node --import tsx --input-type=module -e 'import { toolSurfaceProbeSpec } from "./src/claude-worker.ts";
+  process.stdout.write(toolSurfaceProbeSpec("", "").args.join("\0"));' < /dev/null > "$probe/args"
+mapfile -d '' args < "$probe/args"
+cd "$probe/work"
+launch() {
+  label=$1
+  shift
+  env "$@" "$cli" "${args[@]}" < /dev/null > "$probe/stream.jsonl"
+  python3 - "$label" "$probe/stream.jsonl" <<'PYTHON'
+import json
+import sys
+
+with open(sys.argv[2]) as stream:
+    rows = [json.loads(line) for line in stream]
+init = next(row for row in rows if row.get("type") == "system" and row.get("subtype") == "init")
+print(f"{sys.argv[1]}: WebFetch tool {'WebFetch' in init['tools']}, web-fetch agent {'web-fetch' in init['agents']}")
+PYTHON
+}
+launch 'default dir, no env'
+launch 'default dir, =0' CLAUDE_CODE_WEB_FETCH_AGENT=0
+launch 'new dir, =1' CLAUDE_CODE_WEB_FETCH_AGENT=1 CLAUDE_CONFIG_DIR="$probe/config" CLAUDE_SECURESTORAGE_CONFIG_DIR=
+BASH
+```
+
+Expect:
+
+```text
+default dir, no env: WebFetch tool False, web-fetch agent True
+default dir, =0: WebFetch tool True, web-fetch agent False
+new dir, =1: WebFetch tool False, web-fetch agent True
+```
+
+The first line is the control: the VM's default config dir has the vendor's flags cached, so the
+switch is on there. Measure `=0` only in that dir. A new config dir has no cached flags and keeps
+WebFetch even if `=0` has stopped working.
+
+- If the control does not print that line, the flag is not on in the default dir and `=0` cannot be
+  measured. Check only that the `=1` line is as expected, and write in the PR that `=0` was not
+  measured.
+- If the control holds but the `=0` line differs, or if the `=1` line differs, that value no longer
+  works. Find out how the new version spells the switch, then change the env in the same PR as the
+  pin.
+
 Then check that `--plugin-dir` still loads and advertises an unlocked skill as `repo:<name>` while
 the original is off (ADR 0497 決定2・8 / ADR 0501 決定1). The copy carries the board's `name` and an
 allowed `description`. The per-task `--settings` file switches off the bare `probe` name. The
