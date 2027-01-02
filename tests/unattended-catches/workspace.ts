@@ -51,7 +51,6 @@ export default [
   { fn: "removeDoneWorkbench", sites: ["catch reads NamedPlaceFetchError; folds"], kind: "humanDoor", reason: "the door that completes human work removes the workbench" },
   { fn: "compareOrRefuse", sites: ["catch reads RefsMovedError; rethrows"], kind: "humanDoor", reason: "the answer to a Quarantine compares the refs" },
   { fn: "humanContentWorkbenchLeft", sites: ["catch folds", "catch folds", "catch reads NamedPlaceFetchError, WorkerTreeGitTimeoutError; rethrows"], kind: "humanDoor", reason: "the door that deletes a workspace" },
-  { fn: "runMergeTree", sites: ["catch folds; rethrows"], kind: "answerOnly", reason: "git's exit 1 means the merge is not clean; the rest is rethrown" },
   { fn: "commitRoomCopy", sites: ["catch reads CheckoutUnreadableError; rethrows"], kind: "agentVerb", reason: "the verb that copies a checkout into the interview room" },
   { fn: "writeWithWorktree", sites: ["catch rewraps; rethrows", "catch rewraps"], kind: "typesAtSource", reason: "bundles the failure of a write with that of its rollback, which `BUNDLES` opens; when the rollback passes, the write's own failure is rethrown" },
   { fn: "checkoutPathStat", sites: ["catch reads asUntrustedFailure; rewraps"], kind: "typesAtSource", reason: "puts the unreadable checkout's type on what reading an untrusted checkout threw; host failures and the time limit keep theirs (ADR 0364 決定2)" },

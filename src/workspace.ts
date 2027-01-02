@@ -41,6 +41,7 @@ import { commitMsgHook, commitsWithUnwrappedReferences } from "./commit-referenc
 import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
 import { type Declaration, declaredSight, mayCarry, releaseMayCarry, standingCommit } from "./declarations.js";
+import { type DiffStartInput, MARKED_MERGE_CONFIG, type MergedStart, markedMergeTree, writeMergedStart } from "./diff-start.js";
 import { DomainError } from "./domain-error.js";
 import {
   appendEvent,
@@ -133,6 +134,7 @@ import {
   requiredRef,
   resolvedCommit,
   restoreRecordedWorktreeEntries,
+  runMergeTree,
   type SparsePolicy,
   shortRef,
   stagedGitlinkChanges,
@@ -222,7 +224,7 @@ import {
   workspaceContainmentValue,
 } from "./quarantine.js";
 import { placeHasRepository, recordedPlace } from "./recorded-place.js";
-import { describeRefusal, type Refusal, type RefusedEntry, type RefusedWork, refusals, refusalWording, refusedWorkFacts, type UnhideableEntry, violationText } from "./refused-entries.js";
+import { describeRefusal, type Refusal, type RefusedEntry, type RefusedWork, refusals, refusalWording, refusedWorkFacts, type StartSides, type UnhideableEntry, violationText } from "./refused-entries.js";
 import { type AgentDefinition,
   fetchBranchCopy,
   fetchCommit,
@@ -1008,8 +1010,8 @@ function openTaskCheckout(
       fixing.checkBeforeFixing(path);
     }
     diff = resolverValues
-      ? writeResolverDiffStart(task, path, resolverValues)
-      : writeTaskDiffStart(db, named, task, path, now, copySource);
+      ? writeMergedDiffStart(task, path, [{ value: resolverValues.target, label: RESOLVER_OURS_LABEL }, { value: resolverValues.counterpart, label: RESOLVER_COUNTERPART_REF }])
+      : writeTaskDiffStart(db, named, task, path, now, copySource, protectedValueIn(boardRefs));
     if (diff && "start" in diff) boardRefs.push({ ref: TASK_DIFF_START_REF, value: diff.start });
     fixing.fix(forkSource);
     if (resolverValues) startResolverMerge(path);
@@ -1050,9 +1052,10 @@ function resolverTargetAtPickup(db: Db, named: WorkspaceConfig, task: Task, targ
   return previous === undefined || isAncestor(named, current, `refs/heads/${taskBranch(task.id)}`) ? current : previous;
 }
 
-/** ADR 0482 決定6: 解き手の checkout の差分の始点 —— 門と同じ定義(`resolverDiffStart`)を checkout の objects に書き、名前で持たせる。 */
-function writeResolverDiffStart(task: Task, checkout: string, values: ResolverValues): TaskDiffRecord {
-  const start = resolverDiffStart(checkout, values);
+/** ADR 0482 決定6 / ADR 0561 決定2: 合わせた始点を、門と同じ定義(`writeMergedStart`)で checkout の objects にも書き、名前で持たせる —— 名前の場所に
+ *  書いた commit は checkout に無い。入力は HEAD の祖先か、解き手の checkout に閉包ごと入れた相手側なので、fetch は要らない。 */
+function writeMergedDiffStart(task: Task, checkout: string, inputs: readonly DiffStartInput[]): TaskDiffRecord {
+  const { start } = writeMergedStart(checkout, inputs);
   git(checkout, "update-ref", TASK_DIFF_START_REF, start);
   return { task: task.id, start, merge: true };
 }
@@ -1085,7 +1088,7 @@ export async function settleCleanResolverAtPickup(db: Db, named: WorkspaceConfig
 function startResolverMerge(checkout: string): void {
   if (isAncestor({ path: checkout }, RESOLVER_COUNTERPART_REF, "HEAD")) return;
   try {
-    git(checkout, ...RESOLVER_MERGE_CONFIG, "merge", "--quiet", "--no-ff", "--no-commit", RESOLVER_COUNTERPART_REF);
+    git(checkout, ...MARKED_MERGE_CONFIG, "merge", "--quiet", "--no-ff", "--no-commit", RESOLVER_COUNTERPART_REF);
   } catch (err) {
     // 終了 1 は conflict —— 印を残した進行中の merge が、解き手に渡すもの
     if ((err as { status?: number }).status !== 1) throw err;
@@ -1124,9 +1127,10 @@ function inspectedRepair(db: Db, named: WorkspaceConfig, task: Task): Task | und
 }
 
 /** ADR 0457 決定3: 読む task を持つ checkout に、HEAD に対して取った差分の始点を ref で書き、開いた event の記録を返す。checkout は今作った
- *  盤面の複製で、始点は HEAD の祖先なので fetch は要らない(ADR 0411)。`copy` は checkout を作った元 —— 固定が切る fork 元(`forkSource`)と、
+ *  盤面の複製で、始点は HEAD の祖先か祖先を合わせたものなので fetch は要らない(ADR 0411 / ADR 0561 決定2)。`landed` はこの pickup が checkout に
+ *  持たせた保護ブランチの値で、記録は後に書く。`copy` は checkout を作った元 —— 固定が切る fork 元(`forkSource`)と、
  *  見届けで立った修理子(`inspects`)。 */
-function writeTaskDiffStart(db: Db, named: WorkspaceConfig, task: Task, checkout: string, now: Date, copy: Pick<CopySource, "forkSource" | "inspects">): TaskDiffRecord | undefined {
+function writeTaskDiffStart(db: Db, named: WorkspaceConfig, task: Task, checkout: string, now: Date, copy: Pick<CopySource, "forkSource" | "inspects">, landed: string | undefined): TaskDiffRecord | undefined {
   const reading = taskReadForDiff(db, task);
   if (!reading) return undefined;
   if ("notCompleted" in reading) return { task: reading.notCompleted.id, none: "repair_not_completed" };
@@ -1137,9 +1141,12 @@ function writeTaskDiffStart(db: Db, named: WorkspaceConfig, task: Task, checkout
   // ADR 0414 決定1: 固定より前に書く —— 初回の pickup の checkout は固定が切る fork 元そのものに立つので、始点は HEAD
   if (read.id === task.id && copy.forkSource !== undefined) start = copy.forkSource;
   else if (!taskBranchExists(named, read.id)) return { task: read.id, none: "no_branch" };
-  // ADR 0482 決定6: 解き手を読む review も同じ始点 —— 門を通った tip は2つの値を祖先に持つので、checkout に閉包がある
-  else if (resolverValuesOf(db, read.id)) return { ...writeResolverDiffStart(read, checkout, resolverValuesOf(db, read.id)!), ...repairTip };
-  else start = taskDiff(db, named, read, () => now, head).start;
+  else {
+    const diff = taskDiff(db, named, read, () => now, head, read.id === task.id ? landed : undefined);
+    // ADR 0482 決定6: 解き手を読む review も同じ始点 —— 門を通った tip は2つの値を祖先に持つので、checkout に閉包がある
+    if (diff.merged) return { ...writeMergedDiffStart(read, checkout, diff.merged.inputs), ...repairTip };
+    start = diff.start;
+  }
   if (start === undefined) return { task: read.id, ...repairTip, none: "no_shared_history" };
   git(checkout, "update-ref", TASK_DIFF_START_REF, start);
   return { task: read.id, ...repairTip, start };
@@ -1151,16 +1158,19 @@ export function diffForkSource(db: Db, named: WorkspaceConfig, task: Task, now: 
   return frozen ?? taskForkSource(db, named, task, now);
 }
 
-/** ADR 0479 決定2・3: task の差分 —— 始点はタスクブランチを切った commit と fork 元、それぞれと `head` の merge-base のうち `head` に
- *  近い方。履歴を共有しない候補は外し、どれとも共有しなければ undefined。並ばないとき・切った commit の記録が無いときは fork 元との
- *  merge-base。返す `forkSource` は `diffForkSource`(完了の記録が凍らせる値)。
- *  完了の門・指示の file の判じ直し・checkout が同じこれを読む(決定4)。 */
-export function taskDiff(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, head: string): { forkSource: string; start: string | undefined } {
+/** ADR 0561 決定2: task の差分 —— 始点は、盤面が保証した値それぞれと `head` の merge-base を機械的に合わせたもの。値はタスクブランチを切った commit、
+ *  fork 元、pickup が記録した保護ブランチの値(`landedValues`)で、履歴を共有しない候補は外し、どれとも共有しなければ undefined。一列に並べばいちばん
+ *  新しい1つ、並ばなければ合わせた commit で、`merged` がその入力と conflict を持つ。保護ブランチの値が切った commit の先に無い task では、fork 元と
+ *  切った commit が並ばなくても fork 元との merge-base。`ownLanded` は、この task の pickup が今記録しようとしている保護ブランチの値。
+ *  返す `forkSource` は `diffForkSource`(完了の記録が凍らせる値)。完了の門・checkout が同じこれを読む(ADR 0479 決定4)。 */
+export function taskDiff(
+  db: Db, named: WorkspaceConfig, task: Task, now: () => Date, head: string, ownLanded = recordedProtectedValue(db, task.id),
+): { forkSource: string; start: string | undefined; merged?: MergedStart } {
   const forkSource = diffForkSource(db, named, task, now);
-  // ADR 0482 決定6: 解き手の差分は記録した2つの値の機械的な merge から —— 相手側から来た内容を解き手の書いたものと数えない
-  const values = resolverValuesOf(db, task.id);
-  if (values) return { forkSource, start: resolverDiffStart(named.path, values) };
+  const values = resolverInputs(db, named, task.id);
+  if (values) return { forkSource, ...writeMergedStart(named.path, values) };
   const read = (cwd: string, ...args: string[]) => git(cwd, "--no-replace-objects", ...args);
+  const within = (ancestor: string, descendant: string) => isAncestor(named, ancestor, descendant, read);
   const mergeBase = (candidate: string | undefined) => {
     let base: string | undefined;
     if (candidate !== undefined) gitAnswers(() => (base = read(named.path, "merge-base", candidate, head)));
@@ -1168,8 +1178,47 @@ export function taskDiff(db: Db, named: WorkspaceConfig, task: Task, now: () => 
   };
   const fromForkSource = mergeBase(forkSource);
   const fromCut = mergeBase(branchCutShaOf(db, task.id));
-  const cutIsNearer = fromCut !== undefined && (fromForkSource === undefined || isAncestor(named, fromForkSource, fromCut, read));
-  return { forkSource, start: cutIsNearer ? fromCut : fromForkSource };
+  const landed = new Set(landedValues(db, named, task, head, { own: ownLanded, mergeBase, within, ownBases: [fromForkSource, fromCut] }));
+  const candidates = [...new Set([fromForkSource, fromCut, ...landed])].filter((value) => value !== undefined);
+  const newest = candidates.filter((value) => !candidates.some((other) => other !== value && within(value, other)));
+  if (newest.length <= 1) return { forkSource, start: newest[0] };
+  // 保護ブランチを取り込んでいない task の始点は今までのまま(#5897 の受け入れ条件)—— ADR 0561 決定2 を素直に読めば fork 元と切った commit を合わせるが、合わせない
+  if ([...landed].every((value) => fromCut !== undefined && within(value, fromCut))) return { forkSource, start: fromForkSource };
+  const inputs = newest.map((value, i): DiffStartInput => ({
+    value,
+    label: i === 0 ? RESOLVER_OURS_LABEL : landed.has(value) ? PROTECTED_BRANCH_REF : value,
+    ...(landed.has(value) && { protected: true }),
+  }));
+  return { forkSource, ...writeMergedStart(named.path, inputs) };
+}
+
+/** 最新の pickup が checkout に持たせた保護ブランチの値(ADR 0560 決定1)。 */
+const recordedProtectedValue = (db: Db, taskId: string): string | undefined => protectedValueIn(latestPickupBoardRefs(db, taskId));
+const protectedValueIn = (refs: readonly BoardRef[] | undefined): string | undefined => refs?.find(({ ref }) => ref === PROTECTED_BRANCH_REF)?.value;
+
+/** ADR 0561 決定3・4: 始点に入る保護ブランチの値 —— 自分の pickup が記録した値と `head` の merge-base と、子孫の pickup が記録した値のうち `head` が丸ごと
+ *  含むもの。object が名前の場所に無い値は外す。完了した task 自身の commit を含む値(自分が着地した後の保護ブランチ)は、入れると差分が空になるので外す。 */
+function landedValues(
+  db: Db, named: WorkspaceConfig, task: Task, head: string,
+  { own, mergeBase, within, ownBases }: { own: string | undefined; mergeBase: (value: string) => string | undefined; within: (ancestor: string, descendant: string) => boolean; ownBases: Array<string | undefined> },
+): string[] {
+  const held = (value: string | undefined): value is string => value !== undefined && resolvedCommit(named, value, gitWithoutHistoryOverrides) !== undefined;
+  const fromOwn = held(own) ? mergeBase(own) : undefined;
+  const done = latestEventOfTask(db, task.id, "task_completed")?.payload.recorded_tip;
+  const wrote = held(done) && ![...ownBases, fromOwn].some((base) => base !== undefined && within(done, base));
+  const descendants = new Set(
+    (db.prepare(`${subtreeSql("@id")} SELECT payload FROM events WHERE kind = 'task_checkout_opened' AND task_id <> @id AND task_id IN (SELECT id FROM subtree) ORDER BY id`)
+      .pluck().all({ id: task.id }) as string[]).map((payload) => protectedValueIn((JSON.parse(payload) as { board_refs?: BoardRef[] }).board_refs)),
+  );
+  return [fromOwn, ...[...descendants].filter((value) => held(value) && within(value, head) && !(wrote && within(done, value)))].filter((value) => value !== undefined);
+}
+
+/** ADR 0561 決定3: 解き手の始点の入力 —— 記録した書く先の値と相手側の値だけで、並んでいても合わせる。解き手でなければ undefined。 */
+function resolverInputs(db: Db, named: WorkspaceConfig, taskId: string): DiffStartInput[] | undefined {
+  const values = resolverValuesOf(db, taskId);
+  if (!values) return undefined;
+  const landed = isRootResolver(db, taskId, exactProtectedBranchRef(named));
+  return [{ value: values.target, label: RESOLVER_OURS_LABEL }, { value: values.counterpart, label: RESOLVER_COUNTERPART_REF, ...(landed && { protected: true }) }];
 }
 
 /** 解き手の pickup が記録した書く先と相手側の値(ADR 0482 決定6)—— 解き手でないか、まだ pickup していなければ undefined。 */
@@ -1177,25 +1226,10 @@ export function resolverValuesOf(db: Db, taskId: string): ResolverValues | undef
   return resolverMarkOf(db, taskId) && latestEventOfTask(db, taskId, "task_checkout_opened")?.payload.resolver_values;
 }
 
-/** ADR 0482 決定6: 解き手の task の差分の始点 —— 記録した書く先の値と相手側の値の機械的な merge(`zdiff3` の conflict の印つき)を、親をこの順に
- *  持つ commit にしたもの。`repo` の objects に書く。名前の場所(門)と解き手の checkout(始点の ref)が同じこれを呼び、同じ commit を得る ——
- *  印のラベルは checkout で盤面が打つ `git merge` と同じ名前(`HEAD` と相手側の ref)、時刻は固定。 */
-function resolverDiffStart(repo: string, values: ResolverValues): string {
-  const { target, counterpart } = values;
-  const { tree } = resolverMergeTree(repo, values);
-  const fixed = { GIT_AUTHOR_DATE: "@0 +0000", GIT_COMMITTER_DATE: "@0 +0000" };
-  return withBoardGit(repo, (view) => view(["commit-tree", tree, "-p", target, "-p", counterpart, "-m", `Merge ${RESOLVER_COUNTERPART_REF} (the resolver's diff start)`], fixed).trim());
-}
-
-/** 解き手の merge の設定 —— 印は共通の祖先つき(`zdiff3`)、祖先のラベルの長さは repo の object の数に依らない。 */
-const RESOLVER_MERGE_CONFIG = ["-c", "merge.conflictStyle=zdiff3", "-c", "core.abbrev=12"];
-
-/** 記録した2つの値の機械的な merge を merge-tree に書かせ、書いた tree と conflict した path を返す(終了 1 の conflict でも印の付いた tree は
- *  書かれている)。出力の形はいつも `--name-only --no-messages -z`。印のラベルは checkout で盤面が打つ `git merge` と同じ名前。`config` は設定の上書き。 */
+/** 記録した2つの値の機械的な merge の tree と conflict した path。印のラベルは checkout で盤面が打つ `git merge` と同じ名前。`config` は設定の上書き。 */
 function resolverMergeTree(repo: string, { target, counterpart }: ResolverValues, config: string[] = []): { tree: string; conflicted: string[] } {
-  const args = [...RESOLVER_MERGE_CONFIG, ...config, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", RESOLVER_OURS_LABEL, RESOLVER_COUNTERPART_REF];
-  const [tree, ...conflicted] = runMergeTree(repo, args, { [RESOLVER_OURS_LABEL]: target, [RESOLVER_COUNTERPART_REF]: counterpart }).listed.split("\0");
-  return { tree: tree!.trim(), conflicted: conflicted.filter(Boolean) };
+  const { tree, entries } = markedMergeTree(repo, target, { value: counterpart, label: RESOLVER_COUNTERPART_REF }, config);
+  return { tree, conflicted: conflictedEntries(entries).map(({ path }) => path) };
 }
 
 /** ADR 0531 決定1・2: 起動前の判定が「worker の前にある内容」として読む、盤面が task の checkout に開いた tree の1つの出所。普段は checkout の HEAD の
@@ -1229,27 +1263,46 @@ const noSharedHistoryWork = (forkSource: string, entries: UnhideableEntry[]) =>
  *  ここでは判じない —— 門が記録の判定の後に読み、解放は取り置きの別の項目として読む(ADR 0494 決定3)。 */
 function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, tip: string): EntryJudgement {
   const shapes = unhideableEntries(named, tip);
-  const { forkSource, start } = taskDiff(db, named, task, now, tip);
-  const values = resolverValuesOf(db, task.id);
+  const { forkSource, start, merged } = taskDiff(db, named, task, now, tip);
   if (start === undefined) {
     const refused = noSharedHistoryWork(forkSource, shapes);
     return { forkSource, refused, refusal: refusals(refused)[0] };
   }
-  // ADR 0482 決定6: 解き手の始点は tip の祖先でない —— merge-base を取らずに始点から tip までを読む
-  const judged = values ? { base: start, tip, delta: diffTreeEntries(named.path, start, tip) } : judgedTip(named, start, tip);
+  // ADR 0561: 合わせた始点は tip の祖先でない —— merge-base を取らずに始点から tip までを読む
+  const judged: JudgedTip = merged ? { base: start, tip, delta: diffTreeEntries(named.path, start, tip), merged } : judgedTip(named, start, tip);
+  // 解き手の判定は変えない —— conflict した path を差が無くても数えると、印を残した解決を人間へ託せない(ADR 0482 決定11)
+  const taskMerge = merged && !resolverValuesOf(db, task.id) ? merged : undefined;
+  const conflicts = new Map(taskMerge?.conflicts.map((conflict) => [conflict.path, conflict]));
+  // ADR 0561 決定6: 片側の削除やバイナリの conflict は印が付かず、片側の版が始点に残る
+  const differing = new Set(judged.delta.map(({ path }) => path));
+  judged.delta = [...judged.delta, ...[...conflicts.keys()].filter((path) => !differing.has(path)).map((path) => ({ path, dstMode: entryAt(named.path, tip, path)?.mode ?? "000000" }))];
+  // 印の入った始点は宣言としても skill としても壊れて読める —— 元から壊れていたかは、合わせた値で比べる
+  const compared = { ...judged, ...(taskMerge && { before: taskMerge.inputs.map(({ value }) => value) }) };
+  const conflicted = (path: string) => (conflicts.has(path) ? { conflict: true as const } : {});
+  const gitlinks = new Set([...gitlinkChanges(judged.delta), ...[...conflicts.values()].filter(({ gitlink }) => gitlink).map(({ path }) => path)]);
   const writtenByTask = (paths: string[]) => pathsWrittenByTask(db, named, task, tip, paths);
   const entries: RefusedEntry[] = [
     ...shapes,
-    ...humanOnlyPathChanges(judged.delta).map((path) => ({ axis: "human_only" as const, path })),
-    ...gitlinkChanges(judged.delta).map((path) => ({ axis: "gitlink" as const, path })),
-    ...ownSkillNameOverlaps(named.path, judged, writtenByTask).map((path) => ({ axis: "skill_name_overlap" as const, path })),
+    ...humanOnlyPathChanges(judged.delta).map((path) => ({ axis: "human_only" as const, path, ...conflicted(path) })),
+    ...[...gitlinks].map((path) => ({ axis: "gitlink" as const, path, ...conflicted(path) })),
+    ...ownSkillNameOverlaps(named.path, compared, writtenByTask).map((path) => ({ axis: "skill_name_overlap" as const, path })),
   ];
   // ADR 0498 決定2・3: 節の宣言の壊れは書き手の task に返す —— Interview の root の面接室は出題の時点の検査が受け持つ
-  const sections = task.type === "interview" ? undefined : ownWithheldSectionsMismatch(named, judged, writtenByTask);
+  const sections = task.type === "interview" ? undefined : ownWithheldSectionsMismatch(named, compared, writtenByTask);
   if (sections !== undefined) entries.push({ axis: "withheld_sections", path: WORKER_INSTRUCTIONS_PATH, reason: sections });
-  const refused: RefusedWork = { kind: "diff", start, entries };
+  const refused: RefusedWork = { kind: "diff", start, ...(taskMerge && { merge: startSides(taskMerge, recordedProtectedValue(db, task.id)) }), entries };
   const [refusal] = refusals(refused);
   return refusal ? { forkSource, refused, refusal } : { forkSource, refused, judged };
+}
+
+/** 合わせた始点を worker の checkout の中で解ける名前で言う —— 始点の commit そのものは、その session の checkout に無い。入力は tip の祖先なので、ある。 */
+function startSides({ inputs }: MergedStart, ownLanded: string | undefined): StartSides {
+  const landed = inputs.filter((input) => input.protected).at(-1)?.value;
+  return {
+    sides: inputs.map(({ value }) => value),
+    lineage: (inputs.find((input) => !input.protected) ?? inputs[0]!).value,
+    landed: landed === undefined || landed === ownLanded ? PROTECTED_BRANCH_REF : landed,
+  };
 }
 
 /** ADR 0482 決定6: 完了の門は、解き手の tip が pickup で記録した2つの値を祖先に持つことを要求する —— 片側を捨てた tip を返させない。門の無い
@@ -3807,28 +3860,6 @@ export function writeMergeTree(
 
 /** `left` と `right` の commit —— 隔離 view は名前の場所の ref を持たないので、名前でなく値を渡す。 */
 const mergeTips = (workspace: WorkspaceConfig, left: string, right: string) => [left, right].map((rev) => requiredRef(workspace.path, `${rev}^{commit}`));
-
-/** `repo` の objects を借りる隔離 view で `merge-tree` を撃ち(`args` は git の引数)、出力と clean だったか(終了 1 は conflict の答え)を返す。
- *  `refs` は view に先に置く ref —— 印のラベルにその名前を出すため。 */
-function runMergeTree(repo: string, args: string[], refs: Record<string, string> = {}): { clean: boolean; listed: string } {
-  try {
-    // ADR 0356 決定5: merge-tree can run a repository's custom merge driver even though it leaves the worktree alone.
-    return {
-      clean: true,
-      listed: withBoardGit(repo, (view, gitDir) => {
-        // pickup・登録・作業台は shallow な名前の場所を拒む(ADR 0411 決定5)。収束の merge back(session の途中で shallow になった名前の場所)と
-        // 追いつき(`catchUpTaskBranch`)はまだ届く(#3788)—— 隔離 view に shallow の境界を引き継ぐ
-        const shallow = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "shallow");
-        if (existsSync(shallow)) writeFileSync(join(gitDir, "shallow"), readFileSync(shallow));
-        for (const [ref, value] of Object.entries(refs)) view(["update-ref", ref, value]);
-        return view(args);
-      }),
-    };
-  } catch (err) {
-    if ((err as { status?: number } | null)?.status !== 1) throw err;
-    return { clean: false, listed: String((err as { stdout?: unknown }).stdout ?? "") };
-  }
-}
 
 /** `left` に `right` を merge すると conflict する path —— 解き手に届く文が名指す(ADR 0482 決定2)。`-z` で path を引用せずに読む。 */
 function conflictedPaths(workspace: WorkspaceConfig, left: string, right: string): ConflictedPath[] {

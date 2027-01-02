@@ -120,20 +120,20 @@ function declaredPaths(repo: string, commit: string): string[] {
   return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? Object.keys(parsed) : [];
 }
 
-/** ADR 0498 決定2: その task 自身の commit が壊した宣言 —— 始点 `base` で合い(宣言が無くても合う)、`tip` で合わず、宣言か tip の理由が言う
+/** ADR 0498 決定2: その task 自身の commit が壊した宣言 —— 始点 `base`(合わせた始点なら、合わせた値 `before` のどれも、ADR 0561)で合い(宣言が無くても合う)、`tip` で合わず、宣言か tip の理由が言う
  *  file を task 自身が最後に書いた(`writtenByTask` が path のうち task 自身が最後に書いたものを返す)ときだけ、合わない理由を返す。受け継いだ壊れと
  *  子の merge back が組み合わせただけの壊れ(task が書いたのが別の名指す file でも)は返さない(spawn の時点の task の失敗が持つ)。宣言にも
  *  始点か tip の宣言が名指す file にも触れない差分では宣言を検査しない。 */
 export function ownWithheldSectionsMismatch(
   place: InstructionPlace,
-  { base, tip, delta }: { base: string; tip: string; delta: readonly { path: string }[] },
+  { base, before = [base], tip, delta }: { base: string; before?: readonly string[]; tip: string; delta: readonly { path: string }[] },
   writtenByTask: (paths: string[]) => string[],
 ): string | undefined {
-  const named = new Set([WORKER_INSTRUCTIONS_PATH, ...declaredPaths(place.path, base), ...declaredPaths(place.path, tip)]);
+  const named = new Set([WORKER_INSTRUCTIONS_PATH, ...before.flatMap((commit) => declaredPaths(place.path, commit)), ...declaredPaths(place.path, tip)]);
   const touched = new Set(delta.map(({ path }) => path).filter((path) => named.has(path)));
   if (touched.size === 0) return undefined;
   const mismatch = withheldSectionsMismatchAt(place, tip);
-  if (mismatch === undefined || withheldSectionsMismatchAt(place, base) !== undefined) return undefined;
+  if (mismatch === undefined || before.some((commit) => withheldSectionsMismatchAt(place, commit) !== undefined)) return undefined;
   const broken = [WORKER_INSTRUCTIONS_PATH, ...(mismatch.path === undefined ? [] : [mismatch.path])].filter((path) => touched.has(path));
   return broken.length > 0 && writtenByTask(broken).length > 0 ? mismatch.reason : undefined;
 }

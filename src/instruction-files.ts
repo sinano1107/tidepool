@@ -1,5 +1,6 @@
 import { posix } from "node:path";
 import type { CompletedFields } from "./completion-records.js";
+import type { DiffStartInput } from "./diff-start.js";
 import type { TreeDeltaEntry } from "./git.js";
 
 /** ADR 0448 決定2: 指示の file の集合は、深さを問わないこの2つの列と root だけの2つの列(`ROOT_FILES`・`ROOT_DIRS`)で1度だけ綴る ——
@@ -182,13 +183,15 @@ export interface InstructionStop {
   workspace: string;
   tip: string;
   base: string;
+  /** `base` が合わせた始点(ADR 0561 決定2)のとき、その入力。 */
+  merged_base?: DiffStartInput[];
   entries: Array<InstructionVersion & InstructionWrite>;
   moves: Array<{ from: string; to: string }>;
   completion_records?: CompletedFields;
 }
 
 /** ④(ADR 0448 決定4): 承認待ちの子が受け継ぐ系譜にある、信頼できない指示の file。子の登録の承認 question が保留中の子と一緒に運ぶ。 */
-export type PendingInstructionFiles = Pick<InstructionStop, "workspace" | "tip" | "base" | "entries" | "moves">;
+export type PendingInstructionFiles = Pick<InstructionStop, "workspace" | "tip" | "base" | "merged_base" | "entries" | "moves">;
 
 /** ④の判定: 記録、question の本文に足す節、担当の名前(省略は既定 agent)への登録を止めるか。 */
 export interface UntrustedLineage {

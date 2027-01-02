@@ -233,6 +233,28 @@ export function withBoardGit<T>(cwd: string, use: (view: View, gitDir: string) =
   return viewWith(run, cwd, use, objectsFrom);
 }
 
+/** `repo` の objects を借りる隔離 view で `merge-tree` を撃ち(`args` は git の引数)、出力と clean だったか(終了 1 は conflict の答え)を返す。
+ *  `refs` は view に先に置く ref —— 印のラベルにその名前を出すため。 */
+export function runMergeTree(repo: string, args: string[], refs: Record<string, string> = {}): { clean: boolean; listed: string } {
+  try {
+    // ADR 0356 決定5: merge-tree can run a repository's custom merge driver even though it leaves the worktree alone.
+    return {
+      clean: true,
+      listed: withBoardGit(repo, (view, gitDir) => {
+        // pickup・登録・作業台は shallow な名前の場所を拒む(ADR 0411 決定5)。収束の merge back(session の途中で shallow になった名前の場所)と
+        // 追いつき(`catchUpTaskBranch`)はまだ届く(#3788)—— 隔離 view に shallow の境界を引き継ぐ
+        const shallow = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "shallow");
+        if (existsSync(shallow)) writeFileSync(join(gitDir, "shallow"), readFileSync(shallow));
+        for (const [ref, value] of Object.entries(refs)) view(["update-ref", ref, value]);
+        return view(args);
+      }),
+    };
+  } catch (err) {
+    if ((err as { status?: number } | null)?.status !== 1) throw err;
+    return { clean: false, listed: String((err as { stdout?: unknown }).stdout ?? "") };
+  }
+}
+
 /** ADR 0433 決定3: how a caller types what a step on the board's copy of the worker's tip threw —— only the release does; the gates and the
  *  workbench take it as thrown. */
 export type CopyStep = <T>(step: () => T) => T;
@@ -294,6 +316,12 @@ export function entryAt(repo: string, commit: string, path: string, read = board
   if (!line || line.slice(line.indexOf("\t") + 1) !== path) return undefined;
   const [mode, type, sha] = line.split("\t")[0]!.split(" ");
   return { mode: mode!, type: type!, sha: sha! };
+}
+
+/** path の版 —— mode と blob(`<mode> <sha>`)。無い path と tree の entry(dir)は null —— 戻すときは消す。 */
+export function versionAt(repo: string, commit: string, path: string, read = boardGit): string | null {
+  const entry = entryAt(repo, commit, path, read);
+  return !entry || entry.type === "tree" ? null : `${entry.mode} ${entry.sha}`;
 }
 
 export type SparsePolicy = { pattern: string; cone: boolean };
@@ -411,7 +439,7 @@ const viewPathspecs = (exclude: string[]) => [".", ...exclude.map((path) => `:(e
 const GITLINK_MODE = "160000";
 
 /** `ls-tree -z` の1行の path。 */
-const entryPath = (line: string) => line.slice(line.indexOf("\t") + 1);
+export const entryPath = (line: string) => line.slice(line.indexOf("\t") + 1);
 
 /** conflict した path 1つ —— `gitlink` はどちらかの側(stage 2・3)でその entry が gitlink であること(ADR 0482 決定5)。 */
 export type ConflictedPath = { path: string; gitlink: boolean };

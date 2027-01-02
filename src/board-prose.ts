@@ -759,9 +759,9 @@ function keptWorkSection(taskId: string, boardRefs: readonly BoardRef[], events:
 
 /** ADR 0457 決定4: checkout の事実を述べ、skill の名前は出さない —— どの workspace でも同じ文。始点が無ければ無いことと理由。 */
 function taskDiffSentence(diff: TaskDiffRecord, readerId: string): string {
-  // ADR 0482 決定6: 解き手の始点は2つの値の機械的な merge で HEAD の祖先ではない —— merge-base を取る `...` でなく直に比べる。commit するのは解き手自身
+  // ADR 0482 決定6 / ADR 0561 決定2: 合わせた始点は HEAD の祖先ではない —— merge-base を取る `...` でなく直に比べる。commit するのは解き手自身
   if ("start" in diff && diff.merge) {
-    return `In your checkout, the changes of task ${diff.task} run from the ref ${TASK_DIFF_START_REF} — the board's mechanical merge of the two recorded values, ` +
+    return `In your checkout, the changes of task ${diff.task} run from the ref ${TASK_DIFF_START_REF} — the board's mechanical merge of the commits it recorded as that branch's inputs, ` +
       `conflict markers included — to HEAD: \`git diff ${TASK_DIFF_START_REF} HEAD\` shows them${diff.task === readerId ? " once you commit" : ""}.`;
   }
   if ("start" in diff) {

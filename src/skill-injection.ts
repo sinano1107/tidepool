@@ -291,19 +291,19 @@ export function permittedSkillKeyViolations(repo: string, commit: string, harnes
   });
 }
 
-/** ADR 0498 決定2・6: その task 自身の commit が作った skill の名前の重なり —— 始点 `base` に無く `tip` にある重なりの entry の下を、task 自身が
+/** ADR 0498 決定2・6: その task 自身の commit が作った skill の名前の重なり —— 始点 `base`(合わせた始点なら、合わせた値 `before` のどれも、ADR 0561)に無く `tip` にある重なりの entry の下を、task 自身が
  *  最後に書いた(`writtenByTask` が path のうち task 自身が最後に書いたものを返す)。子の merge back や人間の commit が組み合わせただけの重なりは
  *  返さない(spawn の時点の task の失敗が持つ)。返すのはその重なりの entry の path。置き場に触れない差分では tree を読まない。 */
 export function ownSkillNameOverlaps(
   repo: string,
-  { base, tip, delta }: { base: string; tip: string; delta: readonly { path: string }[] },
+  { base, before: starts = [base], tip, delta }: { base: string; before?: readonly string[]; tip: string; delta: readonly { path: string }[] },
   writtenByTask: (paths: string[]) => string[],
 ): string[] {
   // shortcut: 置き場の外の link の先(Codex の置き場の entry、置き場そのもの・その親が指す dir)への書き込みは task のものと数えず、その重なりは spawn の時点の task の
   // 失敗に落ちる。link の先を書き換えて重なりを作る task が観測されたら、重なりの path に link の先を足す
   const touched = delta.map(({ path }) => path).filter((path) => SKILL_NAME_PLACES.some((place) => under(path, place)));
   if (touched.length === 0) return [];
-  const before = new Set(skillNameOverlapsAt(repo, base).map(({ name }) => name));
+  const before = new Set(starts.flatMap((commit) => skillNameOverlapsAt(repo, commit)).map(({ name }) => name));
   const created = skillNameOverlapsAt(repo, tip).filter(({ name }) => !before.has(name));
   if (created.length === 0) return [];
   const own = writtenByTask(touched);
