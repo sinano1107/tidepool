@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { BoardSandboxError, BoardSandboxes, type BoardSandboxSession, boardSandboxCalls, runBoardSandboxVerb } from "../src/board-sandbox.js";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
-import { type Role, roleOpensBrowser, roleOpensPrograms } from "../src/role.js";
+import { type Role, roleOpensBoardSandbox } from "../src/role.js";
 import { SANDBOX_STUB_PATHS } from "../src/sandbox.js";
 import { pickupTask, registerTask } from "../src/tasks.js";
 import { placeSandboxStubs } from "../src/workspace.js";
@@ -15,16 +15,16 @@ import { tempDir } from "./temp-dir.js";
 
 // 盤面の sandbox(ADR 0556)のドメイン: 役ごとの扱い、床から導く読み書きの範囲、重なりのために先に置く stub。
 
-it.each<[Role, boolean, boolean]>([
-  ["work", true, true],
-  ["examinee", true, true],
-  ["interview_root", true, true],
-  // プログラムは review とともに #5848 が開く(review の面は worker-session.test.ts が言う)
-  ["probe_audit", false, true],
-  ["memory_repair", false, false],
-  ["routing_repair", false, false],
-])("役 %s に、プログラムを起こす verb を見せるか: %s、ブラウザの verb を見せるか: %s(ADR 0556 決定6)", (role, programs, browser) => {
-  expect([roleOpensPrograms(role), roleOpensBrowser(role)]).toEqual([programs, browser]);
+it.each<[Role, boolean]>([
+  ["work", true],
+  ["examinee", true],
+  ["interview_root", true],
+  ["review", true],
+  ["probe_audit", true],
+  ["memory_repair", false],
+  ["routing_repair", false],
+])("役 %s に、盤面の sandbox の verb(プログラムとブラウザ)を見せるか: %s(ADR 0556 決定6)", (role, opens) => {
+  expect(roleOpensBoardSandbox(role)).toBe(opens);
 });
 
 /** 盤面の sandbox の帳簿だけを、偽の容器と偽の口の上に組む。`session` の容器は開いている。 */
@@ -49,6 +49,15 @@ it("盤面の sandbox の床は worker の床と同じ範囲で、一時領域�
   // Claude の CLI の sandbox が守り、sandbox-runtime が自分では守らないもの
   for (const path of ["hooks", "workflows", "routines", "output-styles", "launch.json", "loop.md", "scheduled_tasks.json", "settings.json"]) expect(range.denyWrite).toContain(`/area/co/.claude/${path}`);
   expect(range.denyWrite).toHaveLength(SANDBOX_STUB_PATHS.length);
+});
+
+it("review の床からは、checkout を読めて書けず、一時領域にだけ書ける sandbox を、その checkout から起こす", async () => {
+  const { port, sandboxes, session } = ledger();
+  await sandboxes.start({ ...session, floor: () => ({ taskType: "review", checkout: "/area/co", readPaths: [], allowedDomains: [] }) }, "npm run dev");
+  const { cwd, temp, range } = port.made[0]!.spec;
+  expect(cwd).toBe("/area/co");
+  expect(range.allowRead).toContain("/area/co");
+  expect(range.allowWrite).toEqual([temp]);
 });
 
 it("見せる checkout の無い床からは、一時領域だけが見えて書ける sandbox を、その一時領域から起こす", async () => {

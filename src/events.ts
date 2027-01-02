@@ -602,9 +602,10 @@ export type EventPayload =
       /** ADR 0556 決定3: the board sandbox's verbs on this session's surface —— its agent's definition permits them, its role opens them, and the board
        *  sandbox made at this pickup was found closed (and, for the browser verbs, started a browser). The Worker MCP opens no other. Absent when there are none, and on records written before it. */
       board_sandbox_verbs?: readonly BoardSandboxVerb[];
-      /** ADR 0556 決定3: the board sandbox's verbs the definition and the role gave this session but the board hid, because the board sandbox made at this
-       *  pickup was not found closed, or the browser verbs alone because no browser started in it, and why. Absent when none was. */
-      board_sandbox_verbs_hidden?: BoardSandboxVerbsHidden;
+      /** ADR 0556 決定3・6: the board sandbox's verbs the definition and the role gave this session but the board hid, and why: all of them because the
+       *  board sandbox made at this pickup was not found closed, a review's program verbs because its checkout could be written from there, or the browser
+       *  verbs because no browser started in it. The last two can come together. Absent when none was hidden. */
+      board_sandbox_verbs_hidden?: readonly BoardSandboxVerbsHidden[];
       /** ADR 0559 決定6: the web tools the agent's grant and the task's role gave this session but it does not have, because the board hid them or the
        *  provider has no such tool, and why. Absent when there are none. */
       web_tools_hidden?: WebToolsHidden;

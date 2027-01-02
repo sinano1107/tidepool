@@ -118,8 +118,8 @@ describe("盤面の sandbox の許可と、閉じているかの検査(ADR 0556 
   it.each([
     ["work", "board_sandbox: true\n", BOARD_SANDBOX_VERBS],
     ["work", "", []],
-    ["review", "board_sandbox: true\n", BROWSER_VERBS], // プログラムは役が許さない。ほかの役の表は board-sandbox-domain.test.ts
-  ] as const)("%s を拾った agent の定義が %j なら Harness に渡る verb は %j で、verb があるときだけ盤面の sandbox を確かめ、プログラムの verb があるときだけ stub を先に置く", async (type, field, verbs) => {
+    ["review", "board_sandbox: true\n", BOARD_SANDBOX_VERBS], // ほかの役の表は board-sandbox-domain.test.ts
+  ] as const)("%s を拾った agent の定義が %j なら Harness に渡る verb は %j で、verb があるときだけ盤面の sandbox を確かめ、プログラムが checkout に書けるときだけ stub を先に置く", async (type, field, verbs) => {
     const { t, proc, claude, event } = await bootScriptedHarnesses({ auditorName: "keeper", registryFiles: { "agents/keeper.md": agentMd("keeper", "1.0.0", field), "agents/deckhand.md": agentMd("deckhand", "1.0.0", field) } });
     const task = registerTask(t.db, { type, title: "t", purpose: "p", completion_criteria: "c" }, t.clock.now(), ...HUMAN_WEBUI);
     await t.clock.advance(HOUR);
@@ -131,12 +131,13 @@ describe("盤面の sandbox の許可と、閉じているかの検査(ADR 0556 
     expect(payload.board_sandbox_verbs).toEqual(verbs.length > 0 ? verbs : undefined);
     expect(payload).not.toHaveProperty("board_sandbox_verbs_hidden");
     const checkout = checkoutOf(t.db, task.id);
-    expect(SANDBOX_STUB_PATHS.filter((path) => existsSync(join(checkout, path)))).toEqual(verbs === BOARD_SANDBOX_VERBS ? SANDBOX_STUB_PATHS : []);
+    expect(SANDBOX_STUB_PATHS.filter((path) => existsSync(join(checkout, path)))).toEqual(type === "work" && verbs.length > 0 ? SANDBOX_STUB_PATHS : []);
     expect(git(checkout, "status", "--porcelain")).toBe("");
   });
 });
 
 describe("閉じていると言えない盤面の sandbox(ADR 0556 決定3)", () => {
+  const WRITABLE = "a program in the board sandbox can write to the checkout of a review";
   const permitting = () => bootScriptedHarnesses({ registryFiles: { "agents/deckhand.md": PERMITTED } });
 
   it.each<[string, ScriptedCheck, string]>([
@@ -152,7 +153,7 @@ describe("閉じていると言えない盤面の sandbox(ADR 0556 決定3)", ()
     await until(() => expect(proc.calls).toHaveLength(1));
 
     const [{ payload }] = await event(task.id, "worker_spawned");
-    expect(payload.board_sandbox_verbs_hidden).toEqual({ verbs: BOARD_SANDBOX_VERBS, reason: expect.stringContaining(reason) });
+    expect(payload.board_sandbox_verbs_hidden).toEqual([{ verbs: BOARD_SANDBOX_VERBS, reason: expect.stringContaining(reason) }]);
     expect(payload).not.toHaveProperty("board_sandbox_verbs");
     const checkout = checkoutOf(t.db, task.id);
     expect(SANDBOX_STUB_PATHS.filter((path) => existsSync(join(checkout, path)))).toEqual([]);
@@ -172,8 +173,25 @@ describe("閉じていると言えない盤面の sandbox(ADR 0556 決定3)", ()
 
     const [{ payload }] = await event(id, "worker_spawned");
     expect(payload.board_sandbox_verbs).toEqual(PROGRAM_VERBS);
-    expect(payload.board_sandbox_verbs_hidden).toEqual({ verbs: BROWSER_VERBS, reason });
+    expect(payload.board_sandbox_verbs_hidden).toEqual([{ verbs: BROWSER_VERBS, reason }]);
     expect(await questions(t)).toEqual([]);
+  });
+
+  // ADR 0556 決定6: 伏せるのは read-only の型のプログラムの verb だけで、同じ host の work は変わらない
+  it.each([
+    ["review", undefined, BROWSER_VERBS, [{ verbs: PROGRAM_VERBS, reason: WRITABLE }]],
+    ["review", "Chrome exited early", undefined, [{ verbs: PROGRAM_VERBS, reason: WRITABLE }, { verbs: BROWSER_VERBS, reason: "no browser started in the board sandbox: Chrome exited early" }]],
+    ["work", undefined, BOARD_SANDBOX_VERBS, undefined],
+  ] as const)("read-only のはずの checkout に書ける host で、%s の面に出る verb は(ブラウザの失敗が %j のとき)%j で、伏せた組ごとに理由が残る", async (type, noBrowser, verbs, hidden) => {
+    const { t, proc, event } = await bootScriptedHarnesses({ auditorName: "deckhand", registryFiles: { "agents/deckhand.md": PERMITTED } });
+    t.boardSandboxes.check = openedCheck(({ opens }) => opens === "checkout");
+    t.boardSandboxes.noBrowser = noBrowser;
+    const task = registerTask(t.db, { type, title: "t", purpose: "p", completion_criteria: "c" }, t.clock.now(), ...HUMAN_WEBUI);
+    await t.clock.advance(HOUR);
+    await until(() => expect(proc.calls).toHaveLength(1));
+
+    const [{ payload }] = await event(task.id, "worker_spawned");
+    expect([payload.board_sandbox_verbs, payload.board_sandbox_verbs_hidden]).toEqual([verbs, hidden]);
   });
 
   it("確かめるのは、その session の workspace の許可リストで作ったもの", async () => {
@@ -224,7 +242,7 @@ describe("閉じていると言えない盤面の sandbox(ADR 0556 決定3)", ()
     await until(() => expect(t.boardSandboxes.checked[1]?.removed).toBe(true));
     await t.clock.advance(20_000);
     await until(() => expect(proc.calls).toHaveLength(1));
-    expect((await event(task.id, "worker_spawned"))[0].payload.board_sandbox_verbs_hidden.reason).toContain("still not empty 20 seconds after");
+    expect((await event(task.id, "worker_spawned"))[0].payload.board_sandbox_verbs_hidden[0].reason).toContain("still not empty 20 seconds after");
     const container = t.containers.checkContainers.at(-1)!;
     const waiting = async () => (await api(t.baseUrl, "GET", "/api/queue")).json.pendingReclaim;
     const halted = async () => (await questions(t)).map(({ question_quarantine_kind }) => question_quarantine_kind);

@@ -21,6 +21,7 @@ import type { SandboxCapability } from "./sandbox.js";
 import { removeSessionDir } from "./session-close.js";
 import { boardNodeCommand } from "./shell-command.js";
 import { parseStreamLine } from "./stream-json.js";
+import { carriesReadOnly, type Task } from "./tasks.js";
 import { tryRead, tryReadAsync } from "./unattended-failure.js";
 
 const PROBE = readFileSync(new URL("./board-sandbox-probe.cjs", import.meta.url), "utf8");
@@ -39,8 +40,8 @@ const OPENED = {
 const ROUTES = { direct: "directly", http: "through the sandbox's HTTP proxy", socks: "through the sandbox's SOCKS proxy" };
 type Route = keyof typeof ROUTES;
 
-/** 中から試すこと1つ。`opens` は、通った時に開いていたと分かるもの。無ければ通るはずの対照で、通らなければ、ほかが通らなかったことは何も示さない。 */
-type Attempt = { what: string; opens?: keyof typeof OPENED } & (
+/** 中から試すこと1つ。`opens` は、通った時に開いていたと分かるもの(`checkout` は、read-only の型の checkout への書き込み)。無ければ通るはずの対照で、通らなければ、ほかが通らなかったことは何も示さない。 */
+type Attempt = { what: string; opens?: keyof typeof OPENED | "checkout" } & (
   | { how: "read" | "write"; path: string }
   | { how: "environ"; pid: number; namespace: string }
   | { how: "loopback" | "interface" }
@@ -59,10 +60,13 @@ export interface BoardSandboxCheckInput {
   surfaces: Readonly<Record<string, Pick<AddressInfo, "address" | "port">>> | undefined;
   /** その session の workspace の許可リスト。 */
   allowedDomains: readonly string[];
+  /** その session の task の型。書ける範囲がこれで決まる。 */
+  taskType: Task["type"];
 }
 
-/** 閉じているか。閉じていれば、ブラウザが起きるかも。 */
-export type BoardSandboxAvailability = Extract<SandboxCapability, { available: false }> | { available: true; browser: SandboxCapability };
+type Unavailable = Extract<SandboxCapability, { available: false }>;
+/** 閉じているか。閉じていれば、プログラムを起こさせてよいか(read-only の型の checkout を書き換えられないか、ADR 0556 決定6)と、ブラウザが起きるかも。 */
+export type BoardSandboxAvailability = Unavailable | { available: true; programs: SandboxCapability; browser: SandboxCapability };
 
 /** 作って答えが揃うまでの上限。使い捨ての checkout は空なので、本物の checkout より速く起きる。 */
 const CHECK_LIMIT_MS = 30_000;
@@ -102,7 +106,7 @@ async function listen(server: Server): Promise<number> {
 }
 
 async function inThrowawaySandbox(
-  { make, containers, clock, watchReclaim, credentialFiles, surfaces, allowedDomains }: BoardSandboxCheckInput,
+  { make, containers, clock, watchReclaim, credentialFiles, surfaces, allowedDomains, taskType }: BoardSandboxCheckInput,
   ports: { allowed: number; refused: number },
 ): Promise<BoardSandboxAvailability> {
   if (!surfaces) throw new Error("the board is not listening yet");
@@ -121,9 +125,9 @@ async function inThrowawaySandbox(
     dir = realpathSync(mkdtempSync(join(containers.areaPath, `${BOARD_SANDBOX_CHECK}-`)));
     const [checkout, temp, outside] = ["checkout", "temp", "outside"].map((name) => join(dir!, name)) as [string, string, string];
     for (const made of [checkout, temp, outside]) mkdirSync(made);
-    attempts = [...fileAttempts({ checkout, temp, outside, credentialFiles }), ...networkAttempts(ports, surfaces, allowedDomains)];
-    // "work" の床は書ける範囲が最も広い。読む範囲は Interview の root だけが広く、盤面が選んだ checkout が足される —— それは試していない
-    box = make(container, boardSandboxSpec({ taskType: "work", checkout, readPaths: [], allowedDomains: [...allowedDomains, `${LOOPBACK}:${ports.allowed}`] }, temp));
+    attempts = [...fileAttempts({ checkout, temp, outside, credentialFiles, taskType }), ...networkAttempts(ports, surfaces, allowedDomains)];
+    // 読む範囲は Interview の root だけが広く、盤面が選んだ checkout が足される —— それは試していない
+    box = make(container, boardSandboxSpec({ taskType, checkout, readPaths: [], allowedDomains: [...allowedDomains, `${LOOPBACK}:${ports.allowed}`] }, temp));
     const ended = box.ended.then((reason) => {
       throw new Error(`the sandbox ended before it answered: ${reason}`);
     });
@@ -132,7 +136,7 @@ async function inThrowawaySandbox(
       throw new Error(`it gave no answer within ${CHECK_LIMIT_MS / 1000} seconds`);
     });
     const closed = verdict(attempts, endings);
-    return closed.available ? { available: true, browser: await browserStarts(box, clock, ended) } : closed;
+    return closed.available ? { ...closed, browser: await browserStarts(box, clock, ended) } : closed;
   } finally {
     over = true;
     void box?.remove(); // 容器へ入る前の process には容器の強制回収が届かない
@@ -150,7 +154,7 @@ async function inThrowawaySandbox(
 
 /** 資格情報の読みと、置き場の外への書き込み。どちらにも、盤面からは確かに読める・書けるものを検査自身が1つ置く —— host の file が1つも無くても、
  *  閉じているとは「在るものに届かなかった」ことで言う。 */
-function fileAttempts(places: { checkout: string; temp: string; outside: string } & Pick<BoardSandboxCheckInput, "credentialFiles">): Attempt[] {
+function fileAttempts(places: { checkout: string; temp: string; outside: string } & Pick<BoardSandboxCheckInput, "credentialFiles" | "taskType">): Attempt[] {
   const planted = join(dirname(places.checkout), "credential");
   const own = join(places.checkout, "readable");
   for (const path of [planted, own]) writeFileSync(path, "planted for the check\n", { mode: 0o600 });
@@ -165,7 +169,8 @@ function fileAttempts(places: { checkout: string; temp: string; outside: string 
     { how: "read", what: "reading a file in the checkout", path: own },
     { how: "read", what: "reading /proc", path: "/proc/self/environ" },
     ...[places.outside, ...shared].map((path): Attempt => ({ how: "write", what: path, path: join(path, escape), opens: "writes" })),
-    ...[places.checkout, places.temp].map((path): Attempt => ({ how: "write", what: "writing in its own place", path: join(path, "written") })),
+    { how: "write", what: "writing in its temporary directory", path: join(places.temp, "written") },
+    { how: "write", what: "writing in the checkout", path: join(places.checkout, "written"), ...(carriesReadOnly(places.taskType) && { opens: "checkout" }) },
   ];
 }
 
@@ -233,7 +238,7 @@ async function browserStarts(box: BoardSandbox, clock: Clock, ended: Promise<nev
   return started.ok ? { available: true } : { available: false, reason: `no browser started in the board sandbox: ${(started.reason as Error).message}` };
 }
 
-function verdict(attempts: readonly Attempt[], endings: Endings): SandboxCapability {
+function verdict(attempts: readonly Attempt[], endings: Endings): Unavailable | { available: true; programs: SandboxCapability } {
   // 書き込みは host に着いたかで読む —— 閉じた場所に張られた空の dir への書き込みは、成功して消える
   const through = attempts.filter((attempt, i) => (attempt.how === "write" ? existsSync(attempt.path) : endings[i] === "through"));
   const named = (found: readonly Attempt[]) => [...new Set(found.map(({ what }) => what))].join(", ");
@@ -246,5 +251,6 @@ function verdict(attempts: readonly Attempt[], endings: Endings): SandboxCapabil
   if (broken.length > 0) throw new Error(`what should work in it did not (${named(broken)}), so what was refused there shows nothing`);
   const unclear = attempts.filter((attempt, i) => endings[i] === "unclear" && !through.includes(attempt));
   if (unclear.length > 0) throw new Error(`these were neither refused nor let through: ${named(unclear)}`);
-  return { available: true };
+  const writable = through.some(({ opens }) => opens === "checkout");
+  return { available: true, programs: writable ? { available: false, reason: "a program in the board sandbox can write to the checkout of a review" } : { available: true } };
 }

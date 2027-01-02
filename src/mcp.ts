@@ -7,7 +7,7 @@ import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { AgentAdmin, AgentView } from "./agent-create.js";
 import { assertAssigneeCanTake } from "./assignee.js";
 import { ON_TASK_BRANCH, rosterOf } from "./board-prose.js";
-import { answerProgramVerb, type BoardSandboxes, type BoardSandboxSession, type BoardSandboxVerb, boardSandboxVerbsOf, isBoardSandboxVerb, KEPT_OUTPUT_CHARS, type ProgramVerbInput, runBoardSandboxVerb, STOP_GRACE_MS, type WorkerFloor } from "./board-sandbox.js";
+import { answerProgramVerb, type BoardSandboxes, type BoardSandboxSession, type BoardSandboxVerb, boardSandboxVerbsOf, isBoardSandboxVerb, isProgramVerb, KEPT_OUTPUT_CHARS, type ProgramVerbInput, runBoardSandboxVerb, STOP_GRACE_MS, type WorkerFloor } from "./board-sandbox.js";
 import { authorityScope, BOARD_TERMS, type BoardTerm, withDefinitions } from "./board-terms.js";
 import { ACT_INPUT, answerBrowserVerb, type BrowserAnswer, type BrowserVerbInput, ORDINARY, READABLE, SCROLL_DEFAULT_PX, WAIT_DEFAULT_S, WAIT_MAX_S } from "./browser-verbs.js";
 import type { Clock } from "./clock.js";
@@ -80,7 +80,7 @@ import {
 import { requiredTextSchema } from "./required-text-schema.js";
 import { nextDescription, packItems, readPosition } from "./response-budget.js";
 import { completeRca, joinMaterialRows, materialStop, proposeFromMaterial, rcaMaterial, rcaMaterialRows, stopMaterialActions } from "./retrospective.js";
-import { type EffectiveAuthority, effectiveAuthority, roleOfTask, roleOpensPrograms } from "./role.js";
+import { type EffectiveAuthority, effectiveAuthority, roleOfTask } from "./role.js";
 import { completeRoutingReview, listAllocations, listRoutingCells, listRoutingShadow, proposeRoutingChange, readRoutingSettings } from "./routing-review.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
 import { COMMITS_NULL } from "./session-commits.js";
@@ -97,6 +97,7 @@ import {
   assigneeNeedsApproval,
   auditedPosedEventId,
   breachedRepairFindings,
+  carriesReadOnly,
   completeAudit,
   completeInterview,
   completeTask,
@@ -451,14 +452,14 @@ function registeredBoardSandboxVerbs(deps: McpDeps, taskId: string, body: unknow
 
 /** その task の worker の床のうち、盤面の sandbox の材料になるもの(ADR 0556 決定2)—— 走る場所と読む場所は spawn と同じ引き方。許可リストは、worker の床と
  *  同じく spawn の時点のもの(記録した registry の commit のエントリ)—— 今の registry を読むと、走っている間に足したドメインが worker の床を越えて届く。
- *  プログラムを起こせない役(決定6)には checkout も読む場所も渡さない: ブラウザはどちらも要らない。 */
+ *  プログラムの verb が面に出ない session(決定6)には checkout も読む場所も渡さない: ブラウザはどちらも要らない。 */
 function workerFloorOf(deps: McpDeps, task: Task): WorkerFloor {
   const workspace = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(task.workspace);
   if (!workspace) throw new DomainError("this board has no workspace, so it cannot make a board sandbox");
   const place = taskRunPlace(deps.db, task, workspace);
   const commit = pickupSpawn(deps.db, task.id)?.payload.registry_commit;
   const declared = commit !== undefined && deps.workspaceEntryAt ? deps.workspaceEntryAt(commit, workspace.name) : workspace;
-  const visible = roleOpensPrograms(roleOfTask(deps.db, task)) ? { checkout: realpathSync(place.path), readPaths: runPlaceReadPaths(place) } : { readPaths: [] };
+  const visible = surfacedBoardSandboxVerbs(deps, task).some(isProgramVerb) ? { checkout: realpathSync(place.path), readPaths: runPlaceReadPaths(place) } : { readPaths: [] };
   return { taskType: task.type, ...visible, allowedDomains: declared?.allowed_domains ?? [] };
 }
 
@@ -1957,6 +1958,10 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         description: withDefinitions(
           "Start a program in this session's board sandbox and leave it running; returns its program_id. command runs with `bash -c` in your checkout. " +
             "Programs started here share your checkout and reach each other over loopback, and your own shell commands do not reach them: to call a server you started, start a second program that calls it. " +
+            (attributed && carriesReadOnly(attributed.type)
+              ? "Your checkout is read-only to them: whatever they write there fails, sometimes with an error that does not say read-only. They can write only in the board sandbox's temporary directory, where HOME is too; a copy of your checkout there is writable. " +
+                "command can be any command, whatever your own shell may run. "
+              : "") +
             "Of outside hosts, they reach only those on the workspace's Domain allowlist. " +
             "A program keeps running until it exits, program_stop stops it, or the board sandbox ends, at the latest with the session. " +
             "A program counts as ended once the shell that runs command exits, so a server that command puts in the background with `&` reads as ended while it still runs. " +

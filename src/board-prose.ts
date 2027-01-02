@@ -228,7 +228,7 @@ function earlierSessionSentence(task: Task, instructed: ReturnType<typeof instru
 const TOOLCHAIN_RULE =
   "The toolchain (language runtimes and package managers) is fixed by the host. " +
   "Do not try to install language runtimes, version managers, or system packages. " +
-  "Installing the workspace's dependencies is fine if the commands this session may run allow it. " +
+  "Installing the workspace's dependencies is fine if the commands your shell may run allow it. " +
   `If a tool or version you need is missing, stop and report it instead of working around it. ${definitionsOf("toolchain")}`;
 
 /** ADR 0490 決定7: Review command allowlist の前置を、通信先の許可リストの行と同じ形で伝える。床の無い session(undefined)には何も言わない。
@@ -240,8 +240,8 @@ function commandAllowlistLine(reviewAllowedCommands: readonly string[] | undefin
     "Each part of a command joined with `;`, `&&` or `|` is checked on its own, and one refused part refuses the whole command. " +
     "A part that expands a shell variable or substitution (such as `$?`, `$f`, `${l}` or `$(…)`) is refused, and so is `sed` given a glob instead of an exact path.";
   return reviewAllowedCommands.length > 0
-    ? `\n\n${rule} Besides read-only commands, this session may run only commands starting with: ${reviewAllowedCommands.map((prefix) => `\`${prefix}\``).join(", ")}. ${matching} Do not retry a refused command; use one of these forms.`
-    : `\n\n${rule} This session cannot run any command that is not read-only. ${matching} Do not retry a refused command.`;
+    ? `\n\n${rule} Besides read-only commands, your shell may run only commands starting with: ${reviewAllowedCommands.map((prefix) => `\`${prefix}\``).join(", ")}. ${matching} Do not retry a refused command; use one of these forms.`
+    : `\n\n${rule} Your shell cannot run any command that is not read-only. ${matching} Do not retry a refused command.`;
 }
 
 /** 盤面が繋ぐ代理サーバと、それ以外は無いこと(ADR 0327、#2695 の指摘)—— 無い道具を探して撃ち直さないように。 */

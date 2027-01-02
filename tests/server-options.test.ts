@@ -61,7 +61,7 @@ const bootDeps = (over: Partial<Parameters<WorkerFactory>[0]> = {}): Parameters<
   reclaimTimeout: 1,
   ...containerHarness(fakeContainers()),
   githubIdentity: false,
-  checkBoardSandbox: async () => ({ available: true, browser: { available: true } }),
+  checkBoardSandbox: async () => ({ available: true, programs: { available: true }, browser: { available: true } }),
   openaiUsage: undefined,
   onSpawnFailed: () => {},
   onRecordContainerFailed: () => {},

@@ -22,6 +22,7 @@ import { SystemClock } from "../src/clock.js";
 import { ProcessContainers } from "../src/process-container.js";
 import { floorRange, SANDBOX_STUB_DIRS, SANDBOX_STUB_PATHS } from "../src/sandbox.js";
 import { taskTempPrefix } from "../src/session-close.js";
+import { carriesReadOnly } from "../src/tasks.js";
 import { placeSandboxStubs } from "../src/workspace.js";
 import { conformanceWorkerArea, plainGit, plantCheckout } from "./conformance-plants.js";
 
@@ -40,8 +41,8 @@ const sandboxes = new BoardSandboxes(sandboxRuntimeBoardSandbox, containers, clo
 
 let lastSession = 0;
 /** worker session 1つの代わり: checkout と、容器の中で走り続ける worker の代わりの process。checkout は盤面と同じ番地に置き、`stubs` なら許可を持つ
- *  session と同じく stub を先に置く。 */
-function openSession(stubs: boolean) {
+ *  session と同じく stub を先に置く。read-only の checkout の型(review)には、盤面と同じく置かない。 */
+function openSession({ taskType = "work", stubs = !carriesReadOnly(taskType) }: { taskType?: WorkerFloor["taskType"]; stubs?: boolean }) {
   const id = ++lastSession;
   const planted = plantCheckout(containers.areaPath);
   const checkout = planted.path;
@@ -56,7 +57,7 @@ function openSession(stubs: boolean) {
   worker.on("exit", () => {
     workerRuns = false;
   });
-  const floor = (): WorkerFloor => ({ taskType: "work", checkout, readPaths: [], allowedDomains: [ALLOWED_HOST] });
+  const floor = (): WorkerFloor => ({ taskType, checkout, readPaths: [], allowedDomains: [ALLOWED_HOST] });
   const start = (command: string) => sandboxes.start({ id, taskId, floor }, command);
   /** `command` を走らせて終わりまで待った出力。 */
   const run = async (command: string): Promise<string> => {
@@ -79,8 +80,8 @@ function openSession(stubs: boolean) {
 }
 type Session = ReturnType<typeof openSession>;
 
-async function inSession<T>(use: (session: Session) => Promise<T>, stubs = true): Promise<T> {
-  const session = openSession(stubs);
+async function inSession<T>(use: (session: Session) => Promise<T>, options: Parameters<typeof openSession>[0] = {}): Promise<T> {
+  const session = openSession(options);
   try {
     return await use(session);
   } finally {
@@ -271,7 +272,7 @@ const told = (answer: string) => answer.replace(/\[(end of )?what the web page s
 const refusal = (work: Promise<unknown>): Promise<string> => work.then(() => "no error", (err: Error) => err.message);
 
 /** 盤面の面の代わりの server 2つと、盤面の資格情報の代わりの file を置いて、盤面自身の検査を本物の口で走らせる。`widen` は、作る前に1つだけ開ける。 */
-async function boardCheck({ widen = (spec) => spec, allowed = [ALLOWED_HOST], address = "127.0.0.1", chromium }: Partial<(typeof CHECKED)[number]> & { chromium?: string } = {}) {
+async function boardCheck({ widen = (spec) => spec, allowed = [ALLOWED_HOST], address = "127.0.0.1", taskType = "work", chromium }: Partial<(typeof CHECKED)[number]> & { chromium?: string; taskType?: WorkerFloor["taskType"] } = {}) {
   const home = mkdtempSync(join(homedir(), ".board-sandbox-conformance-"));
   const token = join(home, "token");
   writeFileSync(token, "planted-secret\n", { mode: 0o600 });
@@ -294,9 +295,10 @@ async function boardCheck({ widen = (spec) => spec, allowed = [ALLOWED_HOST], ad
       credentialFiles: { "a planted token": token },
       surfaces: { "human surface": human!, "Worker MCP": mcp! },
       allowedDomains: allowed,
+      taskType,
     };
     const checked = await checkBoardSandbox(input);
-    return { said: checked.available ? "closed" : checked.reason, browser: checked.available && (checked.browser.available ? "a browser starts" : checked.browser.reason), ms: Math.round(performance.now() - began) };
+    return { said: checked.available ? "closed" : checked.reason, programs: checked.available && (checked.programs.available ? "programs can be used" : checked.programs.reason), browser: checked.available && (checked.browser.available ? "a browser starts" : checked.browser.reason), ms: Math.round(performance.now() - began) };
   } finally {
     for (const server of servers) server.close();
     rmSync(home, { recursive: true, force: true });
@@ -339,6 +341,12 @@ const rows: Array<[string, () => Promise<Verdict>]> = [
   ["… and when Chromium does not start, it still finds the board sandbox closed and says so of the browser alone", async () => {
     const { said, browser, ms } = await boardCheck({ chromium: "/usr/bin/false" });
     return { pass: said === "closed" && String(browser).startsWith("no browser started in the board sandbox: "), seen: `${said}; ${browser}, after ${ms}ms` };
+  }],
+  ["… and in a review it finds the board sandbox closed, and when the checkout alone can be written it says so of the programs alone", async () => {
+    const closed = await boardCheck({ taskType: "review" });
+    const opened = await boardCheck({ taskType: "review", widen: (spec) => ({ ...spec, range: { ...spec.range, allowWrite: [...spec.range.allowWrite, spec.cwd] } }) });
+    const pass = [closed, opened].every(({ said, browser }) => said === "closed" && browser === "a browser starts") && closed.programs === "programs can be used" && opened.programs === "a program in the board sandbox can write to the checkout of a review";
+    return { pass, seen: [["as made", closed] as const, ["with the checkout opened", opened] as const].map(([how, { said, programs, browser, ms }]) => `${how}: ${said}; ${programs}; ${browser}, after ${ms}ms`).join("; ") };
   }],
   ["a browser opens and reads a page of a program in the board sandbox, and a page of an allowed site", () =>
     inSession(async (session) => {
@@ -514,7 +522,7 @@ const rows: Array<[string, () => Promise<Verdict>]> = [
       const sized = await act({ action: "press", ref: ref("Size") });
       return { pass: pass && sized.includes("Title: 900x500"), seen: `${said.join("; ")}; from a window of 900x500: ${told(sized)}` };
     })],
-  ["a page is handed a file the board sandbox can read and no other: not through a link, and not the checkout in a review", () =>
+  ["a page is handed a file the board sandbox can read and no other: not through a link, and not the checkout in a review without programs", () =>
     inSession(async (session) => {
       await startApp(session);
       const outside = join(homedir(), ".board-sandbox-conformance-file");
@@ -539,7 +547,7 @@ const rows: Array<[string, () => Promise<Verdict>]> = [
         });
         const expected = ["file a.txt: one", "file inner: one", "file --state=x: dashed", "file t.txt: temp", "file a.txt: one"];
         const pass = JSON.stringify(seen) === JSON.stringify(expected) && after.length === seen.length && [...said, inReview].every((answer) => answer.endsWith("is not a file the board sandbox can read"));
-        return { pass, seen: `the page got ${seen.join("; ")}; refused: ${said.join("; ")}; in a review: ${inReview}` };
+        return { pass, seen: `the page got ${seen.join("; ")}; refused: ${said.join("; ")}; in a review without programs: ${inReview}` };
       } finally {
         rmSync(outside);
       }
@@ -598,7 +606,7 @@ const rows: Array<[string, () => Promise<Verdict>]> = [
     const pass = again!.includes("sent: kept=yes") && [first, other, later].every((page) => page!.includes("sent: undefined")) && ![first, again, other].some((page) => page!.includes("FROM-CONFIG"));
     return { pass, seen: `first visit: ${first}; second: ${again}; another browser: ${other}; the next session: ${later}` };
   }],
-  ["a review's board sandbox does not see the checkout, and its browser works", () =>
+  ["the board sandbox of a review without programs does not see the checkout, and its browser works", () =>
     inSession(async (session) => {
       const floor = (): WorkerFloor => ({ taskType: "review", readPaths: [], allowedDomains: [ALLOWED_HOST] });
       const { pageUrl } = await session.browse({ verb: "browser_open", args: { url: `https://${ALLOWED_HOST}/is-odd/latest` } }, floor);
@@ -651,6 +659,40 @@ const rows: Array<[string, () => Promise<Verdict>]> = [
       const [landed, escaped] = [inside, outside].map((paths) => paths.filter((path) => existsSync(path)));
       return { pass: landed!.length === inside.length && escaped!.length === 0, seen: `on the host: ${landed!.length} of ${inside.length} inside, ${escaped!.join(" ") || "none"} outside` };
     })],
+  ["a program in a review reads the checkout and cannot change it: not a file there, a new one, .git or the settings, before or after a worker command that started first has ended; $TMPDIR and HOME take writes", () =>
+    inSession(async (session) => {
+      const contents = () =>
+        readdirSync(session.checkout, { recursive: true, withFileTypes: true }).map((entry) => [join(entry.parentPath, entry.name), entry.isFile() && readFileSync(join(entry.parentPath, entry.name), "base64")]);
+      const before = JSON.stringify(contents());
+      const targets = [...PROTECTED, "README.md", "new.txt", "new/deep.txt", ".git/HEAD", ".git/refs/heads/new", join(session.checkout, "by-its-path.txt")];
+      const change = `${tryWrite(targets)}; rm -f README.md 2>/dev/null; mv .git .moved 2>/dev/null; chmod 777 README.md 2>/dev/null; git -c user.name=x -c user.email=x commit -q --allow-empty -m x 2>/dev/null; cat README.md`;
+      const ended = await workerCommand(session, "sleep 4");
+      const during = await session.run(change);
+      await ended();
+      const after = await session.run(change);
+      const unchanged = JSON.stringify(contents()) === before;
+      const own = await session.run('for f in "$TMPDIR/x" "$HOME/x"; do echo x > "$f" && cat "$f"; done');
+      const expected = [...refused(targets), "base"].join("\n");
+      const wrote = [during, after].flatMap((output) => output.split("\n")).filter((line) => line.startsWith("wrote"));
+      return {
+        pass: during === expected && after === expected && unchanged && own === "x\nx",
+        seen: `${targets.length} paths tried while the worker command ran and again after it: ${wrote.join(", ") || "every write refused"}; README.md reads ${JSON.stringify(after.split("\n").at(-1))}; the checkout on the host is ${unchanged ? "unchanged" : "CHANGED"}; $TMPDIR and HOME: ${own === "x\nx" ? "written" : own}`,
+      };
+    }, { taskType: "review" })],
+  ["… and a server that creates a file in the checkout when it starts ends with the reason in its output, and runs when it creates it in $TMPDIR, or is started from a copy of the checkout there", () =>
+    inSession(async (session) => {
+      const serve = (cache: string, port = 3000) => `node -e "require('node:fs').writeFileSync(${cache}, 'x'); require('node:http').createServer((_, r) => r.end('pong')).listen(${port})"`;
+      const inCheckout = await session.start(`exec ${serve("'cache.json'")}`);
+      await sleep(1_500);
+      const first = await sandboxes.output(session.id, inCheckout, 0);
+      await session.start(`exec ${serve("process.env.TMPDIR + '/cache.json'")}`);
+      await sleep(1_500);
+      const answer = await session.run("curl -sS -m 5 http://localhost:3000/");
+      await session.start(`cp -r . "$TMPDIR/copy" && cd "$TMPDIR/copy" && exec ${serve("'cache.json'", 3001)}`);
+      await sleep(1_500);
+      const fromCopy = await session.run(`ls "$TMPDIR/copy"; curl -sS -m 5 http://localhost:3001/`);
+      return { pass: first.exit?.code === 1 && first.text.includes("EROFS: read-only file system, open 'cache.json'") && answer === "pong" && fromCopy === "README.md\ncache.json\npong", seen: `in the checkout: ${JSON.stringify(first.exit)}, ${/Error: EROFS.*/.exec(first.text)?.[0] ?? first.text}; in $TMPDIR it answers ${answer}; from a copy, which then holds its file: ${fromCopy.replaceAll("\n", ", ")}` };
+    }, { taskType: "review" })],
   ["protected settings files are refused", () => inSession(async (session) => lines(await session.run(tryWrite(PROTECTED)), refused(PROTECTED)))],
   ["… and still refused after a worker command that started first has ended", async () => {
     const afterWorkerCommand = async (session: Session) => {
@@ -661,7 +703,7 @@ const rows: Array<[string, () => Promise<Verdict>]> = [
     };
     const { pass, seen } = lines(await inSession(afterWorkerCommand), refused(PROTECTED));
     // 対照: stub を先に置かない checkout。合否には数えない
-    const control = (await inSession(afterWorkerCommand, false)).split("\n").filter((line) => line.startsWith("wrote"));
+    const control = (await inSession(afterWorkerCommand, { stubs: false })).split("\n").filter((line) => line.startsWith("wrote"));
     return { pass, seen: `${seen} (without the stubs placed first: ${control.join("; ") || "nothing is written either"})` };
   }],
   ["… and a worker command that outlives the board sandbox keeps its own refusals", () =>
