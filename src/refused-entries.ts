@@ -10,19 +10,25 @@ import { ALLOWED_SKILL_KEYS, type SkillKeyViolation } from "./skill-frontmatter.
 /** 盤面が settings を隠せない `.claude` の形(ADR 0360 決定4)—— 門の文が名指す object の種類を持つ。 */
 export type UnhideableEntry = { axis: "unhideable_claude" } & NonNullable<RecordedSettings["unhideable"]>;
 
+/** 合わせた始点(ADR 0561 決定2)を、worker の checkout の中で解ける名前で言うもの: 合わせた commit `sides`、task の系譜の側の `lineage`、保護ブランチの側の
+ *  名前 `landed`(最新の pickup の値なら checkout の ref)。 */
+export type StartSides = { sides: string[]; lineage: string; landed: string };
+
 /** 門が拒む entry —— 軸と path。人間しか書けない path(ADR 0362 決定2)と gitlink(ADR 0365 決定2)は task の差分の始点からの差分で当たる。
  *  skill の名前の重なり(ADR 0498 決定6)は、始点に無く tip にある重なりを task 自身の commit が書いたとき、重なった entry の path で当たる。
  *  worker に届けない節の宣言(ADR 0498 決定2)は、始点で合い tip で合わない宣言を task 自身の commit が壊したとき、宣言の path と合わない理由で当たる。
+ *  `conflict` は、始点の機械的な merge で conflict した path —— どちらの側の版を選んでも、ADR 0561 決定6 で当たる。
  *  記録が持てない入れ子の repo(ADR 0494 決定1)は worktree で当たるので、ここには載らず `Refusal` だけが持つ。 */
 export type RefusedEntry =
   | UnhideableEntry
-  | { axis: "human_only" | "gitlink" | "skill_name_overlap"; path: string }
+  | { axis: "human_only" | "gitlink"; path: string; conflict?: true }
+  | { axis: "skill_name_overlap"; path: string }
   | { axis: "withheld_sections"; path: string; reason: string };
 
 /** 判定の3つの形: 始点が取れて差分を読んだ(`diff`)、fork 元と履歴を共有しない(`no_shared_history`)、fork 元を解けない(`unresolved_start` ——
  *  解放だけが取る形、`reason` は解けない理由)。始点が無い形の entry は tip の tree だけで当たる `.claude` の形。当たりは entry か始点の無いこと。 */
 export type RefusedWork =
-  | { kind: "diff"; start: string; entries: RefusedEntry[] }
+  | { kind: "diff"; start: string; merge?: StartSides; entries: RefusedEntry[] }
   | { kind: "no_shared_history"; fork_source: string; entries: UnhideableEntry[] }
   | { kind: "unresolved_start"; reason: string; entries: UnhideableEntry[] };
 
@@ -36,7 +42,7 @@ export type Refusal =
   // ADR 0472 決定4・5: 完了の門だけが掛ける —— 門の無い解放は違反をタスクブランチへ運び、次の spawn が閉じる(`.tidepool/skills/` は閉じるのでなく、
   // 写しを許す鍵だけで組み直し、読めない元は写さない —— ADR 0497 決定2)
   | { axis: "skill_keys"; violations: SkillKeyViolation[] }
-  | { axis: "human_only" | "gitlink"; start: string; paths: string[] }
+  | { axis: "human_only" | "gitlink"; start: string; merge?: StartSides; conflict?: true; paths: string[] }
   | { axis: "skill_name_overlap" | "nested_repo"; paths: string[] }
   | { axis: "withheld_sections"; reason: string };
 
@@ -48,21 +54,40 @@ export function refusals(work: RefusedWork): Refusal[] {
   const shapes = all.filter((entry): entry is UnhideableEntry => entry.axis === "unhideable_claude");
   if (work.kind === "no_shared_history") return [...shapes, { axis: "no_shared_history", fork_source: work.fork_source }];
   if (work.kind === "unresolved_start") return [...shapes, { axis: "unresolved_start", reason: work.reason }];
-  const { start, entries } = work;
-  // 差分の軸(人間しか書けない path・gitlink)は始点を名指し、残りは path の束だけ
-  const pathsOn = (axis: "human_only" | "gitlink" | "skill_name_overlap"): Refusal[] => {
-    const paths = entries.filter((entry) => entry.axis === axis).map(({ path }) => path);
-    if (paths.length === 0) return [];
-    return [axis === "human_only" || axis === "gitlink" ? { axis, start, paths } : { axis, paths }];
+  const { start, merge, entries } = work;
+  // 差分の軸(人間しか書けない path・gitlink)は始点を名指す。conflict した path は直し方が違うので、先に別の束で
+  const pathsOn = (axis: "human_only" | "gitlink"): Refusal[] => {
+    const changed = entries.filter((entry): entry is Extract<RefusedEntry, { conflict?: true }> => entry.axis === axis);
+    const bundle = (conflict: boolean) => changed.filter((entry) => (entry.conflict ?? false) === conflict).map(({ path }) => path);
+    const at = { axis, start, ...(merge && { merge }) };
+    return [{ ...at, conflict: true as const, paths: bundle(true) }, { ...at, paths: bundle(false) }].filter(({ paths }) => paths.length > 0);
   };
+  const overlaps = entries.filter((entry) => entry.axis === "skill_name_overlap").map(({ path }) => path);
   const sections = entries.flatMap((entry): Refusal[] => (entry.axis === "withheld_sections" ? [{ axis: entry.axis, reason: entry.reason }] : []));
-  return [...shapes, ...pathsOn("human_only"), ...pathsOn("gitlink"), ...pathsOn("skill_name_overlap"), ...sections];
+  return [...shapes, ...pathsOn("human_only"), ...pathsOn("gitlink"), ...(overlaps.length > 0 ? [{ axis: "skill_name_overlap" as const, paths: overlaps }] : []), ...sections];
+}
+
+/** 始点の名指し —— 合わせた始点の commit は worker の checkout に無いので、合わせた commit で言う(ADR 0561 決定2)。 */
+const startText = ({ start, merge }: { start: string; merge?: StartSides }) =>
+  merge ? `the board's mechanical merge of ${merge.sides.join(" and ")}` : start;
+const putBackText = ({ lineage, landed }: StartSides) =>
+  `\`git checkout ${landed} -- <path>\` puts back what came from the protected branch, \`git checkout ${lineage} -- <path>\` what came from the branch this task was cut from`;
+
+/** ADR 0561 決定6: conflict した path はどの版でも当たるので、merge を残す限り通らない。 */
+function conflictWording(axis: "human_only" | "gitlink", { sides, lineage }: StartSides, verb: string): { fact: string; fix: string } {
+  return {
+    fact: `the task branch tip contains a merge of ${sides.join(" and ")} in which a path conflicts, and ${axis === "human_only" ? "this path is written only by a human" : "this path is a submodule (gitlink), whose commits the record cannot hold"}`,
+    fix:
+      "no version of the path passes while that merge is in the task branch. Either take the merge out — note the shas of your own commits, " +
+      `\`git reset --hard ${lineage}\`, then \`git cherry-pick\` each of them — and call ${verb} again, or escalate if your work needs the merge`,
+  };
 }
 
 /** ADR 0491 決定5: 当たりを名指す事実(`fact`)と直し方(`fix`)—— 事実は完了の門の拒否と取り置きの読み手(question・次の pickup の注入)が
  *  同じ文で言い、直し方は拒む口(完了の門、入れ子の repo では出題の写しも —— ADR 0494 決定2)だけが言う。`verb` は呼び直す verb。始点を解けない
  *  のは解放だけが取る形で、門には来ない。 */
 export function refusalWording(refusal: Refusal, verb = "complete_task", { retry = true } = {}): { fact: string; fix: string } {
+  if ("conflict" in refusal && refusal.merge) return conflictWording(refusal.axis, refusal.merge, verb);
   switch (refusal.axis) {
     case "unhideable_claude":
       return {
@@ -91,13 +116,13 @@ export function refusalWording(refusal: Refusal, verb = "complete_task", { retry
     case "human_only":
       // spec #3273 text A11(ADR 0371 決定11 / ADR 0376 決定12): 人間が入れることだけを言い、その手順は言わない
       return {
-        fact: `the task branch tip changes a path from ${refusal.start}, where the task's changes start, and this path is written only by a human`,
-        fix: `take the change out of the task branch and commit, then call ${verb} again. That change is put in by a human.`,
+        fact: `the task branch tip changes a path from ${startText(refusal)}, where the task's changes start, and this path is written only by a human`,
+        fix: `take the change out of the task branch${refusal.merge ? ` (${putBackText(refusal.merge)})` : ""} and commit, then call ${verb} again. That change is put in by a human.`,
       };
     case "gitlink":
       return {
-        fact: `the task branch tip adds or advances a submodule (gitlink) from ${refusal.start}, where the task's changes start; the record carries only this repository and cannot hold a submodule's commits`,
-        fix: `reset the gitlink to its value at ${refusal.start} or remove the submodule, and commit, then call ${verb} again`,
+        fact: `the task branch tip adds or advances a submodule (gitlink) from ${startText(refusal)}, where the task's changes start; the record carries only this repository and cannot hold a submodule's commits`,
+        fix: `${refusal.merge ? `reset the gitlink (${putBackText(refusal.merge)})` : `reset the gitlink to its value at ${refusal.start}`} or remove the submodule, and commit, then call ${verb} again`,
       };
     case "skill_name_overlap":
       return {

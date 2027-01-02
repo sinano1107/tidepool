@@ -97,15 +97,15 @@ async function childMergingProtected(db: ReturnType<typeof openDb>, ws: Workspac
 /** worker の tip を書く口を完了で呼ぶ。拒否は DomainError。 */
 const gate = (db: ReturnType<typeof openDb>, child: Task, place: RunPlace) => acceptWorkerTip(db, place, child.id, NOW, "completion_gate");
 
-// 解き手でない子は今どおり —— 保護ブランチ側から来た path も子の差分に数える(ADR 0482 決定6 は解き手の始点だけを置き換える)
-it("解き手でない子が保護ブランチを merge すると、門は、保護ブランチ側の人間しか書けない path を子の変更として拒む", async () => {
+// ADR 0561 決定1: 保護ブランチから来た内容は、解き手でない子でも書き手の変更に数えない。消すか変えたときは tests/merged-diff-start.test.ts
+it("解き手でない子が保護ブランチを merge しても、門は、保護ブランチ側の人間しか書けない path を子の変更として拒まない", async () => {
   const { db, ws, root } = await conflictedRoot("resolver-char-human-only", (publisher) => commitWork(publisher, ".mcp.json", "{}\n"));
   const { child, place } = await childMergingProtected(db, ws, root);
 
-  expect(() => gate(db, child, place)).toThrow(/this path is written only by a human;[^\n]*\n- \.mcp\.json$/);
+  expect(() => gate(db, child, place)).not.toThrow();
 });
 
-it("解き手でない子が保護ブランチを merge すると、門は保護ブランチ側の gitlink を子の変更として拒む", async () => {
+it("解き手でない子が保護ブランチを merge しても、門は保護ブランチ側の gitlink を子の変更として拒まない", async () => {
   const source = await submoduleSource("resolver-char-gitlink-source");
   const { db, ws, root } = await conflictedRoot("resolver-char-gitlink", (publisher) => {
     addSubmodule(publisher, source);
@@ -113,7 +113,7 @@ it("解き手でない子が保護ブランチを merge すると、門は保護
   });
   const { child, place } = await childMergingProtected(db, ws, root);
 
-  expect(() => gate(db, child, place)).toThrow(/adds or advances a submodule \(gitlink\)[^\n]*\n- mod$/);
+  expect(() => gate(db, child, place)).not.toThrow();
 });
 
 it("保護ブランチの履歴にある別の task の commit は、保護ブランチを merge した子の門で拒まれない", async () => {

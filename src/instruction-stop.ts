@@ -1,8 +1,9 @@
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { CompletedFields } from "./completion-records.js";
 import type { Db } from "./db.js";
+import { type MergedStart, type StartConflict, writeMergedStart } from "./diff-start.js";
 import { latestEventOfTask, listEvents } from "./events.js";
-import { boardGit, diffTreeEntries, entryAt, type InstructionPlace, instructionTreeAt, isAncestor, requiredRef, resolvedCommit, type TreeDeltaEntry, taskBranchesHolding, withBoardGit, workerRepoGitUntil, writeTreeWithInstructionVersions } from "./git.js";
+import { boardGit, diffTreeEntries, type InstructionPlace, instructionTreeAt, isAncestor, requiredRef, resolvedCommit, type TreeDeltaEntry, taskBranchesHolding, versionAt, withBoardGit, workerRepoGitUntil, writeTreeWithInstructionVersions } from "./git.js";
 import {
   INSTRUCTION_APPROVAL_OPTIONS,
   INSTRUCTION_STOP_POLICY,
@@ -27,12 +28,6 @@ import { WORKER_TREE_GIT_TIMEOUT_MS } from "./worker-tree-git-timeout.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
 type Place = InstructionPlace;
-
-/** path の版 —— mode と blob(`<mode> <sha>`)。無い path と tree の entry(dir)は null —— 戻すときは消す。 */
-function versionAt(repo: string, commit: string, path: string, read = boardGit): string | null {
-  const entry = entryAt(repo, commit, path, read);
-  return !entry || entry.type === "tree" ? null : `${entry.mode} ${entry.sha}`;
-}
 
 /** 比較する tree のどれかで指示の file に当たる差分の entry。 */
 export function changedInstructionFiles(place: Place, delta: readonly TreeDeltaEntry[], commits: readonly string[]): TreeDeltaEntry[] {
@@ -326,11 +321,12 @@ export function pathsWrittenByTask(db: Db, place: Place, task: Task, tip: string
   });
 }
 
-/** 門が読んだ tip(比べる相手と `tip` の merge-base `base` から `tip` までの `delta`)。 */
+/** 門が読んだ tip(比べる相手と `tip` の merge-base `base` から `tip` までの `delta`)。`merged` は `base` が合わせた始点(ADR 0561 決定2)のとき。 */
 export interface JudgedTip {
   base: string;
   tip: string;
   delta: readonly TreeDeltaEntry[];
+  merged?: MergedStart;
 }
 
 /** `against` と `tip` の merge-base から `tip` までの差分を名前の場所の記録で読む。完了時の判定(門と判じ直し)は task の差分の始点を
@@ -347,10 +343,10 @@ export function judgeOwnInstructionChanges(
   place: Place,
   task: Task,
   agent: string,
-  { base, tip, delta, replacementTree }: JudgedTip & { replacementTree?: string },
+  { base, tip, delta, merged, replacementTree }: JudgedTip & { replacementTree?: string },
   maintainers: () => ReadonlySet<string>,
   maintainerRowsTrusted = true,
-): { base: string; tip: string; hits: InstructionEntry[]; untrusted: InstructionEntry[]; maintainer: boolean } {
+): { base: string; tip: string; merged?: MergedStart; hits: InstructionEntry[]; untrusted: InstructionEntry[]; maintainer: boolean } {
   const changed = changedInstructionFiles(place, delta, replacementTree ? [base, tip, replacementTree] : [base, tip]);
   if (changed.length === 0) return { base, tip, hits: [], untrusted: [], maintainer: false };
   const names = maintainers();
@@ -368,7 +364,7 @@ export function judgeOwnInstructionChanges(
   });
   const maintainer = names.has(agent);
   const trust = trustRowAt(db, place.name, maintainerRowsTrusted ? { taskId: task.id } : undefined);
-  return { base, tip, hits, maintainer, untrusted: untrustedInstructionEntries(hits, { maintainerSpawn: maintainer, trusted: (write) => trust(write) !== undefined }) };
+  return { base, tip, merged, hits, maintainer, untrusted: untrustedInstructionEntries(hits, { maintainerSpawn: maintainer, trusted: (write) => trust(write) !== undefined }) };
 }
 
 /** spawn の線の判定(ADR 0448 決定1・4): task の tip と保護ブランチの tip の merge-base からの差分の指示の file を、spawn する `agent` にとって
@@ -425,7 +421,7 @@ const byWriter = ({ writer, commit, author }: InstructionEntry) =>
   `by ${writer.kind === "task" ? `task ${writer.id}` : writer.kind === "human" ? "a human" : "the board"} in commit ${commit} (git author ${JSON.stringify(author)})`;
 
 /** 承認 question が見せる変更(path・書いた task・commit・差分と、移動)と、その記録。 */
-function describeChanges(place: Place, { base, tip, untrusted }: { base: string; tip: string; untrusted: InstructionEntry[] }): { text: string; record: PendingInstructionFiles } {
+function describeChanges(place: Place, { base, tip, merged, untrusted }: { base: string; tip: string; merged?: MergedStart; untrusted: InstructionEntry[] }): { text: string; record: PendingInstructionFiles } {
   const moves = movesOf(untrusted);
   const moved = new Set(moves.flatMap(({ from, to }) => [from.path, to.path]));
   // shortcut: 差分は文字数で切る —— 切れた question で判断できない例が出たら差分の読み口を足す
@@ -440,6 +436,7 @@ function describeChanges(place: Place, { base, tip, untrusted }: { base: string;
       workspace: place.name,
       tip,
       base,
+      ...(merged && { merged_base: merged.inputs }),
       entries: untrusted.map(({ path, version, commit }) => ({ path, version, commit })),
       moves: moves.map(({ from, to }) => ({ from: from.path, to: to.path })),
     },
@@ -463,13 +460,24 @@ export function judgeDecomposedLineage(db: Db, place: Place, task: Task, tip: st
   };
 }
 
+/** ADR 0561 決定5: conflict した path の戻す先は片側の版なので、戻すともう片側の変更が消えることを言う。 */
+function conflictedRevertText({ merged, untrusted }: { merged?: MergedStart; untrusted: readonly InstructionEntry[] }): string {
+  const text = (side: StartConflict["side"], version: string, lost: string) => {
+    const paths = (merged?.conflicts ?? []).filter((conflict) => conflict.side === side && untrusted.some(({ path }) => path === conflict.path)).map(({ path }) => JSON.stringify(path));
+    return paths.length === 0 ? "" : `\n\nThe two sides of a merge on this branch both changed ${paths.join(", ")} and conflict. Where no trusted writer wrote a later version on the task branch, ` +
+      `the board puts back ${version}, and the change that ${lost} made to these files is lost from the task branch.`;
+  };
+  return text("protected", "the protected branch's version", "the branch this task was cut from") +
+    text("fork_source", "the version of the branch this task was cut from", "the other side");
+}
+
 /** 承認 question を止めた task の下に立て、task を承認待ちで止める(ADR 0448 決定4 / ADR 0002 の形)。①は完了の門、②③は spawn の線 ——
  *  ③は failure question と同じ held を持ち、rework は分解の判断ごとの abandon。呼び手の transaction の中で。 */
 export function raiseInstructionStop(
   db: Db,
   task: Task,
   place: Place,
-  judged: { base: string; tip: string; untrusted: InstructionEntry[] },
+  judged: { base: string; tip: string; merged?: MergedStart; untrusted: InstructionEntry[] },
   raisedAt: InstructionStopSite,
   completionRecords: CompletedFields | undefined,
   now: Date,
@@ -506,7 +514,8 @@ export function raiseInstructionStop(
         `${situation}\n\n${text}\n\n` +
         `"approve" accepts these versions in this workspace and ${proceeds}. ` +
         (revertable ? `"revert and continue" makes the board commit the last trusted versions back onto the task branch and ${proceeds}. ` : "") +
-        rework,
+        rework +
+        conflictedRevertText(judged),
       questions: [{ title: `instruction files changed: ${task.title}`, options, recommendation: revertable ? "revert and continue" : "rework" }],
       question_kind: { kind: "instruction_approval", stop },
     },
@@ -517,21 +526,26 @@ export function raiseInstructionStop(
 }
 
 /** ADR 0448 決定1・4: 戻す先 —— 系譜の中で最後に、誰にとっても信頼できる書き手が書いた版(task のブランチの commit を新しい順に)、無ければ分かれた
- *  時点の版。盤面の戻す commit はどの spawn も信頼するので、保守役にだけ信頼できる版(保守役の書き手・保守役の門の記録)には戻さない。 */
-export function lastTrustedVersions(db: Db, place: Place, stop: Pick<InstructionStop, "task_id" | "base" | "tip" | "entries">): InstructionVersion[] {
+ *  時点の版(合わせた始点で conflict した path は片側の版、ADR 0561 決定5)。盤面の戻す commit はどの spawn も信頼するので、保守役にだけ信頼できる版(保守役の書き手・保守役の門の記録)には戻さない。 */
+export function lastTrustedVersions(db: Db, place: Place, stop: Pick<InstructionStop, "task_id" | "base" | "merged_base" | "tip" | "entries">): InstructionVersion[] {
+  // 合わせた始点はどの ref からも辿れない —— 記録した入力から同じものを作り直す
+  const rebuilt = stop.merged_base && writeMergedStart(place.path, stop.merged_base);
+  const base = rebuilt?.start ?? stop.base;
+  const conflicts = rebuilt?.merged.conflicts ?? [];
   const trust = trustRowAt(db, place.name);
   const trusted = (write: InstructionWrite) => trust(write) !== undefined;
   const writerOf = writerRecords(db, place, getTask(db, stop.task_id)!);
   const { lastWrite } = instructionHistory(db, place.name, place.path);
-  return stop.entries.map(({ path }) => {
+  const fellBack = new Set<string>();
+  const versions = stop.entries.map(({ path }): InstructionVersion => {
     const pending = [stop.tip];
     const seen = new Set<string>();
     while (pending.length > 0) {
       const tip = pending.pop()!;
-      if (seen.has(tip) || isAncestor(place, tip, stop.base, boardGit)) continue;
+      if (seen.has(tip) || isAncestor(place, tip, base, boardGit)) continue;
       seen.add(tip);
       const write = lastWrite(path, tip);
-      if (!isAncestor(place, write.commit, stop.base, boardGit)) {
+      if (!isAncestor(place, write.commit, base, boardGit)) {
         const candidate = { ...write, get writer() { return writerOf(write); } };
         if (untrustedInstructionEntries([candidate], { maintainerSpawn: false, trusted }).length === 0) {
           return { path, version: write.version };
@@ -539,8 +553,12 @@ export function lastTrustedVersions(db: Db, place: Place, stop: Pick<Instruction
       }
       pending.push(...write.previous.slice().reverse());
     }
-    return { path, version: versionAt(place.path, stop.base, path) };
+    fellBack.add(path);
+    const conflict = conflicts.find((conflict) => conflict.path === path);
+    return { path, version: conflict ? conflict.version : versionAt(place.path, base, path) };
   });
+  const origins = conflicts.filter(({ path, renamedTo }) => renamedTo !== undefined && fellBack.has(renamedTo) && !stop.entries.some((entry) => entry.path === path));
+  return [...versions, ...origins.map(({ path, version }) => ({ path, version }))];
 }
 
 /** 「rework」の文の共通の形(ADR 0448 決定4): 盤面の文 → path の列 → 理由と目的の言い直し → 人間の comment の逐語。 */

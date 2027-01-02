@@ -1287,7 +1287,7 @@ it.each<[string, TaskDiffRecord, string]>([
   ["読む task が fork 元と履歴を共有しない", { task: "t-1", none: "no_shared_history" }, "Your checkout has no ref where the changes start: the branch of task t-1 shares no history with its fork source."],
   ["修理子が完了せずに決着した", { task: "t-2", none: "repair_not_completed" }, `Your checkout has no ref where the changes start: repair task t-2 settled without completing. ${definitionsOf("settled")}`],
   // ADR 0482 決定6: 解き手の差分を読む別の task(review)には commit を促さない
-  ["解き手の差分を別の task が読む", { task: "t-1", start: "s", merge: true }, "In your checkout, the changes of task t-1 run from the ref refs/board/diff-start — the board's mechanical merge of the two recorded values, conflict markers included — to HEAD: `git diff refs/board/diff-start HEAD` shows them."],
+  ["解き手の差分を別の task が読む", { task: "t-1", start: "s", merge: true }, "In your checkout, the changes of task t-1 run from the ref refs/board/diff-start — the board's mechanical merge of the commits it recorded as that branch's inputs, conflict markers included — to HEAD: `git diff refs/board/diff-start HEAD` shows them."],
 ])("%s checkout の spawn の文面は task_diff の部分に、checkout の事実を英語で述べ skill を名指さない1文を持つ(ADR 0457 決定4)", async (_, diff, sentence) => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-26T00:00:00.000Z");
