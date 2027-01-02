@@ -171,6 +171,56 @@ it("盤面の sandbox が起きる間に session の強制回収が届いたら�
   expect(runtime.forceReclaims).toEqual(["1", "1"]);
 });
 
+it("拒まれた通信先は、session が作った盤面の sandbox の全部を通して host ごとに数え、session の容器が空になった後も読める", async () => {
+  const { containers, port, sandboxes, session } = ledger();
+  await sandboxes.start(session, "npm run dev");
+  port.made[0]!.refuse("a.example");
+  port.made[0]!.refuse("b.example");
+  port.made[0]!.end("its process exited with SIGKILL");
+  port.made[0]!.refuse("a.example", 2); // 終わりより後に読めた分
+  await vi.waitFor(() => expect(port.made[0]!.removed).toBe(true));
+  await sandboxes.start(session, "npm run dev");
+  port.made[1]!.refuse("A.Example.", 4); // 許可リストは大小と末尾の点を区別しない
+  containers.forceReclaim("1");
+  await containers.reclaimed("1");
+
+  expect(sandboxes.takeRefusals(1)).toEqual({ board_sandbox: [{ subject: "a.example", count: 7 }, { subject: "b.example", count: 1 }] });
+});
+
+it("盤面の sandbox を作らなかった session に拒否の鍵は無く、作って何も拒まれなければ空", async () => {
+  const { sandboxes, session } = ledger();
+  expect(sandboxes.takeRefusals(1)).toEqual({});
+  await sandboxes.start(session, "true");
+  expect(sandboxes.takeRefusals(1)).toEqual({ board_sandbox: [] });
+});
+
+// ADR 0490 決定3: 数えるのは、値を足せば開く拒否だけ
+it.each(["93.184.216.34", "2852039166", "2606:2800::1", "_dmarc.example", "localhost", "app.localhost", "LOCALHOST."])("許可リストに足しても開かない宛先 %s は数えない", async (host) => {
+  const { port, sandboxes, session } = ledger();
+  await sandboxes.start(session, "true");
+  port.made[0]!.refuse(host);
+  expect(sandboxes.takeRefusals(1)).toEqual({ board_sandbox: [] });
+});
+
+// 中のプログラムは、違う宛先をいくらでも拒ませられる
+it.each<[string, number, string | null, true | undefined]>([
+  ["上限まで", 99, "last.example", undefined],
+  ["上限を超えた host", 100, "last.example", true],
+  ["口が名前を言えなかった host", 1, null, true],
+])("記録する host は100まで。%sなら、記録しなかった host があるかの印は正しく、記録した host は数え続ける", async (_, before, last, cut) => {
+  const { port, sandboxes, session } = ledger();
+  await sandboxes.start(session, "true");
+  for (let i = 0; i < before; i++) port.made[0]!.refuse(`h${i}.example`);
+  port.made[0]!.refuse(last);
+  port.made[0]!.refuse("h0.example");
+
+  const { board_sandbox, board_sandbox_cut } = sandboxes.takeRefusals(1);
+
+  expect(board_sandbox![0]).toEqual({ subject: "h0.example", count: 2 });
+  expect(board_sandbox).toHaveLength(last === null ? 1 : 100);
+  expect(board_sandbox_cut).toBe(cut);
+});
+
 it("許可の読みが落ちた呼び出しも、失敗の1行を残してそのまま投げる", async () => {
   const { clock, session } = ledger();
   const db = openDb(":memory:");

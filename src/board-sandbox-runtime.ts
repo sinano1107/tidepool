@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { showAmount } from "./allotments.js";
 import { TOOLCHAIN_NODE } from "./board-node.js";
-import { BoardSandboxError, type BoardSandboxSpec, KEPT_OUTPUT_CHARS, type MakeBoardSandbox, STOP_GRACE_MS } from "./board-sandbox.js";
+import { type BoardSandbox, BoardSandboxError, type BoardSandboxSpec, KEPT_OUTPUT_CHARS, type MakeBoardSandbox, STOP_GRACE_MS } from "./board-sandbox.js";
 import { readLines, readStderrTail } from "./child-stream.js";
 import type { ProcessContainer } from "./process-container.js";
 import { boardNodeCommand } from "./shell-command.js";
@@ -21,16 +21,29 @@ const RUNNER = readFileSync(new URL("./board-sandbox-runner.cjs", import.meta.ur
 const ANSWER_MAX_BYTES = 1_000_000;
 /** 中のプログラムも、答えの通り道に書ける。待っている答えでない行が1つでも来たら終わりにする —— 読み続けると、流し込みが盤面の event loop を塞ぐ。 */
 const NOT_AN_ANSWER = "something in it wrote to the channel the board reads its answers from";
+/** 断りの伝え口は中の process の手に無い(src/board-sandbox-refusals.mjs)。読めない行が来たら、その前提が崩れている。 */
+const NOT_A_REFUSAL = "something in it wrote to the channel the board learns of refused destinations from";
 
 const exitSchema = z.object({ code: z.number().nullable(), signal: z.string().nullable() });
 const outputSchema = z.object({ text: z.string(), from: z.number().int().nonnegative(), end: z.number().int().nonnegative(), exit: exitSchema.nullable() });
 const resultSchema = z.object({ exit: exitSchema, stderr: z.string(), cut: z.enum(["time", "output"]).optional() });
+const refusalsSchema = z.array(z.tuple([z.string().nullable(), z.number().int().positive()]));
 const lineSchema = z.union([
   z.object({ ready: z.literal(true) }),
   z.object({ id: z.number(), part: z.string() }),
   z.object({ id: z.number(), answer: z.unknown() }),
   z.object({ id: z.number(), error: z.string() }),
 ]);
+
+/** 中の process が流し込みうる stream を1行ずつ読む。終わらない行が上限を超えたら `tooLong`。 */
+function readBoundedLines(stream: NodeJS.ReadableStream, onLine: (line: string) => void, tooLong: () => void): void {
+  let unread = 0;
+  stream.on("data", (chunk: Buffer) => {
+    unread = chunk.includes(10) ? chunk.length - chunk.lastIndexOf(10) : unread + chunk.length;
+    if (unread > ANSWER_MAX_BYTES) tooLong();
+  });
+  readLines(stream, onLine);
+}
 
 /** ADR 0556 決定2: 読み書きは床から導いた範囲、通信先は workspace の許可リストだけ。allowNestedUserNamespaces は付けない —— 書き込みの拒否を弱める
  *  (#5842 の実測3)。allowAllUnixSockets が外す sandbox-runtime の filter の代わりは `socketFilter`。 */
@@ -72,7 +85,7 @@ export const sandboxRuntimeBoardSandbox: MakeBoardSandbox = (container, spec) =>
   const child = inner.spawn(
     process.execPath,
     [HELPER, JSON.stringify({ config: sandboxRuntimeConfig(spec), command, filter })],
-    { cwd: spec.cwd, env: sandboxEnv(spec), stdin: "pipe" },
+    { cwd: spec.cwd, env: sandboxEnv(spec), stdin: "pipe", fd3: "pipe" },
   );
   const waiting = new Map<number, { resolve(answer: unknown): void; reject(err: Error): void; part?(text: string): boolean }>();
   let lastRequest = 0;
@@ -106,12 +119,13 @@ export const sandboxRuntimeBoardSandbox: MakeBoardSandbox = (container, spec) =>
   // 終わった sandbox へ書いた要求は EPIPE になる —— 待っている呼び出しには `ended` が答える
   child.stdin!.on("error", () => {});
 
-  let unread = 0;
-  child.stdout.on("data", (chunk: Buffer) => {
-    unread = chunk.includes(10) ? chunk.length - chunk.lastIndexOf(10) : unread + chunk.length;
-    if (unread > ANSWER_MAX_BYTES) markEnded(NOT_AN_ANSWER);
-  });
-  readLines(child.stdout, (line) => {
+  let onRefusal: Parameters<BoardSandbox["onRefusal"]>[0] = () => {};
+  readBoundedLines(child.fd3!, (line) => {
+    const refusals = refusalsSchema.safeParse(parseStreamLine(line)).data;
+    if (!refusals) return markEnded(NOT_A_REFUSAL);
+    for (const [host, count] of refusals) onRefusal(host, count);
+  }, () => markEnded(NOT_A_REFUSAL));
+  readBoundedLines(child.stdout, (line) => {
     const message = lineSchema.safeParse(parseStreamLine(line)).data;
     if (message && "ready" in message && !isReady) {
       isReady = true;
@@ -126,7 +140,7 @@ export const sandboxRuntimeBoardSandbox: MakeBoardSandbox = (container, spec) =>
     if (limitReached) return;
     if ("error" in message) call.reject(new BoardSandboxError(`the board sandbox could not do it: ${message.error}`));
     else call.resolve(message.answer);
-  });
+  }, () => markEnded(NOT_AN_ANSWER));
 
   /** `part` は答えの前に届く出力の切れを受け、受けてよい量を超えたら false を返す。 */
   const ask = <T>(answer: z.ZodType<T>, request: object, part?: (text: string) => boolean): Promise<T> =>
@@ -157,6 +171,9 @@ export const sandboxRuntimeBoardSandbox: MakeBoardSandbox = (container, spec) =>
         return room >= 0;
       });
       return { ...result, stdout: parts.join("") };
+    },
+    onRefusal: (listener) => {
+      onRefusal = listener;
     },
     remove,
   };

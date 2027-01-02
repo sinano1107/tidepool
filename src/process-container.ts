@@ -14,6 +14,8 @@ export interface ContainedProcess {
   stderr: NodeJS.ReadableStream;
   /** `stdin: "pipe"` opens input for a complete prompt + EOF, or an App Server exchange (#706 / ADR 0326). */
   stdin?: NodeJS.WritableStream | null;
+  /** `fd3: "pipe"` opens a pipe the process writes to at descriptor 3, for what must not share stdout with the process's own children. */
+  fd3?: NodeJS.ReadableStream;
   /** 畳み込み停止の合図の送達先。合図の選択は adapter の実装詳細であり
    *  (ADR 0099 決定1)、容器はどの signal かを知らない。返り値は合図が届いたか(exit の後は false)。 */
   kill(signal: NodeJS.Signals): boolean;
@@ -35,7 +37,7 @@ export interface ContainedProcess {
 export type ContainerSpawn = (
   command: string,
   args: string[],
-  opts: { cwd: string; env: NodeJS.ProcessEnv; stdin?: "pipe" },
+  opts: { cwd: string; env: NodeJS.ProcessEnv; stdin?: "pipe"; fd3?: "pipe" },
 ) => ContainedProcess;
 
 /** The interactive-TUI process boundary checkUsage scrapes at (issue #81 /
@@ -335,13 +337,13 @@ export const defaultSpawn: ContainerSpawn = (command, args, opts) => {
   const child = nodeSpawn(command, args, {
     cwd: opts.cwd,
     env: opts.env,
-    stdio: [opts.stdin ?? "ignore", "pipe", "pipe"],
+    stdio: [opts.stdin ?? "ignore", "pipe", "pipe", ...(opts.fd3 ? [opts.fd3] : [])],
   });
   // stderr は捕捉のため pipe に変えた(issue #125)が、従来 "inherit" で
   // 運用者がリアルタイムに見ていた可視性はこの tee で維持する(pipe は
   // process.stderr を close しない — Node の readable.pipe の仕様)
   // stdout / stderr は pipe なので null にならない(stdin の有無で overload が割れるので型は手で言う)
   child.stderr!.pipe(process.stderr);
-  return child as ContainedProcess;
+  return Object.assign(child as ContainedProcess, opts.fd3 && { fd3: child.stdio[3] as NodeJS.ReadableStream });
 };
 

@@ -299,6 +299,7 @@ export function buildWorkerSessionOptions(
     // ADR 0450 決定2: 盤面の GitHub 身元(MCP と同じ client の有無)
     githubIdentity: session.githubIdentity,
     checkBoardSandbox: session.checkBoardSandbox,
+    takeBoardSandboxRefusals: session.takeBoardSandboxRefusals,
     proxiedEndpoints: board.proxiedEndpoints,
     // ADR 0040: 床そのもの — 重なっている workspace では spawn せず quarantine
     boardState: board.boardState,

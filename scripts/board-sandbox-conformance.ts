@@ -5,7 +5,7 @@
  *
  *  使い方: systemd-run --user --scope -p Delegate=yes -- node --import tsx scripts/board-sandbox-conformance.ts */
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
@@ -28,6 +28,8 @@ import { conformanceWorkerArea, plainGit, plantCheckout } from "./conformance-pl
 
 const ALLOWED_HOST = "registry.npmjs.org";
 const OTHER_HOST = "example.com";
+/** ブラウザだけが行く、許可リストに無いサイト。 */
+const REFUSED_PAGE_HOST = "example.org";
 const SRT_CLI = join(import.meta.dirname, "..", "node_modules", "@anthropic-ai", "sandbox-runtime", "dist", "cli.js");
 
 const containers = new ProcessContainers(containerRuntimeFor(platform, "conformance"), conformanceWorkerArea);
@@ -100,6 +102,14 @@ const processesNaming = (text: string): string[] =>
       return []; // 読む間に終わった
     }
   });
+/** host の process が持つ socket(fd → `socket:[inode]`)。node の pipe は socket の対。読めない process のものは空。 */
+function socketsOf(pid: string): Map<string, string> {
+  try {
+    return new Map(readdirSync(`/proc/${pid}/fd`).map((fd) => [fd, readlinkSync(`/proc/${pid}/fd/${fd}`)] as const).filter(([, target]) => target.startsWith("socket:")));
+  } catch {
+    return new Map();
+  }
+}
 /** その session の一時領域(task の接頭辞の dir)。 */
 const sessionDirs = ({ taskId }: Session) => readdirSync(containers.areaPath).filter((name) => name.startsWith(taskTempPrefix(taskId)));
 
@@ -719,6 +729,22 @@ const rows: Array<[string, () => Promise<Verdict>]> = [
       const output = await session.run(`${fetchOf(ALLOWED_HOST)}; ${fetchOf(OTHER_HOST)}`);
       const [allowed, other] = output.split("\n").filter((line) => !line.endsWith(" 000"));
       return { pass: allowed === `${ALLOWED_HOST} 200` && other === `${OTHER_HOST} refused`, seen: output.replaceAll("\n", "; ") };
+    })],
+  ["what was refused to a program and to the browser is recorded for the session by host, with how often; an allowed host is not; and nothing in the sandbox can write such a record", () =>
+    inSession(async (session) => {
+      const fetchOf = (host: string) => `curl -sS -o /dev/null -m 20 https://${host}/ 2>/dev/null`;
+      await session.run(`for fd in $(seq 3 63); do echo '[["forged.example",1]]' >&$fd; done 2>/dev/null; ${fetchOf(ALLOWED_HOST)}; for i in 1 2 3; do ${fetchOf(OTHER_HOST)}; done`);
+      const opened = await refusal(open(session, `https://${REFUSED_PAGE_HOST}/`));
+      // fd 3 は helper から盤面への pipe(src/board-sandbox-refusals.mjs)。持っているのは helper だけのはず
+      const pids = readdirSync("/proc").filter((name) => /^\d+$/.test(name));
+      const helpers = processesNaming("board-sandbox-helper.mjs").map((found) => found.split(" ")[0]!).filter((pid) => socketsOf(pid).has("3"));
+      const pipe = helpers.length === 1 ? socketsOf(helpers[0]!).get("3") : undefined;
+      const holders = pids.filter((pid) => pipe !== undefined && [...socketsOf(pid).values()].includes(pipe));
+      await sleep(1_000); // 繰り返しは、まとめて少し遅れて届く
+      const { board_sandbox: recorded, board_sandbox_cut: cut } = sandboxes.takeRefusals(session.id);
+      const times = (host: string) => recorded?.find(({ subject }) => subject === host)?.count;
+      const pass = times(OTHER_HOST) === 3 && times(REFUSED_PAGE_HOST) !== undefined && times(ALLOWED_HOST) === undefined && times("forged.example") === undefined && !cut && holders.length === 1;
+      return { pass, seen: `recorded: ${recorded?.map(({ subject, count }) => `${subject} ${count}`).join(", ")}; the browser: ${opened}; processes that hold the pipe: ${holders.length} (${helpers.length} helper)` };
     })],
   ["a server on the host's loopback (the human surface, the Worker MCP) is not reached", () =>
     inSession(async (session) => {

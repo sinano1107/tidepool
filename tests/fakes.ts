@@ -573,6 +573,8 @@ export class FakeBoardSandbox implements BoardSandbox {
   onRemoved?: () => void;
   /** sandbox が自分で終わった。 */
   end!: (reason: string) => void;
+  /** 許可リストに無い通信先への要求が、`count` 回断られた。null は、口が名前を言えなかった host。 */
+  refuse: (host: string | null, count?: number) => void = () => {};
   private markReady!: () => void;
 
   constructor(readonly spec: BoardSandboxSpec, ready: boolean, private readonly web: ReadonlyMap<string, FakePage> = new Map()) {
@@ -590,6 +592,10 @@ export class FakeBoardSandbox implements BoardSandbox {
 
   becomeReady(): void {
     this.markReady();
+  }
+
+  onRefusal(listener: (host: string | null, count: number) => void): void {
+    this.refuse = (host, count = 1) => listener(host, count);
   }
 
   async start(program: number, command: string): Promise<void> {

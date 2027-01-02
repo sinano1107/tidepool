@@ -109,21 +109,26 @@ function closeSpawned(db: Db, events: EventRow[], spawned: EventRow, opts: Recor
   }
   const actions = closeSessionActions(
     db,
-    () => ({
-      taskId,
-      actorId: spawned.actor_id,
-      at: opts.now,
-      payload: {
-        kind: "worker_exited",
-        exit_observed: false,
-        exit_code: null,
-        signal: null,
-        stderr_tail: readStderrTail(`${base}.stderr.log`),
-        ...streamExitFields(harness, transcriptPath, commandFloor),
-        worker_spawned_event_id: spawned.id,
-        output_closed: false,
-      },
-    }),
+    () => {
+      const fields = streamExitFields(harness, transcriptPath, commandFloor);
+      return {
+        taskId,
+        actorId: spawned.actor_id,
+        at: opts.now,
+        payload: {
+          kind: "worker_exited",
+          exit_observed: false,
+          exit_code: null,
+          signal: null,
+          stderr_tail: readStderrTail(`${base}.stderr.log`),
+          ...fields,
+          // ADR 0490 決定3: 盤面の sandbox が拒んだ通信先は、落ちた盤面の memory にしか無かった
+          ...(calledBoardSandbox(db, spawned) && { allowlist_refusals: { ...fields.allowlist_refusals, board_sandbox: null } }),
+          worker_spawned_event_id: spawned.id,
+          output_closed: false,
+        },
+      };
+    },
     // ADR 0344 決定5: path は session ごとに記録に無く、task 接頭辞の削除は watermark より後の走っている session の領域も消す。watermark 以下の後の spawn は死んでいるので止めない
     // shortcut: 飛ばした一時領域は後から消えない —— 閉じ直しは window.exited で削除の前に返り、`WorkerSessions` はその session の path しか消さない。ほかにも、
     // 検査が session の dir(Codex の task temp・HOME・git の設定、Claude の task temp・config・git の設定・plugin)を作ってから `worker_spawned` を書くまでに
@@ -137,6 +142,13 @@ function closeSpawned(db: Db, events: EventRow[], spawned: EventRow, opts: Recor
     project,
   );
   for (const action of actions) action();
+}
+
+/** この spawn の session が盤面の sandbox の verb を呼んだか。session の id は、spawn の前の最後の pickup の event。 */
+function calledBoardSandbox(db: Db, spawned: EventRow): boolean {
+  return db
+    .prepare("SELECT 1 FROM board_sandbox_calls WHERE task_id = ? AND session_id = (SELECT max(id) FROM events WHERE task_id = ? AND kind = 'task_picked_up' AND id < ?)")
+    .get(spawned.task_id, spawned.task_id, spawned.id) !== undefined;
 }
 
 /** live の adapter と同じ読み手に transcript の行を食わせる(ADR 0316 決定1)。読み手は投影器と同じく `worker_spawned.harness` で選ぶ。

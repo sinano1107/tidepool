@@ -631,17 +631,18 @@ function TpCancelledTasks({ tasks, roots }) {
   if (tasks.length === 0) return null;
   return /* @__PURE__ */ React.createElement("div", { "data-testid": roots ? "falling-roots" : "discards", style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", padding: "0 4px" } }, roots ? "also cancels these placed roots:" : "discards the done work of:", /* @__PURE__ */ React.createElement("ul", { style: { margin: "2px 0 0", paddingLeft: 18 } }, tasks.map((d) => /* @__PURE__ */ React.createElement("li", { key: d.id }, /* @__PURE__ */ React.createElement("a", { href: `/api/tasks/${d.id}`, target: "_blank", rel: "noreferrer", style: { color: "var(--tide-4)" } }, d.title)))));
 }
-const ALLOWLIST_FLOOR_LABELS = { command: "\u30B3\u30DE\u30F3\u30C9", domain: "\u901A\u4FE1\u5148" };
+const ALLOWLIST_FLOOR_LABELS = { command: "\u30B3\u30DE\u30F3\u30C9", domain: "\u901A\u4FE1\u5148", board_sandbox: "\u901A\u4FE1\u5148\uFF08\u76E4\u9762\u306E sandbox\uFF09" };
 const tpRefusedSubject = (subject) => {
   const line = subject.split("\n")[0].slice(0, 120);
   return line === subject ? line : `${line}\u2026`;
 };
 function TpAllowlistRefusals({ summary }) {
   if (!summary) return null;
-  return /* @__PURE__ */ React.createElement("div", { "data-testid": "allowlist-refusals", style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", lineHeight: 1.6 } }, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 600 } }, "\u8A31\u53EF\u30EA\u30B9\u30C8\u3067\u62D2\u307E\u308C\u305F\u64CD\u4F5C"), ["command", "domain"].map((floor) => {
+  const isShown = (floor) => Boolean(summary[floor]?.refused.length || summary[floor]?.unobserved);
+  return /* @__PURE__ */ React.createElement("div", { "data-testid": "allowlist-refusals", style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", lineHeight: 1.6 } }, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 600 } }, "\u8A31\u53EF\u30EA\u30B9\u30C8\u3067\u62D2\u307E\u308C\u305F\u64CD\u4F5C"), ["command", "domain", "board_sandbox"].map((floor) => {
     const shown = summary[floor];
-    if (!shown || shown.refused.length === 0 && !shown.unobserved) return null;
-    return /* @__PURE__ */ React.createElement("div", { key: floor }, ALLOWLIST_FLOOR_LABELS[floor], "\uFF1A", shown.refused.length === 0 ? "\u89B3\u6E2C\u3057\u3066\u3044\u307E\u305B\u3093" : /* @__PURE__ */ React.createElement(React.Fragment, null, shown.refused.map((r, i) => /* @__PURE__ */ React.createElement(React.Fragment, { key: r.subject }, i > 0 && "\u3001", /* @__PURE__ */ React.createElement("code", { title: r.subject, style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)" } }, tpRefusedSubject(r.subject)), " \xD7", r.count)), shown.unobserved && "\uFF08\u62D2\u5426\u3092\u89B3\u6E2C\u3067\u304D\u306A\u304B\u3063\u305F session \u3082\u3042\u308A\u307E\u3059\uFF09"));
+    if (!shown || !isShown(floor)) return null;
+    return /* @__PURE__ */ React.createElement("div", { key: floor }, floor === "domain" && isShown("board_sandbox") ? "\u901A\u4FE1\u5148\uFF08worker \u306E sandbox\uFF09" : ALLOWLIST_FLOOR_LABELS[floor], "\uFF1A", shown.refused.length === 0 ? "\u89B3\u6E2C\u3057\u3066\u3044\u307E\u305B\u3093" : /* @__PURE__ */ React.createElement(React.Fragment, null, shown.refused.map((r, i) => /* @__PURE__ */ React.createElement(React.Fragment, { key: r.subject }, i > 0 && "\u3001", /* @__PURE__ */ React.createElement("code", { title: r.subject, style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)" } }, tpRefusedSubject(r.subject)), " \xD7", r.count)), shown.cut && "\uFF08\u6570\u304C\u591A\u304F\u3001\u8A18\u9332\u3057\u306A\u304B\u3063\u305F\u901A\u4FE1\u5148\u3082\u3042\u308A\u307E\u3059\uFF09", shown.unobserved && "\uFF08\u62D2\u5426\u3092\u89B3\u6E2C\u3067\u304D\u306A\u304B\u3063\u305F session \u3082\u3042\u308A\u307E\u3059\uFF09"));
   }));
 }
 function TpWaterline({ progress }) {

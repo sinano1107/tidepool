@@ -6,7 +6,9 @@ import { join } from "node:path";
 import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
+import type { AllowlistRefusals } from "./events.js";
 import type { ProcessContainer, ProcessContainers } from "./process-container.js";
+import { allowedDomainFault } from "./registry.js";
 import { nextInText, packText, readPosition } from "./response-budget.js";
 import { roleOfTask, roleOpensBoardSandbox } from "./role.js";
 import { boardSandboxRange } from "./sandbox.js";
@@ -105,6 +107,8 @@ export interface BoardSandbox {
   stop(program: number): Promise<ProgramExit>;
   /** コマンドを1つ、終わりまで動かす。 */
   run(command: BoardSandboxCommand): Promise<CommandResult>;
+  /** 許可リストに無い通信先への要求が断られたことの観測。host は綴りのまま。null は、短い間に多すぎて名前を言えなかった host。消えた後に届くこともある。 */
+  onRefusal(listener: (host: string | null, count: number) => void): void;
   /** 中のものごと消す。解決は、中の process が居なくなったことの観測。 */
   remove(): Promise<void>;
 }
@@ -177,12 +181,22 @@ interface Session {
   lastProgram: number;
 }
 
+/** 1つの session が記録する、拒まれた host の数の上限。中のプログラムは、違う宛先をいくらでも拒ませられる。 */
+const KEPT_REFUSED_HOSTS = 100;
+/** session の盤面の sandbox が拒んだ通信先(host → 回数)。`cut` は、ほかにも在ったが残さなかった。 */
+interface Refused {
+  counts: Map<string, number>;
+  cut?: true;
+}
+
 const NOT_EMPTY = `the board sandbox was still not empty ${REMOVE_LIMIT_MS / 1000} seconds after the board removed it`;
 const SESSION_ENDING = "this session is ending, so nothing can run in its board sandbox";
 
 /** session ごとの盤面の sandbox の帳簿(ADR 0556 決定1)。最初の呼び出しで作り、終わっていれば次の呼び出しで作り直す。 */
 export class BoardSandboxes {
   private readonly sessions = new Map<number, Session>();
+  /** `sessions` と分けて持つ —— session の記録を閉じるのは、容器が空になった後でもありうる。 */
+  private readonly refused = new Map<number, Refused>();
 
   constructor(
     private readonly make: MakeBoardSandbox,
@@ -246,6 +260,34 @@ export class BoardSandboxes {
     });
   }
 
+  /** session の盤面の sandbox の全部で拒まれた通信先(ADR 0490 決定3)を、session の記録を閉じる1度だけ渡して忘れる。盤面の sandbox を作らなかった
+   *  session には鍵が無い。
+   *  shortcut: 終わる直前(0.1秒ほど)の断りは、回数や、worker が答えを受け取っていない host が落ちうる。落ちた host が実際に困りものになれば、盤面の
+   *  sandbox の伝え口が閉じるのを待ってから渡す。 */
+  takeRefusals(sessionId: number): Pick<AllowlistRefusals, "board_sandbox" | "board_sandbox_cut"> {
+    const refused = this.refused.get(sessionId);
+    if (!refused) return {};
+    this.refused.delete(sessionId);
+    return { board_sandbox: [...refused.counts].map(([subject, count]) => ({ subject, count })), ...(refused.cut && { board_sandbox_cut: true }) };
+  }
+
+  /** 数えるのは、許可リストに足せば開く host だけ(ADR 0490 決定3)。loopback の名前は足せても、指すのは外ではない。 */
+  private keepRefusals(sessionId: number, box: BoardSandbox): void {
+    const refused: Refused = this.refused.get(sessionId) ?? { counts: new Map() };
+    this.refused.set(sessionId, refused);
+    box.onRefusal((spelled, count) => {
+      if (spelled === null) {
+        refused.cut = true;
+        return;
+      }
+      const host = spelled.toLowerCase().replace(/\.$/, "");
+      if (allowedDomainFault(host) !== undefined || /(^|\.)localhost$/.test(host)) return;
+      const before = refused.counts.get(host);
+      if (before === undefined && refused.counts.size >= KEPT_REFUSED_HOSTS) refused.cut = true;
+      else refused.counts.set(host, (before ?? 0) + count);
+    });
+  }
+
   private sessionOf(sessionId: number): Session {
     let session = this.sessions.get(sessionId);
     if (!session) this.sessions.set(sessionId, (session = { lastProgram: 0, programs: new Map() }));
@@ -292,6 +334,7 @@ export class BoardSandboxes {
       removeSessionDir(temp); // session は続きうるので、やり直すたびに溜めない
       throw err;
     }
+    this.keepRefusals(caller.id, box);
     let markGone!: (reason: string) => void;
     const gone = new Promise<string>((resolve) => {
       markGone = resolve;
