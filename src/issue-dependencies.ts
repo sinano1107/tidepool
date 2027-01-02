@@ -67,7 +67,7 @@ export async function dependencyWaits(db: Db, task: Pick<Task, "id">, { answerOf
 }
 
 /** One step of a loop: an issue that waits for an issue whose task is `to`, a parent waiting for work below it, or finished work waiting to reach the fork source. */
-type LoopStep = { kind: "dependency"; owner: DependencyOwner; on: Extract<WaitingOn, { kind: "issue" }>; to: Task } | { kind: "plan" | "delivery"; from: Task; to: Task };
+export type LoopStep = { kind: "dependency"; owner: DependencyOwner; on: Extract<WaitingOn, { kind: "issue" }>; to: Task } | { kind: "plan" | "delivery"; from: Task; to: Task };
 
 /** ADR 0528 決定2: finished work travels up to the first shared parent. That parent need not finish for the work to arrive. */
 function deliverySteps(db: Db, owner: Task, holder: Task): LoopStep[] {

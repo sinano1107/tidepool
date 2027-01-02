@@ -15,6 +15,24 @@ it("fresh 盤面の tasks は human 担当 × in_progress の行を CHECK で拒
   db.close();
 });
 
+it.each(["done", "cancelled"])("%s の行の status を別の値へ変える UPDATE は失敗して行が変わらず、同じ値とほかの列の UPDATE は通る(ADR 0304)", (settled) => {
+  const db = openDb(":memory:");
+  db.prepare(
+    "INSERT INTO tasks (id, type, status, title, purpose, completion_criteria, sort_key, created_at) VALUES ('a', 'work', ?, 't', 'p', 'c', 1, '2026-09-25T00:00:00.000Z')",
+  ).run(settled);
+  const row = () => db.prepare("SELECT status, title FROM tasks WHERE id = 'a'").get();
+  const setStatus = db.prepare("UPDATE tasks SET status = ?, title = 'changed' WHERE id = 'a'");
+  for (const other of ["todo", "in_progress", "done", "cancelled"].filter((status) => status !== settled)) {
+    expect(() => setStatus.run(other)).toThrow("a settled task never changes its status");
+  }
+  expect(row()).toEqual({ status: settled, title: "t" });
+  setStatus.run(settled);
+  expect(row()).toEqual({ status: settled, title: "changed" });
+  db.prepare("UPDATE tasks SET title = 'renamed' WHERE id = 'a'").run();
+  expect(row()).toEqual({ status: settled, title: "renamed" });
+  db.close();
+});
+
 it("盤面に残った列の不足と index・trigger の変更と追加を DDL の前にすべて報告する", async () => {
   const path = join(await tempDir("board-shape-"), "board.sqlite");
   const db = openDb(path);

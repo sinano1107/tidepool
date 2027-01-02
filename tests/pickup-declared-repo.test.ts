@@ -16,7 +16,7 @@ import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
 import { getTask, issueRepoOf, listChildren, pickupTask, poseProbe, registerFailureQuestion, registerTask, type Task } from "../src/tasks.js";
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
-import { commitRoomCopy, DeclaredRepoMismatchError, declaredRepoDisagreement, enteredAt, fireBeforeOpenPredicates, firePickupPredicates, holdsBaseline, openInterviewRoom, PickupGateError, pickupEntrance, pickupGate, releaseWorkspace, type WorkspaceConfig, WorkspaceRepoMismatchError, withRememberedRepoCheck } from "../src/workspace.js";
+import { commitRoomCopy, DeclaredRepoMismatchError, declaredRepoDisagreement, enteredAt, fireBeforeOpenPredicates, firePickupPredicates, holdsBaseline, openInterviewRoom, PickupGateError, pickupEntrance, pickupGate, quarantineWorkspace, releaseWorkspace, type WorkspaceConfig, WorkspaceRepoMismatchError, withRememberedRepoCheck } from "../src/workspace.js";
 import { awaitWindow, FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, MATCHING_GH, makeRemoteBackedWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, restedInterviewRoom, shimGit } from "./harness.js";
 import { commitThroughTaskCheckout, fetchHeldAtToken, landingWork, openBoard, type RegisteredReef, reDeclareOutsideDoor, registeredReef, reRegister, withTasksSetAside } from "./landing-fixture.js";
@@ -25,7 +25,7 @@ import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
-function schedulerOn(db: Db, clock: FakeClock, workspace: WorkspaceConfig, resolve: (name: string | null) => WorkspaceConfig, base: string, github: { githubAuth?: GitHubAuth; github?: GitHubClient } = {}) {
+function schedulerOn(db: Db, clock: FakeClock, workspace: WorkspaceConfig, resolve: (name: string | null) => WorkspaceConfig, base: string, { onCandidates, ...github }: { githubAuth?: GitHubAuth; github?: GitHubClient; onCandidates?: (task: Pick<Task, "id">) => void } = {}) {
   const worker = new ScriptedWorker(clock);
   const slot = new Slot();
   const containers = fakeContainers();
@@ -41,7 +41,10 @@ function schedulerOn(db: Db, clock: FakeClock, workspace: WorkspaceConfig, resol
     onInstructionStop: () => {},
     resolveWorkspace: resolve,
     workspacesDir: base,
-    taskExecutionCandidates: implicitTaskExecutionCandidates(db),
+    taskExecutionCandidates: (task) => {
+      onCandidates?.(task);
+      return implicitTaskExecutionCandidates(db)(task);
+    },
   });
   onTestFinished(() => scheduler.stop());
   return { scheduler, worker, slot, remoteFailures };
@@ -213,6 +216,52 @@ it("登録し直した後に旧い repo の closed が届いても、issue の�
   await picking;
 
   expectRepoFailure(db, task, old.repo!, moved.repo!, worker);
+});
+
+// 入口の食い違いは停止を引き直して次の head を選び、入口の後の食い違いは、選んだときの停止のまま選ぶ(#4465)
+it.each([
+  ["入口で", "entrance", false],
+  ["入口の後の await で", "issue read", true],
+] as const)("%s repo の食い違いを読んだ poll で、その前に立った別の workspace の停止が次の head を外すか", async (_, when, nextStarts) => {
+  const { db, clock } = await openBoard();
+  const name = `next-head-${when.replace(" ", "-")}`;
+  const { workspace: old } = await makeRemoteBackedWorkspace(`${name}-old`);
+  const { workspace: moved } = await makeRemoteBackedWorkspace(`${name}-moved`);
+  const { workspace: lagoon } = await makeRemoteBackedWorkspace(`${name}-lagoon`);
+  const reef = await registeredReef(old, clock);
+  setWorkspaceEntry(reef.registryDir, "lagoon", "path", lagoon.path);
+  setWorkspaceEntry(reef.registryDir, "lagoon", "repo", lagoon.repo!);
+  const task = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49, issue_repo: issueRepoOf(old) }, clock.now(), ...HUMAN_WEBUI);
+  await commitThroughTaskCheckout(db, clock, reef.resolve("reef"), task, "work.txt", "from the first pickup\n");
+  const next = landingWork(db, clock, "lagoon");
+  const stopLagoon = () => quarantineWorkspace(db, "lagoon", "stopped during the poll", clock.now());
+  const github = new DestinationCheckingGitHub();
+  const window = awaitWindow();
+  github.scriptIssue(49, { title: "the issue", body: "the work", comments: [] });
+  if (when === "issue read") github.scriptIssueGate(window.hold());
+  else await reRegisterBeforeRequeue(db, reef, moved, [task]);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const { scheduler, worker } = schedulerOn(db, clock, reef.resolve("reef"), reef.resolve, reef.admin.workspacesBaseDir, {
+    github,
+    onCandidates: ({ id }) => {
+      if (when === "entrance" && id === task.id) stopLagoon();
+    },
+  });
+
+  const picking = scheduler.rerunPoll();
+  if (when === "issue read") {
+    try {
+      await vi.waitFor(() => expect(github.issueFetches).toHaveLength(1));
+      await reRegisterBeforeRequeue(db, reef, moved, [task]);
+      stopLagoon();
+    } finally {
+      window.open();
+    }
+  }
+  await picking;
+
+  expect(openQuestions(db, task).map(({ title }) => title)).toEqual([expect.stringMatching(/^the workspace's repo changed under this task: /)]);
+  expect(worker.started.map(({ id }) => id)).toEqual(nextStarts ? [next.id] : []);
 });
 
 type Checkouts = { old: WorkspaceConfig; moved: WorkspaceConfig; publishOld: Publish; publishMoved: Publish };
@@ -480,8 +529,8 @@ it.each(["broken", "intact"] as const)("root 配下の監査 review は比べら
     await expect(entering).rejects.toMatchObject({ place: { name: root.id } });
     expect(openQuestions(db, audit)).toEqual([]);
   } else {
-    await expect(entering).resolves.toEqual({ outcome: "stopped" });
-    expect(openQuestions(db, audit).map(({ purpose }) => purpose)).toEqual([expect.stringContaining(`now declares repo ${moved.repo}`)]);
+    await expect(entering).resolves.toEqual({ outcome: "disagrees", disagreement: expect.stringContaining(`now declares repo ${moved.repo}`) });
+    expect(openQuestions(db, audit)).toEqual([]);
   }
 });
 

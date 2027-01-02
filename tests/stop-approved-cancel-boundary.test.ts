@@ -27,6 +27,10 @@ it("an HTTP-approved cancel closes the worker door immediately and picks up the 
   const late = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
   expect(late.isError).toBe(true);
   expect(JSON.stringify(late)).toMatch(/session.*over/i);
+  const escalated = await callAsTask(t, task.id, "escalate", { context: "need a decision", questions: [{ title: "which way?", options: ["a", "b"], recommendation: "a" }] });
+  expect(escalated.isError).toBe(true);
+  expect(escalated.content[0].text).toContain("this session is over");
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("cancelled");
   await t.clock.advance(MIN);
   expect(t.worker.started.map((x) => x.id)).toEqual([task.id]);
   t.containers.fireEmpty(String(sessionId(t.db, task.id)));

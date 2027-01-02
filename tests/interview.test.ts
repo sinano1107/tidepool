@@ -1080,6 +1080,7 @@ it("Interview の木の task を親にした work・review・承認 question の
       expect(registerTask(db, { type, ...CHILD, parent_id: parent.id }, new Date(2), ...HUMAN_WEBUI).parent_id).toBe(parent.id);
     }
     expect(failureQuestion(db, parent.id, new Date(2)).parent_id).toBe(parent.id);
+    if (parent === audit) continue; // 監査は done —— 決着済みの task は escalate しない(ADR 0304)
     const question = [{ title: "which tier?", options: ["a", "b"], recommendation: "a" }];
     expect(escalateTask(db, getTask(db, parent.id)!, { context: "c", questions: question }, "auditor", new Date(2), "worker").parent_id).toBe(parent.id);
   }
