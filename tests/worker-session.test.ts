@@ -18,6 +18,8 @@ import { fixtureMemoryWrites } from "./declared.js";
 import { checkAnswer, FakeBoardSandbox, FakeBoardSandboxes, FakeTranslationClient, openedCheck, type ScriptedCheck, type ScriptedHarness } from "./fakes.js";
 import {
   api,
+  BOARD_SANDBOX_VERBS,
+  BROWSER_VERBS,
   bootScriptedHarnesses,
   checkoutOf,
   commitWork,
@@ -114,22 +116,22 @@ const PERMITTED = agentMd("deckhand", "1.0.0", "board_sandbox: true\n");
 describe("盤面の sandbox の許可と、閉じているかの検査(ADR 0556 決定3・6)", () => {
   // stub は worker の最初のコマンドより前に在る必要がある(#5842 の実測)—— process が起きた時には checkout に在る
   it.each([
-    ["work", "board_sandbox: true\n", ["program_start", "program_output", "program_stop"]],
+    ["work", "board_sandbox: true\n", BOARD_SANDBOX_VERBS],
     ["work", "", []],
-    ["review", "board_sandbox: true\n", []], // 役が許さない側。ほかの役の表は board-sandbox-domain.test.ts
-  ] as const)("%s を拾った agent の定義が %j なら Harness に渡る verb は %j で、verb があるときだけ盤面の sandbox を確かめて stub を先に置く", async (type, field, programs) => {
+    ["review", "board_sandbox: true\n", BROWSER_VERBS], // プログラムは役が許さない。ほかの役の表は board-sandbox-domain.test.ts
+  ] as const)("%s を拾った agent の定義が %j なら Harness に渡る verb は %j で、verb があるときだけ盤面の sandbox を確かめ、プログラムの verb があるときだけ stub を先に置く", async (type, field, verbs) => {
     const { t, proc, claude, event } = await bootScriptedHarnesses({ auditorName: "keeper", registryFiles: { "agents/keeper.md": agentMd("keeper", "1.0.0", field), "agents/deckhand.md": agentMd("deckhand", "1.0.0", field) } });
     const task = registerTask(t.db, { type, title: "t", purpose: "p", completion_criteria: "c" }, t.clock.now(), ...HUMAN_WEBUI);
     await t.clock.advance(HOUR);
     await until(() => expect(proc.calls).toHaveLength(1));
 
-    expect((await claude.checked[0]!.programSurface).verbs).toEqual(programs);
-    expect(t.boardSandboxes.checked).toHaveLength(programs.length > 0 ? 2 : 1); // 1つは盤面の起動時のもの
+    expect((await claude.checked[0]!.boardSandboxSurface).verbs).toEqual(verbs);
+    expect(t.boardSandboxes.checked).toHaveLength(verbs.length > 0 ? 2 : 1); // 1つは盤面の起動時のもの
     const [{ payload }] = await event(task.id, "worker_spawned");
-    expect(payload.board_sandbox_verbs).toEqual(programs.length > 0 ? programs : undefined);
+    expect(payload.board_sandbox_verbs).toEqual(verbs.length > 0 ? verbs : undefined);
     expect(payload).not.toHaveProperty("board_sandbox_verbs_hidden");
     const checkout = checkoutOf(t.db, task.id);
-    expect(SANDBOX_STUB_PATHS.filter((path) => existsSync(join(checkout, path)))).toEqual(programs.length > 0 ? SANDBOX_STUB_PATHS : []);
+    expect(SANDBOX_STUB_PATHS.filter((path) => existsSync(join(checkout, path)))).toEqual(verbs === BOARD_SANDBOX_VERBS ? SANDBOX_STUB_PATHS : []);
     expect(git(checkout, "status", "--porcelain")).toBe("");
   });
 });
@@ -140,7 +142,7 @@ describe("閉じていると言えない盤面の sandbox(ADR 0556 決定3)", ()
   it.each<[string, ScriptedCheck, string]>([
     ["開いている", openedCheck(({ opens }) => opens === "surfaces"), "the board sandbox is not closed: a program in it reaches the board itself"],
     ["答えない", () => {}, "the board could not tell whether its sandbox is closed: it gave no answer within 30 seconds"],
-  ])("%s なら、program_* を開いた記録は無く、伏せた理由が spawn の記録に残り、session は question も停止も無く走る", async (_name, check, reason) => {
+  ])("%s なら、盤面の sandbox の verb を開いた記録は無く、伏せた理由が spawn の記録に残り、session は question も停止も無く走る", async (_name, check, reason) => {
     const { t, proc, event } = await permitting();
     t.boardSandboxes.check = check;
     const task = queueWork(t, "runs without programs");
@@ -150,12 +152,28 @@ describe("閉じていると言えない盤面の sandbox(ADR 0556 決定3)", ()
     await until(() => expect(proc.calls).toHaveLength(1));
 
     const [{ payload }] = await event(task.id, "worker_spawned");
-    expect(payload.board_sandbox_verbs_hidden).toEqual({ verbs: PROGRAM_VERBS, reason: expect.stringContaining(reason) });
+    expect(payload.board_sandbox_verbs_hidden).toEqual({ verbs: BOARD_SANDBOX_VERBS, reason: expect.stringContaining(reason) });
     expect(payload).not.toHaveProperty("board_sandbox_verbs");
     const checkout = checkoutOf(t.db, task.id);
     expect(SANDBOX_STUB_PATHS.filter((path) => existsSync(join(checkout, path)))).toEqual([]);
     expect(await questions(t)).toEqual([]);
     expect((await api(t.baseUrl, "GET", "/api/queue")).json.halts).toEqual([]);
+  });
+
+  it("閉じていてもブラウザが起きなければ、browser_* だけを伏せて理由を spawn の記録に残し、program_* は開く。盤面の起動も、理由を log に残す", async () => {
+    const said = silenceErrors();
+    const boardSandboxes = new FakeBoardSandboxes();
+    boardSandboxes.noBrowser = "Chrome exited early";
+    const { t, running, event } = await bootScriptedHarnesses({ boardSandboxes, registryFiles: { "agents/deckhand.md": PERMITTED } });
+    const reason = "no browser started in the board sandbox: Chrome exited early";
+    expect(said.mock.calls.flat().join("\n")).toContain(`[board-sandbox] the startup check failed for the browser, and while it fails no session gets the browser verbs: ${reason}`);
+
+    const { id } = await running("runs with programs alone");
+
+    const [{ payload }] = await event(id, "worker_spawned");
+    expect(payload.board_sandbox_verbs).toEqual(PROGRAM_VERBS);
+    expect(payload.board_sandbox_verbs_hidden).toEqual({ verbs: BROWSER_VERBS, reason });
+    expect(await questions(t)).toEqual([]);
   });
 
   it("確かめるのは、その session の workspace の許可リストで作ったもの", async () => {
@@ -244,7 +262,7 @@ describe("閉じていると言えない盤面の sandbox(ADR 0556 決定3)", ()
     const boardSandboxes = new FakeBoardSandboxes();
     boardSandboxes.check = openedCheck(({ opens }) => opens === "destinations");
     const { t } = await bootScriptedHarnesses({ boardSandboxes });
-    expect(said.mock.calls.flat().join("\n")).toContain("[board-sandbox] the startup check failed, and while it fails no session gets the program verbs: the board sandbox is not closed: a program in it reaches a destination that is not on the allowlist");
+    expect(said.mock.calls.flat().join("\n")).toContain("[board-sandbox] the startup check failed, and while it fails no session gets the board sandbox's verbs: the board sandbox is not closed: a program in it reaches a destination that is not on the allowlist");
     expect(await questions(t)).toEqual([]);
   });
 });

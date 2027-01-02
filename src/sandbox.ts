@@ -443,10 +443,10 @@ export function floorRange(input: { taskType: Task["type"]; workspacePath: strin
 }
 
 /** The board sandbox's range (ADR 0556 決定2). sandbox-runtime denies fewer of the stub paths by itself than the CLI's own sandbox does, so the
- *  board names them all. */
-export const boardSandboxRange = (input: Parameters<typeof floorRange>[0]) => ({
-  ...floorRange(input),
-  denyWrite: SANDBOX_STUB_PATHS.map((path) => join(input.workspacePath, path)),
+ *  board names them all. Without a `workspacePath` the checkout is out of range, and `temp` is all there is beside the OS and `readPaths`. */
+export const boardSandboxRange = ({ workspacePath, ...input }: Omit<Parameters<typeof floorRange>[0], "workspacePath"> & { workspacePath?: string }) => ({
+  ...floorRange({ ...input, workspacePath: workspacePath ?? input.temp }),
+  denyWrite: workspacePath === undefined ? [] : SANDBOX_STUB_PATHS.map((path) => join(workspacePath, path)),
 });
 
 /** ADR 0033's two profiles as one code constant (ADR 0013: the floor lives in

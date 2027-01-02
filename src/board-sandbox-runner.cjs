@@ -1,6 +1,6 @@
 // The one long-lived process inside the board sandbox (ADR 0556 決定1): it starts the worker's programs and keeps them and their output. The
 // sandbox cannot read the board's checkout, so this text is handed to `node -e`. It takes one JSON request a line on stdin and answers each with
-// one JSON line on stdout. The board treats the answers as untrusted: a program in here can write to this stdout too.
+// one JSON line on stdout, after the lines that carry a command's output. The board treats the answers as untrusted: a program in here can write to this stdout too.
 const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 
@@ -62,13 +62,41 @@ const requests = {
     if (left) signalGroup(program, "SIGKILL");
     return program.ended;
   },
+  /** Runs one command to its end and sends its stdout in parts as it comes. No shell: each word of argv reaches the command as it is. */
+  run: ({ argv: [file, ...args], env, limitMs, maxOutput }, sendPart) =>
+    new Promise((resolve, reject) => {
+      const child = spawn(file, args, { env: { ...process.env, ...env }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+      let [cut, size, stderr] = [undefined, 0, ""];
+      const end = (reached) => {
+        cut ??= reached;
+        signalGroup({ child }, "SIGKILL");
+      };
+      const timer = setTimeout(end, limitMs, "time");
+      child.stdout.setEncoding("utf8").on("data", (text) => {
+        if (cut) return;
+        size += text.length;
+        if (size > maxOutput) return end("output");
+        for (let at = 0; at < text.length; at += PIECE) sendPart(text.slice(at, at + PIECE));
+      });
+      child.stderr.setEncoding("utf8").on("data", (text) => {
+        stderr = (stderr + text).slice(-2_000);
+      });
+      child.on("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      child.on("close", (code, signal) => {
+        clearTimeout(timer);
+        resolve({ exit: { code, signal }, stderr, ...(cut && { cut }) });
+      });
+    }),
 };
 
 createInterface({ input: process.stdin })
   .on("line", async (line) => {
     const { id, op, ...request } = JSON.parse(line);
     try {
-      say({ id, answer: (await requests[op](request)) ?? null });
+      say({ id, answer: (await requests[op](request, (part) => say({ id, part }))) ?? null });
     } catch (err) {
       say({ id, error: err.message });
     }
