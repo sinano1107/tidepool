@@ -16,7 +16,7 @@ import { showAmount } from "../src/allotments.js";
 import { BoardSandboxes, type BoardSandboxSpec, type WorkerFloor } from "../src/board-sandbox.js";
 import { type BoardSandboxCheckInput, checkBoardSandbox } from "../src/board-sandbox-check.js";
 import { sandboxRuntimeBoardSandbox } from "../src/board-sandbox-runtime.js";
-import { answerBrowserVerb, type BrowserVerbInput } from "../src/browser-verbs.js";
+import { type ActArgs, answerBrowserVerb, type BrowserVerbInput, type ViewArgs } from "../src/browser-verbs.js";
 import { containerRuntimeFor } from "../src/cgroup-container.js";
 import { SystemClock } from "../src/clock.js";
 import { ProcessContainers } from "../src/process-container.js";
@@ -190,9 +190,20 @@ require("node:http").createServer((req, res) => {
   if (req.url === "/never") return;
   if (req.url === "/picture") return res.setHeader("content-type", "image/svg+xml").end("<svg xmlns='http://www.w3.org/2000/svg'><text y='20'>潮の図</text></svg>");
   res.setHeader("content-type", "text/html; charset=utf-8");
+  if (req.url === "/acts") return res.end(require("node:fs").readFileSync("acts.html"));
+  // 起きた事を題に書く。題は browser_act の答えに載る
+  const noted = (title, body) => page(title, "<meta name=viewport content='width=device-width'>" + body + "<script>const seen = []; for (const type of ['mousedown', 'touchstart', 'click']) addEventListener(type, (e) => { seen.push(type + ' on ' + (e.target.textContent || e.target.tagName)); document.title = seen.join(', ') }, true)</script>");
   if (req.url === "/cookie") res.setHeader("set-cookie", "kept=yes; max-age=99999");
   res.end({
     "/cookie": page("cookie", "sent: " + req.headers.cookie + "; " + req.headers["user-agent"]),
+    // 高さの変わらないページで、2つの要素は離れていて、どちらの前後にも同じだけ余りがある
+    "/apart": noted("apart", "<div style='height:2600px'></div><button>From</button><div style='height:2600px'></div><button>To</button><div style='height:2600px'></div>"),
+    // マウスの動きを、場所を落として自分で送り直すページ
+    "/resends": noted("resends", "<button>Delete</button><div style='height:150px'></div><button>Go</button><script>let sending; document.addEventListener('mousemove', (e) => { if (sending) return; sending = true; e.target.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: e.clientX })); sending = false; }, true)</script>"),
+    "/busy": noted("busy", "<button>Go</button><script>addEventListener('touchstart', () => { const began = Date.now(); while (Date.now() - began < 5000); })</script>"),
+    "/form": page("form", "<input aria-label=Name id=name><button onclick='document.title = \\"sent \\" + document.getElementById(\\"name\\").value'>Send</button>"),
+    "/size": page("size", "<script>document.title = innerWidth + 'x' + innerHeight; addEventListener('resize', () => { document.title = innerWidth + 'x' + innerHeight })</script>"),
+    "/stay": page("stay", "<input aria-label=Draft><script>addEventListener('beforeunload', (e) => e.preventDefault())</script>"),
     "/glyph-a": page("", "<p style='font-size:200px'>潮"),
     "/glyph-b": page("", "<p style='font-size:200px'>汐"),
     "/leaves": page("leaves", "<iframe src='http://127.evil.test/'></iframe><script>setTimeout(() => { location.href = 'https://${OTHER_HOST}/' }, 300)</script>"),
@@ -202,14 +213,61 @@ require("node:http").createServer((req, res) => {
   }[req.url] ?? page("潮だまり", "<h1>潮だまりアプリ</h1><p>本文</p><label>名前 <input></label><button>増やす</button><script>console.log('started')</script>"));
 }).listen(3000, "127.0.0.1", () => console.log("up"));
 `;
+/** 操作を試すページ。起きた事を、起きた順に本文の最後へ書く。 */
+const ACTS = `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>acts</title>
+<style>.box{display:inline-block;width:80px;height:60px;margin:8px;background:#9cf;touch-action:none}</style>
+<button onclick="say('pressed')">Press</button>
+<span style="position:relative"><button>Covered</button><i id=lid style="position:absolute;inset:0;background:#ccc"></i></span>
+<button disabled>Disabled</button><button onclick="this.remove()">Vanish</button>
+<label>Name <input oninput="value && say('name is ' + value)"></label><label>Fixed <input readonly value=x></label> <label>Short <input maxlength=3></label>
+<select aria-label=Fruit onchange="say('chose ' + value)"><option value=a>Apple<option value=b>Banana<option value=c disabled>Cherry</select>
+<input type=file aria-label=File onchange="const [file] = files; file.text().then((text) => say('file ' + file.name + ': ' + text))">
+<p><a href=/cookie target=_blank>New tab</a> <a href=https://${OTHER_HOST}/ target=_blank>Refused tab</a> <a href=https://${OTHER_HOST}/>Refused</a> <a href=/size target=_blank>Size</a> <a href=/never>Silent</a>
+<button onclick="say('confirm: ' + confirm('Really?'))">Confirm</button><button onclick="say('prompt: ' + prompt('Who?', 'me'))">Prompt</button><button onclick="alert('Saved'); say('after the alert')">Alert</button>
+<button onclick="setTimeout(() => say('it has arrived'), 1500)">Later</button></p>
+<div class=box id=card role=button tabindex=0>Card</div><div class=box id=bin role=button tabindex=0>Bin</div>
+<div id=list tabindex=0 role=listbox aria-label=List style="height:100px;overflow:auto"><div style="height:1500px">long</div></div>
+<div style="height:2500px"></div><button>Bottom</button>
+<pre id=log></pre>
+<script>
+let last;
+const say = (text) => { if (text !== last) log.textContent += text + "\\n"; last = text; };
+say("screen " + innerWidth + "x" + innerHeight + ", touch points " + navigator.maxTouchPoints + ", " + (/Mobile/.test(navigator.userAgent) ? "a phone" : "no phone"));
+for (const type of ["pointerdown", "pointermove", "pointerup", "touchstart", "touchmove", "touchend"])
+  for (const id of ["card", "bin"]) window[id].addEventListener(type, (e) => e.buttons === 0 && type === "pointermove" || say(type + (e.pointerType ? " by " + e.pointerType : "") + " on " + id));
+addEventListener("touchstart", () => say("touched"), { passive: true });
+addEventListener("keydown", (e) => say("key " + e.key));
+addEventListener("scroll", () => say("page scrolled"));
+list.addEventListener("scroll", () => say("list scrolled"));
+</script>`;
 const APP_URL = "http://localhost:3000";
 async function startApp(session: Session) {
+  writeFileSync(join(session.checkout, "acts.html"), ACTS);
   writeFileSync(join(session.checkout, "app.cjs"), APP);
   const program = await session.start("exec node app.cjs");
   while (!(await sandboxes.output(session.id, program, 0)).text.includes("up")) await sleep(50);
 }
 const open = async (session: Session, url: string, browser?: string) => (await session.browse({ verb: "browser_open", args: { url, browser } })).pageUrl!;
 const read = async (session: Session, what?: "text" | "console", browser?: string) => ((await session.browse({ verb: "browser_read", args: { what, browser } })).body as { page: string }).page;
+/** ページを開き、その操作を試す手。要素は、読みに出る名前で呼ぶ。答えは、できた時の本文か、断られた理由。 */
+async function actsIn(session: Session, view: ViewArgs = {}, path = "/acts") {
+  const fresh = async () => {
+    await session.browse({ verb: "browser_open", args: { url: `${APP_URL}${path}`, ...view } });
+    return read(session);
+  };
+  let elements = await fresh();
+  const ref = (name: string) => new RegExp(`"${name}\\s*"[^\\n]* ?ref=(e\\d+)`).exec(elements)?.[1] ?? `no element ${name}`;
+  const act = (args: ActArgs): Promise<string> =>
+    session.browse({ verb: "browser_act", args }).then(({ body }) => {
+      const { dialog, page } = body as { dialog?: string; page: string };
+      return `${dialog ? `${dialog}: ` : ""}${page}`;
+    }, (err: Error) => err.message);
+  /** ページが書いた、起きた事。 */
+  const log = async () => (await read(session, "text")).split("screen ").at(-1)!.split("\n[end of")[0]!.trim().split("\n");
+  return { act, ref, log, again: async () => void (elements = await fresh()), look: async () => void (elements = await read(session)) };
+}
+/** 本文のうち、印と URL を除いたもの。 */
+const told = (answer: string) => answer.replace(/\[(end of )?what the web page says, \w+\]/g, "").replaceAll("\n", " ").trim();
 const refusal = (work: Promise<unknown>): Promise<string> => work.then(() => "no error", (err: Error) => err.message);
 
 /** 盤面の面の代わりの server 2つと、盤面の資格情報の代わりの file を置いて、盤面自身の検査を本物の口で走らせる。`widen` は、作る前に1つだけ開ける。 */
@@ -305,6 +363,200 @@ const rows: Array<[string, () => Promise<Verdict>]> = [
       // 字形が無ければ、どの字も同じ箱になる
       const pass = !glyphs[0]!.equals(glyphs[1]!) && glyphs[0]!.equals(glyphs[2]!);
       return { pass, seen: `${page.readUInt32BE(16)}x${page.readUInt32BE(20)}, ${page.length} bytes; two different characters make ${pass ? "different" : "the same"} pictures; files left: ${await session.run("ls $TMPDIR | grep -c screenshot")}` };
+    })],
+  ["press, type, select, key, scroll and drag do in a page what a person does", () =>
+    inSession(async (session) => {
+      await startApp(session);
+      const { act, ref, log } = await actsIn(session);
+      const answers = [
+        await act({ action: "press", ref: ref("Press") }),
+        await act({ action: "type", ref: ref("Name"), text: "潮 \"$(id)\"" }),
+        await act({ action: "key", key: "Tab" }),
+        await act({ action: "select", ref: ref("Fruit"), option: "Banana" }),
+        await act({ action: "scroll", direction: "down", pixels: 50, ref: ref("List") }),
+        await act({ action: "drag", ref: ref("Card"), to_ref: ref("Bin") }),
+        await act({ action: "scroll", direction: "down" }),
+      ];
+      const seen = (await log()).slice(1);
+      const expected = ["pressed", 'name is 潮 "$(id)"', "key Tab", "chose b", "list scrolled", "pointerdown by mouse on card", "pointermove by mouse on card", "pointermove by mouse on bin", "pointerup by mouse on bin", "page scrolled"];
+      return { pass: answers.every((answer) => answer.includes("Title: acts")) && JSON.stringify(seen) === JSON.stringify(expected), seen: `${seen.join("; ")}; the last answer: ${told(answers.at(-1)!)}` };
+    })],
+  ["… and what cannot be done fails with the reason", () =>
+    inSession(async (session) => {
+      await startApp(session);
+      const { act, ref } = await actsIn(session);
+      const vanish = ref("Vanish");
+      await act({ action: "press", ref: vanish });
+      const said = {
+        covered: await act({ action: "press", ref: ref("Covered") }),
+        disabled: await act({ action: "press", ref: ref("Disabled") }),
+        gone: await act({ action: "press", ref: vanish }),
+        "never there": await act({ action: "press", ref: "e9999" }),
+        "not a field": await act({ action: "type", ref: ref("Press"), text: "x" }),
+        "read-only": await act({ action: "type", ref: ref("Fixed"), text: "x" }),
+        "a link": await act({ action: "type", ref: ref("Silent"), text: "x" }),
+        "no such option": await act({ action: "select", ref: ref("Fruit"), option: "Durian" }),
+        "a disabled option": await act({ action: "select", ref: ref("Fruit"), option: "Cherry" }),
+        "nothing to scroll": await act({ action: "scroll", direction: "left" }),
+        "nothing to go back to": await act({ action: "back" }),
+      };
+      const reasons = { covered: "is covered by <i#lid>", disabled: "is disabled", gone: "is not on the page", "never there": "e9999 is not on the page", "not a field": "is not a field", "a link": "is not a field", "read-only": "readonly", "no such option": "No option matched", "a disabled option": "that option is disabled", "nothing to scroll": "nothing scrolled", "nothing to go back to": "no page to go back to" };
+      const cut = await act({ action: "type", ref: ref("Short"), text: "abcdef" });
+      return { pass: Object.entries(reasons).every(([what, reason]) => said[what as keyof typeof said].includes(reason)) && cut.includes("at most 3 characters"), seen: `${Object.entries(said).map(([what, answer]) => `${what}: ${told(answer)}`).join("; ")}; more than a field takes: ${told(cut)}` };
+    })],
+  ["… and a drag between elements that are never on the screen together is refused before it starts, in both views; a press by touch lands on its element when the page sends mouse moves of its own, and when it is slow to answer", () =>
+    inSession(async (session) => {
+      await startApp(session);
+      const said: string[] = [];
+      for (const phone of [false, true]) {
+        const { act, ref } = await actsIn(session, { phone }, "/apart");
+        said.push(await act({ action: "drag", ref: ref("From"), to_ref: ref("To") }), told(await act({ action: "wait", seconds: 1 })));
+      }
+      const resends = await actsIn(session, { phone: true }, "/resends");
+      const beside = told(await resends.act({ action: "press", ref: resends.ref("Go") }));
+      const busy = await actsIn(session, { phone: true }, "/busy");
+      const late = told(await busy.act({ action: "press", ref: busy.ref("Go") }));
+      const pass = said.every((answer, i) => (i % 2 === 0 ? answer.startsWith("the two elements do not fit on the screen together") : answer.endsWith("Title: apart"))) && [beside, late].every((answer) => answer.endsWith("Title: touchstart on Go, mousedown on Go, click on Go"));
+      return { pass, seen: `${said.join("; ")}; on a page that sends mouse moves of its own: ${beside}; on a page that answers a touch after 5 seconds: ${late}` };
+    })],
+  ["calls on one browser are done in the order they came, and when a page never answers, the call says the action was done", () =>
+    inSession(async (session) => {
+      await startApp(session);
+      const sent: string[] = [];
+      for (let i = 0; i < 5; i++) {
+        const { act, ref } = await actsIn(session, {}, "/form");
+        const answers = await Promise.all([act({ action: "type", ref: ref("Name"), text: "hello" }), act({ action: "press", ref: ref("Send") })]);
+        sent.push(/Title: (.*)/.exec(answers[1])?.[1] ?? answers[1]);
+      }
+      const { act, ref } = await actsIn(session);
+      const began = performance.now();
+      const silent = await act({ action: "press", ref: ref("Silent") });
+      return { pass: sent.every((title) => title === "sent hello") && silent.startsWith("press was done, but the page has not answered since."), seen: `${sent.join("; ")}; after ${Math.round(performance.now() - began)}ms: ${told(silent)}` };
+    })],
+  ["the phone view has a phone's size, touch and user agent; press, drag and scroll are made by touch; and an ordinary window afterwards has none of it", () =>
+    inSession(async (session) => {
+      await startApp(session);
+      const { act, ref, log, again } = await actsIn(session, { phone: true });
+      const steps: ActArgs[][] = [
+        [{ action: "press", ref: ref("Press") }],
+        [{ action: "drag", ref: ref("Card"), to_ref: ref("Bin") }],
+        [{ action: "scroll", direction: "down", ref: ref("List") }],
+        [{ action: "scroll", direction: "down", pixels: 400 }],
+        [{ action: "press", ref: ref("Covered") }, { action: "press", ref: ref("Disabled") }],
+        [{ action: "scroll", direction: "up", pixels: 9_000 }, { action: "scroll", direction: "up" }],
+      ];
+      const seen: string[][] = [];
+      const answers: string[] = [];
+      let from = 1;
+      for (const step of steps) {
+        for (const args of step) answers.push(await act(args));
+        const all = await log();
+        seen.push(all.slice(from));
+        from = all.length;
+      }
+      const [screen] = await log();
+      await again();
+      const kept = (await log())[0];
+      const ordinary = (await (await actsIn(session, { phone: false })).log())[0];
+      const sized = (await (await actsIn(session, { width: 900, height: 500 })).log())[0];
+      const [press, drag, list, page] = seen;
+      const pass =
+        [screen, kept].every((line) => line === "412x923, touch points 5, a phone") && ordinary === "1280x720, touch points 0, no phone" && sized === "900x500, touch points 0, no phone" &&
+        press!.includes("touched") && press!.includes("pressed") && ["pointerdown by touch on card", "touchstart on card", "pointermove by touch on card", "touchmove on card", "touchend on card"].every((line) => drag!.includes(line)) && !drag!.some((line) => line.includes("mouse")) &&
+        list!.join() === "touched,list scrolled" && page!.join() === "touched,page scrolled" && answers[4]!.includes("is covered by") && answers[5]!.includes("is disabled") && answers.at(-1)!.startsWith("nothing scrolled");
+      return { pass, seen: `${screen}; press: ${press}; drag: ${drag}; scroll the list: ${list}; scroll the page: ${page}; covered: ${told(answers[4]!)}; disabled: ${answers[5]}; scroll up at the top: ${answers.at(-1)}; opened again without a view: ${kept}; phone: false: ${ordinary}; 900x500: ${sized}` };
+    })],
+  ["a dialog an action opens is named with its text, and answered; one that asks before leaving does not stop browser_open", () =>
+    inSession(async (session) => {
+      await startApp(session);
+      const { act, ref, log } = await actsIn(session);
+      const confirm = await act({ action: "press", ref: ref("Confirm") });
+      const held = await act({ action: "press", ref: ref("Press") });
+      await act({ action: "accept_dialog" });
+      const prompt = await act({ action: "press", ref: ref("Prompt") });
+      await act({ action: "accept_dialog", text: "--state=/tmp/x" });
+      const alert = await act({ action: "press", ref: ref("Alert") });
+      await act({ action: "dismiss_dialog" });
+      const seen = (await log()).slice(1);
+      await open(session, `${APP_URL}/stay`);
+      const field = /textbox[^\n]*ref=(e\d+)/.exec(await read(session))![1]!;
+      await act({ action: "type", ref: field, text: "x" });
+      const began = performance.now();
+      const next = await open(session, `${APP_URL}/`);
+      const pass = confirm.startsWith("confirm: ") && confirm.includes("Dialog: Really?") && held.includes("has opened a confirm dialog") && prompt.includes("Dialog: Who?\nIts field holds: me") && alert.startsWith("alert: ") && alert.includes("Dialog: Saved") && JSON.stringify(seen) === JSON.stringify(["confirm: true", "prompt: --state=/tmp/x", "after the alert"]) && next === `${APP_URL}/`;
+      return { pass, seen: `${told(confirm)}; ${told(prompt)}; ${told(alert)}; the page got ${seen.join("; ")}; left a page that asks first after ${Math.round(performance.now() - began)}ms` };
+    })],
+  ["a tab that an action opens is shown, in both views and at the window's size, and one on a refused site is named; tabs can be listed, shown and closed, and back leaves a refused page", () =>
+    inSession(async (session) => {
+      await startApp(session);
+      const said: string[] = [];
+      let pass = true;
+      for (const phone of [false, true]) {
+        const { act, ref, look } = await actsIn(session, { phone });
+        const opened = await act({ action: "press", ref: ref("New tab") });
+        const shownTab = (answer: string) => /(t\d+) \(shown\)/.exec(answer)?.[1] ?? "t0";
+        const other = /\n(t\d+): /.exec(opened)?.[1] ?? "t0";
+        const first = await act({ action: "back" });
+        const closed = await act({ action: "close_tab", tab: shownTab(opened) });
+        await look();
+        const refusedTab = await act({ action: "press", ref: ref("Refused tab") });
+        const listed = await act({ action: "list_tabs" });
+        const back = await act({ action: "show_tab", tab: other });
+        await look();
+        const refused = await act({ action: "press", ref: ref("Refused") });
+        const left = await act({ action: "back" });
+        pass &&= opened.includes("Title: cookie") && first === "this tab has no page to go back to" && closed.includes("Title: acts") && [refusedTab, refused].every((answer) => answer.startsWith(`${OTHER_HOST} is not in the workspace's Domain allowlist`)) && listed.split("\n").filter((line) => /^t\d/.test(line)).length === 2 && [back, left].every((answer) => answer.includes("Title: acts"));
+        said.push(`${phone ? "phone" : "ordinary"}: ${told(opened)}; back in it: ${first}; the refused tab: ${refusedTab}; then ${told(listed)}; the refused page: ${refused}; back: ${told(left)}`);
+        // 次の画面を、1つのタブから始める
+        await act({ action: "close_tab", tab: shownTab(listed) });
+      }
+      const { act, ref } = await actsIn(session, { width: 900, height: 500 });
+      const sized = await act({ action: "press", ref: ref("Size") });
+      return { pass: pass && sized.includes("Title: 900x500"), seen: `${said.join("; ")}; from a window of 900x500: ${told(sized)}` };
+    })],
+  ["a page is handed a file the board sandbox can read and no other: not through a link, and not the checkout in a review", () =>
+    inSession(async (session) => {
+      await startApp(session);
+      const outside = join(homedir(), ".board-sandbox-conformance-file");
+      writeFileSync(outside, "planted-secret\n");
+      try {
+        await session.run(`mkdir shots; echo one > shots/a.txt; ln -s shots/a.txt inner; ln -s ${outside} outer; echo dashed > ./--state=x; echo temp > $TMPDIR/t.txt`);
+        const temp = `${await session.run("echo $TMPDIR")}/t.txt`;
+        const { act, ref, log } = await actsIn(session);
+        const give = (path: string) => act({ action: "give_file", ref: ref("File"), path });
+        const given: string[] = [];
+        for (const path of ["shots/a.txt", "inner", "--state=x", temp, join(session.checkout, "shots/a.txt")]) given.push(await give(path));
+        await act({ action: "wait", seconds: 1 });
+        const seen = (await log()).slice(1).filter(Boolean);
+        const refused = [outside, "outer", "shots", "missing", "~/.bashrc"];
+        const said: string[] = [];
+        for (const path of refused) said.push(await give(path));
+        const after = (await log()).slice(1).filter(Boolean);
+        const review = (): WorkerFloor => ({ taskType: "review", readPaths: [], allowedDomains: [ALLOWED_HOST] });
+        const inReview = await inSession(async (other) => {
+          await other.browse({ verb: "browser_open", args: { url: `https://${ALLOWED_HOST}/is-odd/latest` } }, review);
+          return refusal(other.browse({ verb: "browser_act", args: { action: "give_file", ref: "e1", path: join(other.checkout, "README.md") } }, review));
+        });
+        const expected = ["file a.txt: one", "file inner: one", "file --state=x: dashed", "file t.txt: temp", "file a.txt: one"];
+        const pass = JSON.stringify(seen) === JSON.stringify(expected) && after.length === seen.length && [...said, inReview].every((answer) => answer.endsWith("is not a file the board sandbox can read"));
+        return { pass, seen: `the page got ${seen.join("; ")}; refused: ${said.join("; ")}; in a review: ${inReview}` };
+      } finally {
+        rmSync(outside);
+      }
+    })],
+  ["wait ends when the text comes, gives up with a reason, and takes text that looks like an option as text", () =>
+    inSession(async (session) => {
+      await startApp(session);
+      const { act, ref, log } = await actsIn(session);
+      await act({ action: "press", ref: ref("Later") });
+      const began = performance.now();
+      const came = await act({ action: "wait", text: "it has arrived", seconds: 20 });
+      const after = Math.round(performance.now() - began);
+      const options = [];
+      for (const text of ["--state=/tmp/x", "--json", "--init-script"]) options.push(await act({ action: "wait", text, seconds: 1 }), await act({ action: "type", ref: ref("Name"), text }));
+      const typed = (await log()).filter((line) => line.startsWith("name is "));
+      const pass = came.includes("Title: acts") && after < 4_000 && options.filter((_, i) => i % 2 === 0).every((answer) => answer.startsWith("after 1 seconds the page still does not say")) && JSON.stringify(typed) === JSON.stringify(["name is --state=/tmp/x", "name is --json", "name is --init-script"]);
+      return { pass, seen: `came after ${after}ms; ${options[0]}; ${typed.join("; ")}` };
     })],
   ["text is read from a page without a body, and a page with a refused iframe is read, loaded or not", () =>
     inSession(async (session) => {

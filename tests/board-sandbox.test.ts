@@ -370,6 +370,19 @@ it("browser_screenshot は画像を画像として返し、browser_* の1呼び�
   expect(JSON.stringify(rows)).not.toContain(FAKE_PNG);
 });
 
+it("browser_act は無い操作を口の型で拒み、拒んだ呼び出しは何も動かさない。通った呼び出しは、した事ごと記録に残る", async () => {
+  await boot();
+  const task = await pickUp();
+  await ok(task, "browser_open", { url: "http://localhost:3000/", phone: true });
+  const ran = made()[0]!.ran.length;
+  expect((await call(task, "browser_act", { action: "eval", text: "1" })).isError).toBe(true);
+  expect(made()[0]!.ran).toHaveLength(ran);
+
+  await ok(task, "browser_act", { action: "press", ref: "e1" });
+
+  expect((await calls(task)).slice(1)).toMatchObject([{ verb: "browser_act", arguments: { action: "press", ref: "e1" }, outcome: "ok", page_url: "http://localhost:3000/" }]);
+});
+
 it("終える verb は、ブラウザだけを使った session の盤面の sandbox も消し、cookie を持つ一時領域を残さない", async () => {
   await boot();
   const task = await pickUp();
