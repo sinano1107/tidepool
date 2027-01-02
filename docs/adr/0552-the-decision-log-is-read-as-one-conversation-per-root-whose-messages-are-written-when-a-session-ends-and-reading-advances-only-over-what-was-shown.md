@@ -1,5 +1,7 @@
 # 判断ログは根の task ごとの会話として読む —— 発言は session が終わった時に作り、既読は画面に出た所までしか進まない
 
+**Status 追記: 「指摘への答え」も異議と承認の1件で、1つの session の分を1つの発言にまとめる(決定4・6)。決定3 の一覧の指摘の数には入れない。文を作る文脈には、答える元の指摘も渡す(決定4)([ADR 0557](0557-a-worker-answers-a-finding-it-was-given-with-a-record-of-its-own-kind-and-the-board-supplies-the-findings-text.md)、2027-01-02、issue #5859)。**
+
 2026-12-26 から 30 日の grilling(issue #5247)で決定。記録の形は [ADR 0551](0551-a-worker-notes-open-points-while-working-and-ends-with-a-typed-task-log-and-the-why-is-written-there-alone.md) が決め、
 この ADR は人間がそれを読む面を決める。今の流し読みは、全部の行を workspace ごとに1列で並べ、既読の位置は盤面に1本で、コミットすると見ていない行まで
 既読になる。`tidepool-board` では、根の多くが一部の行だけ、終わった後に読まれていた。数えた表と、発言を作る試しの結果は #5247 に置く。
