@@ -368,8 +368,12 @@ Turning on **Fetch any site** accepts two things for that workspace:
   leave.
 - A worker may reach https services on the machine the board runs on, or on your tailnet if you use Tailscale.
 
-It changes nothing for an agent that runs on Codex. Turning it off needs no confirmation. Either change applies to sessions that start
-after it.
+Turning it off needs no confirmation. Either change applies to sessions that start after it.
+
+An agent that runs on Codex searches the web and opens pages with one built-in tool, as soon as it has `web_tools: true`. The
+workspace's settings do not change which pages that tool can open: OpenAI decides, and some public pages do not open. Commands that
+Codex workers run still reach only the **Allowed domains**, so a worker can read a page there from the shell when the tool cannot
+open it. For work that has to read pages on any site, use an agent that runs on Claude.
 
 ## Checklist
 

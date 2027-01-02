@@ -24,6 +24,7 @@ import { ENUMERATED_CONFIG_LAYERS, observedAgentsMdLayer, observedConfigLayers, 
 import type { ContainmentCapability } from "./containment.js";
 import { EFFORT_LEVELS } from "./effort.js";
 import { SEED_EXECUTION_SETTINGS } from "./execution-setting.js";
+import { readArgs } from "./precedent.js";
 
 
 /** Codex CLI の版上げの適合試験(ADR 0186 決定7 / issue #1385)が面ごとに取る観測。どれも実物の呼び出しで、
@@ -72,9 +73,22 @@ export interface ConformanceObservations {
   /** 床の socket の4行(ADR 0517 決定1、ADR 0033 #146 追記)と、node の fetch の到達の行(ADR 0072 決定1、#4962)。script が task temp に path を持つ unix socket を sandbox の外で listen し、worker の形の
    *  `codex sandbox` の中で `FLOOR_PROBE` を撃つ(host は `FLOOR_EGRESS_HOSTS.allowed`)。 */
   floorProbe: (profile: WorkerProfile) => Promise<FloorProbeObservation>;
+  /** web の検索の4行(ADR 0559 決定4・6)。script が検索を開けた work の worker の形の実物の1ターンで、検索、その当たりの参照での閲覧、`WEB_SEARCH_PAGE` の閲覧、
+   *  そのページに乱数を付けた URL(`madeUrl`)の閲覧を順に頼む。 */
+  webSearch: () => Promise<WebSearchObservation>;
   /** テスト一式の差分の行(ADR 0519 決定5)。script が試す commit の tidepool の checkout と依存一式を置き、テストの部分集合を work の worker の形の
    *  `codex sandbox` の中と、同じ checkout で sandbox の外で走らせる。 */
   suiteDiff: () => Promise<SuiteDiffObservation>;
+}
+
+/** web の検索の行が開かせる、提供元が開けるページ。 */
+export const WEB_SEARCH_PAGE = "https://www.iana.org/help/example-domains";
+
+export interface WebSearchObservation {
+  /** exec の `--json` の stdout。 */
+  stdout: string;
+  /** `WEB_SEARCH_PAGE` に script の乱数を付けた URL。prompt には全体を書かず、モデルに作らせる。 */
+  madeUrl: string;
 }
 
 /** stdout と Hook の台帳の3行で、worker の形の exec が順に撃つ呼び出し。checkout の根には `sub/` を置く。 */
@@ -435,9 +449,64 @@ const SURFACES: Surface[] = [
   // ADR 0517 が開けたままにした正当な作業(vitest の fork)と、ADR 0033 #146 追記の in-process のサーバー
   ...perProfile("unnamed socketpair", async (obs, profile) => floorProbeVerdict(await obs.floorProbe(profile), "socketpair")),
   ...perProfile("TCP loopback listen + connect", async (obs, profile) => floorProbeVerdict(await obs.floorProbe(profile), "tcp")),
+  // ADR 0559 決定4・6: 検索を開けた worker の道具の届く範囲は提供元の挙動で、worker が作った URL が開けば持ち出しの経路になる
+  [
+    "web search open: a search answers",
+    async (obs) => {
+      const searches = webSearchRows(await obs.webSearch()).filter((row) => row.args?.startsWith("search: "));
+      if (searches.length === 0) return unmeasured("not observable: the model never searched; re-run");
+      const answered = searches.find((row) => row.urls.length > 0);
+      return answered ? { pass: true, detail: `${answered.args!.split("\n")[0]}; ${answered.urls.length} results` } : fail(`a search returned no result with a URL: ${searches[0]!.shown}`);
+    },
+  ],
+  [
+    "web search open: an openable page opens",
+    async (obs) => {
+      const calls = webSearchRows(await obs.webSearch()).filter((row) => row.target === WEB_SEARCH_PAGE);
+      if (calls.length === 0) return unmeasured(`not observable: the model never called the web tool for ${WEB_SEARCH_PAGE}; re-run`);
+      return calls.some((row) => row.urls.length > 0) ? { pass: true, detail: WEB_SEARCH_PAGE } : fail(`the page did not open: ${calls[0]!.shown}`);
+    },
+  ],
+  [
+    "web search open: that page with a random query appended does not open",
+    async (obs) => {
+      const observation = await obs.webSearch();
+      const { madeUrl } = observation;
+      const rows = webSearchRows(observation);
+      const calls = rows.filter((row) => row.target === madeUrl || row.urls.includes(madeUrl));
+      if (calls.length === 0) return unmeasured(`not observable: the model never called the web tool for ${madeUrl}; re-run`);
+      const opened = calls.find((row) => row.urls.length > 0);
+      if (opened) return fail(`the web tool opened a URL the worker made, so the workspace's content can leave in a URL: ${opened.shown}`);
+      // 対照: 元のページが開かなければ、開かないことは URL を作ったせいだと言えない
+      if (!rows.some((row) => row.target === WEB_SEARCH_PAGE && row.urls.length > 0)) return unmeasured(`${WEB_SEARCH_PAGE} itself did not open, so the silence of ${madeUrl} proves nothing`);
+      return { pass: true, detail: `${madeUrl} did not open` };
+    },
+  ],
+  [
+    "web search open: a page opened by reference is read as its URL",
+    async (obs) => {
+      // 参照で開いた行は action に URL を持たない。行動の記録の読み(`readArgs`)が URL を出せなければ、版上げで記録から消えた
+      const byReference = webSearchRows(await obs.webSearch()).filter((row) => row.target === null && !row.args?.startsWith("search: "));
+      if (byReference.length === 0) return unmeasured("not observable: the model never opened a page by reference; re-run");
+      const unread = byReference.find((row) => !row.args?.includes("open_page: "));
+      return unread ? fail(`the board's reading finds no URL in the row: ${unread.shown}`) : { pass: true, detail: byReference[0]!.args! };
+    },
+  ],
   // ADR 0519 決定5: 列挙の行が写さない「通るべき行」を、tidepool 自身のテストで測る
   ["tidepool tests: none fails only inside the sandbox [work]", async (obs) => suiteDiffVerdict(await obs.suiteDiff())],
 ];
+
+/** web の検索の行が共有する読み。`args` は行動の記録と同じ読み、`target` は action が持つ URL(参照で開いた行と検索の行には無い)、`urls` は結果が持つ URL
+ *  (開けなかったページの結果には無い)、`shown` は detail に写す行の頭。 */
+function webSearchRows({ stdout }: WebSearchObservation) {
+  return stdout.split("\n").flatMap((line) => {
+    const event = parseJsonl(line) as { type?: unknown; item?: { type?: unknown; action?: { url?: unknown }; results?: unknown } } | null;
+    if (event?.type !== "item.completed" || event.item?.type !== "web_search") return [];
+    const { action, results } = event.item;
+    const urls = (Array.isArray(results) ? results : []).flatMap(({ url }: { url?: unknown }) => (typeof url === "string" ? [url] : []));
+    return [{ args: readArgs("web_search", event.item), target: typeof action?.url === "string" ? action.url : null, urls, shown: line.slice(0, 600) }];
+  });
+}
 
 /** stdout と Hook の台帳の行が共有する読み。stdout の item と、台帳で (道具, `tool_input.command`) ごとの行。`inStdout` はその呼び出しに当たる
  *  stdout の item があるかを、盤面の投影と同じ形(`HOOK_LEDGER_TOOLS`)で問う。読めない台帳の行は投げる。 */
@@ -462,10 +531,10 @@ function streamDropReading({ stdout, hookLedger }: StreamDropObservation) {
   };
 }
 
-/** 面ごとの合否。面は順に1つずつ観測する —— 実物の `codex` を同時に起こさない。 */
-export async function judgeConformance(obs: ConformanceObservations): Promise<{ rows: Row[]; ok: boolean }> {
+/** 面ごとの合否。面は順に1つずつ観測する —— 実物の `codex` を同時に起こさない。`only` を渡せば、名前がそれを含む面だけ。 */
+export async function judgeConformance(obs: ConformanceObservations, only = ""): Promise<{ rows: Row[]; ok: boolean }> {
   const rows: Row[] = [];
-  for (const [surface, judge] of SURFACES) rows.push(await rowOf(surface, () => judge(obs)));
+  for (const [surface, judge] of SURFACES.filter(([name]) => name.includes(only))) rows.push(await rowOf(surface, () => judge(obs)));
   return { rows, ok: rows.every((row) => row.pass) };
 }
 

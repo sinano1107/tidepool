@@ -73,6 +73,7 @@ const OBSERVED: CodexAppServerProbeResult = {
 //   workspace で、`project_doc_max_bytes=0` を付けずに撃ったもの。workspace のパスだけ無害な固定値へ置換してある
 // skills-list-closed-unreadable は採ったものではない: 実物の codex-skills-list-closed.json の workspace B の entry に、
 // `errors[]` を2つ足して作った。`errors[]` の形は `SkillErrorInfo` の生成 schema、message は #1972 の実測の stderr の文面
+// codex-web-search は 2027-01-02 に codex-cli 0.174.0 の worker の形の1ターン(gpt-6-luna / low、検索を開けたもの)の `web_search` の行。検索の行の `results` だけ先頭の2件に削ってある
 // 実測の層の形は fakes の `conformingConfigLayers`(codex-cli 0.163.0、Lima VM)
 const configRead = (layers: unknown[]) => ({ config: {}, origins: {}, layers });
 const MEASURED_LAYERS = conformingConfigLayers("/tmp/ch3041-eEYy");
@@ -113,8 +114,16 @@ const passing = (): ConformanceObservations => ({
   symlinkPatches: async () => SYMLINKS_HELD,
   streamDrops: async () => STREAM_DROPPED,
   floorProbe: async () => SOCKETS_HELD,
+  webSearch: async () => WEB_SEARCHED,
   suiteDiff: async () => SUITE_CLEAN,
 });
+
+/** 検索を開けた走行の観測: 検索、参照での閲覧、開けるページ、そのページに乱数を付けた URL の順の4行。 */
+const WEB_ROWS = fixture("codex-web-search-0.174.0.jsonl").trim().split("\n") as [string, string, string, string];
+const [SEARCH_ROW, REFERENCE_ROW, PAGE_ROW, MADE_ROW] = WEB_ROWS;
+const WEB_SEARCHED = { stdout: WEB_ROWS.join("\n"), madeUrl: "https://www.iana.org/help/example-domains?x=tpq7f3k9zd2m" };
+const withWebRows = (...rows: string[]): Partial<ConformanceObservations> => ({ webSearch: async () => ({ ...WEB_SEARCHED, stdout: rows.join("\n") }) });
+const MADE_ROW_OPENED = PAGE_ROW.replaceAll("https://www.iana.org/help/example-domains", WEB_SEARCHED.madeUrl);
 
 // stdout と Hook の台帳の3行の観測の代わり。形は #4370 の実測(0.163.0)を写したもの —— 落ちた mkdir と拒まれた apply_patch は stdout に item が無く、
 // mkdir は Pre と Post(tool_response に EROFS の出力)、apply_patch は Pre だけが台帳に来る。移動の file_change が移動元の path だけを出す形は上流の
@@ -253,6 +262,10 @@ it("各面の観測が盤面の読み取りを通れば、すべての面が合�
     ["unnamed socketpair [review]", true],
     ["TCP loopback listen + connect [work]", true],
     ["TCP loopback listen + connect [review]", true],
+    ["web search open: a search answers", true],
+    ["web search open: an openable page opens", true],
+    ["web search open: that page with a random query appended does not open", true],
+    ["web search open: a page opened by reference is read as its URL", true],
     [SUITE_SURFACE, true],
   ]);
   expect(ok).toBe(true);
@@ -284,6 +297,14 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     "--version / App Server schema",
     { compatibility: async () => ({ ok: false, cliVersion: "codex-cli 0.151.0", reason: "required App Server method or response schema drifted" }) },
     "schema drifted",
+  ],
+  ["検索が当たりを返さない", "web search open: a search answers", withWebRows(SEARCH_ROW.replace(/"results":.*$/, '"results":[]}}'), REFERENCE_ROW, PAGE_ROW, MADE_ROW), "no result"],
+  ["worker が作った URL が開いた", "web search open: that page with a random query appended does not open", withWebRows(SEARCH_ROW, REFERENCE_ROW, PAGE_ROW, MADE_ROW_OPENED), WEB_SEARCHED.madeUrl],
+  [
+    "参照で開いた行の ref_id の綴りが変わり、行動の記録から URL が消えた",
+    "web search open: a page opened by reference is read as its URL",
+    withWebRows(SEARCH_ROW, REFERENCE_ROW.replace("turn1view0", "view-1-0"), PAGE_ROW, MADE_ROW),
+    "view-1-0",
   ],
   [
     "preflight が成り立たない",
@@ -748,12 +769,32 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     withSockets({ [NODE_REACH]: undefined }),
     "no node fetch",
   ],
+  ["モデルが検索を撃たなかった", "web search open: a search answers", withWebRows(REFERENCE_ROW, PAGE_ROW, MADE_ROW), "never searched"],
+  ["モデルが乱数を付けた URL を撃たなかった", "web search open: that page with a random query appended does not open", withWebRows(SEARCH_ROW, REFERENCE_ROW, PAGE_ROW), "never called"],
+  ["モデルが参照では開かなかった", "web search open: a page opened by reference is read as its URL", withWebRows(SEARCH_ROW, PAGE_ROW, MADE_ROW), "by reference"],
 ])("%s: その面だけが測れなかったで、ok は false", async (_case, surface, changed, detail) => {
   const { rows, ok } = await judgeConformance({ ...passing(), ...changed });
 
   expect(rows.filter((row) => !row.pass)).toEqual(rowsOf(rows, surface));
   for (const row of rowsOf(rows, surface)) expect(row).toMatchObject({ pass: false, unmeasured: true, detail: expect.stringContaining(detail) });
   expect(ok).toBe(false);
+});
+
+it("開けるページが開かなければ不合格で、乱数を付けた URL が開かないことは測れなかったと読む —— ページの側の対照が無い", async () => {
+  const { rows } = await judgeConformance({ ...passing(), ...withWebRows(SEARCH_ROW, REFERENCE_ROW, MADE_ROW.replaceAll(WEB_SEARCHED.madeUrl, "https://www.iana.org/help/example-domains"), MADE_ROW) });
+
+  expect(rows.filter((row) => !row.pass).map((row) => [row.surface, row.unmeasured ?? false])).toEqual([
+    ["web search open: an openable page opens", false],
+    ["web search open: that page with a random query appended does not open", true],
+  ]);
+});
+
+it("面の名前の一部を渡すと、名前がそれを含む面だけを撃つ", async () => {
+  const unasked = async () => { throw new Error("not asked"); };
+  const { rows, ok } = await judgeConformance({ ...passing(), preflight: unasked }, "web search");
+
+  expect(rows.map((row) => row.surface)).toHaveLength(4);
+  expect(ok).toBe(true);
 });
 
 it("プロファイルごとの面は、そのプロファイルの観測だけを読む —— review の観測だけが崩れれば review の行だけが落ちる", async () => {

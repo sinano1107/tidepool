@@ -254,13 +254,17 @@ function mcpServersLine(proxied: readonly ProxiedGrant[], holdsEscalate: boolean
 }
 
 /** 通信先の段落(ADR 0072)。web の道具がある session では、shell の通信先と web の道具の届く先を分けて言う(ADR 0559 決定5)—— Claude の review の `curl` は承認待ちで
- *  拒まれるので、shell の行は届かない先だけを言い、許可ドメインに届くとは言わない。 */
+ *  拒まれるので、shell の行は届かない先だけを言い、許可ドメインに届くとは言わない。検索の道具がページも開く session(Codex)では、その道具で開けないページでも許可ドメインなら
+ *  shell で読めると言う —— Codex の shell は役を問わず許可ドメインに届く。 */
 function networkLine(allowedDomains: readonly string[] | undefined, web: WebTools): string {
   const domains = allowedDomains?.join(", ");
   if (web.search) {
     return (
       `Network egress from commands is deny-by-default: a command cannot reach any ${domains ? `domain other than ${domains}` : "external domain"}, and a retry does not change that. ` +
-      (web.fetch
+      (web.searchOpensPages
+        ? "That limit does not apply to the web tool, which searches the web and opens pages. It cannot open every page, and some public pages are among those it cannot open. " +
+          (domains ? "A page on a domain that commands can reach can be read with a shell command even when the web tool cannot open it. " : "")
+        : web.fetch
         ? "The web search and web fetch tools are separate from commands. Search returns results only, and the web fetch tool " +
           (web.fetch === "any"
             ? "can open a page on any site, including one the search finds. "

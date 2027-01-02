@@ -57,6 +57,7 @@ import { carriesReadOnly, type Task } from "./tasks.js";
 import { promptInput, type TranscriptStore, workerPromptRecord } from "./transcript-store.js";
 import { settleFailure, tryRead, tryReadAsync } from "./unattended-failure.js";
 import { NoAnswerError, versionAnswer } from "./unobserved.js";
+import type { WebTools } from "./web-tools.js";
 import { commandHome, makeCommandHome, type WorkerExit, workerBaseEnv, writeAgentGitConfig } from "./worker.js";
 import type { CheckAnswer, HarnessAdapter, SessionPickup } from "./worker-session.js";
 import {
@@ -133,8 +134,8 @@ const UNSETTABLE_FEATURES = [
  * 採取条件(pin の版で実測。採り直しも必ず pin と同じ版で): venue は Lima VM `tidepool`
  * (Linux aarch64 musl) —— preflight が走るのはそちら。Mac(darwin arm64)の出力と1行も違わず、
  * CODEX_HOME が新規の空でもログイン済みでも同一(auth 非依存)。`skills.config` の有無でも同一なので
- * 採取時は付けていない(probe は付ける)。`-c` は closedSurfaceConfig() と同じ導出 —— どちらかを
- * 動かしたらこの定数も動く。
+ * 採取時は付けていない(probe は付ける)。`-c` は web の道具を開けない closedSurfaceConfig() と同じ導出 —— どちらかを
+ * 動かしたらこの定数も動く。検索を開けた worker の `web_search="cached"` でも同一(0.174.0 で実測)。
  *
  * pin を上げるときは、採り直しに加えて vendor source を読み直す: model metadata の最悪値読み(ADR 0255 決定3)と、
  * `apply_map` の読み飛ばし(ADR 0135 決定4。UNSETTABLE_FEATURES が増減しうる)。手順は
@@ -918,16 +919,18 @@ export function boardMcpConfig(mcpUrl: string, enabledTools: readonly string[]):
 export const APPROVAL_NEVER = 'approval_policy="never"';
 /** 閉じる名前は導出する(ADR 0135 決定1): snapshot の全名 − 開ける名前 − `=false` が届かない名前。
  *  既定が false のものにも明示的に閉じる値を渡す。値は `=false` で、`code_mode` だけは欄を運ぶ table の `enabled=false`
- *  (ADR 0467 決定3 —— 同じ key は1度しか書けない)。開ける側を `-c` に書かないのは、それが版の宣言に当たるからである(ADR 0134 決定2)。 */
-export function closedSurfaceConfig(): string[] {
+ *  (ADR 0467 決定3 —— 同じ key は1度しか書けない)。開ける側を `-c` に書かないのは、それが版の宣言に当たるからである(ADR 0134 決定2)。
+ *  検索だけは `web` が開けた時に開く(ADR 0559 決定4)。渡すのは worker の spawn と、その形を測る版上げの適合試験だけで、ほかの呼び手では閉じたまま。 */
+export function closedSurfaceConfig(web: WebTools = { search: false }): string[] {
   const stays = new Set<string>([...OPEN_FEATURES, ...UNSETTABLE_FEATURES]);
   return [
     NETWORK_PROXY_CONFIG,
     ...Object.keys(CODEX_FEATURE_SNAPSHOT)
       .filter((name) => !stays.has(name))
       .map((name) => (name === "code_mode" ? directOnlyCodeMode(BOARD_MCP_SERVER) : `features.${name}=false`)),
-    'web_search="disabled"',
-    "tools.web_search=false",
+    // `web_search` の値は feature(`web_search_*`)より先に読まれるので、閉じた feature は動かさない。`tools.web_search` の真偽を 0.174.0 は読み捨てる(config_toml.rs)——
+    // 開ける時は、読む版が来ても閉じないように渡さない
+    ...(web.search ? ['web_search="cached"'] : ['web_search="disabled"', "tools.web_search=false"]),
     "project_doc_max_bytes=0",
     APPROVAL_NEVER,
   ];
@@ -1089,12 +1092,14 @@ export function spawnConfig(input: {
   /** `closedSkillsConfig()` の1行 —— Codex 自身の列挙から作る(ADR 0259 決定2)。 */
   skills: string;
   hooks: readonly BoardHook[];
+  /** この session が使える web の道具(ADR 0559)。無ければ閉じる。 */
+  web?: WebTools;
 }): string[] {
   return [
     `model_reasoning_effort=${toml(input.effort)}`,
     'developer_instructions=""',
     ...permissionConfig(input.taskType, input.workspace, input.taskTemp, input.executable, input.allowedDomains, input.readPaths ?? [], input.rootReads),
-    ...closedSurfaceConfig(),
+    ...closedSurfaceConfig(input.web),
     FORCED_LOGIN_METHOD,
     ...boardMcpConfig(input.mcpUrl, input.enabledTools),
     ...(input.proxied ?? []).flatMap(({ server, url, tools }) => mcpServerConfig(server, url, tools)),
@@ -1474,7 +1479,7 @@ async function probePermission(
 function placeholderSpawnConfig(
   taskType: Task["type"],
   { codexHome, ...input }: Pick<Parameters<typeof spawnConfig>[0], "workspace" | "allowedDomains" | "readPaths" | "taskTemp" | "executable" | "skills"> &
-    Partial<Pick<Parameters<typeof spawnConfig>[0], "hooks">> & { codexHome: string; mcpUrl?: string },
+    Partial<Pick<Parameters<typeof spawnConfig>[0], "hooks" | "web">> & { codexHome: string; mcpUrl?: string },
 ): string[] {
   return spawnConfig({
     taskType,
@@ -1490,7 +1495,7 @@ function placeholderSpawnConfig(
 
 /** ADR 0519 決定1: 版上げの適合試験が worker の sandbox を撃つ形。`-c` は preflight と同じ placeholder の口で spawn の組み立てから
  *  (ADR 0142 決定2)、env は `workerEnv` から取る —— 手で組むと spawn から取り残される。身元の global config の dir は spawn と同じく読みだけ開ける
- *  (ADR 0515 決定1)。`hooks` を渡さなければ placeholder の宣言。 */
+ *  (ADR 0515 決定1)。`hooks` を渡さなければ placeholder の宣言、`web` を渡さなければ web の道具は閉じる。 */
 export interface WorkerShapeInput {
   taskType: WorkerProfile;
   workspace: string;
@@ -1500,9 +1505,10 @@ export interface WorkerShapeInput {
   gitConfig: string;
   allowedDomains: readonly string[];
   hooks?: readonly BoardHook[];
+  web?: WebTools;
 }
 export function workerShape(input: WorkerShapeInput): { config: string[]; env: NodeJS.ProcessEnv } {
-  const { taskType, workspace, taskTemp, executable, homes, gitConfig, allowedDomains, hooks } = input;
+  const { taskType, workspace, taskTemp, executable, homes, gitConfig, allowedDomains, hooks, web } = input;
   return {
     config: placeholderSpawnConfig(taskType, {
       workspace,
@@ -1513,6 +1519,7 @@ export function workerShape(input: WorkerShapeInput): { config: string[]; env: N
       codexHome: homes.codexHome,
       readPaths: [dirname(gitConfig)],
       ...(hooks && { hooks }),
+      web,
     }),
     env: workerEnv(executable, homes, taskTemp, gitConfig),
   };
@@ -1877,7 +1884,7 @@ export class CodexWorker implements HarnessAdapter {
   }
 
   check(pickup: SessionPickup): ReturnType<HarnessAdapter["check"]> {
-    const { task, sessionId, workspace, place, agent, setting, verbs, probeAccepted, github, boardSandboxSurface, proxied, areaPath, sessionDirs, live } = pickup;
+    const { task, sessionId, workspace, place, agent, setting, verbs, probeAccepted, github, boardSandboxSurface, web, proxied, areaPath, sessionDirs, live } = pickup;
     // The board routes by provider; keep the adapter's vendor boundary explicit so a future direct caller cannot
     // silently mask it. ADR 0098(Codex の正準経路、Harness の fallback なし)
     if (setting.provider !== "openai") {
@@ -1919,6 +1926,7 @@ export class CodexWorker implements HarnessAdapter {
       readPaths: runPlaceReadPaths(place),
       executable: this.options.executable,
       hooks: sessionHooks(placeholderHookLedger(this.options.codexHome)),
+      web,
     };
     // ADR 0510 決定2: この起動の `HOME`。ADR 0512 決定1: 盤面の家の `codexHomesDir` の下の session の dir で(worker は書けない)、tmpdir() に
     // 置かないのは、Linux の `/tmp` は profile の `:slash_tmp` の deny の下で、そこの read の行が sandbox から見えないため。ADR 0512 決定2: task の
