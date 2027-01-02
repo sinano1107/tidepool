@@ -1,5 +1,5 @@
 // The one long-lived process inside the board sandbox (ADR 0556 決定1): it starts the worker's programs and keeps them and their output. The
-// sandbox cannot read the board's checkout, so this text is handed to `node -e`. It takes one JSON request a line on stdin and answers each with
+// board sandbox cannot read the board's checkout, so this text is handed to `node -e`. It takes one JSON request a line on stdin and answers each with
 // one JSON line on stdout, after the lines that carry a command's output. The board treats the answers as untrusted: a program in here can write to this stdout too.
 const { spawn } = require("node:child_process");
 const http = require("node:http");
@@ -35,7 +35,7 @@ function signalGroup({ child }, signal) {
   }
 }
 
-/** The proxy variables for the board's own commands: the sandbox's proxy behind a relay that adds its password. With a password to answer,
+/** The proxy variables for the board's own commands: the board sandbox's proxy behind a relay that adds its password. With a password to answer,
  *  agent-browser 0.45.1 loses the whole browser when a page opens a tab without an opener (every target="_blank" link) — docs/board-sandbox-version-bump.md. */
 const withoutPassword = {};
 async function relayProxy() {
@@ -49,6 +49,7 @@ async function relayProxy() {
       pipeline(answer, res, () => {});
     });
     asked.on("error", () => res.destroy());
+    res.on("close", () => asked.destroy());
     pipeline(req, asked, () => {});
   });
   relay.on("connect", (req, socket, head) => {

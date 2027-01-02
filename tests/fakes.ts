@@ -558,7 +558,7 @@ export class FakeBoardSandbox implements BoardSandbox {
   readonly ran: BoardSandboxCommand[] = [];
   /** 今のページが開いているダイアログ。 */
   dialog?: { type: string; message: string; defaultPrompt?: string };
-  /** engine のコマンド(と、盤面の指の script の `finger`)を受けた時に起こること。答えを返さなければ、できたと答える。 */
+  /** engine のコマンド(と、ブラウザに直に頼む script の `direct`)を受けた時に起こること。答えを返さなければ、できたと答える。 */
   readonly on = new Map<string, (words: readonly string[]) => EngineReply | undefined | void>();
   /** 見えている file。 */
   readonly files = new Set<string>();
@@ -612,7 +612,7 @@ export class FakeBoardSandbox implements BoardSandbox {
     if (command.argv[0] === "/bin/sh") return { stdout: this.png, stderr: "", exit };
     if (command.argv[0] === "/usr/bin/test") return { stdout: "", stderr: "", exit: { code: this.files.has(command.argv[2]!) ? 0 : 1, signal: null } };
     const reply = (answer: object) => ({ stdout: `${JSON.stringify(answer)}\n`, stderr: "", exit });
-    if (command.argv[1] === "-e") return reply(this.on.get("finger")?.(command.argv.slice(3)) ?? { success: true, data: { fits: true } });
+    if (command.argv[1] === "-e") return reply(this.on.get("direct")?.(command.argv.slice(3)) ?? { success: true, data: { can: true } });
     const [, , browser, , ...args] = command.argv;
     return reply(this.engine(browser!, args));
   }

@@ -143,6 +143,20 @@ it("runner: 終わりまで動かすコマンドには、合言葉の要らな�
   await expect.poll(async () => (await output()).text).toBe(`${given}\n`);
 });
 
+it("runner: 中継の client が途中で居なくなれば、本物の proxy への要求もやめる", async () => {
+  let gone = false;
+  const proxy = createServer((req) => void req.socket.on("close", () => (gone = true))); // 答えない
+  await new Promise<void>((resolve) => void proxy.listen(0, "127.0.0.1", resolve));
+  onTestFinished(() => void proxy.close());
+  const { run } = runner({ env: { HTTP_PROXY: `http://u:p@127.0.0.1:${(proxy.address() as AddressInfo).port}` } });
+  const ask = `
+    const { hostname, port } = new URL(process.env.HTTP_PROXY);
+    require("node:http").get({ hostname, port, path: "http://example.com/never" }).on("error", () => {});
+    setTimeout(() => process.exit(), 200);`;
+  await run([process.execPath, "-e", ask]);
+  await expect.poll(() => gone).toBe(true);
+});
+
 /** 偽の process の上の盤面の sandbox。`says` は中からの1行、`hit` は上限の当たり(signal で届く)、`unread` はまだ読まれていない当たり。 */
 async function sandboxOnFake({ openInner }: { openInner?: () => InnerContainer } = {}) {
   const temp = await tempDir("tidepool-board-sandbox-");

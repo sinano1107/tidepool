@@ -1,7 +1,8 @@
 /** ブラウザの verb(GLOSSARY.md「ブラウザの verb」、ADR 0556 決定5)。ブラウザは engine(agent-browser)が盤面の sandbox の中で操作し、ここは engine への
  *  引数を組み、答えを読み、盤面の言葉にする。engine に渡す引数は、固定の語、検査した URL・要素の参照・キー・タブの名前、盤面が付けた名前、`/` か `.` で始まる
- *  path、そして engine が flag と読まない `--` の後ろの文だけ —— ページの中で script を動かす操作、cookie と保存した状態の操作、engine のログインの仕組みには、
- *  verb のどの引数からも届かない。 */
+ *  path、そして engine が flag と読まない `--` の後ろの文だけ —— ページの中で script を動かす操作、cookie と保存した状態を読み書きする engine の操作、engine の
+ *  ログインの仕組みには、verb のどの引数からも届かない。`give_file` の path は、ブラウザの profile の file も名指せる —— 盤面の sandbox の中のプログラムが読めるのと同じ
+ *  範囲で、ここで塞いでも、写しを渡せば届く。 */
 
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -11,10 +12,10 @@ import { matchesDomainPatternWithPort } from "@anthropic-ai/sandbox-runtime/dist
 import { canonicalizeHost } from "@anthropic-ai/sandbox-runtime/dist/sandbox/parent-proxy.js";
 import { z } from "zod";
 import { TOOLCHAIN_NODE } from "./board-node.js";
-import { type BoardSandboxCommand, BoardSandboxError, type BoardSandboxes, type BoardSandboxSession, type Browser, type CommandResult } from "./board-sandbox.js";
+import { type BoardSandboxCommand, BoardSandboxError, type BoardSandboxes, type BoardSandboxSession, type Browser, type CommandResult, within } from "./board-sandbox.js";
 import type { Clock } from "./clock.js";
 import { DomainError } from "./domain-error.js";
-import { nextInText, packText, RESPONSE_BUDGET_BYTES, readPosition } from "./response-budget.js";
+import { nextInText, packText, RESPONSE_BUDGET_BYTES, type ReadPosition, readPosition } from "./response-budget.js";
 import { parseStreamLine } from "./stream-json.js";
 
 /** scripts/install-board-sandbox-tools.sh がブラウザと engine を置く dir。 */
@@ -32,7 +33,7 @@ const ENGINE_ENV = {
   // 既定の engine は alert と beforeunload を自分で受け、その文を誰にも見せない
   AGENT_BROWSER_NO_AUTO_DIALOG: "1",
 };
-const POINTER = readFileSync(new URL("./browser-pointer.cjs", import.meta.url), "utf8");
+const DIRECT = readFileSync(new URL("./browser-direct.cjs", import.meta.url), "utf8");
 /** 1つの呼び出しの上限。盤面の sandbox を作る分も、engine を何度か撃つ分も入る。worker が理由を受け取れるよう、CLI が呼び出しを捨てる前に
  *  答える —— Codex 0.174.0 は既定の300秒で捨て、Claude 2.1.355 は330秒では捨てない(#5846 の実測)。engine は、応答しないページに長くて40秒で見切りを付けて
  *  理由を言う。 */
@@ -49,7 +50,10 @@ export const READABLE = ["elements", "text", "console"] as const;
 
 /** 待つ操作の上限。残りは、最後の読みが応答しないページに当たった時の分。 */
 export const WAIT_MAX_S = 60;
-const WAIT_DEFAULT_S = 30;
+export const WAIT_DEFAULT_S = 30;
+/** 待ち終えてから答えるまでに残す時間。 */
+const WAIT_LEAVES_MS = 5_000;
+export const SCROLL_DEFAULT_PX = 300;
 /** engine は、知らない名前のキーも「押した」と答える。 */
 const KEY = /^((Control|Alt|Shift|Meta)\+)*([!-~]|Enter|Tab|Escape|Backspace|Delete|Space|Arrow(Up|Down|Left|Right)|Home|End|PageUp|PageDown|F([1-9]|1[0-2]))$/;
 /** `browser_act` の操作が取る欄。要素は snapshot の出す参照の綴りだけで受ける —— CSS の選択子も engine の flag も、その綴りにならない。 */
@@ -76,7 +80,7 @@ const ACTIONS = z.discriminatedUnion("action", [
   act("type", { ref, text }),
   act("select", { ref, option }),
   act("key", { key }),
-  act("scroll", { direction, pixels: pixels.default(300), ref: ref.optional() }),
+  act("scroll", { direction, pixels: pixels.default(SCROLL_DEFAULT_PX), ref: ref.optional() }),
   act("drag", { ref, to_ref: ref }),
   act("wait", { text: text.min(1).optional(), text_gone: text_gone.optional(), seconds: seconds.optional() }),
   act("back", {}),
@@ -105,8 +109,14 @@ function actionOf(args: ActArgs): Action {
   throw new DomainError(field in args ? `${field}: ${issue!.message}` : `${args.action} needs ${field}`);
 }
 
+/** `browser_open` が取る見せ方。 */
+export interface ViewArgs {
+  width?: number;
+  height?: number;
+  phone?: boolean;
+}
 export type BrowserVerbInput =
-  | { verb: "browser_open"; args: { url: string; browser?: string; width?: number; height?: number; phone?: boolean } }
+  | { verb: "browser_open"; args: { url: string; browser?: string } & ViewArgs }
   | { verb: "browser_act"; args: ActArgs }
   | { verb: "browser_read"; args: { browser?: string; what?: (typeof READABLE)[number]; next?: string } }
   | { verb: "browser_screenshot"; args: { browser?: string } };
@@ -131,14 +141,28 @@ const HOST_MAX_CHARS = 253;
 /** ページが長さを決める短い欄を切る。 */
 const short = (text: string, length = QUOTED_MAX_CHARS) => (text.length > length ? `${text.slice(0, length)}…` : text);
 
-/** 1つの呼び出しの間のブラウザ。コマンドの上限は、呼び出しの残りの時間が決める。`kept` は呼び出しを越えて残るもの。 */
-type CallBrowser = Omit<Browser, "run" | "reading" | "display"> & { kept: Browser; run(command: Omit<BoardSandboxCommand, "limitMs">): Promise<CommandResult> };
-type Engine = Pick<CallBrowser, "engineName" | "run">;
+/** 1つの呼び出しの間のブラウザ。`until` は呼び出しの終わりの時刻で、コマンドの上限はその残りが決める。`kept` は呼び出しを越えて残るもの、`warnings` は engine が
+ *  できたと答えながら添えた注意。 */
+interface CallBrowser extends Pick<Browser, "engineName" | "temp" | "allowedDomains"> {
+  kept: Browser;
+  until: number;
+  warnings: string[];
+  run(command: Omit<BoardSandboxCommand, "limitMs">): Promise<CommandResult>;
+}
+type Engine = Pick<CallBrowser, "engineName" | "run"> & { warnings?: string[] };
 
 /** engine が断ったか、できなかったこと。文はページの文を引くことがある。 */
 class EngineFailure extends Error {}
+/** 呼び出しの時間が尽きた。 */
+class OutOfTime extends BoardSandboxError {
+  constructor() {
+    super(`the browser did not finish this call within ${CALL_LIMIT_MS / 1000} seconds`);
+  }
+}
 
-const replySchema = z.object({ success: z.boolean(), data: z.unknown(), error: z.string().nullish() });
+/** ダイアログとタブのことは、応答が自分で言う。 */
+const SAID_ANYWAY = /^(A JavaScript |Active tab is now |New tab )/;
+const replySchema = z.object({ success: z.boolean(), data: z.unknown(), error: z.string().nullish(), warning: z.string().nullish() });
 const batchSchema = z.array(z.object({ success: z.boolean(), result: z.unknown(), error: z.string().nullish() }));
 const nothing = z.unknown();
 
@@ -146,7 +170,7 @@ const engineCommand = ({ engineName }: Engine) => [join(BROWSER_DIR, "agent-brow
 
 async function ask<T>(browser: Engine, reply: z.ZodType<T>, argv: readonly string[]): Promise<T> {
   const { stdout, stderr, cut } = await browser.run({ argv, env: ENGINE_ENV, maxOutput: ENGINE_MAX_OUTPUT });
-  if (cut === "time") throw new BoardSandboxError(`the browser did not finish this call within ${CALL_LIMIT_MS / 1000} seconds`);
+  if (cut === "time") throw new OutOfTime();
   if (cut === "output") throw new DomainError(`this page is too long to read this way: it comes to more than ${ENGINE_MAX_OUTPUT} characters`);
   return readAs(reply, parseStreamLine(stdout), stderr);
 }
@@ -159,6 +183,7 @@ function readAs<T>(schema: z.ZodType<T>, value: unknown, stderr = ""): T {
 async function answered<T>(browser: Engine, data: z.ZodType<T>, argv: readonly string[]): Promise<T> {
   const reply = await ask(browser, replySchema, argv);
   if (!reply.success) throw new EngineFailure(reply.error ?? "no reason was given");
+  if (reply.warning && !SAID_ANYWAY.test(reply.warning)) browser.warnings?.push(short(reply.warning));
   return readAs(data, reply.data);
 }
 /** engine のコマンド1つ。 */
@@ -194,6 +219,8 @@ const failureSchema = z.tuple([
   tabsSchema,
   z.object({ requests: z.array(z.object({ requestId: z.string(), url: z.string(), error: z.string().optional() })) }),
 ]);
+type Tabs = z.output<typeof tabsSchema>["tabs"];
+const activeTab = (tabs: Tabs) => tabs.find(({ active }) => active);
 const withoutFragment = (url: string) => url.split("#")[0];
 
 /** ページそのものの移動が失敗していれば、その行き先(転送されたなら転送先)に応じた失敗。文書の要求の一覧には iframe のものも並ぶので、`requested` から
@@ -201,7 +228,7 @@ const withoutFragment = (url: string) => url.split("#")[0];
  *  タブは、まだ前の行き先を名乗る)。 */
 async function failedNavigation(browser: CallBrowser, requested?: string): Promise<Error | undefined> {
   const [{ tabs }, { requests }] = await commands(browser, failureSchema, "tab list", "network requests --type document");
-  const start = withoutFragment(requested ?? tabs.find(({ active }) => active)?.url ?? "");
+  const start = withoutFragment(requested ?? activeTab(tabs)?.url ?? "");
   const id = requests.filter(({ url }) => withoutFragment(url) === start).at(-1)?.requestId;
   const last = requests.filter(({ requestId }) => requestId === id).at(-1);
   if (last?.error === undefined) return undefined;
@@ -248,35 +275,34 @@ async function refuseDialog(browser: CallBrowser): Promise<void> {
 }
 
 const tabsOf = async (browser: CallBrowser) => (await command(browser, tabsSchema, "tab", "list")).tabs;
-type Tabs = Awaited<ReturnType<typeof tabsOf>>;
 const TABS_LISTED = 20;
 const tabLines = (tabs: Tabs) =>
   [...tabs.slice(0, TABS_LISTED).map(({ tabId, active, title, url }) => `${tabId}${active ? " (shown)" : ""}: ${short(title, TITLE_MAX_CHARS)} ${short(url, TITLE_MAX_CHARS)}`), ...(tabs.length > TABS_LISTED ? [`and ${tabs.length - TABS_LISTED} more`] : [])].join("\n");
 
-const ORDINARY = { width: 1280, height: 720 };
+export const ORDINARY = { width: 1280, height: 720 };
 /** スマホとしての表示に使う、engine の持つ機種。名乗り(user agent)が Chromium のものなので、ページの分岐と実際のブラウザが食い違わない。 */
 const PHONE = "Pixel 9";
-/** `browser_open` が求める画面。省けば undefined。 */
-function displayOf({ width, height, phone }: Extract<BrowserVerbInput, { verb: "browser_open" }>["args"]): Browser["display"] {
+/** `browser_open` が求める見せ方。省けば undefined。 */
+function viewOf({ width, height, phone }: ViewArgs): Browser["view"] {
   if ((width === undefined) !== (height === undefined) || (phone && width !== undefined)) throw new DomainError("pass width and height together, or phone: true alone");
   if (phone) return "phone";
   if (width !== undefined && height !== undefined) return { width, height };
   return phone === false ? ORDINARY : undefined;
 }
-/** 今の画面を、見せているタブに当てる。 */
-const applyDisplay = (browser: CallBrowser) => {
-  const { display = ORDINARY } = browser.kept;
-  return command(browser, nothing, "set", ...(display === "phone" ? ["device", PHONE] : ["viewport", String(display.width), String(display.height)]));
+/** 選んだ見せ方を、見せているタブに当てる。 */
+const applyView = (browser: CallBrowser) => {
+  const { view = ORDINARY } = browser.kept;
+  return command(browser, nothing, "set", ...(view === "phone" ? ["device", PHONE] : ["viewport", String(view.width), String(view.height)]));
 };
 
-async function open(browser: CallBrowser, url: string, display: Browser["display"]): Promise<void> {
+async function open(browser: CallBrowser, url: string, view: Browser["view"]): Promise<void> {
   // ダイアログが開いたままのページは、次のページへも動けない
   const dialog = await openDialog(browser);
   if (dialog) await command(browser, nothing, "dialog", dialog.type === "beforeunload" ? "accept" : "dismiss");
-  // 画面を戻しても、スマホの名乗りは engine がブラウザを起こし直すまで残る
-  if (browser.kept.display === "phone" && display && display !== "phone") await command(browser, nothing, "close");
-  browser.kept.display = display ?? browser.kept.display;
-  await applyDisplay(browser);
+  // 窓の大きさを戻しても、スマホの名乗りは engine がブラウザを起こし直すまで残る
+  if (browser.kept.view === "phone" && view && view !== "phone") await command(browser, nothing, "close");
+  browser.kept.view = view ?? browser.kept.view;
+  await applyView(browser);
   await commands(browser, nothing, "console --clear", "errors --clear", "network requests --clear");
   try {
     await command(browser, nothing, "open", url);
@@ -305,19 +331,22 @@ async function look<T>(browser: CallBrowser, results: z.ZodType<T>, ...lines: st
   return { page: await shown(browser, { url, title }), results: readAs(results, rest) };
 }
 
-/** 操作の後に見えているもの。ダイアログが開いたページは題を答えないので、タブの名乗るもので言う。 */
+/** 呼び出しの後に見えているもの。ダイアログが開いたページは題を答えないので、タブの名乗るもので言う。 */
 async function outcome(browser: CallBrowser, action?: Action): Promise<{ url: string; text: string; dialog?: string }> {
+  const warned = browser.warnings.splice(0).map((warning) => `\nThe browser adds: ${warning}`).join("");
   const dialog = await openDialog(browser);
   const tabs = await tabsOf(browser);
-  const shownTab = tabs.find(({ active }) => active) ?? { url: "", title: "" };
+  const shownTab = activeTab(tabs) ?? { tabId: "", url: "", title: "" };
   if (action?.action === "list_tabs") return { url: shownTab.url, text: tabLines(tabs), dialog: dialog?.type };
   // タブの名乗る題は、ページの今の題より遅れる
   const beside = (page: Page) => (tabs.length > 1 ? `\n\nTabs:\n${tabLines(tabs.map((tab) => (tab.active ? { ...tab, ...page } : tab)))}` : "");
-  if (dialog) return { url: shownTab.url, text: `${pageText(shownTab)}\nDialog: ${dialog.says}${beside(shownTab)}`, dialog: dialog.type };
-  // ページが開いたタブは、engine がふつうの画面で開く
-  if (action && browser.kept.display === "phone") await applyDisplay(browser);
+  if (dialog) return { url: shownTab.url, text: `${pageText(shownTab)}\nDialog: ${dialog.says}${warned}${beside(shownTab)}`, dialog: dialog.type };
+  // 選んだ見せ方は、ページが開いたタブには写らない。browser_open は、開いたタブに当て終えている
+  const { kept } = browser;
+  if (action && kept.view && kept.viewedTab !== shownTab.tabId) await applyView(browser);
+  kept.viewedTab = shownTab.tabId;
   const { page } = await look(browser, nothing);
-  return { url: page.url, text: `${pageText(page)}${beside(page)}` };
+  return { url: page.url, text: `${pageText(page)}${warned}${beside(page)}` };
 }
 
 const entries = <T extends z.ZodRawShape>(shape: T) => z.array(z.object(shape));
@@ -340,23 +369,35 @@ const READS = {
 /** snapshot の参照を、engine に渡す綴りに。 */
 const at = (ref: string) => `@${ref.replace("@", "")}`;
 
-/** src/browser-pointer.cjs の動き: `from` の要素(無ければ画面の真ん中)から、`to` の要素まで、または `by` の画素だけ。`touch` でなければ触らず、2つの要素が
- *  一緒に画面に入るかだけを見る。 */
-async function finger(browser: CallBrowser, gesture: { from?: string; to?: string; by?: readonly [number, number]; touch: boolean }): Promise<void> {
+/** src/browser-direct.cjs に頼むこと。 */
+type Asked =
+  | { what: "back" }
+  | { what: "type" | "press"; ref: string }
+  | { what: "select"; ref: string; option: string }
+  | { what: "drag"; ref: string; to: string; touch: boolean }
+  | { what: "scroll"; ref?: string; way: readonly [number, number]; pixels: number };
+/** engine がしないことと、できたと言いながらしないことを、ブラウザに直に頼む。できないか、何も起きなければ false。 */
+async function direct(browser: CallBrowser, asked: Asked): Promise<boolean> {
   const { cdpUrl } = await command(browser, z.object({ cdpUrl: z.string() }), "get", "cdp-url");
-  const tabs = await tabsOf(browser);
-  const given = [cdpUrl, tabs.find(({ active }) => active)?.targetId, engineCommand(browser), gesture];
-  const { fits } = await answered(browser, z.object({ fits: z.boolean() }), [TOOLCHAIN_NODE, "-e", POINTER, JSON.stringify(given)]);
-  if (!fits) throw new DomainError("the two elements do not fit on the screen together, so one cannot be dragged to the other");
+  const given = [cdpUrl, activeTab(await tabsOf(browser))?.targetId, engineCommand(browser), asked];
+  const { can } = await answered(browser, z.object({ can: z.boolean() }), [TOOLCHAIN_NODE, "-e", DIRECT, JSON.stringify(given)]);
+  return can;
 }
 
 /** ページの全文が `text` を含み、`text_gone` を含まなくなるまで。読むのは盤面で、待つ条件は engine に渡さない —— engine の待つコマンドは、文を flag として
  *  読みうる。 */
 async function waitUntil(browser: CallBrowser, clock: Clock, { text, text_gone, seconds = WAIT_DEFAULT_S }: Extract<Action, { action: "wait" }>): Promise<void> {
   const pause = (ms: number) => new Promise<void>((resolve) => void clock.setTimeout(resolve, ms));
-  if (text === undefined && text_gone === undefined) return pause(seconds * 1000);
   const plain = (words: string) => words.replace(/\s+/g, " ").trim();
-  const until = clock.now().getTime() + seconds * 1000;
+  const now = () => clock.now().getTime();
+  const [asked, last] = [now() + seconds * 1000, browser.until - WAIT_LEAVES_MS];
+  const until = Math.min(asked, last);
+  const late = () => new DomainError(`this call waited for other calls on the same browser first, and ran out of its ${CALL_LIMIT_MS / 1000} seconds before the ${seconds} seconds of this wait were over`);
+  if (text === undefined && text_gone === undefined) {
+    await pause(Math.max(0, until - now()));
+    if (last < asked) throw late();
+    return;
+  }
   for (;;) {
     const says = await READS.text(browser).then((read) => plain(read.text), (err: unknown) => {
       if (err instanceof EngineFailure) return undefined; // ページが移る途中の読み
@@ -364,7 +405,8 @@ async function waitUntil(browser: CallBrowser, clock: Clock, { text, text_gone, 
     });
     const missing = text !== undefined && !says?.includes(plain(text));
     if (says !== undefined && !missing && !(text_gone !== undefined && says.includes(plain(text_gone)))) return;
-    const left = until - clock.now().getTime();
+    const left = until - now();
+    if (left <= 0 && last < asked) throw late();
     if (left <= 0) throw new DomainError(`after ${seconds} seconds the page ${says === undefined ? "could not be read" : missing ? "still does not say what text gives" : "still says what text_gone gives"}`);
     await pause(Math.min(500, left));
   }
@@ -375,16 +417,16 @@ async function tap(browser: CallBrowser, on: string): Promise<void> {
   const { enabled } = await command(browser, z.object({ enabled: z.boolean() }), "is", "enabled", on);
   if (!enabled) throw new DomainError(`${on.slice(1)} is disabled`);
   const before = new Set((await tabsOf(browser)).map(({ tabId }) => tabId));
-  await finger(browser, { from: on, to: on, touch: true });
+  await direct(browser, { what: "press", ref: on });
   const opened = (await tabsOf(browser)).filter(({ tabId }) => !before.has(tabId)).at(-1);
   if (opened) await command(browser, nothing, "tab", opened.tabId);
 }
 
 /** スクロールする向きと、そのために指が動く向き。 */
-const FINGER_WAY = { up: [0, 1], down: [0, -1], left: [1, 0], right: [-1, 0] } as const;
+const TOUCH_WAY = { up: [0, 1], down: [0, -1], left: [1, 0], right: [-1, 0] } as const;
 
 async function perform(browser: CallBrowser, clock: Clock, action: Action): Promise<void> {
-  const touch = browser.kept.display === "phone";
+  const touch = browser.kept.view === "phone";
   switch (action.action) {
     case "accept_dialog":
     case "dismiss_dialog": {
@@ -400,11 +442,8 @@ async function perform(browser: CallBrowser, clock: Clock, action: Action): Prom
       return;
     case "back": {
       await refuseDialog(browser);
-      const { url } = await command(browser, z.object({ url: z.string() }), "back");
-      if (url !== "about:blank") return;
-      // ブラウザの最初の空のページまで戻った
-      await command(browser, nothing, "forward");
-      throw new DomainError("this tab has no page to go back to; the page it shows has loaded again");
+      if (!(await direct(browser, { what: "back" }))) throw new DomainError("this tab has no page to go back to");
+      return void (await command(browser, nothing, "back"));
     }
   }
   await look(browser, nothing); // 触れるページが出ていること
@@ -414,25 +453,25 @@ async function perform(browser: CallBrowser, clock: Clock, action: Action): Prom
     case "press":
       return touch ? tap(browser, at(action.ref)) : void (await command(browser, nothing, "click", at(action.ref)));
     case "type":
+      if (!(await direct(browser, { what: "type", ref: at(action.ref) }))) throw new DomainError(`${at(action.ref).slice(1)} is not a field, so nothing can be typed into it`);
       return void (await command(browser, nothing, "fill", at(action.ref), "--", action.text));
     case "select":
+      if (!(await direct(browser, { what: "select", ref: at(action.ref), option: action.option }))) throw new DomainError("that option is disabled, so it cannot be chosen");
       return void (await command(browser, nothing, "select", at(action.ref), "--", action.option));
     case "key":
       return void (await command(browser, nothing, "press", "--", action.key));
     case "scroll": {
-      const on = action.ref && at(action.ref);
-      if (touch) {
-        const [x, y] = FINGER_WAY[action.direction];
-        return finger(browser, { ...(on && { from: on }), by: [x * action.pixels, y * action.pixels], touch });
-      }
-      const { scrolled } = await command(browser, z.object({ scrolled: z.boolean() }), "scroll", action.direction, String(action.pixels), ...(on ? ["--selector", on] : []));
-      if (!scrolled) throw new DomainError("nothing scrolled: it is at its end in that direction, or it does not scroll");
+      const ref = action.ref && at(action.ref);
+      const moved = touch
+        ? await direct(browser, { what: "scroll", ...(ref && { ref }), way: TOUCH_WAY[action.direction], pixels: action.pixels })
+        : (await command(browser, z.object({ scrolled: z.boolean() }), "scroll", action.direction, String(action.pixels), ...(ref ? ["--selector", ref] : []))).scrolled;
+      if (!moved) throw new DomainError("nothing scrolled: it is at its end in that direction, or it does not scroll");
       return;
     }
     case "drag": {
-      const [from, to] = [at(action.ref), at(action.to_ref)];
-      await finger(browser, { from, to, touch });
-      if (!touch) await command(browser, nothing, "drag", from, to);
+      const [ref, to] = [at(action.ref), at(action.to_ref)];
+      if (!(await direct(browser, { what: "drag", ref, to, touch }))) throw new DomainError("the two elements do not fit on the screen together, so one cannot be dragged to the other");
+      if (!touch) await command(browser, nothing, "drag", ref, to);
       return;
     }
     case "give_file": {
@@ -448,19 +487,17 @@ async function perform(browser: CallBrowser, clock: Clock, action: Action): Prom
 let readings = 0;
 
 /** ページを読む。長い読みは最初の1切れで全部を読み終えて持っておき、続きはそこから返す —— ページは切れの間に変わる。 */
-async function readPage(sandboxes: BoardSandboxes, sessionId: number, inTime: (browser: Browser) => CallBrowser, input: Extract<BrowserVerbInput, { verb: "browser_read" }>["args"]): Promise<BrowserAnswer> {
-  const read = readPosition<{ browser?: string; what?: (typeof READABLE)[number]; reading?: number }>("browser_read", input);
-  const name = read.args.browser ?? DEFAULT_BROWSER;
-  const browser = sandboxes.browser(sessionId, name);
+async function readPage(browser: CallBrowser, name: string, read: ReadPosition<{ what?: (typeof READABLE)[number]; reading?: number }>): Promise<BrowserAnswer> {
+  const { kept } = browser;
   let pageUrl: string | undefined;
   if (read.at === undefined) {
-    const { page, text } = await READS[read.args.what ?? "elements"](inTime(browser));
+    const { page, text } = await READS[read.args.what ?? "elements"](browser);
     pageUrl = short(page.url);
-    browser.reading = { id: ++readings, text: `${pageText(page)}\n\n${text}` };
-  } else if (browser.reading?.id !== read.args.reading) {
+    kept.reading = { id: ++readings, text: `${pageText(page)}\n\n${text}` };
+  } else if (kept.reading?.id !== read.args.reading) {
     throw new DomainError("the board no longer has that reading: this browser has been read again since. browser_read without next reads the page as it is now");
   }
-  const { id, text } = browser.reading!;
+  const { id, text } = kept.reading!;
   const from = typeof read.at === "number" ? read.at : 0;
   // 予算より長い切れは載らない
   const body = packText(text.slice(from, from + RESPONSE_BUDGET_BYTES), (piece) => {
@@ -484,34 +521,66 @@ async function screenshot(browser: CallBrowser): Promise<{ page: Page; png: stri
   return { page, png };
 }
 
+/** 同じブラウザへの呼び出しを、届いた順に1つずつ。前の呼び出しを待つ間も、この呼び出しの時間は進む。前が失敗しても、次は動く。 */
+async function inTurn<T>(browser: Browser, clock: Clock, until: number, work: () => Promise<T>): Promise<T> {
+  const { turn: before = Promise.resolve() } = browser;
+  let done!: () => void;
+  const mine = new Promise<void>((resolve) => {
+    done = resolve;
+  });
+  browser.turn = before.then(() => mine);
+  try {
+    await within(clock, before, until - clock.now().getTime(), () => {
+      throw new BoardSandboxError(`other calls on the same browser, which came first, took all of this call's ${CALL_LIMIT_MS / 1000} seconds, so nothing was done`);
+    });
+    return await work();
+  } finally {
+    done();
+  }
+}
+
 export async function answerBrowserVerb(sandboxes: BoardSandboxes, clock: Clock, caller: BoardSandboxSession, { verb, args }: BrowserVerbInput): Promise<BrowserAnswer> {
   const name = args.browser ?? DEFAULT_BROWSER;
   const until = clock.now().getTime() + CALL_LIMIT_MS;
-  const inTime = (browser: Browser): CallBrowser => ({ ...browser, kept: browser, run: (command) => browser.run({ ...command, limitMs: until - clock.now().getTime() }) });
+  const using = <T>(browser: Browser, work: (browser: CallBrowser) => Promise<T>): Promise<T> =>
+    inTurn(browser, clock, until, () => work({ ...browser, kept: browser, until, warnings: [], run: (command) => browser.run({ ...command, limitMs: until - clock.now().getTime() }) }));
   const showing = ({ url, text, dialog }: Awaited<ReturnType<typeof outcome>>) => ({ body: { browser: name, ...(dialog && { dialog }), page: fromPage(text) }, pageUrl: short(url) });
   try {
-    if (verb === "browser_read") return await readPage(sandboxes, caller.id, inTime, args);
     if (verb === "browser_open") {
       const url = webUrl(args.url);
       if (!url) throw new DomainError("url is not a web address: it starts with http:// or https://");
-      const display = displayOf(args);
-      const browser = inTime(await sandboxes.openBrowser(caller, name));
-      await open(browser, url.href, display);
-      return showing(await outcome(browser));
+      const view = viewOf(args);
+      return await using(await sandboxes.openBrowser(caller, name), async (browser) => {
+        await open(browser, url.href, view);
+        return showing(await outcome(browser));
+      });
+    }
+    if (verb === "browser_read") {
+      const read = readPosition<{ browser?: string; what?: (typeof READABLE)[number]; reading?: number }>("browser_read", args);
+      const from = read.args.browser ?? DEFAULT_BROWSER;
+      return await using(sandboxes.browser(caller.id, from), (browser) => readPage(browser, from, read));
     }
     if (verb === "browser_act") {
       const action = actionOf(args);
-      const browser = inTime(sandboxes.browser(caller.id, name));
-      try {
-        await perform(browser, clock, action);
-      } catch (err) {
-        if (err instanceof EngineFailure) await refuseDialog(browser);
-        throw err;
-      }
-      return showing(await outcome(browser, action));
+      return await using(sandboxes.browser(caller.id, name), async (browser) => {
+        try {
+          await perform(browser, clock, action);
+        } catch (err) {
+          if (err instanceof EngineFailure) await refuseDialog(browser);
+          throw err;
+        }
+        return showing(
+          await outcome(browser, action).catch((err: unknown) => {
+            if (!(err instanceof EngineFailure || err instanceof OutOfTime)) throw err;
+            throw new BoardSandboxError(`${action.action} was done, but the page has not answered since. ${fromPage(short(err.message))}`);
+          }),
+        );
+      });
     }
-    const { page, png } = await screenshot(inTime(sandboxes.browser(caller.id, name)));
-    return { ...showing({ url: page.url, text: pageText(page) }), png };
+    return await using(sandboxes.browser(caller.id, name), async (browser) => {
+      const { page, png } = await screenshot(browser);
+      return { ...showing({ url: page.url, text: pageText(page) }), png };
+    });
   } catch (err) {
     const gone = err instanceof EngineFailure && /^(?:(?:Unknown ref: |Ref @)(e\d+)|Could not locate element )/.exec(err.message);
     if (gone) throw new DomainError(`${gone[1] ?? "the element"} is not on the page the browser shows now. browser_read names the ones there are`);

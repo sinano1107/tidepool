@@ -9,7 +9,7 @@ import { assertAssigneeCanTake } from "./assignee.js";
 import { ON_TASK_BRANCH, rosterOf } from "./board-prose.js";
 import { answerProgramVerb, type BoardSandboxes, type BoardSandboxSession, type BoardSandboxVerb, boardSandboxVerbsOf, isBoardSandboxVerb, KEPT_OUTPUT_CHARS, type ProgramVerbInput, runBoardSandboxVerb, STOP_GRACE_MS, type WorkerFloor } from "./board-sandbox.js";
 import { authorityScope, BOARD_TERMS, type BoardTerm, withDefinitions } from "./board-terms.js";
-import { ACT_INPUT, answerBrowserVerb, type BrowserAnswer, type BrowserVerbInput, READABLE, WAIT_MAX_S } from "./browser-verbs.js";
+import { ACT_INPUT, answerBrowserVerb, type BrowserAnswer, type BrowserVerbInput, ORDINARY, READABLE, SCROLL_DEFAULT_PX, WAIT_DEFAULT_S, WAIT_MAX_S } from "./browser-verbs.js";
 import type { Clock } from "./clock.js";
 import { commitIdOf, taskLogOfCommit } from "./commit-task-log.js";
 import { type CompletionDeclaration, type CompletionDeclarationDeps, completionDeclarationOf } from "./completion-declaration.js";
@@ -2014,8 +2014,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             "A server that runs in the board sandbox opens at http://localhost:<port>; one that your own shell commands start is not reachable. " +
             pageWords +
             "dialog, when the response has it, is the kind of dialog the page has opened; browser_act answers it. " +
-            "width and height set the size of the browser's window in CSS pixels, and phone: true shows pages as a phone does: a small screen, touch, and a phone's user agent. " +
-            "Without them the browser stays as it is, and it starts as an ordinary window of 1280x720; phone: false goes back to that. " +
+            "width and height set the size of the browser's window in CSS pixels, and phone: true is the phone view: a small screen, touch, and a phone's user agent. " +
+            `Without them the browser stays as it is, and it starts as an ordinary window of ${ORDINARY.width}x${ORDINARY.height}; phone: false goes back to that. ` +
             "Going from the phone view to an ordinary window starts the browser again, without its other tabs and cookies. " +
             'browser names the browser, and without it the browser is the one named "default". Each name is a browser of its own, with its own page, cookies and console, made when it is first opened. ' +
             "No browser is signed in anywhere, and nothing in one outlasts the session. " +
@@ -2055,9 +2055,9 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             "- type: replace what the field ref holds with text. A date field takes YYYY-MM-DD. The text arrives at once, without a key event for each letter.\n" +
             "- select: choose option, by its label or its value, in the list ref.\n" +
             "- key: press key where the focus is: one ASCII character, or a name such as Enter, Tab, Escape, Backspace or ArrowDown, with Control+, Alt+, Shift+ or Meta+ before it.\n" +
-            "- scroll: scroll the page, or the scrolling element ref, in direction by pixels (300 without it).\n" +
+            `- scroll: scroll the page, or the scrolling element ref, in direction by pixels (${SCROLL_DEFAULT_PX} without it).\n` +
             "- drag: drag the element ref onto the element to_ref.\n" +
-            `- wait: wait until the text of the page contains text and no longer contains text_gone, for at most seconds (30 without it, never more than ${WAIT_MAX_S}); the call fails when that has not happened by then. With seconds alone, it just waits.\n` +
+            `- wait: wait until the text of the page contains text and no longer contains text_gone, for at most seconds (${WAIT_DEFAULT_S} without it, never more than ${WAIT_MAX_S}); the call fails when that has not happened by then. With seconds alone, it just waits.\n` +
             "- back: go to the previous page of the tab.\n" +
             "- list_tabs, show_tab, close_tab: tab names a tab as list_tabs returns it, such as t2. The browser shows a tab that press or key opens at once, and leaves one that opens later behind the one it shows.\n" +
             "- accept_dialog, dismiss_dialog: answer the dialog the page has opened; text is what accept_dialog enters in a prompt. While a dialog is open nothing else can be done in the page, and dialog in the response names its kind.\n" +

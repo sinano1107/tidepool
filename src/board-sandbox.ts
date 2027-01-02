@@ -147,8 +147,11 @@ export interface Browser {
   run(command: BoardSandboxCommand): Promise<CommandResult>;
   /** 最後の読み。続きはここから返す —— ページは読む間に変わる。 */
   reading?: { id: number; text: string };
-  /** 今の画面: スマホとしての表示か、大きさ。 */
-  display?: "phone" | { width: number; height: number };
+  /** 選んだ見せ方(スマホとしての表示か、窓の大きさ)と、それを当てたタブ。 */
+  view?: "phone" | { width: number; height: number };
+  viewedTab?: string;
+  /** 前の呼び出しの終わり。同じブラウザへの呼び出しは、1つずつ順に行う。 */
+  turn?: Promise<void>;
 }
 
 /** 作った盤面の sandbox。`gone` は、終わったか消し始めた理由で、`end` はその後から同じものを読む。 */
