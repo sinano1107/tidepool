@@ -47,6 +47,7 @@ it("指示文は表示言語ごとにあり、日本語にだけ、です・ま�
   expect(english).not.toMatch(/Japanese|[\u3040-\u30ff\u4e00-\u9fff]/);
   for (const prompt of [japanese, english]) {
     expect(prompt).toContain("Add nothing, drop nothing");
+    expect(prompt).toContain("Never open by naming the kind");
     for (const kind of ["fact", "decision", "why", "option", "option_why", "caution", "finding", "handled", "where", "repair_instruction", "conclusion", "checked", "not_done", "line", "broken_premise", "memory_write", "note"]) expect(prompt).toMatch(new RegExp(`\\b${kind} is `));
   }
 });
