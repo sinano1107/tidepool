@@ -124,13 +124,14 @@ it("runner: 終わりまで動かすコマンドには、合言葉の要らな�
   await new Promise<void>((resolve) => void proxy.listen(0, "127.0.0.1", resolve));
   onTestFinished(() => void proxy.close());
   const given = `http://srt.a%3D:secret@127.0.0.1:${(proxy.address() as AddressInfo).port}`;
-  const { run, start, output, parts } = runner({ env: { HTTP_PROXY: given, https_proxy: given } });
+  const { run, start, output, parts } = runner({ env: { HTTP_PROXY: given, https_proxy: given, NODE_USE_ENV_PROXY: "1", NO_PROXY: "", no_proxy: "" } });
   const ask = `
     const { hostname, port, username } = new URL(process.env.HTTP_PROXY);
     const http = require("node:http");
     const same = process.env.HTTP_PROXY === process.env.https_proxy;
-    http.get({ hostname, port, path: "http://example.com/a" }, (res) => res.on("data", (page) => {
-      http.request({ hostname, port, method: "CONNECT", path: "example.com:443" }).on("connect", (answer, socket) => {
+    // agent: false —— 既定の agent は、NODE_USE_ENV_PROXY の下では自分で proxy を通り、path を書き換える
+    http.get({ agent: false, hostname, port, path: "http://example.com/a" }, (res) => res.on("data", (page) => {
+      http.request({ agent: false, hostname, port, method: "CONNECT", path: "example.com:443" }).on("connect", (answer, socket) => {
         socket.destroy();
         console.log(JSON.stringify([username, same, String(page), answer.statusCode, answer.statusMessage]));
       }).end();

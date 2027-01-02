@@ -44,7 +44,8 @@ async function relayProxy() {
   const { hostname: host, port } = given;
   const auth = `Basic ${Buffer.from(`${decodeURIComponent(given.username)}:${decodeURIComponent(given.password)}`).toString("base64")}`;
   const relay = http.createServer((req, res) => {
-    const asked = http.request({ host, port, method: req.method, path: req.url, headers: { ...req.headers, "proxy-authorization": auth } }, (answer) => {
+    // the default agent takes the proxy variables itself when NODE_USE_ENV_PROXY is set, as sandbox-runtime sets it, and rewrites the path
+    const asked = http.request({ agent: false, host, port, method: req.method, path: req.url, headers: { ...req.headers, "proxy-authorization": auth } }, (answer) => {
       res.writeHead(answer.statusCode, answer.headers);
       pipeline(answer, res, () => {});
     });

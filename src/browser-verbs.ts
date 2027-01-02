@@ -539,6 +539,12 @@ async function inTurn<T>(browser: Browser, clock: Clock, until: number, work: ()
   }
 }
 
+function inBoardWords({ message }: EngineFailure): DomainError {
+  const gone = /^(?:(?:Unknown ref: |Ref @)(e\d+)|Could not locate element )/.exec(message);
+  if (gone) return new DomainError(`${gone[1] ?? "the element"} is not on the page the browser shows now. browser_read names the ones there are`);
+  return new BoardSandboxError(`the browser could not do it. ${fromPage(short(message))}`);
+}
+
 export async function answerBrowserVerb(sandboxes: BoardSandboxes, clock: Clock, caller: BoardSandboxSession, { verb, args }: BrowserVerbInput): Promise<BrowserAnswer> {
   const name = args.browser ?? DEFAULT_BROWSER;
   const until = clock.now().getTime() + CALL_LIMIT_MS;
@@ -582,9 +588,7 @@ export async function answerBrowserVerb(sandboxes: BoardSandboxes, clock: Clock,
       return { ...showing({ url: page.url, text: pageText(page) }), png };
     });
   } catch (err) {
-    const gone = err instanceof EngineFailure && /^(?:(?:Unknown ref: |Ref @)(e\d+)|Could not locate element )/.exec(err.message);
-    if (gone) throw new DomainError(`${gone[1] ?? "the element"} is not on the page the browser shows now. browser_read names the ones there are`);
-    if (err instanceof EngineFailure) throw new BoardSandboxError(`the browser could not do it. ${fromPage(short(err.message))}`);
+    if (err instanceof EngineFailure) throw inBoardWords(err);
     throw err;
   }
 }
