@@ -763,6 +763,72 @@ describe("盤面 verb deny hook の挙動(issue #378)", () => {
   });
 });
 
+/** ADR 0559 決定3・5: 取得の行き先を拒む hook。上と同じく、組み立てた settings のコマンドを実行して確かめる。 */
+describe("行き先の外の WebFetch を拒む hook(ADR 0559 決定3・5)", () => {
+  const webFetchHook = (fetchDomains?: readonly string[]) =>
+    buildSandboxSettings({ taskType: "review", workspacePath: "/home/pi/work/tidepool", ...HOST, fetchDomains }).hooks.PreToolUse.find(({ matcher }) => matcher === "WebFetch");
+  /** hook の拒否の理由。何も言わなければ(素通し)null。 */
+  const denial = (stdin: string) => {
+    const result = spawnSync("sh", ["-c", webFetchHook(["listed.com", "*.example.com"])!.hooks[0].command], { input: stdin, encoding: "utf8" });
+    expect([result.status, result.stderr]).toEqual([0, ""]);
+    if (result.stdout === "") return null;
+    const { permissionDecision, permissionDecisionReason } = JSON.parse(result.stdout).hookSpecificOutput;
+    expect(permissionDecision).toBe("deny");
+    return permissionDecisionReason;
+  };
+  const call = (url: unknown, extra = {}) => JSON.stringify({ tool_name: "WebFetch", tool_input: { url, prompt: "q" }, ...extra });
+  const REASON =
+    "In this session the web fetch tool opens only pages on these domains: listed.com, *.example.com. This URL is not on any of them, and a retry does not change that.";
+
+  it("WebFetch が面に無い session には置かない", () => {
+    expect(webFetchHook(undefined)).toBeUndefined();
+  });
+
+  it.each([
+    "https://listed.com/a?b=c#d",
+    "http://LISTED.com:8443/",
+    "https://a.example.com/",
+    "https://a.b.EXAMPLE.com/",
+    "https://user@listed.com/",
+  ])("列挙したドメインの %s は素通し", (url) => {
+    expect(denial(call(url))).toBeNull();
+  });
+
+  it.each([
+    "https://evil.test/",
+    "https://docs.python.org/3/",
+    "https://listed.com@evil.test/",
+    "https://listed.com:x@evil.test/",
+    "https://evil.test/#@listed.com",
+    "https://evil.test\\@listed.com/",
+    "https://evil-listed.com/",
+    "https://listed.com.evil.test/",
+    "https://sub.listed.com/",
+    "https://evil.test./",
+    "https://listed.com./",
+    // Bash の側と同じく、`*.example.com` は `example.com` そのものを含まない
+    "https://example.com/",
+    "https://evilexample.com/",
+    "https://127.0.0.1/",
+    "listed.com",
+    "",
+    undefined,
+    { host: "listed.com" },
+  ])("列挙したドメインの上にあると言えない %j は、取得できるドメインを名指す理由で拒む", (url) => {
+    expect(denial(call(url))).toBe(REASON);
+  });
+
+  it.each(["{ not json", "", "null", "{}"])("読めない hook 入力 %j も同じ理由で拒む", (stdin) => {
+    expect(denial(stdin)).toBe(REASON);
+  });
+
+  it("subagent の呼び出しも同じに扱う", () => {
+    const subagent = { agent_id: "a310473ecb0af5373", agent_type: "general-purpose" };
+    expect(denial(call("https://evil.test/", subagent))).toBe(REASON);
+    expect(denial(call("https://listed.com/", subagent))).toBeNull();
+  });
+});
+
 /** ADR 0452 決定3・5: 走っている subagent の門の台帳を書く hook。宣言の形は #4119 で盤面の spawn に載せて発火を測った形
  *  (matcher の無い entry に command の hook 1つ)—— `-p` は検証に落ちた settings を黙って捨てるので、形を literal で固定する。 */
 describe("走っている subagent の台帳の hook(ADR 0452 決定3・5)", () => {

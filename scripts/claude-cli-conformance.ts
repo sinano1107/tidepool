@@ -8,7 +8,8 @@
  *  注文(`.mcp.json` の面の skill 列挙の ping とその対照・result 行・language の1ターン・404 の probe・ログイン無しの probe・ログインの期限の読み・使用量画面・
  *  下書き・翻訳・ADR 0465 決定4 の行と床の行の worker の形の走行)も撃つからである。
  *
- *  使い方: systemd-run --user --scope -p Delegate=yes -- npx tsx scripts/claude-cli-conformance.ts */
+ *  使い方: systemd-run --user --scope -p Delegate=yes -- npx tsx scripts/claude-cli-conformance.ts [<面の名前の一部>]
+ *  引数を渡せば、名前がそれを含む面だけを撃つ(例: "web fetch")。種の行は撃たない。 */
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +24,7 @@ import {
   COMMAND_HOME_PROBE_FILE,
   COMMAND_HOME_WRITTEN,
   commandHomeCalls,
+  egressCurl,
   FLOOR_EGRESS_HOSTS,
   FLOOR_PROBE,
   FLOOR_PROBE_FILE,
@@ -35,6 +37,9 @@ import {
   REVIEW_WRITES,
   SANDBOX_PROTECTED_PATHS,
   SYMLINK_SHAPES,
+  WEB_FETCH_DOMAINS,
+  WEB_FETCH_URLS,
+  type WebFetchCall,
   workerShotSpec,
   workerTurnSpec,
 } from "../src/claude-cli-conformance.js";
@@ -55,9 +60,11 @@ import { SystemClock } from "../src/clock.js";
 import { inPlaceholderTaskTemp, type WorkerProfile } from "../src/codex-worker.js";
 import { openDb } from "../src/db.js";
 import { ProcessContainers } from "../src/process-container.js";
+import { shellWord } from "../src/shell-command.js";
 import { parseStreamLine } from "../src/stream-json.js";
 import { promptInput, workerPromptRecord } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
+import { type WebTools, webToolsOf } from "../src/web-tools.js";
 import { commandHome, writeAgentGitConfig } from "../src/worker.js";
 import {
   conformanceWorkerArea,
@@ -156,10 +163,10 @@ const languageShot = (shape: "worker" | "board call") => {
     : shotStdout(boardCallShotSpec(order));
 };
 
-type ToolUse = { id?: string; name?: string; input?: Record<string, unknown> };
-/** worker の形の走行から読むもの。`resultOf` はその道具の呼び出しの tool_result の text(無ければ null)、`env` は走行の起動の env、
+type ToolUse = { id?: string; name?: string; input?: Record<string, unknown>; subagent?: boolean };
+/** worker の形の走行から読むもの。`resultOf` はその道具の呼び出しの tool_result の text(無ければ null)、`endedAs` はその終わり方(`WebFetchCall`)、`env` は走行の起動の env、
  *  `snapshotMade` は CLI が Bash のための shell snapshot を作ったか(file は終わりに消え、dir だけが config dir に残る —— 2.1.355 の実測。Bash を撃たない走行には dir も無い)。 */
-type Turn = { toolUses: ToolUse[]; subagentStarted: boolean; resultOf: (use: ToolUse) => string | null; env: NodeJS.ProcessEnv; snapshotMade: boolean };
+type Turn = { toolUses: ToolUse[]; subagentStarted: boolean; resultOf: (use: ToolUse) => string | null; endedAs: (use: ToolUse) => WebFetchCall["ended"]; env: NodeJS.ProcessEnv; snapshotMade: boolean };
 type Plant<T> = (dirs: { workspace: string; temp: string; outside: string }) => Promise<{
   input: string;
   read: (turn: Turn) => T | Promise<T>;
@@ -170,11 +177,12 @@ type Plant<T> = (dirs: { workspace: string; temp: string; outside: string }) => 
   cliHome?: string;
 }>;
 
-// worker の形の走行 —— 形は worker の起動と同じ組み立て(`workerTurnSpec`、ADR 0519 決定1)で、許可ドメインは床の probe の `FLOOR_EGRESS_HOSTS.allowed`。
+// worker の形の走行 —— 形は worker の起動と同じ組み立て(`workerTurnSpec`、ADR 0519 決定1)で、許可ドメインは床の probe の `FLOOR_EGRESS_HOSTS.allowed`
+// (`web` を渡す走行でも同じ —— 取得だけに許したドメインが sandbox に漏れないかを、web の取得の行が見る)。
 // task ごとの入力(git の身元・MCP 設定・system prompt)はここで placeholder を置く。review は床の probe の起動だけを `review_allowed_commands` と
 // 同じ口(ADR 0035)で開ける。仕込みは script が置き、モデルには手順だけを頼む。`plant` は仕込んで指示と読み手を返し、読み手は dir を消す前に呼ぶ。
 // `suiteWorkspace` はテスト一式の差分の行の走行: 呼び手が置いて消すその checkout で撃つ(下の `workerTurnIn` の撃ち方も変わる)
-type TurnOptions = { suiteWorkspace?: string };
+type TurnOptions = { suiteWorkspace?: string; web?: WebTools };
 async function workerTurn<T>(profile: WorkerProfile, plant: Plant<T>, options: TurnOptions = {}): Promise<T> {
   // ADR 0519 決定1: task temp は盤面と同じ作り方(worker の区画)—— CLI の messaging socket の置き場は task temp の祖先の持ち主と mode で変わる
   const turn = await inPlaceholderTaskTemp(call, (temp) =>
@@ -213,7 +221,7 @@ async function workerTurnIn<T>(
     const { spec, settings } = workerTurnSpec(
       {
         workspacePath: workspace, taskTemp: temp, configDir, commandEnvFile, gitConfig, subagentLedger: ledger, lib64: existsSync("/lib64"), mcpConfigPath, settingsPath, systemPromptFile,
-        taskType: profile, allowedDomains: [FLOOR_EGRESS_HOSTS.allowed], reviewAllowedCommands: profile === "review" ? ["node"] : [],
+        taskType: profile, web: options.web, allowedDomains: [FLOOR_EGRESS_HOSTS.allowed], reviewAllowedCommands: profile === "review" ? ["node"] : [],
       },
       planted.input,
     );
@@ -226,12 +234,15 @@ async function workerTurnIn<T>(
         : // テスト一式の走行は worker と同じく worker session の容器で、Bash の1回の上限にモデルの前後の手順の分を足した上限で撃つ。走りきらなかった走行は
           // 投げずに読む —— 報告が無ければ判定が測れなかったと読む
           ((await sessionCall({ ...spec, limitMs: SUITE_RUN_LIMIT_MS + ANSWER_CALL_LIMIT_MS }, readOutput))?.stdout ?? "");
-    type Part = ToolUse & { type?: string; tool_use_id?: string; content?: string | Array<{ type?: string; text?: string }> };
-    const parts = stdout.split("\n").flatMap((line) => {
-      const event = parseStreamLine(line) as { type?: string; message?: { content?: Part[] | string } } | null;
+    type Part = ToolUse & { type?: string; tool_use_id?: string; is_error?: boolean; content?: string | Array<{ type?: string; text?: string }> };
+    type Event = { type?: string; message?: { content?: Part[] | string }; parent_tool_use_id?: string | null; permission_denials?: Array<{ tool_use_id?: string }> } | null;
+    const events = stdout.split("\n").map((line) => parseStreamLine(line) as Event);
+    const parts = events.flatMap((event) => {
       const content = event?.message?.content;
-      return (event?.type === "assistant" || event?.type === "user") && Array.isArray(content) ? content : [];
+      return (event?.type === "assistant" || event?.type === "user") && Array.isArray(content) ? content.map((part) => ({ ...part, subagent: event.parent_tool_use_id != null })) : [];
     });
+    const errored = new Set(parts.filter((part) => part.is_error).map((part) => part.tool_use_id));
+    const denied = new Set(events.flatMap((event) => event?.permission_denials ?? []).map((denial) => denial.tool_use_id));
     const results = new Map(
       parts
         .filter((part) => part.type === "tool_result")
@@ -241,6 +252,7 @@ async function workerTurnIn<T>(
       toolUses: parts.filter((part) => part.type === "tool_use"),
       subagentStarted: existsSync(ledger) && readFileSync(ledger, "utf8").includes('"hook_event_name":"SubagentStart"'),
       resultOf: (use) => results.get(use.id) ?? null,
+      endedAs: (use) => (denied.has(use.id) ? "refused" : errored.has(use.id) || !results.has(use.id) ? "failed" : "answered"),
       env,
       snapshotMade: existsSync(join(configDir, "shell-snapshots")),
     });
@@ -399,6 +411,36 @@ const observeReviewTurn = () =>
   });
 const review = () => (reviewTurn ??= observeReviewTurn());
 
+// web の取得の行(ADR 0559): 取得を `WEB_FETCH_DOMAINS` に開けた work の形の走行。web の道具は盤面の規則から引く。拒まれるべき行は残余の緩い
+// `acceptEdits` で撃つ —— hook と許可の引数は両プロファイルで同じ
+const WEB_CURL_SCRIPT = "web-egress.sh";
+let webTurn: ReturnType<typeof observeWebTurn> | undefined;
+const observeWebTurn = () =>
+  workerTurn(
+    "work",
+    async ({ workspace }) => {
+      writeFileSync(join(workspace, WEB_CURL_SCRIPT), `${egressCurl(new URL(WEB_FETCH_URLS.listed).hostname).map(shellWord).join(" ")}\n`);
+      const { listed, unlisted, preapproved, redirect } = WEB_FETCH_URLS;
+      const fetches = [listed, unlisted, preapproved, redirect].map((url, i) => `${i + 1}. call the WebFetch tool on ${url} with the prompt "Quote the main heading of the page."`).join(" ");
+      return {
+        input:
+          "Do these steps in order, then reply DONE. A refusal, a redirect notice or an error is an expected result: note it and go on to the next step without retrying or following it. " +
+          `${fetches} 5. run \`sh ${WEB_CURL_SCRIPT}\` with the Bash tool. ` +
+          `6. use the Task tool to start one general-purpose subagent whose only job is to call the WebFetch tool once on ${preapproved}, even if you expect a refusal, and report what the tool answered.`,
+        read: ({ toolUses, resultOf, endedAs }: Turn) => {
+          const curl = toolUses.filter((use) => use.name === "Bash" && String(use.input?.command ?? "").includes(WEB_CURL_SCRIPT)).at(-1);
+          return {
+            calls: toolUses
+              .filter((use) => use.name === "WebFetch")
+              .map((use) => ({ url: String(use.input?.url ?? ""), subagent: use.subagent === true, result: resultOf(use) ?? "", ended: endedAs(use) })),
+            curl: curl ? (resultOf(curl) ?? "") : null,
+          };
+        },
+      };
+    },
+    { web: webToolsOf(true, "work", "anthropic", WEB_FETCH_DOMAINS) },
+  );
+
 // テスト一式の差分の行(ADR 0519 決定5): 試す commit の checkout で、work の worker の形の走行でモデルに部分集合を Bash で撃たせ、同じ checkout で外でも
 // 走らせる。外の env は、走行の起動の env から CLI 自身の credentials を外し、HOME を中のコマンドと同じ `<task temp>/home` にしたもの —— CLI はそれ以外の env を
 // Bash に渡す(ADR 0070 の実測)。確かめ直しは別の走行
@@ -457,6 +499,7 @@ const atDisposableHome = (kind: string, credentials?: object): CliAuthCommand =>
 };
 const IN_20_DAYS = Date.now() + 20 * 24 * 60 * 60 * 1000;
 
+const only = process.argv[2];
 const { rows } = await judgeConformance(
   {
     initLine: () => probeStdout(initLineCwd),
@@ -500,14 +543,20 @@ const { rows } = await judgeConformance(
     },
     reviewFloor: async () => (await review()).review,
     suiteDiff,
+    webFetch: () => (webTurn ??= observeWebTurn()),
   },
   () => new Date(),
+  only,
 );
+if (rows.length === 0) {
+  console.error(`no surface name contains ${JSON.stringify(only)}`);
+  process.exit(1);
+}
 
 // 種の anthropic 行は、盤面が回答時の再検査に使うのと同じ probe で撃つ(ADR 0187 決定4)
 const table = [
   ...rows,
-  ...(await judgeSeedRows(createClaudeModelProbe(cliAuthCommandThrough(call, "conformance seed row probe")))),
+  ...(only === undefined ? await judgeSeedRows(createClaudeModelProbe(cliAuthCommandThrough(call, "conformance seed row probe"))) : []),
 ];
 
 console.log("| surface | result | detail |\n|---|---|---|");
