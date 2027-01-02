@@ -358,10 +358,10 @@ async function makeWorker(
     return task;
   };
   /** 実物の名前の場所(registry の `tidepool`)で pickup の準備を通し、task の checkout を開いてから hand する —— scheduler と同じ順。 */
-  const startInCheckout = async (id: string, path: string) => {
+  const startInCheckout = async (id: string, path: string, branch?: string) => {
     const task = makeTask(id);
     insertTask(db, task);
-    const place = await prepareAtPickup(db, { name: "tidepool", path }, task);
+    const place = await prepareAtPickup(db, { name: "tidepool", path, branch }, task);
     slot.release();
     slot.occupy(task.id, sessionId(db, task.id));
     worker.start(task, sessionId(db, task.id), setting(task));
@@ -2193,14 +2193,16 @@ describe("ClaudeCodeWorker", () => {
 
   it("task の checkout が差分を読む task を持てば、Claude の spawn の system prompt に差分の始点の1文と保護ブランチの ref の文が載る(ADR 0457 決定4 / ADR 0560 決定3)", async () => {
     const ws = await makeWorkspace("task-diff-sentence");
-    const { startInCheckout, calls, db } = await makeWorker({ "workspaces.yaml": `tidepool:\n  path: ${ws.path}\n` });
+    // 既定の main でない名前 —— 文の名前が workspace の宣言から来ることまで確かめる
+    git(ws.path, "branch", "-m", "main", "trunk");
+    const { startInCheckout, calls, db } = await makeWorker({ "workspaces.yaml": `tidepool:\n  path: ${ws.path}\n  branch: trunk\n` });
 
-    const { task } = await startInCheckout("task-diff-sentence", ws.path);
+    const { task } = await startInCheckout("task-diff-sentence", ws.path, "trunk");
 
     await vi.waitFor(() => expect(calls).toHaveLength(1));
     expect(latestEventOfTask(db, task.id, "task_checkout_opened")!.payload.task_diff).toMatchObject({ task: task.id });
     expect(systemText(calls[0]!.args)).toContain(`\n\nIn your checkout, the changes of task ${task.id} run from the ref refs/board/diff-start to HEAD: \`git diff refs/board/diff-start...HEAD\` shows them.`);
-    expect(systemText(calls[0]!.args)).toContain("`refs/board/protected` in your checkout is the protected branch `main`");
+    expect(systemText(calls[0]!.args)).toContain("`refs/board/protected` in your checkout is the protected branch `trunk`");
   });
 
   it("保護ブランチの .claude が隠せない形なら、起動の経路で組を止めて作業台を開き、理由は text B8 でその在り処を言う(ADR 0373 決定9)", async () => {

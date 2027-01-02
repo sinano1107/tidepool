@@ -1274,7 +1274,7 @@ it("解き手自身の checkout の spawn の文面は、差分が commit した
   expect(parts.find((part) => part.part === "task_diff")?.text).toMatch(/`git diff refs\/board\/diff-start HEAD` shows them once you commit\.$/);
 });
 
-it.each(["main", "trunk"])("保護ブランチの ref を持つ checkout の spawn の文面だけが、宣言された保護ブランチ %s の名前でその ref の事実を1文で述べる(ADR 0560 決定3)", async (branch) => {
+it.each(["main", "trunk"])("保護ブランチの ref を持つ checkout の spawn の文面だけが、宣言された保護ブランチ %s の名前でその ref の事実を述べる(ADR 0560 決定3)", async (branch) => {
   const db = openDb(":memory:");
   const at = new Date("2027-01-02T00:00:00.000Z");
   const dirs = await boardDirs();

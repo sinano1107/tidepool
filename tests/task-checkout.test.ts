@@ -988,7 +988,7 @@ it.each(["remote-backed", "purely-local"])("面接室の外のどの task の ch
   land("second.txt", "second\n", "land the second change");
   const [landed, first] = git(remote ? named.repo! : named.path, "rev-parse", "refs/heads/main", "refs/heads/main~1").split("\n");
 
-  // 出題の監査は tests/interview-pin-branch.test.ts が、面接室の root と受験者に無いことと並べて確かめる
+  // 出題の監査は tests/interview-pin-branch.test.ts が、受験者に無いことと並べて確かめる。Interview の root に無いことは、この file の休止位置のテストが確かめる
   const tasks: Record<string, Task> = {
     root: register(),
     child: register("work", work.id),
