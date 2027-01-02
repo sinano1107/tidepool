@@ -256,12 +256,12 @@ limactl shell tidepool -- bash -lc 'B=~/.local/share/claude/versions/<new versio
 If either is 0, find out how the new version spells that setting, then change the env in the same PR
 as the pin.
 
-Then check that the worker's `CLAUDE_CODE_WEB_FETCH_AGENT=0` still keeps WebFetch a tool of the main
-session (#4040). The CLI can move WebFetch to a subagent of its own, `web-fetch`, and a vendor feature
-flag can turn that on without a version change. WebFetch then leaves the init line's `tools`, the
-containment probe fails, and Claude pickup stops. The command launches `/usage` three times with the
-containment probe's own arguments, taken from the VM checkout, and reads each init line. No model is
-called:
+Then check that `CLAUDE_CODE_WEB_FETCH_AGENT=0`, which the worker's env sets, still stops the CLI from
+moving WebFetch to its own subagent `web-fetch` (#4040). A vendor feature flag can turn that move on
+without a version change. WebFetch then leaves the init line's `tools` in the containment probe, the
+probe fails, and Claude pickup stops. The command launches `/usage` three times with that probe's own
+arguments, taken from the VM checkout, and judges the init lines. No model is called. Expect
+`CLAUDE_CODE_WEB_FETCH_AGENT works` and exit code 0.
 
 ```bash
 limactl shell tidepool -- bash -s -- '<new version>' <<'BASH'
@@ -277,43 +277,47 @@ node --import tsx --input-type=module -e 'import { toolSurfaceProbeSpec } from "
 mapfile -d '' args < "$probe/args"
 cd "$probe/work"
 launch() {
-  label=$1
+  out="$probe/$1.jsonl"
   shift
-  env "$@" "$cli" "${args[@]}" < /dev/null > "$probe/stream.jsonl"
-  python3 - "$label" "$probe/stream.jsonl" <<'PYTHON'
-import json
-import sys
-
-with open(sys.argv[2]) as stream:
-    rows = [json.loads(line) for line in stream]
-init = next(row for row in rows if row.get("type") == "system" and row.get("subtype") == "init")
-print(f"{sys.argv[1]}: WebFetch tool {'WebFetch' in init['tools']}, web-fetch agent {'web-fetch' in init['agents']}")
-PYTHON
+  env "$@" "$cli" "${args[@]}" < /dev/null > "$out"
 }
 launch 'default dir, no env'
 launch 'default dir, =0' CLAUDE_CODE_WEB_FETCH_AGENT=0
 launch 'new dir, =1' CLAUDE_CODE_WEB_FETCH_AGENT=1 CLAUDE_CONFIG_DIR="$probe/config" CLAUDE_SECURESTORAGE_CONFIG_DIR=
+python3 - "$probe" <<'PYTHON'
+import json
+import sys
+
+def observe(launch):
+    with open(f"{sys.argv[1]}/{launch}.jsonl") as stream:
+        rows = [json.loads(line) for line in stream]
+    init = next(row for row in rows if row.get("type") == "system" and row.get("subtype") == "init")
+    seen = ("WebFetch" in init["tools"], "web-fetch" in init["agents"])
+    print(f"{launch}: WebFetch tool {seen[0]}, web-fetch agent {seen[1]}", flush=True)
+    return seen
+
+kept, moved = (True, False), (False, True)
+control = observe("default dir, no env")
+off = observe("default dir, =0")
+on = observe("new dir, =1")
+broken = [value for value, holds in (("=0", off == kept), ("=1", on == moved)) if not holds]
+if broken:
+    sys.exit(f"FAILED: CLAUDE_CODE_WEB_FETCH_AGENT {' and '.join(broken)} no longer works")
+if control != moved:
+    print("NOT MEASURED: the flag is not on in the default dir, so =0 was not tested; =1 works")
+    sys.exit(2)
+print("CLAUDE_CODE_WEB_FETCH_AGENT works")
+PYTHON
 BASH
 ```
 
-Expect:
+The launch with no env is the control: the VM's default config dir has the vendor's flags cached, so the
+move is on there. Do not measure `=0` in a new config dir: it has no cached flags and keeps WebFetch
+even if `=0` has stopped working.
 
-```text
-default dir, no env: WebFetch tool False, web-fetch agent True
-default dir, =0: WebFetch tool True, web-fetch agent False
-new dir, =1: WebFetch tool False, web-fetch agent True
-```
-
-The first line is the control: the VM's default config dir has the vendor's flags cached, so the
-switch is on there. Measure `=0` only in that dir. A new config dir has no cached flags and keeps
-WebFetch even if `=0` has stopped working.
-
-- If the control does not print that line, the flag is not on in the default dir and `=0` cannot be
-  measured. Check only that the `=1` line is as expected, and write in the PR that `=0` was not
-  measured.
-- If the control holds but the `=0` line differs, or if the `=1` line differs, that value no longer
-  works. Find out how the new version spells the switch, then change the env in the same PR as the
-  pin.
+- `NOT MEASURED` (exit code 2) is not a pass. Write in the PR that `=0` was not measured.
+- `FAILED` (exit code 1): find out how the new version spells the switch, then change the env in the
+  same PR as the pin.
 
 Then check that `--plugin-dir` still loads and advertises an unlocked skill as `repo:<name>` while
 the original is off (ADR 0497 決定2・8 / ADR 0501 決定1). The copy carries the board's `name` and an
