@@ -1,5 +1,7 @@
 # worker は作業中に未決の点をメモし、終わりに型つきの作業記録を書く —— 「なぜ」は作業記録にだけ書く
 
+**Status 追記: 決定6 の見届けの「見直しはしない」は、成果物全体を最初から見直さないことだけを言う。修理が新しく作った部分と作り直した部分は、それ自体としてレビューする([ADR 0558](0558-an-inspection-reviews-what-a-repair-made-new-in-its-own-right-and-a-review-cannot-flag-its-repair-for-another-review.md) 決定1、2027-01-02、issue #5861)。**
+
 **Status 追記: 決定4 の答える項目に、修理では異議の1件ずつも入る。帰結が決めないとした人間の画面の形は ADR 0552 が決めた([ADR 0552](0552-the-decision-log-is-read-as-one-conversation-per-root-whose-messages-are-written-when-a-session-ends-and-reading-advances-only-over-what-was-shown.md) 決定8、2026-12-30、issue #5247)。**
 
 **Status 追記: 決定1 の記録の種類に「指摘への答え」が加わって5つになり、決定4・6 の渡された指摘には、指摘でなくこの種類で答える([ADR 0557](0557-a-worker-answers-a-finding-it-was-given-with-a-record-of-its-own-kind-and-the-board-supplies-the-findings-text.md)、2027-01-02、issue #5859)。**
