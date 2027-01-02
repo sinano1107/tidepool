@@ -1877,7 +1877,7 @@ export class CodexWorker implements HarnessAdapter {
   }
 
   check(pickup: SessionPickup): ReturnType<HarnessAdapter["check"]> {
-    const { task, sessionId, workspace, place, agent, setting, verbs, probeAccepted, github, programs, proxied, areaPath, sessionDirs, live } = pickup;
+    const { task, sessionId, workspace, place, agent, setting, verbs, probeAccepted, github, programSurface, proxied, areaPath, sessionDirs, live } = pickup;
     // The board routes by provider; keep the adapter's vendor boundary explicit so a future direct caller cannot
     // silently mask it. ADR 0098(Codex の正準経路、Harness の fallback なし)
     if (setting.provider !== "openai") {
@@ -1906,8 +1906,8 @@ export class CodexWorker implements HarnessAdapter {
       // openai の行は「無い」を取らない —— 書く入口が拒む(ADR 0218 決定5)
       effort: setting.effort!,
       mcpUrl: taskMcpUrl.toString(),
-      // MCP の登録と同じ集合を宣言する。宣言と盤面の面が集合として一致することは
-      // tests/codex-worker.test.ts が固定する(ADR 0125 決定2)
+      // MCP の登録と同じ集合を宣言する —— 残りのプログラムの verb は、盤面の sandbox の検査の後に `workerConfigAt` が足す。宣言と盤面の面が集合として
+      // 一致することは tests/codex-worker.test.ts が固定する(ADR 0125 決定2)
       enabledTools: [
         ...verbs,
         // ADR 0450 決定2: MCP の面に出る GitHub の verb
@@ -1938,11 +1938,11 @@ export class CodexWorker implements HarnessAdapter {
     // 写しを置いた `<HOME>/.agents/skills` —— 翻訳の写しの root で、worker には読みだけを開ける(実体の綴り、issue #864)
     const copies = injection.skillCallNames.size > 0 ? { root: join(home, ".agents/skills"), names: new Set(injection.skillCallNames.keys()) } : undefined;
     const env = workerEnv(this.options.executable, { codexHome: this.options.codexHome, home }, taskTemp, gitConfig);
+    // ADR 0556 決定3: 面に出るプログラムの verb。下で検査の答えを待ってから入り、観測と spawn の設定はその後で組む
+    let programVerbs: readonly ProgramVerb[] = [];
     // 観測と spawn は同じこの設定(ADR 0259 決定3)。同梱 skill を許した設定だけ `.system` を読める(ADR 0337 決定5)。違うのは Hook の台帳の
     // 置き場と台帳の上限だけ —— 置き場は worker_spawned の id で決まり(ADR 0469 決定2)、上限は transcript を開いた時に決まり(ADR 0477 決定3)、観測は
     // その前に走る。観測は道具を呼ばないので台帳に書かない
-    // ADR 0556 決定3: 面に出るプログラムの verb。下で検査の答えを待ってから入り、観測と spawn の設定はその後で組む
-    let programVerbs: readonly ProgramVerb[] = [];
     const workerConfigAt = (at: string, reads: readonly string[]) => (translation: CodexSkillTranslation, hooks = input.hooks) =>
       spawnConfig({
         ...input,
@@ -1976,7 +1976,7 @@ export class CodexWorker implements HarnessAdapter {
       });
     // ADR 0259 決定2・3・6: spawn の前に Codex 自身の列挙で skill を閉じ、閉じた設定の下で観測する
     return (async (): Promise<CheckAnswer> => {
-      programVerbs = (await programs).verbs;
+      programVerbs = (await programSurface).verbs;
       if (!live()) throw new Error("the session ended during the board sandbox check");
       let checked: Awaited<ReturnType<typeof codexWorkspaceContainment>>;
       try {

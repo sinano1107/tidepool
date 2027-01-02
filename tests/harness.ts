@@ -24,6 +24,7 @@ import {
 } from "../src/auth.js";
 import type { BoardCall } from "../src/board-call.js";
 import { createBoardHome, openBoardHome, resolveBoardPlaces, startBoardOnHome } from "../src/board-home.js";
+import type { ProgramVerb } from "../src/board-sandbox.js";
 import type { BoardStatePath } from "../src/board-state.js";
 import type { Cause } from "../src/cause.js";
 import { ClaudeCodeWorker, type ClaudeWorkerOptions, moonshotKeyAbsence } from "../src/claude-worker.js";
@@ -580,6 +581,10 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
   }));
   // 起動完了の poll は起動の収束の後に走る(ADR 0241 決定5)。GitHub を待たない起動の収束と poll はここで終わる ——
   // テストが盤面に何かを足す前に、起動完了の poll が空の queue を読み終えている(待つ GitHub の fake を渡した盤面は別)
+  await new Promise((resolve) => setImmediate(resolve));
+  // 起動は盤面の sandbox の検査を待たない。ここで待つのは、時計を進めるテストが途中の検査を時間切れにしないため —— 検査が何も作らない盤面と、
+  // 答えない台本の盤面は、上限で先へ進む
+  for (let waited = 0; waited < 100 && !boardSandboxes.checked[0]?.removed; waited++) await new Promise((resolve) => setTimeout(resolve, 1));
   await new Promise((resolve) => setImmediate(resolve));
   const mcpBaseUrl = `http://127.0.0.1:${server.mcpPort}`;
   boards.set(mcpBaseUrl, worker);
@@ -2759,6 +2764,9 @@ export const WORKER_SPAWNED: Extract<EventPayload, { kind: "worker_spawned" }> =
   cli_version: "1",
   skills: { workspace: [], host: [], permitted: [] },
 };
+
+/** 盤面の sandbox でプログラムを起こす verb の全部。 */
+export const PROGRAM_VERBS: readonly ProgramVerb[] = ["program_start", "program_output", "program_stop"];
 
 /** transcript の tool 呼び出し1回 = tool_use と、event_id を返した tool_result の2行(投影器のテストの setup)。 */
 export const toolCall = (n: number, name: string, eventId: number | null) => [

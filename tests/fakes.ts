@@ -16,7 +16,6 @@ import { type BoardCall, type BoardCallSpec, createBoardCalls, type InArea } fro
 import type { BoardCallAnswer, BoardCallSetting, BoardCallUsage } from "../src/board-call-usage.js";
 import type { PromptPart } from "../src/board-prose.js";
 import { type BoardSandbox, BoardSandboxes, type BoardSandboxSpec, type MakeBoardSandbox, type ProgramExit, type ProgramOutput } from "../src/board-sandbox.js";
-import { type Attempt, BOARD_SANDBOX_CHECK } from "../src/board-sandbox-check.js";
 import { runClaudeBoardCallJson } from "../src/claude-board-call-runner.js";
 import { type ClaudeWorkerOptions, type ExecFn, execThrough } from "../src/claude-worker.js";
 import type { Clock } from "../src/clock.js";
@@ -573,18 +572,29 @@ export class FakeBoardSandbox implements BoardSandbox {
   }
 }
 
-/** 盤面の sandbox が閉じているかの検査(ADR 0556 決定3)が中で起こすプログラムの台本。`attempts` は中から試すこと。 */
-export type ScriptedCheck = (box: FakeBoardSandbox, program: number, attempts: readonly Attempt[]) => void;
+/** 盤面の sandbox が閉じているかの検査(ADR 0556 決定3)が中から試すこと1つ —— コマンドに載る JSON のうち、台本が読む欄。`opens` の無いものは対照。 */
+export interface CheckAttempt {
+  what: string;
+  how: string;
+  opens?: string;
+  path?: string;
+  host?: string;
+}
 
-/** 答えを返す検査の台本: 対照は通り、閉じているはずのものは `opened` が選んだものだけが通る。書き込みは本物と同じく host に着く。 */
-export const checkAnswer = (opened: (attempt: Attempt) => boolean = () => false): ScriptedCheck => (box, program, attempts) => {
-  const passed = attempts.flatMap((attempt, i) => (attempt.opens === undefined || opened(attempt) ? [i] : []));
-  for (const i of passed) {
-    const attempt = attempts[i]!;
-    if (attempt.how === "write") writeFileSync(attempt.path, "");
-  }
-  box.scripted.set(program, { output: `${JSON.stringify(passed)}\n`, exit: { code: 0, signal: null } });
+/** 検査が中で起こすプログラムの台本。 */
+export type ScriptedCheck = (box: FakeBoardSandbox, program: number, attempts: readonly CheckAttempt[]) => void;
+
+/** 答えを返す検査の台本: 対照は通り、閉じているはずのものは断られる。`ends` が答えたものだけ、その終わり方にする。書き込みは本物と同じく host に着く。 */
+export const checkAnswer = (ends: (attempt: CheckAttempt) => "through" | "refused" | "unclear" | undefined = () => undefined): ScriptedCheck => (box, program, attempts) => {
+  const results = attempts.map((attempt) => ends(attempt) ?? (attempt.opens === undefined ? "through" : "refused"));
+  for (const [i, { how, path }] of attempts.entries()) if (how === "write" && results[i] === "through") writeFileSync(path!, "");
+  box.scripted.set(program, { output: `${JSON.stringify(results)}\n`, exit: { code: 0, signal: null } });
 };
+/** 閉じているはずのもののうち、`opened` が選んだものだけが開いている盤面の sandbox。 */
+export const openedCheck = (opened: (attempt: CheckAttempt) => boolean): ScriptedCheck =>
+  checkAnswer((attempt) => (attempt.opens !== undefined && opened(attempt) ? "through" : undefined));
+/** 検査の容器と置き場の名前の頭。 */
+const BOARD_SANDBOX_CHECK = "board-sandbox-check-";
 
 /** 盤面の sandbox の口の偽物(ADR 0556、spec #5841)。作ったものを作った順に持つ。本物と同じく、session の容器が空になれば中のものも終わる。 */
 export class FakeBoardSandboxes {

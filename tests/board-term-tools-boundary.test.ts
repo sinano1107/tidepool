@@ -1,12 +1,11 @@
 import { afterAll, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
-import { PROGRAM_VERBS } from "../src/board-sandbox.js";
 import { workerSpawnEnv } from "../src/claude-worker.js";
 import { appendEvent } from "../src/events.js";
 import type { AuthorityProfile } from "../src/registry.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { boardReaders, leaks, once, variantSet } from "./board-term-check.js";
-import { bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeWorkspace, managementMcpClient, mcpClient, queueWork, type Tidepool, WORKER_SPAWNED } from "./harness.js";
+import { bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeWorkspace, managementMcpClient, mcpClient, PROGRAM_VERBS, queueWork, type Tidepool, WORKER_SPAWNED } from "./harness.js";
 import { finalVerbNames, registeredNames } from "./registered-names.js";
 
 /** 盤面の語の守り(ADR 0438 決定6)のうち tool の説明: buildMcpServer は private で読み手ごとに登録を変えるので、tools/list でしか描けない。

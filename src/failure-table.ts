@@ -1377,6 +1377,8 @@ const PROBE_READS = {
   workerShare: untypedOnly({ kind: "decided", adr: "0477 決定7" }),
   /** Whether the board sandbox is closed. Every way the check ends without an answer hides the verbs, a board bug too. */
   boardSandboxCheck: untypedOnly({ kind: "decided", adr: "0556 決定3" }),
+  /** Whether the board itself can read a credential file. One it cannot read is no secret of its own that the board sandbox could show. */
+  credentialFile: untypedOnly({ kind: "decided", adr: "0556 決定3" }),
   /** The kernel's counts that say a container reached its allotment. */
   allotmentCounts: untypedOnly({ kind: "copied", issue: 5078 }),
   /** Whether the board can write to the worker area. */

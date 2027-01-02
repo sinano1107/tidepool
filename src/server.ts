@@ -581,7 +581,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   // ADR 0556 決定3: 盤面の面へ届かないことは、bind した実 port で確かめる。port は listen の後に決まる
   let boardSurfaces: BoardSandboxCheckInput["surfaces"];
   const sandboxClosed = (allowedDomains: readonly string[]) =>
-    checkBoardSandbox({ make: options.boardSandbox, containers, clock: options.clock, credentialFiles: options.credentialFiles, surfaces: boardSurfaces, allowedDomains });
+    checkBoardSandbox({ make: options.boardSandbox, containers, clock: options.clock, watchReclaim: boardCalls.watchReclaim, credentialFiles: options.credentialFiles, surfaces: boardSurfaces, allowedDomains });
   const worker = options.worker({
     db,
     clock: options.clock,
@@ -744,7 +744,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     recordDir: options.transcripts.dir,
   };
   // ADR 0099 決定3 / ADR 0136: 回収済み観測を待って止まっている容器の門。単位は
-  // 2つ(worker session と Board call)なので、回答受理側・pickup の門・読み口(ADR 0347 決定3)が
+  // 2つ(worker session と、盤面の sandbox の検査を含む Board call の帳簿)なので、回答受理側・pickup の門・読み口(ADR 0347 決定3)が
   // 読む口もその2つの合成である —— 片方だけを読むと、もう片方の未回収を抱えたまま quarantine が解ける。
   const reclaim: PendingReclaim = {
     pendingReclaim: () => watchdog?.pendingReclaim() ?? boardCalls.pendingReclaim(),
@@ -1081,9 +1081,10 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       await harnessContainmentPickupBlocked(db, harness, harnessContainment, () => options.clock.now(), containmentRechecks.arm);
     }
   }
-  // ADR 0556 決定3: 使えない host では、起動の時に理由が log に出る。伏せるのは pickup ごとの検査で、ここは何も止めない
-  const sandboxAtStart = await sandboxClosed([]);
-  if (!sandboxAtStart.available) console.error(`[board-sandbox] the startup check failed, and while it fails no session gets the program verbs: ${sandboxAtStart.reason}`);
+  // ADR 0556 決定3: 使えない host では、起動の時に理由が log に出る。伏せるのは pickup ごとの検査なので、起動は待たずに進める
+  const startupCheck = sandboxClosed([]).then((checked) => {
+    if (!checked.available) console.error(`[board-sandbox] the startup check failed, and while it fails no session gets the program verbs: ${checked.reason}`);
+  });
   const cliAuthExpiresAt = options.cliAuthExpiresAt;
   const { claudeLoginExpiry } = options;
   // ADR 0542 決定2: `/login` の期限は CLI に尋ねる。答えを待たずに起動を進め、読めなくても知らせないだけにする
@@ -1136,6 +1137,8 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       // 走っている収束の回と列に入った回を終えてから DB を閉じる(issue #1851)
       await landing.stop();
       await issueStateLabels?.stop();
+      // 容器と置き場を片付けてから止まる。上限つきなので、必ず終わる
+      await startupCheck;
       return new Promise((resolve, reject) => {
         // `stop()` は peer の都合を待たない(issue #773)。`close()` の callback は
         // 残った接続が消えるまで発火せず、内部の `closeIdleConnections()` は

@@ -2,13 +2,12 @@ import { existsSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
-import { PROGRAM_VERBS } from "../src/board-sandbox.js";
 import { appendEvent } from "../src/events.js";
 import { getTask, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { CLAUDE_BASELINE, claudeCommand } from "./container-listings.js";
 import type { FakeBoardSandbox } from "./fakes.js";
-import { api, bootTidepool, callAsTask, checkoutOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeWorkspace, mcpClient, questions, queueWork, RESPONSE_BUDGET_BYTES, rawMcpClient, sessionId, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { api, bootTidepool, callAsTask, checkoutOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeWorkspace, mcpClient, PROGRAM_VERBS, questions, queueWork, RESPONSE_BUDGET_BYTES, rawMcpClient, sessionId, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 // 盤面の sandbox(ADR 0556、spec #5841)の盤面境界: 許可に応じた面、いつ作りいつ消すか、1呼び出し1行の記録。sandbox の口は偽物で、本物の隔離と
 // 回収は scripts/board-sandbox-conformance.ts が実機で言う。役ごとの面は board-sandbox-domain.test.ts。

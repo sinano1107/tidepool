@@ -13,7 +13,7 @@ import { boardSandboxRange } from "./sandbox.js";
 import { removeSessionDir, taskTempPrefix } from "./session-close.js";
 import type { Task } from "./tasks.js";
 
-export const PROGRAM_VERBS = ["program_start", "program_output", "program_stop"] as const;
+const PROGRAM_VERBS = ["program_start", "program_output", "program_stop"] as const;
 export type ProgramVerb = (typeof PROGRAM_VERBS)[number];
 export const isProgramVerb = (name: unknown): name is ProgramVerb => (PROGRAM_VERBS as readonly unknown[]).includes(name);
 

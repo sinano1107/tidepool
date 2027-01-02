@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { AgentView } from "../src/agent-create.js";
 import { boardDoctrine } from "../src/board-prose.js";
-import { PROGRAM_VERBS } from "../src/board-sandbox.js";
 import { BOARD_TERMS } from "../src/board-terms.js";
 import type { CodexAppServerProbe } from "../src/codex-app-server.js";
 import { CODEX_FEATURE_SNAPSHOT, checkoutRootReads, closedSurfaceConfig, configArgs, createCodexWorkspaceCheck, exposedToolsConfig, listedSkillPaths, permissionConfig, resolveCodexExecutable } from "../src/codex-worker.js";
@@ -81,6 +80,7 @@ import {
   openTestInterviewCheckout,
   openTestInterviewRoom,
   POSED_HEAD,
+  PROGRAM_VERBS,
   poseAccepted,
   poseThroughAudit,
   quarantineQuestion,

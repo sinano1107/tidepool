@@ -134,7 +134,10 @@ export interface BoardCalls {
    *  テストを走らせるのと同じ取り分で撃つための口。版の門と Board call の場所は取らず、
    *  容器・上限・force・回収の観測は Board call と同じ loop を通る。 */
   inWorkerSession: <T>(spec: WorkerSessionOrder, read: (proc: ContainedProcess, done: () => void) => (exitCode: number | null) => T | null) => Promise<T | null>;
-  /** まだ空を観測できていない Board call の容器を名乗る一句、無ければ undefined。 */
+  /** 強制回収を撃った容器 `id` が回収 timeout まで空にならなければ、Board call のものと同じく、帳簿に載せて Containment quarantine へ落とす(ADR 0136
+   *  決定6)。Board call でない使い捨ての容器が使う。`what` は容器を名乗る句。 */
+  watchReclaim: (id: string, what: string) => void;
+  /** まだ空を観測できていない、Board call か `watchReclaim` の容器を名乗る一句、無ければ undefined。 */
   pendingReclaim: () => string | undefined;
 }
 
@@ -165,7 +168,7 @@ export function createBoardCalls(deps: {
   onAllotmentHit: (hit: AllotmentHit, who: string) => void;
 }): BoardCalls {
   let counter = 0;
-  /** 回収 timeout まで空を観測できなかった容器 id → 呼び出しの種類。 */
+  /** 回収 timeout まで空を観測できなかった容器 id → 容器を名乗る句。 */
   const unreclaimed = new Map<string, string>();
 
   /** 場所を占めている呼び出しの数と、空きを待つ呼び出し(ADR 0477 決定2)。翻訳の client が30秒で諦める(ADR 0063 決定2)のと
@@ -216,15 +219,15 @@ export function createBoardCalls(deps: {
    *  `onReclaimTimeout` が投げたときの上がり方は結果の待ち方(既定 / 回収済み観測)に
    *  依らず同じ —— watchdog の tick(`watchdog.ts` の `onReclaimTimeout`)と同じく
    *  盤面へ上がる。ここで握り潰すと Containment quarantine の失敗が黙って消える。 */
-  function report(id: string, kind: string): void {
+  function report(id: string, what: string): void {
     // ADR 0347 決定2: 帳簿は盤面の観測で、報告の書き込みより前 —— 投げた報告を撃ち直す runner が無く、ここが唯一の写しになる
-    unreclaimed.set(id, kind);
+    unreclaimed.set(id, what);
     // ADR 0347 決定3: 帳簿は pickup を待たせるので、容器が空になる瞬間に解ける契機を対で張る
     void deps.containers.reclaimed(id).then(() => deps.pollNow());
     // 回収を観測できない呼び出しが残りうることは ADR 0136
     deps.onReclaimTimeout(
-      `${subject(kind)} was force-reclaimed but never observed empty, so processes from ` +
-        "that call may still be running against this host and its workspaces",
+      `${what} was force-reclaimed but never observed empty, so processes from ` +
+        "it may still be running against this host and its workspaces",
     );
   }
 
@@ -404,7 +407,7 @@ export function createBoardCalls(deps: {
     if (!forcedAtExit) deps.containers.forceReclaim(id);
     const empty = awaitEmpty(id);
     void empty.then((observed) => {
-      if (!observed) report(id, spec.kind);
+      if (!observed) report(id, subject(spec.kind));
     });
     void empty.then(raiseHit); // 決着の後、容器が空になるまでの間の当たり
     if (!spec.awaitReclaimed) return finish();
@@ -415,11 +418,15 @@ export function createBoardCalls(deps: {
     // 実装は2つの overload の和で1本 —— process の型の出し分けは spec.pty の有無だけ
     call: Object.assign(call, { inArea }) as BoardCall,
     inWorkerSession,
+    watchReclaim: (id, what) =>
+      void awaitEmpty(id).then((observed) => {
+        if (!observed) report(id, what);
+      }),
     // 容器の側を毎回読み直す(watchdog と同じ posture): 遅れて空になった容器は
     // もう保留ではないので、その場で帳簿から落とす。
     pendingReclaim: () => {
-      for (const [id, kind] of unreclaimed) {
-        if (deps.containers.pendingReclaim(id)) return subject(kind);
+      for (const [id, what] of unreclaimed) {
+        if (deps.containers.pendingReclaim(id)) return what;
         unreclaimed.delete(id);
       }
       return undefined;

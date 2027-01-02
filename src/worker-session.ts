@@ -118,8 +118,8 @@ export interface SessionPickup {
   /** interview の root の出題が監査に受理されたか —— doctrine だけが読む。 */
   probeAccepted: boolean;
   github: ReturnType<typeof githubVerbSurface>;
-  /** 盤面の sandbox でプログラムを起こす verb のうち、面に出るもの(ADR 0556 決定3・6)。この pickup の検査が答えるまで解決せず、reject しない。 */
-  programs: Promise<ProgramSurface>;
+  /** 盤面の sandbox でプログラムを起こす verb のうち、面に出るものと伏せたもの(ADR 0556 決定3・6)。この pickup の検査が答えるまで解決せず、reject しない。 */
+  programSurface: Promise<ProgramSurface>;
   proxied: readonly ProxiedGrant[];
   /** 名前を今の registry で引き直す(ADR 0378 決定7)。registry が読めなければ、止まりを立てて投げる。 */
   resolveCurrent(name: string): WorkspaceConfig;
@@ -366,7 +366,7 @@ export class WorkerSessions implements WorkerAdapter {
       probeAccepted: probeAccepted(db, task.id),
       // ADR 0450 決定2: MCP の面と同じ材料で引き、伏せた事実は spawn の記録に残す
       github: githubVerbSurface(db, task, { requested: agent.definition.githubOperations, profile: agent.profile, workspace, identity: this.board.githubIdentity === true }),
-      programs: this.programSurface(programVerbsOf(db, task, agent.definition.boardSandbox), workspace),
+      programSurface: this.checkPrograms(programVerbsOf(db, task, agent.definition.boardSandbox), workspace),
       proxied: proxiedMcpSurface(db, task, { requested: agent.definition.mcp, profile: agent.profile, servers: registry.proxiedServers, endpoints, workspace }),
       resolveCurrent: (name) => resolveExecutionWorkspace(loadRegistryOrStop(db, this.board.registry, clock), this.board.workspace, name, workspacesDir),
       live: liveSession(db, task.id),
@@ -379,7 +379,7 @@ export class WorkerSessions implements WorkerAdapter {
   }
 
   /** ADR 0556 決定3: 開いた verb が在るときだけ、盤面の sandbox が閉じているかを確かめる。閉じていると言えなければ伏せ、pickup は続ける。 */
-  private async programSurface(opened: readonly ProgramVerb[], workspace: WorkspaceConfig): Promise<ProgramSurface> {
+  private async checkPrograms(opened: readonly ProgramVerb[], workspace: WorkspaceConfig): Promise<ProgramSurface> {
     if (opened.length === 0) return { verbs: [] };
     const checked = await this.board.checkBoardSandbox(workspace.allowed_domains ?? []);
     return checked.available ? { verbs: opened } : { verbs: [], hidden: { verbs: opened, reason: checked.reason } };
@@ -397,10 +397,10 @@ export class WorkerSessions implements WorkerAdapter {
     try {
       let answer: CheckAnswer;
       let proxiedTools: Record<string, UpstreamToolList> | null = null;
-      let programs: ProgramSurface = { verbs: [] };
+      let programSurface: ProgramSurface = { verbs: [] };
       try {
         answer = await checked;
-        if ("run" in answer && pickup.live()) [proxiedTools, programs] = await Promise.all([listed, pickup.programs]);
+        if ("run" in answer && pickup.live()) [proxiedTools, programSurface] = await Promise.all([listed, pickup.programSurface]);
       } catch (error) {
         if (!pickup.live()) return this.removeDirs(pickup);
         throw error;
@@ -412,7 +412,7 @@ export class WorkerSessions implements WorkerAdapter {
         if (answer.cause !== undefined) observeAllotment(answer.cause);
         return spawnFailed(answer.cannotRun);
       }
-      this.launch(pickup, answer.run, { proxiedTools, programs }, spawnFailed);
+      this.launch(pickup, answer.run, { proxiedTools, programSurface }, spawnFailed);
     } catch (error) {
       // 来るのは `live()` を通った後の失敗だけで、走行中の印はこの session のものである
       this.running.delete(task.id);
@@ -488,7 +488,7 @@ export class WorkerSessions implements WorkerAdapter {
   private launch(
     pickup: ResolvedPickup,
     harness: HarnessSession,
-    { proxiedTools, programs }: { proxiedTools: Record<string, UpstreamToolList> | null; programs: ProgramSurface },
+    { proxiedTools, programSurface }: { proxiedTools: Record<string, UpstreamToolList> | null; programSurface: ProgramSurface },
     spawnFailed: (failure: SpawnFailure) => void,
   ): void {
     const { db, clock, transcripts, workspacesDir } = this.board;
@@ -524,8 +524,8 @@ export class WorkerSessions implements WorkerAdapter {
           ...(unlock_missing.length > 0 && { unlock_missing }),
           ...(unlock_dropped_keys.length > 0 && { unlock_dropped_keys }),
           ...(github.hidden && { github_operations_hidden: github.hidden }),
-          ...(programs.verbs.length > 0 && { board_sandbox_verbs: programs.verbs }),
-          ...(programs.hidden && { board_sandbox_verbs_hidden: programs.hidden }),
+          ...(programSurface.verbs.length > 0 && { board_sandbox_verbs: programSurface.verbs }),
+          ...(programSurface.hidden && { board_sandbox_verbs_hidden: programSurface.hidden }),
           ...(write_target_instructions.length > 0 && { write_target_instructions }),
           proxied_tools: proxiedTools,
         },
@@ -565,7 +565,7 @@ export class WorkerSessions implements WorkerAdapter {
     const transcript = transcripts.open(task.id, pickup.sessionId, spawnedEventId, record);
     // issue #2570: 停止の帰責の門はこの session の Episode の投影が決着するまで開かない
     markProjectionPending(db, spawnedEventId);
-    if (programs.verbs.length > 0) placeSandboxStubs(place.path);
+    if (programSurface.verbs.length > 0) placeSandboxStubs(place.path);
     const form = harness.launchForm({ spawnedEventId, limit: transcript.limit, prompt: promptInput(record) });
     this.run(pickup, { spawnedEventId, transcript, spawnFailed }, form, harness);
   }

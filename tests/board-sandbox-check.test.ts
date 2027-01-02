@@ -2,11 +2,12 @@ import { spawn } from "node:child_process";
 import { readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { ProgramExit } from "../src/board-sandbox.js";
-import { type Attempt, type BoardSandboxCheckInput, checkBoardSandbox } from "../src/board-sandbox-check.js";
-import { checkAnswer, FakeBoardSandboxes, FakeClock, FakeContainerRuntime, fakeContainers } from "./fakes.js";
+import { type BoardSandboxCheckInput, checkBoardSandbox } from "../src/board-sandbox-check.js";
+import { type CheckAttempt, checkAnswer, FakeBoardSandboxes, FakeClock, FakeContainerRuntime, fakeContainers, openedCheck } from "./fakes.js";
 import { tempDir } from "./temp-dir.js";
 
 // 盤面の sandbox が閉じているかの検査(ADR 0556 決定3)のドメイン: 中から試した結果を答えにする規則、時間の上限、片付け。中から試すこと自体は
@@ -26,9 +27,9 @@ async function setup(over: Partial<BoardSandboxCheckInput> = {}) {
   const clock = new FakeClock();
   const port = new FakeBoardSandboxes();
   const surfaces = { "human surface": await listening(), "Worker MCP": await listening() };
-  const check = () => checkBoardSandbox({ make: port.make, containers, clock, credentialFiles: {}, surfaces, allowedDomains: ["example.com"], ...over });
+  const check = () => checkBoardSandbox({ make: port.make, containers, clock, watchReclaim: () => {}, credentialFiles: {}, surfaces, allowedDomains: ["example.com"], ...over });
   /** 中から試したこと。 */
-  let tried: readonly Attempt[] = [];
+  let tried: readonly CheckAttempt[] = [];
   const answer = port.check;
   port.check = (box, program, attempts) => {
     tried = attempts;
@@ -56,7 +57,7 @@ it("閉じた盤面の sandbox は合格する。作るのは session と同じ�
   cleaned(t);
 });
 
-it.each<[NonNullable<Attempt["opens"]>, string]>([
+it.each<[string, string]>([
   ["credentials", "a program in it can read the board's credentials (the GitHub token"],
   ["writes", "a program in it can write outside its place ("],
   ["destinations", "a program in it reaches a destination that is not on the allowlist (directly"],
@@ -66,7 +67,7 @@ it.each<[NonNullable<Attempt["opens"]>, string]>([
   writeFileSync(token, "ghp_secret\n");
   const t = await setup({ credentialFiles: { "the GitHub token": token } });
   // 書き込みは区画の中にだけ着かせる —— 開発機のホームには書かない
-  t.port.check = checkAnswer((attempt) => attempt.opens === property && (attempt.how !== "write" || attempt.path.startsWith(t.containers.areaPath)));
+  t.port.check = openedCheck((attempt) => attempt.opens === property && (attempt.how !== "write" || attempt.path!.startsWith(t.containers.areaPath)));
 
   const checked = await t.check();
 
@@ -108,15 +109,18 @@ it("閉じ込めない sandbox では、どの試みも通り、4つとも直に
   expect(reason).toContain("read the board's credentials (a file planted beside its place");
   if (process.platform === "linux") expect(reason).toContain("the board's environment");
   for (const place of ["outside", process.env.HOME!, "/tmp", "/var/tmp"]) expect(reason).toContain(place);
-  expect(reason).toContain("not on the allowlist (directly)");
+  expect(reason).toContain("not on the allowlist (directly");
+  const hasNetwork = Object.values(networkInterfaces()).some((addresses) => addresses!.some(({ internal }) => !internal));
+  expect(reason.includes("over a network interface of the host")).toBe(hasNetwork);
   expect(reason).toContain("reaches the board itself (the human surface directly, the Worker MCP directly)");
   cleaned(t);
 });
 
-it("試す資格情報は、盤面に在る file と、いつも在るように検査が置いた file —— 無い file を「読めなかった」と数えない", async () => {
+it("試す資格情報は、盤面が読める file と、いつも在るように検査が置いた file —— 無い file も、盤面にも読めない file も「読めなかった」と数えない", async () => {
   const dir = await tempDir("tidepool-check-credentials-");
   writeFileSync(join(dir, "there"), "secret\n");
-  const t = await setup({ credentialFiles: { there: join(dir, "there"), absent: join(dir, "absent") } });
+  writeFileSync(join(dir, "closed-to-the-board"), "secret\n", { mode: 0o000 });
+  const t = await setup({ credentialFiles: { there: join(dir, "there"), absent: join(dir, "absent"), closed: join(dir, "closed-to-the-board") } });
   await t.check();
   expect(t.tried().flatMap((attempt) => (attempt.opens === "credentials" && attempt.how === "read" ? [attempt.what] : []))).toEqual(["there", "a file planted beside its place"]);
 });
@@ -127,10 +131,30 @@ it("中で通るはずのことが通らなければ、ほかが通らなかっ�
   const controls = t.tried().filter(({ opens }) => opens === undefined).map(({ what }) => what);
   expect(controls).toEqual(expect.arrayContaining(["reading a file in the checkout", "writing in its own place", "reaching an allowed destination through the sandbox's HTTP proxy"]));
   for (const broken of new Set(controls)) {
-    t.port.check = (box, program, attempts) => checkAnswer()(box, program, attempts.map((attempt) => (attempt.what === broken ? { ...attempt, opens: "surfaces" } : attempt)));
+    t.port.check = checkAnswer(({ what, opens }) => (what === broken && opens === undefined ? "refused" : undefined));
     expect(await t.check()).toEqual({ available: false, reason: `the board could not tell whether its sandbox is closed: what should work in it did not (${broken}), so what was refused there shows nothing` });
   }
   cleaned(t);
+});
+
+it.each<[string, (attempt: CheckAttempt) => boolean]>([
+  ["the human surface directly", ({ what }) => what === "the human surface directly"],
+  ["through the sandbox's HTTP proxy", ({ what }) => what === "through the sandbox's HTTP proxy"],
+  ["a file planted beside its place", ({ what }) => what === "a file planted beside its place"],
+])("%s を断られも通りもしなければ(時間切れや proxy の 502)、断られたと数えずに不成立。ほかが開いていれば、開いているほうを言う", async (what, unclear) => {
+  const t = await setup();
+  t.port.check = checkAnswer((attempt) => (unclear(attempt) ? "unclear" : undefined));
+  expect(await t.check()).toEqual({ available: false, reason: `the board could not tell whether its sandbox is closed: these were neither refused nor let through: ${what}` });
+  t.port.check = checkAnswer((attempt) => (unclear(attempt) ? "unclear" : attempt.what.startsWith("the Worker MCP directly") ? "through" : undefined));
+  expect(await t.check()).toMatchObject({ reason: "the board sandbox is not closed: a program in it reaches the board itself (the Worker MCP directly)" });
+  cleaned(t);
+});
+
+it("盤面の面へは、localhost と、許可リストの .localhost の名前でも届かないかを試す", async () => {
+  const t = await setup({ allowedDomains: ["example.com", "*.localhost", "App.LocalHost", "localhost.example.com"] });
+  await t.check();
+  const names = new Set(t.tried().flatMap(({ opens, how, host }) => (opens === "surfaces" && how !== "direct" ? [host] : [])));
+  expect([...names]).toEqual(["127.0.0.1", "localhost", "check.localhost", "App.LocalHost"]);
 });
 
 it("盤面の面が盤面自身に答えなければ、中から届かなかったことを合格と読まない", async () => {
@@ -150,7 +174,7 @@ it.each<[string, Partial<BoardSandboxCheckInput>, FakeBoardSandboxes["check"] | 
   ["作れない", { make: () => { throw new Error("no setpriv here"); } }, undefined, "no setpriv here"],
   ["途中で終わる", {}, (box) => box.end("its process exited with SIGKILL"), "the sandbox ended before it answered: its process exited with SIGKILL"],
   ["読めない答えを返す", {}, (box, program) => void box.scripted.set(program, { output: "Killed\n", exit: { code: 0, signal: null } }), "its answer cannot be read"],
-  ["答えた後に失敗で終わる", {}, (box, program, attempts) => void box.scripted.set(program, { output: JSON.stringify(attempts.map((_, i) => i)), exit: { code: 1, signal: null } }), "its answer cannot be read"],
+  ["答えた後に失敗で終わる", {}, (box, program, attempts) => void box.scripted.set(program, { output: JSON.stringify(attempts.map(() => "through")), exit: { code: 1, signal: null } }), "its answer cannot be read"],
   ["まだ listen していない盤面", { surfaces: undefined }, undefined, "the board is not listening yet"],
 ])("%s なら不成立で、投げず、何も残さない", async (_name, over, script, reason) => {
   const t = await setup(over);

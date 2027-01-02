@@ -849,7 +849,7 @@ function boardCallers(board: BoardComposition, call: BoardCall, db: Db): BoardCa
   };
 }
 
-/** 盤面と Harness の資格情報の file(ADR 0556 決定3)。file の置き場を足したら、ここにも足す。 */
+/** 盤面と Harness と、盤面を入れた人の資格情報の file(ADR 0556 決定3)。file の置き場を足したら、ここにも足す —— 無い path は黙って飛ばされる。 */
 const credentialFiles = (board: BoardComposition): Record<string, string> => ({
   "the human surface's token file": board.homeCredentials.apiTokenFile,
   "the host relay's secret": board.homeCredentials.hostRelaySecretFile,
@@ -858,6 +858,11 @@ const credentialFiles = (board: BoardComposition): Record<string, string> => ({
   "the Moonshot API key": board.moonshotApiKeyFile,
   "the Codex login": join(board.codexHome, "auth.json"),
   "the Claude login": join(homedir(), ".claude", ".credentials.json"),
+  // 盤面の env になる file。push の秘密鍵と Claude の token を持ちうる: VM の起動は前を source し、Pi の systemd の unit は後を読む
+  "the board's env file": join(homedir(), ".tidepool", "env"),
+  "the board service's env file": "/etc/default/tidepool",
+  // 盤面は使わない。mac-install と Pi の手順が `gh auth login` で作る
+  "the gh login": join(homedir(), ".config", "gh", "hosts.yml"),
 });
 
 /** 盤面1台ぶんの ServerOptions を組み立てる。**口の一覧を持つ唯一の場所**であり、
